@@ -36,10 +36,12 @@
  * to it (`adminSecrets`, src/capabilities.ts), so those steps' fence hands
  * them `secrets.deployment` for the names the package provides
  * (src/packages/fence.ts). No other step, call or run holds it. Such a
- * call's bag also carries the staff door and Support's `sphinx`
- * (`packageAdminServices`), so the `staff/*` and `support/*` steps the page
- * grants answer it as they answer strut's own admin pages — a package's
- * Workers app (./workers-app.ts) — while the package's own steps never see them.
+ * call's bag also carries the staff door (`packageAdminServices`), and
+ * Support's `sphinx` when the app is a Workers app (`workers: true`,
+ * ./workers-app.ts), so the `staff/*` and `support/*` steps the page grants
+ * answer it as they answer strut's own admin pages. The package's own steps
+ * never see the staff door, and see `sphinx` only when the package says
+ * `requires.sphinx: true` (src/packages/fence.ts).
  * Results are whole data, never trimmed for a model; past 5 MB they
  * are an error naming the cap. Every call of a known app — refused, failed
  * or run — is counted by the monitor (./monitor.ts): what an app costs the
@@ -51,7 +53,10 @@
  * the app's NAME and the call runs at the live version. It is checked
  * against the app's `hosts:` in place of its grants (`hostRefusal`), as the
  * account the host named (its person, or with `unlinked: true` the key's own
- * actor); the step reads `ctx.host`. The bag is the shared one alone — no
+ * actor); the step reads `ctx.host`. As every call's, the step a name runs
+ * is the app's package's own of that name first (src/package-lookup.ts): the
+ * Sphinx daemon always calls `support/receive`, which is a package's own
+ * `support/receive` when its Workers app ships one, else strut's. The bag is the shared one alone — no
  * admin door, no worker's calls, nothing that pays or sends — the call is
  * never first-party, and the door keeps nothing (a step's own claim may).
  */
@@ -67,6 +72,7 @@ import type { GraphBackend } from "../graph/backend.js";
 import { pinnedTo } from "../graph/scope.js";
 import { runStep, type RunStepDeps } from "../run-step.js";
 import { isSealedStep } from "../sealed.js";
+import { packagePrefixOf, stepInPackage } from "../package-lookup.js";
 import { APP_NAMESPACE, appScoped } from "../session-store.js";
 import { baseType } from "../step-ref.js";
 import { resolveStep } from "../steps/registry.js";
@@ -76,6 +82,7 @@ import { isFirstPartyName, isPreviewLabel } from "./files.js";
 import { reservedAppType } from "./graph-types.js";
 import type { AppManifest } from "./manifest.js";
 import type { AppCallStatus, AppMonitor } from "./monitor.js";
+import { saysWorkers } from "./workers-app.js";
 
 export const STEP_RUN_TOOL = "step_run";
 
@@ -366,8 +373,10 @@ export interface AppToolDeps {
    *  shown to an admin (`packageAdminOf`): the staff door the `staff/*`
    *  steps go through and Support's `sphinx`, so a package's Workers app
    *  (./workers-app.ts) works — never the earnings
-   *  door, which pays out of the wallet. The steps the page may call are
-   *  still its grants; a package's own steps never see them (the fence,
+   *  door, which pays out of the wallet. `sphinx` only on a Workers app's
+   *  call (`workers: true`). The steps the page may call are still its
+   *  grants; a package's own steps never see the staff door, and `sphinx`
+   *  only when the package says `requires.sphinx` (the fence,
    *  src/packages/fence.ts). */
   packageAdminServices?: Record<string, unknown>;
   /** Services added to the bag for a WORKER's step (`worker: true`, the
@@ -377,6 +386,13 @@ export interface AppToolDeps {
    *  reaches them; the step itself takes the worker from the call's
    *  viewer. */
   workerServices?: Record<string, unknown>;
+  /** A PACKAGE's worker steps (`provides.worker`, src/packages/format.ts):
+   *  whether a step type is one, as the last package write left the box,
+   *  and the server's own services, which such a step runs with on a
+   *  signed-in visitor's call (behind its package's fence) where every
+   *  other step that call reaches has the visitor's. Set by the public
+   *  door alone: a member's page already runs a step on the server's bag. */
+  packageWorker?: { has(type: string): boolean; services: unknown };
   /** The graph's reader, for the node reads a write check needs. Default:
    *  the bag's `graph`, when the server wired one. */
   reader?: Pick<GraphReader, "getNode">;
@@ -475,6 +491,14 @@ export function adminBag(services: unknown, adminServices: Record<string, unknow
   return { ...rest, ...adminServices };
 }
 
+/** A package admin app's doors as its call holds them: Support's `sphinx`
+ *  on a Workers app's alone (./workers-app.ts), the app Support lives in. */
+export function supportOnWorkers(doors: Record<string, unknown>, manifest: AppManifest): Record<string, unknown> {
+  if (saysWorkers(manifest) || !("sphinx" in doors)) return doors;
+  const { sphinx: _sphinx, ...rest } = doors;
+  return rest;
+}
+
 /** A call's config with the fields its step lists in `redact` as
  *  `"[redacted]"`, as a run's events keep them (src/runner.ts). */
 export function redactedConfig(registry: StepRegistry, type: string, config: unknown): unknown {
@@ -489,7 +513,8 @@ export function redactedConfig(registry: StepRegistry, type: string, config: unk
 export function buildAppTools(deps: AppToolDeps): ToolSet {
   // As the `apps` reader where the host set `graphReaders` (src/graph/scope.ts).
   const wired = (deps.services as { graph?: GraphBackend } | undefined)?.graph;
-  const reader = deps.reader ?? (pinnedTo(wired, "apps") ?? wired)?.reader;
+  // An app of a package reads that package's private domains (`PrivateDomains`).
+  const readerOf = (app: AppRef) => deps.reader ?? (pinnedTo(wired, "apps", packagePrefixOf(app.name)) ?? wired)?.reader;
   /** One call past the identity check: the grant checks, then the step.
    *  `status` and `bytes` are what the monitor counts. */
   const dispatch = async (
@@ -537,21 +562,38 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
           ? adminBag(deps.services, deps.adminServices)
           : packageAdmin
             ? deps.packageAdminServices
-              ? adminBag(packageAdminBag(deps.services, packageAdmin), deps.packageAdminServices)
+              ? adminBag(packageAdminBag(deps.services, packageAdmin), supportOnWorkers(deps.packageAdminServices, manifest))
               : packageAdminBag(deps.services, packageAdmin)
             : deps.services;
     // A worker's call leaves nothing behind but its lease and answer: no
     // claims read, so nothing makes it a kept run. Its bag alone carries
     // the worker's calls of the task store.
     const worker = deps.registry[base]?.worker === true;
-    const bag = worker && deps.workerServices && !deps.host ? { ...(shared as Record<string, unknown>), ...deps.workerServices } : shared;
+    // A PACKAGE's own worker step (`provides.worker` in its strut.yaml), on
+    // a signed-in visitor's call: the server's services, which the step's
+    // fence then holds to its package — its private graph domains, a run's
+    // files, the wake of a parked run — in place of a visitor's few. The
+    // step decides from its caller, as strut's `task/*` do, and holds the
+    // person's own doors (their payouts, their address) but never strut's
+    // own task store's worker calls, which take any actor.
+    const ownReach = worker && deps.visitor && deps.actor && deps.packageWorker?.has(base) ? deps.packageWorker.services : undefined;
+    const { tasks: _storeCalls, ...personDoors } = (deps.workerServices ?? {}) as Record<string, unknown>;
+    const bag = ownReach
+      ? { ...(ownReach as Record<string, unknown>), ...personDoors }
+      : worker && deps.workerServices && !deps.host
+        ? { ...(shared as Record<string, unknown>), ...deps.workerServices }
+        : shared;
     if (GRAPH_WRITES.has(base)) {
       // A per-call bag's own reader: what this caller may see of the graph.
       const own = deps.visitor?.services ? (bag as { graph?: GraphBackend } | undefined)?.graph?.reader : undefined;
-      const bad = await graphWriteRefusal(base, cfg, manifest, own ?? reader);
+      const bad = await graphWriteRefusal(base, cfg, manifest, own ?? readerOf(app));
       if (bad) return refuse(`step_run refused: ${bad}`);
     }
-    const resolved = await resolveStep(deps.registry, type).catch(() => null);
+    // The step that runs: in an app of a package, the package's own of that
+    // name first, as `runStep` finds it (src/package-lookup.ts) — so a
+    // host's call of `support/receive` reaches a package's own when it
+    // ships one. The grants above are checked by the name as called.
+    const resolved = await resolveStep(deps.registry, stepInPackage(packagePrefixOf(app.name), type, (t) => !!deps.registry[t])).catch(() => null);
     if (!resolved) return refuse(`step_run: step type "${type}" not found (${app.name}@${app.version})`);
     // A host's config the step cannot take is the host's mistake, not the
     // step failing: checked before it runs, so the door answers 400 and not

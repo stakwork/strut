@@ -298,13 +298,70 @@ describe("publishing packages from this strut", () => {
     const pub = JSON.parse(await (await req("/packages/catalog?public=1")).text()) as Catalog;
     assert.deepEqual(Object.keys(pub.packages).sort(), ["acme/linear", "acme/util"]);
     // A publish straight onto the public channel is held to the same rule.
+    // (acme/util 1.1.0 goes on a private channel: onto `stable` it would go on the store too, Decided 28.)
     await ws.publishWorkflow("acme/util/sync", "v2", "name: acme/util/sync\ndescription: again\nsteps:\n  - { id: s, type: acme/util/fetch }\n");
-    const util2 = await publish({ version: "1.1.0", package: "acme/util", workflows: ["acme/util/sync"], channel: "stable" });
+    const util2 = await publish({ version: "1.1.0", package: "acme/util", workflows: ["acme/util/sync"], channel: "canary" });
     await ws.publishWorkflow("acme/linear/sync", "v3", "name: acme/linear/sync\ndescription: again\nsteps:\n  - { id: s, type: acme/linear/fetch }\n  - { id: u, type: subflow, config: { workflow: acme/util/sync } }\n");
     const linear2 = await publish({ version: "2.1.0", channel: "public", requires: { packages: [{ package: "acme/util", digest: util2.body.digest }] } });
     assert.equal(linear2.status, 409, JSON.stringify(linear2.body));
     assert.match(linear2.body.error!, /^catalog_private_requirement: acme\/linear 2\.1\.0 requires acme\/util/);
     assert.equal(util2.status, 201);
+  });
+
+  it("a Release moves the store for a package on it, and only for one on it (plans/package-homes.md Decided 28)", async () => {
+    const move = async (channel: string, digest: string | null, pkg = "acme/linear", pub?: boolean) => {
+      const res = await req(`/packages/channels/${channel}`, json({ package: pkg, digest, ...(pub !== undefined ? { public: pub } : {}) }, "PUT"));
+      return { status: res.status, body: (await res.json()) as { error?: string } };
+    };
+    const fleet = async () => JSON.parse(await (await req("/packages/catalog")).text()) as Catalog;
+    const store = async () => JSON.parse(await (await req("/packages/catalog?public=1")).text()) as Catalog;
+    const v1 = await publish({ version: "1.0.0", channel: "stable" });
+    await ws.publishWorkflow("acme/linear/sync", "v2", FLOW("Sync the issues, faster"));
+    const v2 = await publish({ version: "1.1.0", channel: "main" });
+    await ws.publishWorkflow("acme/linear/sync", "v3", FLOW("Sync the issues, fastest"));
+    const v3 = await publish({ version: "1.2.0", channel: "main" });
+    // A package on no store: a Release leaves the public channel alone.
+    assert.equal((await move("stable", v2.body.digest)).status, 200);
+    assert.equal((await fleet()).channels?.["public"], undefined);
+    assert.equal((await move("stable", v1.body.digest)).status, 200);
+
+    // Make public at 1.0.0, then Release 1.1.0: the store goes with it.
+    assert.equal((await move("public", v1.body.digest, "acme/linear", true)).status, 200);
+    assert.equal((await move("stable", v2.body.digest)).status, 200);
+    assert.deepEqual((await fleet()).channels, { main: { "acme/linear": v3.body.digest }, public: { "acme/linear": v2.body.digest }, stable: { "acme/linear": v2.body.digest } });
+    const pub = await store();
+    assert.deepEqual(pub.channels, { public: { "acme/linear": v2.body.digest } });
+    assert.deepEqual(pub.packages["acme/linear"]!.releases.map((r) => r.version), ["1.1.0", "1.0.0"], "what was on the store stays public");
+    // A roll back moves it back; a build published straight onto Released moves it too.
+    assert.equal((await move("stable", v1.body.digest)).status, 200);
+    assert.equal((await store()).channels?.["public"]?.["acme/linear"], v1.body.digest);
+    await ws.publishWorkflow("acme/linear/sync", "v4", FLOW("Sync the issues, at last"));
+    const v4 = await publish({ version: "1.3.0", channel: "stable" });
+    assert.equal(v4.status, 201, JSON.stringify(v4.body));
+    assert.equal((await store()).channels?.["public"]?.["acme/linear"], v4.body.digest);
+    // Out of Released: the store keeps what it shows (taking it off is not a Release's).
+    assert.equal((await move("stable", null)).status, 200);
+    assert.equal((await store()).channels?.["public"]?.["acme/linear"], v4.body.digest);
+    // Another channel moves the store not at all.
+    assert.equal((await move("canary", v3.body.digest)).status, 200);
+    assert.equal((await store()).channels?.["public"]?.["acme/linear"], v4.body.digest);
+
+    // A Release that would put on the store a release requiring a package the store doesn't hold is refused, and nothing moves.
+    await ws.publishStep("acme/util/fetch", STEP("acme/util/fetch", "util"));
+    await ws.publishWorkflow("acme/util/sync", "v1", "name: acme/util/sync\nsteps:\n  - { id: s, type: acme/util/fetch }\n");
+    const util = await publish({ version: "1.0.0", package: "acme/util", workflows: ["acme/util/sync"], channel: "main" });
+    await ws.publishWorkflow("acme/linear/sync", "v5", "name: acme/linear/sync\nsteps:\n  - { id: s, type: acme/linear/fetch }\n  - { id: u, type: subflow, config: { workflow: acme/util/sync } }\n");
+    const v5 = await publish({ version: "2.0.0", channel: "main", requires: { packages: [{ package: "acme/util", digest: util.body.digest }] } });
+    assert.equal(v5.status, 201, JSON.stringify(v5.body));
+    const before = await fleet();
+    const refused = await move("stable", v5.body.digest);
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.match(refused.body.error!, /^catalog_private_requirement: acme\/linear is on the store, so releasing 2\.0\.0 puts it there too, and it requires acme\/util at sha256:/);
+    assert.deepEqual((await fleet()).channels, before.channels, "nothing moved");
+    // The required package on the store first, then the Release goes through, onto the store.
+    assert.equal((await move("public", util.body.digest, "acme/util")).status, 200);
+    assert.equal((await move("stable", v5.body.digest)).status, 200);
+    assert.equal((await store()).channels?.["public"]?.["acme/linear"], v5.body.digest);
   });
 
   it("mints the public key with no package, seals an empty public catalog with it, and keeps both when a package is made public (plans/public-view-listing.md §1)", async () => {

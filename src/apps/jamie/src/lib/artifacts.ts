@@ -1,11 +1,13 @@
 // Where a deliverable shows (plans/jamie-app.md §4): what `strut/views`
-// draws — markdown, text, a document's HTML rendition, an image, a
-// table, a recording's frames, a Google Sheet, a Requirements card — inline in the thread, read
-// through `run/files` (or `sheets/get-values`); the rest — a standalone HTML
-// page, a PDF, a video, an app, another workspace's file — handed
-// to the HOST as a strut deep link (`?artifact=<served path>`, `?app=<key>`),
-// which opens it beside the app (the host's panel) or in its own page. Pure;
-// tested by src/apps/jamie.test.ts.
+// draws better in the thread than the host's viewer — an image, a table, a
+// recording's frames, a Google Sheet, a Requirements card, a document's HTML
+// rendition, words the entry carries — in place, read through `run/files`
+// (or `sheets/get-values`); every other file — a page, markdown, text, a
+// PDF, a video — an app and another workspace's file are handed to the HOST
+// as a strut deep link (`?artifact=<served path>`, `?app=<key>`) on the
+// first click, which opens it beside the app (the host's panel: a page with
+// its styles and scripts, a file whole) or in its own page. Pure; tested by
+// src/apps/jamie.test.ts.
 
 import { artifactKind, peerArtifactPath } from "@strut/kit/folds";
 import { prKey, prOf } from "./pr";
@@ -17,7 +19,9 @@ export interface FileRun {
   runId: string;
 }
 
-export type InlineKind = "markdown" | "html" | "text" | "image" | "table" | "walkthrough";
+/** What a served file draws as in place: `html` only for a document's
+ *  rendition (`render`, a docx's), never an agent's page. */
+export type InlineKind = "html" | "image" | "table" | "walkthrough";
 
 export type ArtifactPlace =
   /** Read through `run/files` — `run` when the turn knows one, else the
@@ -56,27 +60,19 @@ export function servedFile(url: string): { job: string; rel: string } | { runId:
   return null;
 }
 
-/** What a file reads as inline, or null for one the host shows: the kind
+/** What a file draws as in place, or null for one the host shows: the kind
  *  the entry declares where it says more than the extension (a recording,
- *  a table), else the extension's. A standalone HTML page goes to the host
- *  so its CSS, SVG and scripts render in a real sandboxed frame; only a
- *  document's `render` HTML rendition draws inline. A table is drawn from
- *  CSV, TSV or JSON only: a spreadsheet file (`.xlsx`) goes to the host. */
-export function inlineKind(path: string, kind?: string): InlineKind | null {
+ *  a table), else the extension's. A table is drawn from CSV, TSV or JSON
+ *  only: a spreadsheet file (`.xlsx`) goes to the host. A page, markdown or
+ *  text goes there too: in place it would be a stripped copy (no styles, no
+ *  scripts) cut at `run/files`' 2 MB. */
+export function inlineKind(path: string, kind?: string): Exclude<InlineKind, "html"> | null {
   if (kind === "captcha" || kind === "prd") return null;
   if (/\.(csv|tsv)$/i.test(path)) return "table";
   if (kind === "table") return /\.json$/i.test(path) ? "table" : null;
   if (kind === "walkthrough") return "walkthrough";
   const k = artifactKind(path);
-  switch (k) {
-    case "markdown":
-    case "text":
-    case "image":
-    case "walkthrough":
-      return k;
-    default:
-      return null;
-  }
+  return k === "image" || k === "walkthrough" ? k : null;
 }
 
 /** An app version's document as strut serves it: `/apps/<name>/<vN>/files/…`. */
@@ -247,7 +243,8 @@ export function placeArtifact(
   const rel = ref.kind === "walkthrough" && !served.rel.endsWith("walkthrough.json") ? `${served.rel.replace(/\/+$/, "")}/walkthrough.json` : served.rel;
   const kind = inlineKind(rel, ref.kind);
   // A served file the page cannot read without a run (an `/artifacts/` path
-  // of a run the turn does not know) or cannot draw: the host shows it.
+  // of a run the turn does not know) or does not draw in place (a page,
+  // markdown, text, a PDF, a video): the host shows it, on the first click.
   if (!kind || (!run && !job)) return { show: "link", href: artifactLink(pathOf(url), ref.title), external: false, what: cardWord(ref, served.rel) };
   return { show: "file", kind, path: rel, ...(run ? { run } : {}), ...(job ? { job } : {}) };
 }
@@ -275,7 +272,8 @@ const FOLDED_KINDS = new Set(["log", "json", "code", "diff", "yaml"]);
 export function placementOf(ref: Pick<ArtifactRef, "kind" | "url">, place: ArtifactPlace): Placement {
   if (place.show === "file" && (place.kind === "image" || place.kind === "walkthrough")) return "thumb";
   if (place.show === "link" && !place.external && (ref.kind === "video" || artifactKind(pathOf(ref.url ?? "")) === "video")) return "thumb";
-  if ((place.show === "file" || place.show === "content") && place.kind === "text" && FOLDED_KINDS.has(ref.kind)) return "folded";
+  // Reference material: its words carried in place, or its file opening beside the chat.
+  if (FOLDED_KINDS.has(ref.kind) && ((place.show === "content" && place.kind === "text") || (place.show === "link" && !place.external))) return "folded";
   return "row";
 }
 

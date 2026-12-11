@@ -78,9 +78,11 @@ describe("parsePrd", () => {
     assert.deepEqual([d.reversible, d.options[1]!.pros], [true, []]);
   });
 
-  it("keeps a canvas card's refs", () => {
+  it("keeps a canvas card's refs, and its link when it has one", () => {
     const prd = parsed({ ...CAKES, canvas: { initiative: "ref-i", refs: { r1: "ref-r1", "d1.a": "ref-o" } } });
     assert.deepEqual(prd.canvas, { initiative: "ref-i", refs: { r1: "ref-r1", "d1.a": "ref-o" } });
+    const link = "?app=stadeum%2Fcanvas%2Fcanvas&input=focus%3Dref-i";
+    assert.deepEqual(parsed({ ...CAKES, canvas: { initiative: "ref-i", refs: {}, link } }).canvas, { initiative: "ref-i", refs: {}, link });
   });
 
   it("refuses what is not a card", () => {
@@ -130,6 +132,7 @@ describe("parsePrd", () => {
   it("holds a canvas card to its initiative", () => {
     assert.deepEqual(problems({ ...CAKES, canvas: { refs: {} } }), ["canvas.initiative: missing"]);
     assert.deepEqual(problems({ ...CAKES, canvas: "ref" }), ["canvas: not an object"]);
+    assert.deepEqual(problems({ ...CAKES, canvas: { initiative: "ref-i", link: 3 } }), ["canvas.link: 3 is not text"]);
   });
 });
 

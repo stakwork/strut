@@ -56,6 +56,8 @@ import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
 import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrief } from "./proposals.js";
 import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
 import { runConcepts, type RunConcept } from "./run-concepts.js";
+import { objectOf, turnDetails, type TurnDetails } from "./run-details.js";
+import { pullRequestAt } from "./git-hosts.js";
 import { localRuns, type RunStore } from "./store.js";
 import { replyOf } from "./wake.js";
 
@@ -139,23 +141,12 @@ export interface Delivery extends TurnJob {
   artifacts: ArtifactRef[];
 }
 
+// Still importable from here; src/run-details.ts holds them.
+export { turnDetails, type TurnDetails };
+
 /** `job/start` / `job/continue` as an event names them: an agent's tool call
  *  (`tool:job_start`), or a step. The kit's `assistantJobs` reads the same. */
 const JOB_TOOL = /^(tool:)?job[_/](start|continue)$/;
-
-/** A tool call's logged `output` or `input`: the JSON text the model was
- *  handed, an object only when a caller wrote one. */
-function objectOf(v: unknown): Record<string, unknown> | undefined {
-  if (typeof v === "string") {
-    try {
-      const parsed: unknown = JSON.parse(v);
-      return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : undefined;
-    } catch {
-      return undefined;
-    }
-  }
-  return v && typeof v === "object" ? (v as Record<string, unknown>) : undefined;
-}
 
 /** The jobs a turn's log shows it started or continued. */
 export function turnJobs(events: readonly RunEvent[]): TurnJob[] {
@@ -298,7 +289,8 @@ export interface ConversationJob {
 }
 
 /** A pull request a job delivered (an artifact of kind `pull_request`), as
- *  the job reported it; its live state is the PR card's (`github/pr-status`). */
+ *  the job reported it; its live state is the PR card's
+ *  (`git/pull-request-status`). */
 export interface ConversationPr {
   url: string;
   title?: string;
@@ -309,11 +301,9 @@ export interface ConversationPr {
   state?: string;
 }
 
-/** A GitHub pull request's address in a URL. */
-const PR_URL = /^https:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)/;
-
 /** The pull requests among a run output's `artifacts` — `kind:
- *  "pull_request"` with a GitHub link — each once. */
+ *  "pull_request"` with a pull request's link on any forge
+ *  (`pullRequestAt`) — each once. */
 export function pullRequestsOf(output: unknown): ConversationPr[] {
   const list = (output as { artifacts?: unknown } | null | undefined)?.artifacts;
   if (!Array.isArray(list)) return [];
@@ -322,14 +312,14 @@ export function pullRequestsOf(output: unknown): ConversationPr[] {
     if (a?.["kind"] !== "pull_request") continue;
     const content = objectOf(a["content"]);
     const url = typeof a["url"] === "string" ? a["url"] : typeof content?.["url"] === "string" ? content["url"] : "";
-    const m = PR_URL.exec(url);
-    if (!m || out.some((p) => p.repo === m[1] && p.number === Number(m[2]))) continue;
+    const pr = pullRequestAt(url);
+    if (!pr || out.some((p) => p.url === pr.url)) continue;
     const state = content?.["state"];
     out.push({
-      url: `https://github.com/${m[1]}/pull/${m[2]}`,
+      url: pr.url,
       ...(typeof a["title"] === "string" && a["title"] ? { title: a["title"] } : {}),
-      repo: m[1]!,
-      number: Number(m[2]),
+      repo: pr.repo,
+      number: pr.number,
       ...(typeof state === "string" ? { state } : {}),
     });
   }
@@ -369,6 +359,9 @@ export interface ConversationTurn {
   /** A wake's job run(s) on this strut, each with what it delivered: what
    *  the person sees under the reply, so the reply need not list it. */
   delivered?: Delivery[];
+  /** Every job run this wake woke on is a local job that stopped with an
+   *  `ask`, so its JobCard already displays the question. */
+  wakeAsked?: true;
   /** The files the person attached, each where the turn's run keeps it
    *  (`path`, read with `run/files` on the turn's run). */
   attachments?: Array<Pick<RunAttachment, "name" | "mediaType" | "size" | "path">>;
@@ -385,54 +378,6 @@ export interface ConversationTurn {
   /** The Concepts its run read or was given, in the order it first did
    *  (`runConcepts`): what a page names under the reply. */
   concepts?: RunConcept[];
-}
-
-/** What a settled turn's run took, read off its summary and log: what a
- *  person sees behind a turn when they ask for its details. */
-export interface TurnDetails {
-  startedAt: string;
-  finishedAt: string;
-  durationMs: number;
-  /** The model and effort its agent ran on, as resolved at its start (a
-   *  turn on the default model names the model it got). A turn a coding
-   *  agent took over ACP names the model the agent said it ran on (the step's
-   *  output `model.name`), else the agent, and no effort: strut's own
-   *  `params.model` and `reasoning` never reach it. */
-  model?: string;
-  reasoning?: string;
-  modelCalls?: number;
-  tokens?: number;
-  /** Dollars. */
-  cost?: number;
-  /** Calls per tool its agents made (`tool:<type>` steps), by tool. */
-  tools?: Record<string, number>;
-}
-
-/** A settled run's details (`TurnDetails`): its timing and spend from the
- *  summary, the model and effort from its first agent step's config — or,
- *  on a coding agent over ACP (its `agent`), the model its output names. */
-export function turnDetails(summary: RunSummary, events: readonly RunEvent[]): TurnDetails {
-  const start = events.find((e) => e.type === "step.start" && e.stepType === "agent");
-  const agent = objectOf(start?.["input"]);
-  const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
-  const coding = text(agent?.["agent"]);
-  const ran = coding ? objectOf(objectOf(events.find((e) => e.type === "step.end" && e.path === start!.path)?.["output"])?.["model"]) : undefined;
-  const model = coding ? (text(ran?.["name"]) ?? coding) : text(agent?.["model"]);
-  const reasoning = coding ? undefined : text(agent?.["reasoning"]);
-  const tools: Record<string, number> = {};
-  for (const [type, n] of Object.entries(summary.stepCounts ?? {})) {
-    if (type.startsWith("tool:")) tools[type.slice(5)] = n.success + n.error;
-  }
-  const spent = summary.totals;
-  return {
-    startedAt: summary.startedAt,
-    finishedAt: summary.finishedAt,
-    durationMs: summary.durationMs,
-    ...(model ? { model } : {}),
-    ...(reasoning ? { reasoning } : {}),
-    ...(spent ? { modelCalls: spent.modelCalls, tokens: spent.usage.totalTokens, cost: spent.cost } : {}),
-    ...(Object.keys(tools).length ? { tools } : {}),
-  };
 }
 
 export interface ConversationView {
@@ -966,11 +911,14 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     };
   };
 
-  /** What the job runs a wake woke on delivered, each read from its own
-   *  run (the workflow from the job's record). Another strut's is not here. */
-  const deliveredBy = async (mark: WakeMark): Promise<Delivery[]> => {
+  /** What the job runs a wake woke on delivered, and whether every woken item
+   *  is a local job that stopped with an `ask` (so its card owns the question).
+   *  Another strut's is not here. */
+  const wakeJobsOf = async (mark: WakeMark): Promise<{ delivered: Delivery[]; asked: boolean }> => {
     const out: Delivery[] = [];
-    for (const w of [mark, ...(mark.also ?? [])]) {
+    const items = [mark, ...(mark.also ?? [])];
+    let askedCount = 0;
+    for (const w of items) {
       // A decision delivered nothing new: its card is in the thread.
       if (w.peer || w.proposal || !w.job) continue;
       const rec = await readJobRecord(jobRoot(deps.dataDir, w.job)).catch(() => null);
@@ -980,11 +928,14 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       const output = summary
         ? summary.status === "success" ? summary.output : undefined
         : (await deps.store.getRunEvents(workflow, w.runId).catch(() => [] as RunEvent[])).find((e) => e.type === "run.end")?.["output"];
+      if (output !== undefined && replyOf(output).ask) askedCount++;
       const artifacts = output === undefined ? undefined : await deps.artifactRefs(w.runId, output, w.job).catch(() => undefined);
       if (artifacts?.length) out.push({ job: w.job, runId: w.runId, workflow, artifacts });
     }
-    return out;
+    return { delivered: out, asked: items.length > 0 && askedCount === items.length };
   };
+
+  const deliveredBy = async (mark: WakeMark): Promise<Delivery[]> => (await wakeJobsOf(mark)).delivered;
 
   /** One turn, read from its run. */
   const readTurn = async (t: ConversationRun): Promise<Omit<ConversationTurn, "turn" | "proposals">> => {
@@ -1008,7 +959,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     const reply = ended ? replyOf(output) : {};
     const job = summary?.job ?? (start?.["job"] as string | undefined);
     const artifacts = ended === "success" ? await deps.artifactRefs(t.runId, output, job).catch(() => undefined) : undefined;
-    const delivered = mark && ended ? await deliveredBy(mark) : undefined;
+    const woken = mark && ended ? await wakeJobsOf(mark) : undefined;
+    const delivered = woken?.delivered;
     const concepts = runConcepts(events);
     const turn: Omit<ConversationTurn, "turn" | "proposals"> = {
       runId: t.runId,
@@ -1018,6 +970,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       status: ended ?? deps.liveState(t.workflow, t.runId) ?? t.status ?? "stale",
       ...(t.wake || mark ? { wake: mark ?? (true as const) } : typeof input?.["prompt"] === "string" ? { prompt: input["prompt"] } : {}),
       ...(delivered?.length ? { delivered } : {}),
+      ...(woken?.asked ? { wakeAsked: true as const } : {}),
       ...(attachments?.length ? { attachments } : {}),
       ...reply,
       ...(artifacts?.length ? { artifacts } : {}),

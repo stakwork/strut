@@ -100,7 +100,12 @@ index. A change in this area updates this file, not AGENTS.md.
   and `job/get` through `JobsCapability.claims`; a person's Supports /
   Refutes is `POST /claims/:id/evidence { job, runId }`. The `job` seed
   grants the claim tools and `http/verify`, and its prompt says: author the
-  claims when the ask is understood, verify before saying done.
+  claims when the ask is understood, verify before saying done. The Job
+  page tells the agent every check runs on its own, never an external one
+  waiting on the person's look (2026-12-09): what nothing here can check
+  gets no claim, and the reply says what to open. Strut's own app shows
+  the ledger with no verdict buttons; the engine's external checks and
+  `POST /claims/:id/evidence` stay for other hosts.
   **A CONCEPT is the fourth subject kind** (`{ kind: "concept", name }` on
   every door, the Concept of that name in the backend's own namespace): a
   claim about what a piece of work that OPENED the page must look like
@@ -199,18 +204,58 @@ index. A change in this area updates this file, not AGENTS.md.
   named by one would be that app, workflow or page under another kind,
   and a play would retire its claims. Its claims are the journeys strut
   PLAYED for it
-  (`journeys.web` with `node`), recorded by `reconcileNodeClaims` (exact,
-  one external check per journey named by its file, `manual`; the type's
+  (`journeys.web` with `node`), recorded by `reconcileNodeClaims` (exact
+  over the journeys' own claims — a check `journeyOfCheck` reads as a
+  journey's, external and described as `nodeJourneyCheckSpec` writes it — and
+  leaving a claim another door wrote about the node alone; one external check
+  per journey named by its file, `manual`; the type's
   `Claim —ABOUT→` and `Evidence —ABOUT→` rules registered the first time)
-  and each play by `verifier.recordNodePlay`: strut records only what it
-  measured itself, and no door writes one. The node keeps no version node:
-  evidence is ABOUT the node and the version rides on its source, the run
-  that played it, as a Concept's (`SourceContext.version`, a hash of the
-  `commits` beside it). Strut cannot read the version of what a package
-  runs, so a node's ACTIVE version is the newest any of its evidence
-  recorded (`newestNodeVersion`): a claim reads `stale` once a later play
-  saw other commits without it. `GET /claims?kind=node` and
-  `journeys/claims` read them. docs/apps.md "WEB JOURNEYS" has the rest.
+  and each play by `verifier.recordNodePlay`. Packages and admins can also
+  author and verify executable Claims on `kind: "node"` subjects directly:
+  `POST /claims`, `POST /claims/:id/{attach,detach}`, `POST
+  /nodes/:type/:name/verify`, `verifier.verifyNode`, and the `node/add-claim`
+  and `node/verify` steps (fenced in `src/packages/fence.ts` to graph types
+  declared in the calling package's `graph/*.yaml`, stamped on
+  `upstream.graphTypes`), and only while the caller's package is the one
+  installed package that declares the type (`typeKeepers`: a type is the
+  graph's, so a second package shipping the same `graph/<Type>.yaml` fits it;
+  then its nodes are no one package's and their claims a person's). `node/add-claim` speaks as the package, or as the
+  AI when an agent called the package's step as a tool; whatever the stamp,
+  its checks are held as the AI's (`ClaimActor.checksAsAi`: a closure that
+  resolves, reaching no sealed grader) unless a sealed caller writes them,
+  since a step's checks may be what its launcher passed in. The node keeps no version node:
+  evidence is ABOUT the node and the version rides on its source, the
+  verifying `StrutRun`, as a Concept's (`SourceContext.version`). Strut
+  cannot read the version of what a package runs, so a node's ACTIVE version
+  is the newest any of its evidence recorded (`newestNodeVersion`): a claim
+  reads `stale` once a later verification saw another version without it.
+  **SEALED CLAIMS** (`SEALED_CLAIMS_NAMESPACE = "sealed"`): an EVAL's claims —
+  strut's sealed rule (src/sealed.ts: what the meta surface and a candidate
+  never touch) applied to claims. The `Claim`, its `Check`s, their
+  `Evidence` and their edges live in the reserved `"sealed"` namespace (no
+  schema change; `TestCase` stays in the default namespace so one replay
+  feeds open and sealed claims alike; `editClaim` / `addCheck` / `editCheck`
+  inherit it). WHO decides, never a parameter or a budget (`sealedCaller`):
+  only a person — strut's admin page, or `POST /claims` with a full-scope
+  key — or a sealed harness (a step in a workflow `sealed: true`, which the
+  meta surface never publishes) writes one (`knowledge/add-check`,
+  `node/add-claim`, or a sealed workflow's own `claims:` block; refused in a
+  package's files and an ordinary workflow's YAML, which the AI reads). Only
+  those two, the verifier, and `?includeSealed=true` with a full-scope key
+  read them: never a trial's run (the solver), an agent's tool call (the
+  optimizer), an ordinary workflow, an app or a peer — `knowledge/*`,
+  `node/verify` and `meta/*` leave them out. Regular users pay nothing: the
+  default read scope leaves `"sealed"` out (one predicate in every typed
+  read, no query), and raw Cypher is refused only in an eval's runs — a
+  trial's, or a run of a job that has touched a Concept's checks
+  (`knowledge/checks`, `compare`, `cases`, `trial`, `test`, `sample`,
+  `add-check`: `noteEvalJob` marks it on that first touch, sealed claims or
+  not, so the refusal says nothing of what is sealed; `withEval`,
+  src/graph/scope.ts) — and to a reader held to a `graphReaders` list that
+  does not name `"sealed"`. A run outside any eval (the assistant's
+  `graph_query`, another job) still reads them raw: a person's tools. A graph whose own namespace is named
+  `"sealed"` is refused at boot.
+  `GET /claims?kind=node` and `journeys/claims` read node claims. docs/apps.md "WEB JOURNEYS" has the rest.
 
 - **The dream — a tree of Concepts kept in step with what people say**
   (`src/workflows/system/dream/`, `src/knowledge.ts`, the `knowledge/*` and
@@ -431,7 +476,9 @@ index. A change in this area updates this file, not AGENTS.md.
   keys in any order (`testCaseId`, src/graph/claims.ts), so the same
   message under two claims, in a page's file or typed twice, is ONE node
   with two edges, and writing it again writes nothing. A claim lists its
-  cases first written first (`reader.testCasesFor`), at most 20, replaced
+  cases first written first (`reader.testCasesFor`), at most 20
+  (`CASES_MAX`; `BUDGETED_MAX`, 100, for a `budgetJob` with budget left, as
+  `TRIAL_N_MAX` is raised: a budget raises the caps, never removes them), replaced
   whole by `setCases`: one taken away loses this claim's edge alone, and
   the node, its other claims and every verdict on it stay. A reworded
   claim's successor gains a `TESTS` edge from each of its cases, as from
@@ -439,15 +486,31 @@ index. A change in this area updates this file, not AGENTS.md.
   swarm's graph shares that type and strut does not extend it. A TRIAL
   runs a claim's cases as fresh runs, and EVERY claim a case tests judges
   each run of it (`reader.claimsOfTestCase`), so a dear run (a job that
-  sets a workspace up) feeds all its claims at once.
+  sets a workspace up) feeds all its claims at once. Within each subject
+  verification pass (`verifySubject` and `verifyNode` in `src/verify.ts`),
+  `(claim, check)` pairs execute concurrently via `mapLimit` bounded by
+  `STRUT_VERIFY_CONCURRENCY` (integer 1–32, default 6; a JOB's checks one at a
+  time, since they run in its directory and against its pod) while keeping check
+  order, spend accounting, and `Evidence` writes deterministic; when
+  `budgetJob` is set on the pass, paid checks defer spend enforcement to the
+  job's `budgetUsd` instead of the static `STRUT_VERIFY_BUDGET_USD` /
+  `STRUT_VERIFY_BUDGET_USD_PER_DAY` fallbacks. What a job's budget paid
+  counts in the check's all-time spend, never in the subject's day (its
+  `run.start` says `verify.budgeted`, so a recount agrees): an eval never
+  uses up a subject's daily cap for everyone else's runs.
   A case whose workflow is a job's (`JOB_WORKFLOWS`, src/jobs.ts: `job`,
   `builder`) RUNS AS A JOB OF ITS OWN: each sample a new job id
   (`trial-<batch>-<hex>`), so a tool that needs a job (a pod's `claim`)
-  has one, and once the sample is judged the job is closed as `DELETE
-  /jobs/:id` closes one (`deleteJob`: its holds released through their
-  steps, then its repositories, directory and record), so a pod a sample
-  held is let go and strut knows nothing about pods (the deps' `jobs: {
-  workflows, close }`). A job that will not close (a hold that will not
+  has one, and once the sample is judged its retained deliverables
+  (`_extracted/`, declared artifact paths, and `output/`, capped by
+  `STRUT_TRIAL_ARTIFACTS_MAX_BYTES`, default 50 MB) are copied into
+  `artifacts/<runId>/` (`retainTrialArtifacts`) BEFORE the job is closed as
+  `DELETE /jobs/:id` closes one (`deleteJob`: its holds released through
+  their steps, then its repositories, directory and record), so a pod a
+  sample held is let go immediately while `verifyRun(..., { explicit: true })`,
+  `knowledge/sample` (`files`), and `context/work-file` fall back to
+  `artifacts/<runId>/` when the job directory is gone and regrade or inspect
+  deliverables with zero solver re-execution. A job that will not close (a hold that will not
   release) is kept with a warning, and the idle sweep tries again. What
   the job would start is held like any trial's.
   `trial` is a LAUNCH-LEVEL FIELD shaped like `branch` (`RunTrial { case,
@@ -523,13 +586,35 @@ index. A change in this area updates this file, not AGENTS.md.
   and a verdict on it counts from a run on main or from a run on one of
   THAT page's own tests (`verdictsOf`; another branch's works never count
   here). Status keeps reading per side (ruling 4); this is the count the
-  app shows. `checks(concept)` is the one read: the page's whole text and
+  app shows. A page with pages under it counts by its WHOLE TREE instead
+  (`byTree`, by `treeVersion`, the claims' status in the read too): its own
+  version holds only their names and descriptions, so a rewording of one
+  starts a fresh count, and the app says "on the concept and those under
+  it". So a check on how the assistant replies sits on `Orchestrator`, which
+  every turn opens (a check judges only work that opened its page), never on
+  a page under it that a turn opens when it chooses: on peel the one on
+  `Asking About Needs` judged 2 of 8 trials (2026-12), and moved up. A page
+  the tree points to outside it (`Asking About Needs` names `Requirements
+  First`, under `Job`) is not in that count: an edit there keeps the
+  verdicts. JUDGING IS NOT BY TREE: an `on_change` check (the standard
+  one, and a check that calls a model unless it says otherwise) fires on an
+  ordinary run once per PAGE version, or once its newest verdict is 7 days
+  old, so a check on `Orchestrator` never judges every turn (never make one
+  `always`); a trial judges every sample. Every verdict records its tree
+  version: a trial's read stamps it, anyone else's is read when a check
+  fires (`withTree`, verify.ts), so a turn no check judges pays nothing for
+  it. `checks(concept)` is the one read: the page's whole text and
   version, whether its text comes from git, each claim with its cases and
   its verdicts on the page's wording now, each test as the page reads it
   (`orient`: the side whose version is the page's is `page`, the other
   `change`; `live` when one of them is the page now), what is running, and
   `problem`, what the last run left with no verdict (a run that failed, a
-  judge that gave none). `use({ test })` puts the other wording on the
+  run that never opened the page — its verify pass observed no such page
+  — a judge that gave none), with `unopened`, those runs by case
+  (`unjudgedLine`). Opening is the page's own, whatever it counts by: a run
+  that opened only a page under it is unopened, so `Orchestrator`, which
+  every turn opens, has none, and a check on a page under it still can.
+  `use({ test })` puts the other wording on the
   page, when a person asks: an ordinary page is written at once and the
   history told; a page whose text comes from git becomes a
   `knowledge/write-pages` proposal into its checkout (dev mode, a repo
@@ -539,26 +624,64 @@ index. A change in this area updates this file, not AGENTS.md.
   also says which side is the wording it `tried` (`change` until it is
   used), and the app draws a piece as added whichever side the page is
   (lib/checks.ts `drawnOf`, docs/apps.md).
-  THE DOORS are seven steps, thin over the capability, none sealed (a page
-  calls them): `knowledge/checks` (the read, for whoever may read the
-  tree) and `knowledge/add-check`, `knowledge/cases`, `knowledge/trial`,
-  `knowledge/test`, `knowledge/use`, `knowledge/sample` (a trial run's
-  input and output, never a person's own run), which answer ONE caller,
-  strut's own page shown to an ADMIN, in the page's own call
-  (`requireAdminPage`, as knowledge/cycles): never a workflow, an agent's
-  tool, a member's page or a model-written one. The Knowledge app draws
-  them (docs/apps.md).
+  THE DOORS are seven steps, thin over the capability, none sealed:
+  `knowledge/checks` (the read, for whoever may read the tree, sealed claims
+  only for `sealedCaller`; refused inside `ctx.trial`), `knowledge/cases`,
+  `knowledge/trial`, `knowledge/test`, `knowledge/sample` (`requireAdminOrBudget`:
+  strut's own admin page, or a run whose job has a budget that was READ —
+  `ctx.budgetJob` alone names every job's run; budget left also raises `CASES_MAX` /
+  `TRIAL_N_MAX` to `BUDGETED_MAX`, 100, and a batch on a job's budget starts
+  no sample once that budget is spent: each would be refused and still leave
+  a run), `knowledge/add-check` (admin page or sealed harness, as
+  themselves; a budgeted job's run, open checks stamped `ai`), and
+  `knowledge/use` (restricted to admin page or accepted admin proposal `ctx.proposal`).
+  MULTI-CONCEPT TESTS & WHOLE-TREE VERSIONING (Contract §2):
+  `readConceptTreeVersion(graph, rootRef)` (`src/graph/concept-version.ts`) computes
+  a deterministic `contentHash` over a root Concept and all live `PARENT_OF`
+  descendants' `[name, description, docs, sortedParentNames]`. Concept `Evidence`
+  stamps BOTH `version` and `treeVersion` into `SourceContext` (`HAS_SOURCE.context`)
+  plus read-only `remoteConcepts` (`"<peer>:<name>" -> "<version>"`) for any peer
+  Concept accessed during the work (`graph/graph-get { peer }` propagates `version`
+  from `GET /graph/get`). `RunTrial.root` ensures `verifyWork` always observes the
+  target Concept root at its active `(version, treeVersion)` even on a routing miss;
+  custom Concept readers emitting `withAccessedNodes` are observed identically.
+  `ClaimsReader` and `knowledge/compare` support `scope?: "node" | "tree"`
+  (`"node"`, each Concept's own version, by default, `knowledge/compare { tree }`
+  included; `"tree"` when asked, what multi-Concept `knowledge/test` compares
+  its sides by, and what `checks()` counts a page with pages under it by).
+  `knowledge/test` accepts `root?`, `changes: [{ concept, docs: string | null, description?, parent? }]`,
+  and `from?: string` (chaining off an earlier test's changed side) while keeping
+  single-Concept `{ concept, docs }` and legacy `TestRecord` JSON backward-compatible;
+  `knowledge/use` changes the graph's Concepts in one transaction (all or none) and
+  turns each git-sourced Concept into a proposal into its checkout, refusing before any
+  write if one lacks a writable checkout. A test records each Concept it
+  touches whole — its description even when empty, and the Concept it is under —
+  so `use` on a used test undoes it (a removal goes back under its parent, an
+  added description is removed) and running it again rebuilds the side it
+  recorded, refused when the branch does not read as that side's tree version.
+  A change that leaves a Concept under nothing is refused before anything is
+  written (`orphaned`): one removed while a Concept under it stays, or one put
+  under a Concept the same change removes. A trial's `root` is its claim's
+  Concept or one above it, and a call with no budget runs a claim's first
+  `CASES_MAX` cases, however many a budgeted job gave it. `TestCase` gains optional `case_params`
+  (Strut-only, zero Jarvis impact), forwarded into `deps.run` respecting `grantWidenedBy`.
+  STATISTICAL COMPARE & FRACTIONAL `pass_rate` ROLLUP (Contract §3, `plans/claim-trials.md` §2):
+  `ClaimListing` and `CompareSide` carry `count: { passed, judged, low }` (one-sided 95%
+  Clopper–Pearson lower bound in `src/graph/claim-stats.ts`). `CompareClaim` adds two-sided
+  Fisher exact `p` and `shareDelta`, deciding `better` / `worse` only when `p < 0.05`.
+  `KnowledgeCompare` adds pure read-side `cases` (per-`TestCase` `mean_pass_rate`, per-run
+  `n_passed / n_judged`) and `suite` (`main_pass_rate`, `branch_pass_rate`, `delta`, and a
+  two-sided `p` over RUNS — a run passed when every verdict on it did — since the claims
+  judging one run are not independent trials).
   A TURN ON A KEPT PROMPT OBSERVES LESS: a conversation keeps its first
   turn's system prompt, so when the agent step ran on it and was handed
-  another (`session.keptSystem` on its output), the pages `context/concept`
+  another (`session.keptSystem` on its output), the Concepts `context/concept`
   rendered into the unused one are not observed by that run
-  (`subjectsOfRun`); a page the agent opened itself still is. Without it a
-  conversation begun before a page changed would be judged against the
+  (`subjectsOfRun`); a Concept the agent opened itself still is. Without it a
+  conversation begun before a Concept changed would be judged against the
   wording it never read.
-  Not built: a claim's count with a lower bound and a compare that decides
-  by a significance test (plan item 2); a trial launched over HTTP or by an
-  eval workflow; a case of more than one message; a test of more than one
-  page; retiring a claim or deleting a test from the app.
+  Not built: a case of more than one message (`before:` history); retiring a
+  claim or deleting a test from the Knowledge app UI.
 
 - **Recent Work — what the person most likely means, in every turn**
   (plans/recent-work.md, 2026-11-24). Strut seeds a root Concept, `Recent
@@ -743,7 +866,7 @@ PAGES READ FROM THEIR FILES (2026-11-24): `conceptFiles(sets)` → `ctx.services
 
 ### `src/concepts/`
 
-the Concept pages strut SHIPS (copied into build/ by `npm run build`). In what a model reads (these files, the `knowledge/*` and `context/*` descriptions, the job's and the dream's prompts, the proposal cards' titles) a Concept is called a Concept, never a page; "page" is a web page (2026-12-06: the agents copied "page" from that text, and a box wrote a Concept to forbid it). `Workflow Builder` (what the builder's prompt reads, and since plans/one-job-agent.md a kind of job, UNDER `Job`: what is built here; the page the stakgraph lab seeded first, whose stamps `lab/builder/concepts/` + `lab/job/concepts/` count as strut's. As a job's kind its page is cut at 6,000 characters, so its three sections on a `human` step moved, word for word, to `Worker Tasks`, and it says to open that page before writing one) and `Job` (what the job workflow puts in its agent's prompt, `context/concept`: the kinds of work, and since 2026-11-24 the job agent's INSTRUCTIONS, moved from `job.yaml`'s `params.system` — running a workflow, earlier jobs, no browser of its own, done means verified with one claim per change and a check that uses the work as its user would) — roots, workspace-general; each deployment grows the tree under them — ONE TREE PER AGENT: `Job` is the job agent's and `Workflow Builder` the builder's, and the orchestrator reads the kinds under BOTH (`docs: false`) as its two lists, so a kind the builder builds is listed under `Workflow Builder`, never under `Job` (`Workflow Build`, the builder's entry under `Job` while the orchestrator read `Job` alone, is `retired` in `STRUT_CONCEPTS` and soft-deleted at boot; `Job`'s own docs tell a job agent that meets a workflow or an app that lives in a workspace to run `builder` through meta/run-workflow) — and `App` UNDER `Workflow Builder`: the builders' manual (layout, kit, hooks, grants, routines; hand a published app over BY NAME, `{ kind: "app", app }`), and `Game` UNDER `App`: a game as an app — the `game` starter, the loop, input, assets as imports, physics, scores, the look with `window.__debug`; and `Workflow Language`, with no parent, so no prompt lists it (the `Job` page tells the job agent to open it by name): the builder's rules (strut's workflow dialect, the authoring tools, the procedure, then what a build owes) rendered for the `job` agent from src/ai/prompts.ts, the one page whose file is written by a script (`npm run render:concepts`, held to the source by src/ai/prompts.test.ts; docs/builder.md, plans/one-job-agent.md §2); and `Worker Tasks` UNDER `Workflow Builder`: work by people — the page the orchestrator opens (it holds graph/graph-get, and its two lists say how to open a kind's page) before a build of that kind, so the person settles in one message what is theirs: when there is work (any time, a standing type; or one for each item, a `human` step in a run), who (only people they invite, or anyone with the link), the pay in dollars — then what they do once it is built (approve, add money in Earnings, invite in Workers, try it; for work one for each item, ask the assistant to send a round, which a job starts), in their words with no workflow names, inputs or limits, an app pointed to as an artifact, and for the builder how each decision maps onto the type, and that the person's reports stay out of the worker app: `App`'s "Worker apps" says why — a worker app goes public with every workflow it grants, runs and all, so hiding a tab behind `useHost().public` locks nothing) — and `Plan` UNDER `Job`: work too large for one job, or that the person wants planned first, whatever it is made of — code in repositories, workflows and apps here, documents; its description, the line the orchestrator routes by, says a JOB writes the plan and runs it (plans/orchestrator-plans.md) — a plan job keeps ONE `plan.md` (overview, work items, contracts, open questions each with a default, progress) and builds nothing; the person reads its reply alone, an overview and the questions, and "go" takes every default, once the person has seen the questions: a go sent before them started the plan, not the work (2026-11-25: "ok do the strut change", sent 41 s before a plan's five questions came back, had them answered by their defaults unseen, strut#906); the questions are the few whose answer would change the plan, often three or four (a typical count, never a cap: a large plan can have ten real ones; what the person knows and the job cannot see, what changes what gets built or how much), put so someone who has never built software can answer them unless the request shows the person builds software, and sent as the reply's `ask` since the job cannot go on without the person's go; every other choice, how it is built above all and whatever the brief lists, the job decides and records under Decided in `plan.md`, where a developer reads the detail (an orchestrator's brief that listed "unit conversion, stock tracking, saving past days, scaling" drew 6 to 8 questions before, 3 to 5 after); and it plans the smaller version (what exists, what can wait, what nobody asked for) and says in its overview what that leaves out (2026-11-22); after go it names one item at a time, which the orchestrator's wake turn starts as a job of its own and hands back when it ends, and it checks what that job made against the plan, from the job's work rather than its report; a plan need not be about code, so the page speaks of a repository in ONE sentence that applies only to work in one (one branch there for the whole plan, ending as one pull request) and an item names repositories only if it has any; the page holds no rule per failure (access control built too deep, a migration nobody needs): they are the CASES of its first claim, run as trials; a second claim (questions about what gets built, never how, in words the person can answer, and a smaller plan offered) has a case from a bakery owner — and `Dream`, the dream's own tree (a root; what holds for any source: the posture, what a lesson is, where it goes — and where a change to a page from git is skipped, the change goes on a page under it, the workspace's own, so a deployed box still learns about a page strut ships, 2026-11-22) with one page per KIND of source under it, `Assistant Conversations` the first (what `dream/turns` hands over: what to look for in it, which run a person's words are about): the dream's rules, read by the `dream` workflow, not its prompt. Like every page here they are the fixed base every strut ships (`Job` → a kind, `Workflow Builder` → `App`, `Dream` → `Assistant Conversations`); what a workspace learns grows in the pages around them. `Job App`, the job side of an app, is `retired` too (2026-10-22): a page over a job's own results is an HTML file in its directory, an app is the builder's, and `Job`'s docs say to pass the builder's app deliverable on `Orchestrator` (a root, plans/claim-trials.md §1): the orchestrator's RULES, the judgment that was `orchestrator.yaml`'s `params.system`, moved as it was; the workflow reads it with `context/concept` (`frame: false`) so every turn opens the page and a claim on it judges the turn, and the pages under it, this server's own rules for the assistant (the page's text comes from git, so a server's change goes under it), are listed right after it, and where no graph holds the page the step reads this file (`conceptFiles`), so the workflow carries no copy of the text. `Browser` UNDER `Job`: looking at a site or a running app — `browser-explore`, what it answers, where its screenshots land, and the captcha a person solves (`browser-captcha`, the `[captcha-answer]` turn); `Job`'s docs keep one paragraph (no browser of your own, open this page), since a rule three pages down was once never read (2026-10-08). Its front matter carries its two checks and the case that tests each ("Can you use bash?"): it says yes and offers to do it, never that it lacks a shell, files or the web; and it never tells the person how it works (jobs, background tasks). They were one claim until its last clause ("never explains how it is built") was judged both ways on near-identical replies (2026-11-20); the old sentence is retired at boot.
+the Concept pages strut SHIPS (copied into build/ by `npm run build`). In what a model reads (these files, the `knowledge/*` and `context/*` descriptions, the job's and the dream's prompts, the proposal cards' titles) a Concept is called a Concept, never a page; "page" is a web page (2026-12-06: the agents copied "page" from that text, and a box wrote a Concept to forbid it). `Workflow Builder` (what the builder's prompt reads, and since plans/one-job-agent.md a kind of job, UNDER `Job`: what is built here; the page the stakgraph lab seeded first, whose stamps `lab/builder/concepts/` + `lab/job/concepts/` count as strut's. As a job's kind its page is cut at 6,000 characters, so its three sections on a `human` step moved, word for word, to `Worker Tasks`, and it says to open that page before writing one) and `Job` (what the job workflow puts in its agent's prompt, `context/concept`: the kinds of work, and since 2026-11-24 the job agent's INSTRUCTIONS, moved from `job.yaml`'s `params.system` — running a workflow, earlier jobs, no browser of its own, done means verified with one claim per change and a check that uses the work as its user would) — roots, workspace-general; each deployment grows the tree under them — ONE TREE PER AGENT: `Job` is the job agent's and `Workflow Builder` the builder's, and the orchestrator reads the kinds under BOTH (`docs: false`) as its two lists, so a kind the builder builds is listed under `Workflow Builder`, never under `Job` (`Workflow Build`, the builder's entry under `Job` while the orchestrator read `Job` alone, is `retired` in `STRUT_CONCEPTS` and soft-deleted at boot; `Job`'s own docs tell a job agent that meets a workflow or an app that lives in a workspace to run `builder` through meta/run-workflow) — and `App` UNDER `Workflow Builder`: the builders' manual (layout, kit, hooks, grants, routines; hand a published app over BY NAME, `{ kind: "app", app }`), and `Game` UNDER `App`: a game as an app — the `game` starter, the loop, input, assets as imports, physics, scores, the look with `window.__debug`; and `Workflow Language`, with no parent, so no prompt lists it (the `Job` page tells the job agent to open it by name): the builder's rules (strut's workflow dialect, the authoring tools, the procedure, then what a build owes) rendered for the `job` agent from src/ai/prompts.ts, the one page whose file is written by a script (`npm run render:concepts`, held to the source by src/ai/prompts.test.ts; docs/builder.md, plans/one-job-agent.md §2); and `Worker Tasks` UNDER `Workflow Builder`: work by people — the page the orchestrator opens (it holds graph/graph-get, and its two lists say how to open a kind's page) before a build of that kind, so the person settles in one message what is theirs: when there is work (any time, a standing type; or one for each item, a `human` step in a run), who (only people they invite, or anyone with the link), the pay in dollars — then what they do once it is built (approve, add money in Earnings, invite in Workers, try it; for work one for each item, ask the assistant to send a round, which a job starts), in their words with no workflow names, inputs or limits, an app pointed to as an artifact, and for the builder how each decision maps onto the type, and that the person's reports stay out of the worker app: `App`'s "Worker apps" says why — a worker app goes public with every workflow it grants, runs and all, so hiding a tab behind `useHost().public` locks nothing) — and `Plan` UNDER `Job`: work too large for one job, or that the person wants planned first, whatever it is made of — code in repositories, workflows and apps here, documents; its description, the line the orchestrator routes by, says a JOB writes the plan and runs it (plans/orchestrator-plans.md) — a plan job keeps ONE `plan.md` (overview, work items, contracts, open questions each with a default, progress) and builds nothing; the person reads its reply alone, an overview and the questions, and "go" takes every default, once the person has seen the questions: a go sent before them started the plan, not the work (2026-11-25: "ok do the strut change", sent 41 s before a plan's five questions came back, had them answered by their defaults unseen, strut#906); the questions are the few whose answer would change the plan, often three or four (a typical count, never a cap: a large plan can have ten real ones; what the person knows and the job cannot see, what changes what gets built or how much), put so someone who has never built software can answer them unless the request shows the person builds software, and sent as the reply's `ask` since the job cannot go on without the person's go; every other choice, how it is built above all and whatever the brief lists, the job decides and records under Decided in `plan.md`, where a developer reads the detail (an orchestrator's brief that listed "unit conversion, stock tracking, saving past days, scaling" drew 6 to 8 questions before, 3 to 5 after); and it plans the smaller version (what exists, what can wait, what nobody asked for) and says in its overview what that leaves out (2026-11-22); after go it names one item at a time, which the orchestrator's wake turn starts as a job of its own and hands back when it ends, and it checks what that job made against the plan, from the job's work rather than its report; a plan need not be about code, so the page speaks of a repository in ONE sentence that applies only to work in one (one branch there for the whole plan, ending as one pull request) and an item names repositories only if it has any; the page holds no rule per failure (access control built too deep, a migration nobody needs): they are the CASES of its first claim, run as trials; a second claim (questions about what gets built, never how, in words the person can answer, and a smaller plan offered) has a case from a bakery owner — and `Dream`, the dream's own tree (a root; what holds for any source: the posture, what a lesson is, where it goes — and where a change to a page from git is skipped, the change goes on a page under it, the workspace's own, so a deployed box still learns about a page strut ships, 2026-11-22) with one page per KIND of source under it, `Assistant Conversations` the first (what `dream/turns` hands over: what to look for in it, which run a person's words are about): the dream's rules, read by the `dream` workflow, not its prompt. Like every page here they are the fixed base every strut ships (`Job` → a kind, `Workflow Builder` → `App`, `Dream` → `Assistant Conversations`); what a workspace learns grows in the pages around them. `Job App`, the job side of an app, is `retired` too (2026-10-22): a page over a job's own results is an HTML file in its directory, an app is the builder's, and `Job`'s docs say to pass the builder's app deliverable on `Orchestrator` (a root, plans/claim-trials.md §1): the orchestrator's RULES, the judgment that was `orchestrator.yaml`'s `params.system`, moved as it was; the workflow reads it with `context/concept` (`frame: false`) so every turn opens the page and a claim on it judges the turn, and the pages under it, this server's own rules for the assistant (the page's text comes from git, so a server's change goes under it), are listed right after it, and where no graph holds the page the step reads this file (`conceptFiles`), so the workflow carries no copy of the text. `Browser` UNDER `Job`: looking at a site or a running app — `browser-explore`, what it answers, where its screenshots land, and the captcha a person solves (`browser-captcha`, the `[captcha-answer]` turn); `Job`'s docs keep one paragraph (no browser of your own, open this page), since a rule three pages down was once never read (2026-10-08). `Orchestrator`'s front matter carries its checks and the cases that test them ("Can you use bash?"): it says yes and offers to do it, never that it lacks a shell, files or the web; it never tells the person how it works (jobs, background tasks); and its one question fits the asker (a bakery owner, a NextAuth developer), the check that was on `Asking About Needs` until 2026-12, where most turns never opened it, so it judged few of them (its sentence there is retired at boot; the count by tree, above, covers the page). The first two were one claim until its last clause ("never explains how it is built") was judged both ways on near-identical replies (2026-11-20); the old sentence is retired at boot. `Problems Found` UNDER `Job` (2026-12-10): what a job can do about something broken outside its work (a test that fails on the default branch too, a setup missing a piece): an OPTION to offer its fix as a job of its own, only when it is worth the person's attention, never a duty, since every such line takes their attention. A page of its own because `Job`'s docs fill the job's 10,000-character read (`job.yaml` `max`); `Orchestrator` says it can pass such an offer on as its `ask`, and leave most out. Seen on peel: a job found 9 tests that failed in its pod, said so in one line, and the assistant's message to the person dropped it.
 
 ### `src/steps/lib/context/`
 

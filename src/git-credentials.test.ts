@@ -17,6 +17,7 @@ import { actorSecretStore } from "./actor-secrets.js";
 import { secretsCapability, standardServices, type StrutCapabilities } from "./capabilities.js";
 import { defineStep, flow, step, type RunEvent, type Step, type StepContext, type StepRegistry } from "./core.js";
 import { boxGitHosts, gitHostProblems, gitSecretOf, STRUT_GIT_HOSTS, strutGitSecret, tokenHost } from "./git-hosts.js";
+import { machineLogin, type MachineLogin } from "./git-login.js";
 import { fenceStep, type Fence } from "./packages/fence.js";
 import { runWorkflow } from "./runner.js";
 import { packageCache, resolvePackage } from "./packages/cache.js";
@@ -241,9 +242,12 @@ describe("git/remote-head and the token git is handed, against repositories serv
   });
 
   describe("on a person's own machine (STRUT_GIT_LOCAL)", () => {
-    /** The box with git local: strut's own entry, and `hosts` → LAB_TOKEN. */
-    const local = (secrets: Record<string, string>, hosts: GitServer[] = []) =>
-      standardServices({ secretsSource: secrets, dataDir, gitLocal: true, gitSecret: gitSecretOf([...STRUT_GIT_HOSTS, ...hosts.map((s) => ({ host: s.host, secret: "LAB_TOKEN" }))]) });
+    const labHosts = (hosts: GitServer[]) => gitSecretOf([...STRUT_GIT_HOSTS, ...hosts.map((s) => ({ host: s.host, secret: "LAB_TOKEN" }))]);
+    /** The box with git local: strut's own entry, and `hosts` → LAB_TOKEN.
+     *  `login`, the machine's git login a forge's API reads: by default
+     *  none, so the real machine's is never asked. */
+    const local = (secrets: Record<string, string>, hosts: GitServer[] = [], login: MachineLogin = async () => undefined) =>
+      standardServices({ secretsSource: secrets, dataDir, gitLocal: login, gitSecret: labHosts(hosts) });
 
     it("with no token for the host, git keeps the machine's own: its ~/.netrc, its helpers — on every git path", async () => {
       // ~/.netrc holds the one that works: curl sends it, the step reads the head.
@@ -268,6 +272,31 @@ describe("git/remote-head and the token git is handed, against repositories serv
         "fetched with the machine's helper — and no package there",
       );
       assert.ok(priv.seen.slice(before).some((r) => r.password === TOKEN), "the machine's helper");
+    });
+
+    it("the machine's own login, read as a host's token for a forge's API, is not handed to git: git keeps the machine's whole setup", async () => {
+      // Its helpers hold a login the host refuses; its ~/.netrc holds the one that works.
+      const machine = await machineWith("login", { netrc: TOKEN });
+      const login = machineLogin(machine.shell!);
+      const bag = machine.on(local({}, [priv], login));
+      assert.match((await bag.secrets.get("LAB_TOKEN")) ?? "", /^MACHINE_/, "what a forge's API step reads");
+      const before = priv.seen.length;
+      const asked = await run([ask(repoOf(priv))], bag);
+      assert.equal(asked.res.status, "success", asked.res.error?.message);
+      assert.ok(priv.seen.slice(before).some((r) => r.password === TOKEN), "git read the machine's ~/.netrc, as with nothing saved");
+      // A git+ read the same.
+      await assert.rejects(
+        resolvePackage(`git+${repoOf(priv)}@trunk`, {
+          cache: packageCache(join(root, "pkgs-login")),
+          shell: machine.shell,
+          dataDir,
+          gitLocal: login,
+          gitSecret: labHosts([priv]),
+          secret: (name) => bag.secrets.get(name),
+        }),
+        /^Error: package_source_invalid: .*holds no strut\.yaml/,
+        "fetched with the machine's own setup — and no package there",
+      );
     });
 
     it("with a token for the host, the token wins — and goes to its host alone", async () => {

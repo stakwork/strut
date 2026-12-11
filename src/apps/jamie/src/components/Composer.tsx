@@ -90,6 +90,7 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
     if (next.reduce((n, f) => n + f.size, 0) > MAX_TOTAL_BYTES) return setFileError("Over 15 MB of files in one message.");
     setFileError(null);
     setFiles(next);
+    if (!touchScreen()) focusEnd(area.current);
   };
 
   // A drag of files anywhere over the chat lights the composer; a drop
@@ -291,8 +292,25 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
         className="block max-h-52 min-h-10 w-full resize-none bg-transparent px-3 py-2.5 text-base outline-none md:text-sm [field-sizing:content] placeholder:text-muted-foreground/70"
       />
       <div className="flex min-w-0 items-center gap-1 px-2 pb-2">
-        <input ref={picker} type="file" multiple hidden onChange={(e) => (addFiles(e.target.files), (e.target.value = ""))} />
-        <IconButton label="Attach files" onClick={() => picker.current?.click()} disabled={disabled}>
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            addFiles(e.target.files);
+            e.target.value = "";
+            if (!touchScreen()) focusEnd(area.current);
+          }}
+        />
+        <IconButton
+          label="Attach files"
+          onClick={() => {
+            (document.activeElement as HTMLElement | null)?.blur?.();
+            picker.current?.click();
+          }}
+          disabled={disabled}
+        >
           <Paperclip />
         </IconButton>
         <ModelPicker value={model} onChange={setModel} started={started} agentModels={agentModels} onOpen={setPicking} />

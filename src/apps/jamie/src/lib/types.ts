@@ -209,6 +209,8 @@ export interface ConversationTurn {
   wake?: WakeMark | true;
   /** A wake's job runs here, each with what it delivered. */
   delivered?: Delivery[];
+  /** Every job run this wake woke on is a local job that stopped with an `ask`. */
+  wakeAsked?: true;
   attachments?: Array<{ name: string; mediaType: string; size: number; path?: string }>;
   text?: string;
   ask?: string;
@@ -241,7 +243,8 @@ export interface RunConcept {
   at: string;
 }
 
-/** strut's `TurnDetails`: shown under a turn when details are on. */
+/** strut's `TurnDetails`: shown under a turn, and in a job card for the
+ *  job's run, when details are on. */
 export interface TurnDetails {
   startedAt: string;
   finishedAt: string;
@@ -289,7 +292,8 @@ export interface JobView {
   workflow?: string;
   busy?: unknown;
   actors?: string[];
-  runs: Array<{ workflow: string; runId: string; status: string; at?: string; parentRunId?: string; durationMs?: number; error?: string; concepts?: RunConcept[] }>;
+  /** Each run's `details` once it settled: what the job's own run took. */
+  runs: Array<{ workflow: string; runId: string; status: string; at?: string; parentRunId?: string; durationMs?: number; error?: string; concepts?: RunConcept[]; details?: TurnDetails }>;
   artifacts?: Array<ArtifactRef & { runId?: string }>;
   text?: string;
   claims?: LedgerClaim[] | null;

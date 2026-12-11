@@ -47,7 +47,8 @@ The same `id` each turn is a newer version of the same card.
     { "id": "q1", "text": "How many days' notice do you need?", "type": "number", "default": "3", "unit": "days", "answer": null }
   ],                                     // `default` is what the box already holds; `answer` is what Go sent
   "out": ["Delivery", "Changing an order once placed"],
-  "canvas": { "initiative": "<ref_id>", "refs": { "r1": "<ref_id>", "d1": "<ref_id>", "d1.a": "<ref_id>" } }
+  "canvas": { "initiative": "<ref_id>", "refs": { "r1": "<ref_id>", "d1": "<ref_id>", "d1.a": "<ref_id>" },
+              "link": "?app=<the canvas app>&input=focus%3D<ref_id>" }   // optional: where "Open on the canvas" goes
 }
 ```
 
@@ -57,7 +58,10 @@ with at most two pros and two cons, and a `suggested` (and a `chosen`, once
 there is one) naming one of them; each question has a `default` (`type`
 `number` or `text`, `text` when absent); at most 5 decisions are open (no
 `chosen`); ids are unique (the card's across its parts, an option's within
-its decision); `canvas`, when there, names its initiative. `short` is the
+its decision); `canvas`, when there, names its initiative, and its `link`,
+when there, is text: an app deep link the card opens through its host as
+"Open on the canvas", drawn only when the canvas wrote one, so strut's card
+names no package's app. `short` is the
 option's word or two on the closed card's line (its `text` when absent).
 `meets` and `story` are the canvas's and are not drawn.
 
@@ -111,11 +115,29 @@ workflows (no model): the assistant starts a job, the job hands back the
 bakery's card, and its next turn hands back the prompt it got as "What Go
 sent", which the journey reads.
 
+## The follow-up (item 2's step 7)
+
+#1190 merged before it, so it is a pull request of its own
+(`requirements-first-followup`):
+
+| Delivers | Where |
+|---|---|
+| `Requirements First` under `Job`, worded as on the box that proposed it, plus one line: two or more decisions go back as the card, a single question stays one line. Its claims C1 (a less technical asker) and C2 (a technical one), each with its test prompts | `src/concepts/Requirements First.md` |
+| `Asking About Needs` under `Orchestrator`, the assistant's pointer to it, with C3 and its prompts | `src/concepts/Asking About Needs.md` |
+| Plan's claim on its questions in C1's tone-aware form | `src/concepts/Plan.md` |
+| `canvas.link` kept by `parsePrd`, and "Open on the canvas" on the card when it is there | `kit/src/folds/prd.ts`, `PrdCard.tsx`, the gallery's canvas card (`fixtures/prd.ts`) |
+
+The claims travel in the pages' front matter, so the trial is one Run on
+each page's checks in the Knowledge app. A server that made these pages
+itself (from proposals) hands each to strut's file by stamping it as
+strut's, `unique_source_id = "strut/concepts/<Name>.md@000000000000"`
+(`graph/edit-node`), before the deploy: the next boot updates the same node
+in place (`planConceptSeed`: our path, another hash), and a boot on a strut
+without the file leaves it as it is. Unstamped, the boot skips it as a
+person's page and strut's never lands.
+
 ## Next
 
-- **The move of `Requirements First`** into `src/concepts` under `Job`, with
-  its claims and test prompts as its trial keeps them: the last commit on
-  this branch, once the trial has run.
 - **Item 3, the canvas** (package `stadeum/canvas`): a `prd` read mode on
   its workflow and answers recorded as the person's acts, reading and
   writing this same shape.

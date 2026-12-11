@@ -48,3 +48,27 @@ export function pngSource(base64: string): string | undefined {
     return undefined;
   }
 }
+
+/** An image's size from the head of its base64: a PNG's IHDR, or an SVG's
+ *  `width` and `height` (else its `viewBox`). Undefined for anything else. */
+export function imageSize(base64: string): { width: number; height: number } | undefined {
+  let head: Uint8Array;
+  try {
+    head = Uint8Array.from(atob(base64.slice(0, 4096)), (c) => c.charCodeAt(0));
+  } catch {
+    return undefined;
+  }
+  if (head.length >= 24 && SIGNATURE.every((b, i) => head[i] === b) && latin1(head.subarray(12, 16)) === "IHDR") {
+    const view = new DataView(head.buffer, head.byteOffset, head.byteLength);
+    const width = view.getUint32(16);
+    const height = view.getUint32(20);
+    return width && height ? { width, height } : undefined;
+  }
+  const svg = /<svg\b[^>]*>/i.exec(new TextDecoder().decode(head))?.[0];
+  if (!svg) return undefined;
+  const attr = (name: string) => Number(new RegExp(`\\s${name}="\\s*([\\d.]+)(?:px)?\\s*"`).exec(svg)?.[1]);
+  const [width, height] = [attr("width"), attr("height")];
+  if (width > 0 && height > 0) return { width, height };
+  const box = /\sviewBox="\s*[-\d.]+[\s,]+[-\d.]+[\s,]+([\d.]+)[\s,]+([\d.]+)\s*"/.exec(svg);
+  return box && Number(box[1]) > 0 && Number(box[2]) > 0 ? { width: Number(box[1]), height: Number(box[2]) } : undefined;
+}

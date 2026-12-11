@@ -19,10 +19,15 @@
  * from strut's own capability, out of a step's sight (`secretScopesOf`), so
  * no other step has them. And it takes `secretBlanks` off the step's bag: a
  * package's step writes a secret through its own scopes, or not at all, so
- * a member's call never sets the deployment's. The admin doors and
- * Support's `sphinx` come off too: an admin's page call carries them for
- * strut's own `staff/*`, `earnings/*` and `support/*` steps (a package's
- * Workers app calls those), never for a package's code. The view has no
+ * a member's call never sets the deployment's. The admin doors come off
+ * too: an admin's page call carries them for strut's own `staff/*` and
+ * `earnings/*` steps (a package's Workers app calls those), never for a
+ * package's code. So does Support's `sphinx`, except for a package whose
+ * manifest says `requires.sphinx: true` (shown at install): its steps keep
+ * it where the bag holds it — an admin's call from the box's Workers app, a
+ * run that app launched (src/apps/tools.ts, createStrut `sendsAsSupport`) —
+ * when that app is the package's own (`ctx.app` under its name) and the
+ * step is not an agent's tool (`keepsSphinx` below). The view has no
  * `forPrincipal`: the runner binds the bag to the run's person before the
  * step runs, and a package's step works for that person alone — it never
  * reads or manages another person's value by re-binding.
@@ -44,35 +49,164 @@
  * Its node files the same way (src/node-files.ts, plans/package-seams.md
  * §1): `nodeFiles` writes its package's folder on a node, and no other.
  *
+ * And PAY (src/payments/package-pay.ts): a package whose `strut.yaml` says
+ * `requires.pay: true`, which an install shows, has `ctx.services.pay`,
+ * namespaced to it. The door is handed to the registry (`FenceDoors`),
+ * never put on the shared bag, so no other step holds it; a `pay` a host
+ * put on the bag comes off every package step's.
+ *
+ * And INVITES (src/payments/package-invites.ts) the same way: a package whose
+ * `strut.yaml` says `requires.invites: true` has `ctx.services.invites`,
+ * bound to the package and to the call (its person, its page), so it makes,
+ * lists and cancels only its own invites, on an admin's call from its own
+ * page, and learns which of them a person came in by.
+ *
+ * And the graph: its `graph` is the bag's view as ITS package (`ownedBy`,
+ * src/graph/scope.ts), so the graph domains its package keeps to itself
+ * (`private.domains`) are its to read and write, and every other
+ * package's stay hidden from it.
+ *
  * Steps only: a bought WORKFLOW is YAML whose `secretsEnv` names a person
  * reads in the install ask; a bought step is code that could ask for any
  * name at run time. Not isolation — the step still has `shell` and `http` —
  * but what the ask said the code may read is then what it can read.
  */
 import type { AnyStepDef, StepContext } from "../core.js";
-import { gitTokens, keepGitTokens, secretScopesOf, type HttpCapability, type SecretScope, type SecretsCapability, type ShellCapability } from "../capabilities.js";
+import { gitTokens, keepGitTokens, secretScopesOf, type HttpCapability, type NodeClaimsCapability, type SecretScope, type SecretsCapability, type ShellCapability } from "../capabilities.js";
 import type { AuthoringCapability } from "../authoring.js";
+import { nodeOfSubject } from "../graph/claims.js";
 import type { JobsCapability } from "../jobs.js";
 import type { PeersCapability } from "../peers.js";
 import type { PlacesCapability } from "../people.js";
 import type { ProposalsCapability } from "../proposals.js";
 import type { RunsCapability } from "../runs.js";
 import type { Upstream, WorkspaceStore } from "../workspace.js";
+import type { PackageCache } from "./cache.js";
+import { readPackage } from "./format.js";
 import { nodeFilesAs, type NodeFilesCapability } from "../node-files.js";
+import type { PayDoor } from "../payments/package-pay.js";
+import type { InvitesDoor } from "../payments/package-invites.js";
+import type { GraphBackend } from "../graph/backend.js";
+import { ownedBy } from "../graph/scope.js";
 
-export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "provides">;
+export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "invites" | "sphinx" | "provides" | "graphTypes">;
+
+/** What strut hands the fence for a package's steps alone, never the shared
+ *  bag: `pay` and `invites`, each for a package that holds its grant. */
+export interface FenceDoors {
+  pay?: PayDoor;
+  invites?: InvitesDoor;
+}
 
 /** The fence of every custom step whose ACTIVE version came from a package,
  *  by type — what `buildRegistry` wraps. */
-export async function workspaceFences(workspace: Pick<WorkspaceStore, "listSteps">): Promise<Record<string, Fence>> {
+export async function workspaceFences(
+  workspace: Pick<WorkspaceStore, "listSteps">,
+  graphTypesOf?: (u: Pick<Upstream, "graphTypes" | "digest">) => Promise<string[]>,
+): Promise<Record<string, Fence>> {
   const out: Record<string, Fence> = {};
   for (const s of await workspace.listSteps()) {
     if (s.upstream) {
-      const { package: pkg, secrets, git, provides } = s.upstream;
-      out[s.type] = { package: pkg, secrets: secrets ?? [], ...(git ? { git } : {}), ...(provides ? { provides } : {}) };
+      const { package: pkg, secrets, git, pay, invites, sphinx, provides } = s.upstream;
+      const graphTypes = graphTypesOf ? await graphTypesOf(s.upstream) : s.upstream.graphTypes;
+      out[s.type] = {
+        package: pkg,
+        secrets: secrets ?? [],
+        ...(git ? { git } : {}),
+        ...(pay ? { pay } : {}),
+        ...(invites ? { invites } : {}),
+        ...(sphinx ? { sphinx } : {}),
+        ...(provides ? { provides } : {}),
+        ...(graphTypes?.length ? { graphTypes } : {}),
+      };
     }
   }
   return out;
+}
+
+/** Assert that `node` (`<Type>/<name>`) belongs to a graph type declared in
+ *  `fence.graphTypes` (a package's `graph/*.yaml`). Throws `node_claims_fenced:`
+ *  when the node name is invalid or its type was not declared by the package. */
+export function assertNodeTypeInFence(node: string, caller: string, fence: Pick<Fence, "package" | "graphTypes">): void {
+  const at = nodeOfSubject(node);
+  if (!at) {
+    throw new Error(`node_claims_fenced: a node is named <Type>/<name> of a package's type, not "${node}"`);
+  }
+  const declared = fence.graphTypes ?? [];
+  if (!declared.includes(at.type)) {
+    const list = declared.length ? `declares only ${declared.join(", ")}` : "declares no graph types";
+    throw new Error(`node_claims_fenced: ${caller} came from the package ${fence.package}, which ${list} — it may not author or verify claims on ${at.type}`);
+  }
+}
+
+/** `nodeClaims` bound to `held`, the context of the step that holds it as
+ *  the runner made it: what the step passes is the content alone (node,
+ *  text, checks, version, input), never who asks. */
+function boundNodeClaims(cap: NodeClaimsCapability, held: StepContext<any>, check?: (node: string) => void): NodeClaimsCapability {
+  return Object.freeze<NodeClaimsCapability>({
+    addClaim({ node, text, checks, sealed }) {
+      check?.(node);
+      return cap.addClaim({ node, text, checks, ...(sealed ? { sealed } : {}) }, held);
+    },
+    verify({ node, version, input, claims, explicit }) {
+      check?.(node);
+      return cap.verify({ node, version, input, ...(claims ? { claims } : {}), ...(explicit !== undefined ? { explicit } : {}) }, held);
+    },
+  });
+}
+
+/** `nodeClaims` as a step from `fence.package` holds it: held to the graph
+ *  types its package declares, speaking as the package — unless an agent
+ *  called it as a tool or an AI-written workflow runs it, when it is the
+ *  AI's — and never a sealed caller (no frame, no page), whatever runs it. */
+export function fencedNodeClaims(cap: NodeClaimsCapability, type: string, fence: Fence, ctx: StepContext<any>): NodeClaimsCapability {
+  const held = { ...ctx, frame: undefined, app: undefined, package: fence.package } as StepContext<any>;
+  return boundNodeClaims(cap, held, (node) => assertNodeTypeInFence(node, type, fence));
+}
+
+/** The graph types an installed release declares: its upstream's, else — a
+ *  release installed before they were recorded — read once off the
+ *  release's directory in the package cache, so an older install needs no
+ *  reinstall to claim its nodes. */
+export function graphTypesResolver(cache: Pick<PackageCache, "dirOf">): (u: Pick<Upstream, "graphTypes" | "digest">) => Promise<string[]> {
+  const read = new Map<string, Promise<string[]>>();
+  return (u) => {
+    if (u.graphTypes) return Promise.resolve(u.graphTypes);
+    if (!u.digest) return Promise.resolve([]);
+    let p = read.get(u.digest);
+    if (!p) {
+      p = readPackage(cache.dirOf(u.digest))
+        .then((info) => info.items.filter((i) => i.kind === "type").map((i) => i.name).sort())
+        .catch(() => []);
+      read.set(u.digest, p);
+    }
+    return p;
+  };
+}
+
+/**
+ * A custom step no package shipped, behind what it may not hold: the
+ * trials (an admin's page, or a budgeted job's `knowledge/*` steps, start
+ * them) and the node claims as anyone's own (bound to its context, as a
+ * model's: stamped `ai`, never sealed). Who runs it never widens that.
+ */
+export function holdStep(def: AnyStepDef): AnyStepDef {
+  const out: Record<string, unknown> = { ...def };
+  for (const name of STEP_FUNCTIONS) {
+    const fn = def[name] as ((cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => unknown) | undefined;
+    if (fn) out[name] = (cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => fn.call(def, cfg, heldContext(ctx), ...rest);
+  }
+  return out as unknown as AnyStepDef;
+}
+
+function heldContext(ctx: StepContext<any> | undefined): StepContext<any> {
+  const services = ctx?.services as Record<string, unknown> | undefined;
+  if (!ctx || !services || typeof services !== "object" || (!("trials" in services) && !("nodeClaims" in services))) return ctx as StepContext<any>;
+  const { trials: _trials, nodeClaims, ...rest } = services;
+  const held = { ...ctx, frame: undefined, app: undefined, agentTool: true } as StepContext<any>;
+  const view = { ...rest, ...(nodeClaims ? { nodeClaims: boundNodeClaims(nodeClaims as NodeClaimsCapability, held) } : {}) };
+  UNFENCED.set(view, unfencedServicesOf(services));
+  return { ...ctx, services: view };
 }
 
 /** `secrets` as a step from `fence.package` may read it — and manage what
@@ -129,11 +263,11 @@ function fencedScope(scope: SecretScope, type: string, fence: Fence, whose: stri
 export const STEP_FUNCTIONS = ["run", "describe", "answerGated", "onReplay"] as const;
 
 /** The step, every function of it running behind its package's fence. */
-export function fenceStep(def: AnyStepDef, fence: Fence): AnyStepDef {
+export function fenceStep(def: AnyStepDef, fence: Fence, doors: FenceDoors = {}): AnyStepDef {
   const out: Record<string, unknown> = { ...def };
   for (const name of STEP_FUNCTIONS) {
     const fn = def[name] as ((cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => unknown) | undefined;
-    if (fn) out[name] = (cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => fn.call(def, cfg, fencedContext(ctx, def.type, fence), ...rest);
+    if (fn) out[name] = (cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => fn.call(def, cfg, fencedContext(ctx, def.type, fence, doors), ...rest);
   }
   return out as unknown as AnyStepDef;
 }
@@ -158,15 +292,15 @@ export function unfencedServicesOf<T>(services: T): T {
   return (UNFENCED.get(services as object) as T | undefined) ?? services;
 }
 
-function fencedContext(ctx: StepContext<any> | undefined, type: string, fence: Fence): StepContext<any> {
+function fencedContext(ctx: StepContext<any> | undefined, type: string, fence: Fence, doors: FenceDoors): StepContext<any> {
   const services = ctx?.services as (Record<string, unknown> & { secrets?: SecretsCapability }) | undefined;
   if (!ctx || !services || typeof services !== "object") return ctx as StepContext<any>;
-  const fenced = fencedServices(services, ctx, type, fence);
+  const fenced = fencedServices(services, ctx, type, fence, doors);
   UNFENCED.set(fenced, unfencedServicesOf(services));
   return { ...ctx, services: fenced };
 }
 
-function fencedServices(services: Record<string, unknown> & { secrets?: SecretsCapability }, ctx: StepContext<any>, type: string, fence: Fence): Record<string, unknown> {
+function fencedServices(services: Record<string, unknown> & { secrets?: SecretsCapability }, ctx: StepContext<any>, type: string, fence: Fence, doors: FenceDoors): Record<string, unknown> {
   // Not a package step's: a blank of the deployment's to fill, the
   // scheduler's API (a package's schedules are its `schedules:`), trials
   // (an admin's page starts them), and the `on:` dispatch, which names a
@@ -174,7 +308,9 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
   // through the run's graph view, which holds it already). Nor the admin
   // doors and Support's `sphinx` an admin's page call carries
   // (src/apps/tools.ts): strut's own `staff/*`, `earnings/*` and
-  // `support/*` steps use them for the page, a package's code never.
+  // `support/*` steps use them for the page, a package's code never — but
+  // `sphinx` for a package that asked for it, on its own app. And any `pay`
+  // or `invites` on the bag: a package's is its own, from `doors`, or none.
   const {
     secretBlanks: _blanks,
     automations: _automations,
@@ -183,6 +319,8 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     staffAdmin: _staff,
     earningsAdmin: _earnings,
     sphinx: _sphinx,
+    pay: _pay,
+    invites: _invites,
     ...rest
   } = services;
   return {
@@ -196,9 +334,34 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
         }
       : {}),
     ...heldToItsRun(services, ctx, type, fence),
+    // The graph as its package: its own private domains are its to read and
+    // write through every graph door it calls (src/graph/scope.ts).
+    ...(services["graph"] ? { graph: ownedBy(services["graph"] as GraphBackend, fence.package) } : {}),
+    ...(services["sphinx"] && keepsSphinx(ctx, fence) ? { sphinx: services["sphinx"] } : {}),
     // Its node files are its package's folder (src/node-files.ts).
     ...(services["nodeFiles"] ? { nodeFiles: nodeFilesAs(services["nodeFiles"] as NodeFilesCapability, fence.package) } : {}),
+    // Its node claims are fenced to the graph types its package declares (`graph/*.yaml`).
+    ...(services["nodeClaims"] ? { nodeClaims: fencedNodeClaims(services["nodeClaims"] as NodeClaimsCapability, type, fence, ctx) } : {}),
+    // What people earn, recorded as this package's rows (src/payments/package-pay.ts).
+    ...(fence.pay && doors.pay
+      ? { pay: doors.pay(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.workflow ? { workflow: ctx.workflow } : {}), runId: ctx.runId, path: ctx.path }) }
+      : {}),
+    // Its invites, bound to this call's person and page (src/payments/package-invites.ts).
+    ...(fence.invites && doors.invites
+      ? { invites: doors.invites(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.app ? { app: ctx.app } : {}), ...(ctx.agentTool ? { agentTool: true } : {}) }) }
+      : {}),
   };
+}
+
+/**
+ * Does a package's step keep Support's `sphinx` (src/payments/sphinx-dm.ts)
+ * where its bag holds it? Only when its package says `requires.sphinx`, the
+ * call or run is for one of that package's own apps (`ctx.app` under its
+ * name: the bag holds it only for the box's Workers app), and the step is
+ * not running as an agent's tool: a model never decides what Support says.
+ */
+export function keepsSphinx(ctx: Pick<StepContext<any>, "app" | "agentTool">, fence: Pick<Fence, "package" | "sphinx">): boolean {
+  return fence.sphinx === true && !!ctx.app?.name.startsWith(`${fence.package}/`) && ctx.agentTool !== true;
 }
 
 /**

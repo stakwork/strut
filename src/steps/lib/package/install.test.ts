@@ -250,4 +250,44 @@ describe("package/install's card — the job agent's tools", () => {
     assert.ok(card.summary!.includes(`It gives the job agent ${tools}.`), card.summary);
     assert.equal(card.fields!.find((f) => f.label === "Job agent's tools")?.value, tools);
   });
+
+  it("says when the package records what people earn here (requires.pay)", async () => {
+    const def = (await import("./install.js")).default;
+    const hit = (pay: boolean) => ({
+      package: "acme/work",
+      publisher: "acme",
+      key: "k".repeat(52),
+      index: "idx",
+      version: "0.1.0",
+      digest: `sha256:${"c".repeat(64)}`,
+      ...(pay ? { requires: { pay: true } } : {}),
+    });
+    const cardOf = async (pay: boolean) => def.describe!({ package: "acme/work" }, { services: { packages: { search: async () => ({ packages: [hit(pay)], peers: [] }) } } } as unknown as StepContext);
+    const paying = await cardOf(true);
+    assert.match(paying.summary!, /It records what people earn here, paid from this server's wallet\./);
+    assert.deepEqual(paying.fields!.find((f) => f.label === "Pays people"), { label: "Pays people", value: "yes", danger: true });
+    const plain = await cardOf(false);
+    assert.doesNotMatch(plain.summary!, /what people earn/);
+    assert.equal(plain.fields!.find((f) => f.label === "Pays people"), undefined);
+  });
+
+  it("says when the package invites people here (requires.invites)", async () => {
+    const def = (await import("./install.js")).default;
+    const hit = (invites: boolean) => ({
+      package: "acme/work",
+      publisher: "acme",
+      key: "k".repeat(52),
+      index: "idx",
+      version: "0.1.0",
+      digest: `sha256:${"c".repeat(64)}`,
+      ...(invites ? { requires: { invites: true } } : {}),
+    });
+    const cardOf = async (invites: boolean) => def.describe!({ package: "acme/work" }, { services: { packages: { search: async () => ({ packages: [hit(invites)], peers: [] }) } } } as unknown as StepContext);
+    const inviting = await cardOf(true);
+    assert.match(inviting.summary!, /It invites people here, a Peel invite with starting sats from this server's wallet\./);
+    assert.deepEqual(inviting.fields!.find((f) => f.label === "Invites people"), { label: "Invites people", value: "yes", danger: true });
+    const plain = await cardOf(false);
+    assert.doesNotMatch(plain.summary!, /invites people/);
+    assert.equal(plain.fields!.find((f) => f.label === "Invites people"), undefined);
+  });
 });

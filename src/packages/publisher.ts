@@ -43,8 +43,10 @@ const KEY_NAME = "PUBLISHER";
 
 /** A channel's name: what a subscription follows (`stable`, `canary`). */
 export const CHANNEL_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
-/** The channel **Make public** puts a release on. */
+/** The channel **Make public** puts a release on: the store. */
 export const PUBLIC_CHANNEL = "public";
+/** The channel an admin releases to: Released. */
+export const RELEASE_CHANNEL = "stable";
 
 /** The publisher's NAME: `[a-z][a-z0-9-]*`, the first segment of every
  *  package built here. */
@@ -362,21 +364,43 @@ function privateRequirements(pub: Draft, release: CatalogRelease | undefined): s
     .map((r) => `${r.package} at ${r.digest}`);
 }
 
+type Touched = { channel: string; package: string };
+
+/** The store shows what is Released (plans/package-homes.md Decided 28): a
+ *  release that goes onto Released — a Release, a roll back, a build
+ *  published there — takes the store with it for a package the store
+ *  already holds. Only Make public puts a package on the store, and taking
+ *  one out of Released leaves the store as it is. Moves `fleet`'s channels;
+ *  answers every channel the change moved. */
+function storeFollowsReleased(fleet: Draft, touched: Touched | undefined): Touched[] {
+  if (!touched) return [];
+  const digest = touched.channel === RELEASE_CHANNEL ? fleet.channels?.[RELEASE_CHANNEL]?.[touched.package] : undefined;
+  const store = fleet.channels?.[PUBLIC_CHANNEL];
+  if (!digest || !store || !(touched.package in store) || store[touched.package] === digest) return [touched];
+  fleet.channels = { ...fleet.channels, [PUBLIC_CHANNEL]: { ...store, [touched.package]: digest } };
+  return [touched, { channel: PUBLIC_CHANNEL, package: touched.package }];
+}
+
 /** Seal the next fleet catalog, and the next public catalog when the
  *  public picture changed; refuse a public release that requires a private
  *  package before either is written. */
-async function commit(deps: CatalogDeps, fleet: Draft, touched?: { channel: string; package: string }): Promise<CatalogFile> {
+async function commit(deps: CatalogDeps, fleet: Draft, touched?: Touched): Promise<CatalogFile> {
+  const moved = storeFollowsReleased(fleet, touched);
   const info = await deps.publisher.get();
   const publicChannels = info?.publicChannels ?? [];
   const prevPublic = await base(deps.publicCatalogs);
   const nextPublic = info?.public ? projectPublic(fleet, prevPublic, publicChannels) : undefined;
-  if (nextPublic && touched && publicChannels.includes(touched.channel)) {
-    const digest = fleet.channels?.[touched.channel]?.[touched.package];
-    const release = fleet.packages[touched.package]?.releases.find((r) => r.digest === digest);
-    const missing = privateRequirements(nextPublic, release);
-    if (missing.length) {
-      throw new Error(`catalog_private_requirement: ${touched.package} ${release?.version ?? ""} requires ${missing.join(", ")}, which no public channel holds — make the required package public first, or a public install would stop at it`);
-    }
+  for (const t of nextPublic ? moved.filter((m) => publicChannels.includes(m.channel)) : []) {
+    const digest = fleet.channels?.[t.channel]?.[t.package];
+    const release = fleet.packages[t.package]?.releases.find((r) => r.digest === digest);
+    const missing = privateRequirements(nextPublic!, release);
+    if (!missing.length) continue;
+    const what = `${t.package} ${release?.version ?? ""}`;
+    throw new Error(
+      t === touched
+        ? `catalog_private_requirement: ${what} requires ${missing.join(", ")}, which no public channel holds — make the required package public first, or a public install would stop at it`
+        : `catalog_private_requirement: ${t.package} is on the store, so releasing ${release?.version ?? "it"} puts it there too, and it requires ${missing.join(", ")}, which no public channel holds — put the required package on the store first, or a public install would stop at it`,
+    );
   }
   const sealed = await deps.publisher.seal({ ...fleet, v: CARD_VERSION, seq: seqAfter(deps, fleet) });
   const file = await deps.catalogs.put(sealed);

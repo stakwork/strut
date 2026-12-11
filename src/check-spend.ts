@@ -14,7 +14,9 @@ import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /** One subject's spend on one check: all time, and on the newest UTC day
- *  it spent anything. */
+ *  it spent anything. `dayUsd` is what the per-subject daily cap holds:
+ *  spend a job's budget paid for (a budgeted pass, src/verify.ts) is in
+ *  `usd` alone, so an eval never uses up a subject's day for other runs. */
 export interface SubjectSpend {
   usd: number;
   day: string;
@@ -56,11 +58,14 @@ export async function dropSpend(dataDir: string, checkId: string): Promise<void>
   await rm(spendFile(dataDir, checkId), { force: true });
 }
 
-/** `spend` with one run's cost added, on the UTC day it was spent. */
-export function addSpend(spend: CheckSpend, subject: string, usd: number, at: number): CheckSpend {
+/** `spend` with one run's cost added, on the UTC day it was spent. A cost a
+ *  job's budget paid for (`capped: false`) counts all-time only, never
+ *  toward the day's capped spend. */
+export function addSpend(spend: CheckSpend, subject: string, usd: number, at: number, capped = true): CheckSpend {
   const day = utcDay(at);
   const was = spend[subject];
-  const dayUsd = !was || day > was.day ? usd : day === was.day ? was.dayUsd + usd : was.dayUsd;
+  const today = capped ? usd : 0;
+  const dayUsd = !was || day > was.day ? today : day === was.day ? was.dayUsd + today : was.dayUsd;
   return { ...spend, [subject]: { usd: (was?.usd ?? 0) + usd, day: was && was.day > day ? was.day : day, dayUsd } };
 }
 
