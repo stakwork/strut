@@ -16,7 +16,7 @@ import { friendlyError } from "@strut/kit/folds";
 import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { answeredSince, askedSecret, askMarkdown, canStopJob, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveItem, type LiveUpdate } from "../lib/jobs";
+import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveItem, type LiveUpdate } from "../lib/jobs";
 import { jobViewQuery, useConceptPage, useStop } from "../hooks";
 import { inFlight } from "../lib/chat";
 import { artifactLink, carded } from "../lib/artifacts";
@@ -59,6 +59,9 @@ interface JobCardProps {
   concepts?: readonly RunConcept[];
   /** Show the run's details line (the thread's details toggle). */
   showDetails?: boolean;
+  /** The job's newest card in the thread: it follows the job's newer turns
+   *  (`cardTurn`), so a job continued from elsewhere shows as it is now. */
+  follows?: boolean;
 }
 
 /** A turn that names no workflow for its job run (saved before
@@ -69,11 +72,15 @@ export function JobCard(props: JobCardProps) {
   return <JobRunCard {...props} {...(workflow ? { workflow } : {})} />;
 }
 
-function JobRunCard({ job, runId, workflow, conversation, concepts, showDetails }: JobCardProps) {
+function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversation, concepts, showDetails, follows = false }: JobCardProps) {
+  // Read again every few seconds while the turn runs or waits on an answer,
+  // which may come from elsewhere (a Go, another tab, the assistant).
+  const [watch, setWatch] = useState(false);
+  const view = useJob(job, watch);
+  const { workflow, runId } = cardTurn({ ...(cardWorkflow ? { workflow: cardWorkflow } : {}), runId: cardRunId }, view.data?.runs, follows);
   const run = useRun(workflow ?? "", runId, { live: true });
   const status = run.data?.status ?? (run.isError ? "unreadable" : "running");
   const running = inFlight(status);
-  const view = useJob(job, running);
   // Once more when the turn ends: what it made in its last seconds (a pod's link).
   const wasRunning = useRef(running);
   useEffect(() => {
@@ -88,7 +95,11 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, showDetails 
   const peer = runPeer(run.data);
   const tag = jobTag(workflow, peer);
   const text = typeof out.text === "string" ? out.text : undefined;
-  const ask = typeof out.ask === "string" ? out.ask : (out.ask as { message?: string } | undefined)?.message;
+  // A question the job took another turn since is answered: no longer asked.
+  const asked = typeof out.ask === "string" ? out.ask : (out.ask as { message?: string } | undefined)?.message;
+  const ask = asked && !answeredSince(view.data?.runs, runId) ? asked : undefined;
+  const waiting = follows && status === "success" && !!ask;
+  useEffect(() => setWatch(running || waiting), [running, waiting]);
   const look = run.isError ? { label: "Unreadable", tone: "muted" as const } : jobLook(status, ask);
   const title = view.data?.title ?? (typeof run.data?.["title"] === "string" ? run.data["title"] : job);
   const artifacts = ((run.data?.artifacts ?? []) as ArtifactRef[]).filter(carded);
