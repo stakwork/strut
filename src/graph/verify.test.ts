@@ -33,6 +33,7 @@ import type { LedgerClaim } from "../ledger.js";
 import { createVerifier, type VerifyResult, type Verifier } from "../verify.js";
 import { projectionsSettled } from "./projector.js";
 import type { GraphBackend } from "./backend.js";
+import { readConceptTreeVersion } from "./concept-version.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { nodeCount, testBackends } from "./test-util.js";
 
@@ -1191,10 +1192,11 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
          RETURN eb.strength AS strength, e.evidence_mode AS mode, p.name AS about, r.run_id AS run, hs.context AS context`,
         { c: onPlanning.id, k: onPlanning.checks[0] },
       );
-      // An ordinary run's evidence carries the Concept's version alone: a tree's version is an eval's (a trial's) to record.
+      // An ordinary run's evidence carries the Concept's version, and its whole tree's, read once the check fired
+      // (its read recorded none): what a page with pages under it counts its checks by (trials.checks, `byTree`).
       assert.deepEqual(
         written.map((w) => ({ ...w, context: JSON.parse(w["context"] as string) })),
-        [{ strength: 1, mode: "observed", about: "Planning", run: good.run.runId, context: { path: "concept:Planning", version: v1, checkVersion: "exec" } }],
+        [{ strength: 1, mode: "observed", about: "Planning", run: good.run.runId, context: { path: "concept:Planning", version: v1, treeVersion: await readConceptTreeVersion(backend, ref["planning"]!), checkVersion: "exec" } }],
       );
       // The run view carries it beside the workflow's own.
       const view = (await (await strut.app.request(`/workflows/planner/evidence?runId=${good.run.runId}`)).json()) as { evidence: Array<{ claim: { text: string }; subject?: { kind: string; name: string; version: string }; verdict: string }> };

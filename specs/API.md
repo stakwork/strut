@@ -3188,10 +3188,13 @@ grants: `knowledge/claims`, `knowledge/checks`, `knowledge/add-check`,
 concept }`, shown only when the page it answers is that node;
 plans/claim-trials.md): each claim, the cases that test it (`{ id,
 workflow, input }`, `id` the TestCase node several claims may share) and a
-dot per verdict on the page's wording now, and the TESTS of
+dot per verdict on the page's wording now (`byTree`: the page has pages
+under it, so the verdicts and each claim's `status` are on the whole tree
+as it is now, by `treeVersion`, and an edit to any page under it starts a
+fresh count), and the TESTS of
 the page, each two wordings (`page`, `change`) with every claim's verdicts
 on each, and which of the two it `tried` (`change` until it is used, then
-`page`). The answer is `{ concept, ref_id, version, docs, fromGit?, checks:
+`page`). The answer is `{ concept, ref_id, version, treeVersion?, byTree?, docs, fromGit?, checks:
 [{ id, text, status, speaker?, latest?, cases, samples }], tests: [{ id,
 at, page: { version, docs, samples }, change: { … }, live, tried }], running: [{
 id, test?, claim?, total, done, errors }], problem?, unopened? }` (`problem`: what the

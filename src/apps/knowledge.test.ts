@@ -27,7 +27,7 @@ import {
 } from "./knowledge/src/lib/learning.js";
 import { cycleSpan, cycleWords, cyclesFor, cyclesUnavailable, runsOf, CYCLES_STEP, type DreamCycle } from "./knowledge/src/lib/cycles.js";
 import {
-  DOTS_MAX, allSamples, askOf, capped, caseFor, caseLabel, costWords, drawnOf, durationWords, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor, type Sample,
+  DOTS_MAX, allSamples, askOf, capped, caseFor, caseLabel, costWords, countedOn, drawnOf, durationWords, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor, type Sample,
 } from "./knowledge/src/lib/checks.js";
 import { readDiff, readLog, readPage, readProposalEntry } from "./views/src/lib/history.js";
 import { foldConceptDiff } from "../../kit/src/folds/concept-diff.js";
@@ -240,6 +240,9 @@ describe("strut/knowledge: a Concept's checks and the tests of its page", () => 
     assert.deepEqual(tally(many), { passed: 10, judged: 16 });
     assert.equal(tallyWords(many), "10 of 16 passed");
     assert.equal(tallyWords([]), "Not run yet");
+    // What the count is on: the concept, and the ones under it when it has some (its verdicts count by them too).
+    assert.equal(countedOn({}), "on the concept");
+    assert.equal(countedOn({ byTree: true }), "on the concept and those under it");
   });
 
   it("beside the verdicts, what their runs took and cost on average: each run once, however many checks judged it", () => {

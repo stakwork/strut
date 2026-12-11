@@ -105,7 +105,8 @@ export interface TestCase extends Case {
 
 /** A claim on the page as its keeper reads it (its status, who wrote it:
  *  a seeder — `strut` — `ai`, a person; the newest evidence), with its
- *  cases, and its verdicts on the page's wording now. */
+ *  cases, and its verdicts on the page's wording now: on the whole tree
+ *  under it as it is now, when it has pages under it (`ChecksView.byTree`). */
 export interface CheckView extends KnowledgeClaim {
   cases: TestCase[];
   samples: Sample[];
@@ -177,6 +178,11 @@ export interface ChecksView {
   version: string;
   /** Whole-tree version (`readConceptTreeVersion`) of this Concept's subtree now. */
   treeVersion?: string;
+  /** It has pages under it, so its checks' verdicts and status are read by
+   *  `treeVersion`: an edit to any page under it starts a fresh count, as an
+   *  edit to it does. A run that opens it is shown those pages to open, and
+   *  a check on a root (every run of its tree opens it) judges them all. */
+  byTree?: true;
   docs: string;
   /** The Concept's text comes from git (a seed, a package): `checkout` is where
    *  a change to it is written here, `why` why there is none. */
@@ -1047,14 +1053,19 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const page = await pageOf(concept);
       if (!page) return null;
       const sealed = opts.includeSealed ? { includeSealed: true } : {};
-      const [list, tests, source, treeVersion] = await Promise.all([
-        claimsOn(concept, sealed),
+      const [tests, source, treeVersion] = await Promise.all([
         testsOf(concept),
         deps.sources?.fromGit([concept]).then((m) => m.get(concept)),
         readConceptTreeVersion(graph, page.ref_id),
       ]);
+      // A page with pages under it counts by them too: its own version holds
+      // only their names and descriptions, so a rewording of one would leave
+      // verdicts on the old wording counted as current.
+      const byTree = page.children.length > 0 && !!treeVersion;
+      const list = await claimsOn(concept, { ...sealed, ...(byTree ? { scope: "tree" as const } : {}) });
       const branches = new Set(tests.flatMap((t) => [branchOf(t.id), baseBranchOf(t.id)]));
-      const hasMulti = tests.some((t) => isMultiTest(t));
+      // Verdicts by tree: a tree's test compares its sides by them, and such a page's checks count by them.
+      const readTree = byTree || tests.some((t) => isMultiTest(t));
       const verdicts = new Map<string, Map<string, Sample[]>>();
       const treeVerdicts = new Map<string, Map<string, Sample[]>>();
       const cases = new Map<string, TestCase[]>();
@@ -1063,11 +1074,11 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           const [v, k, tv] = await Promise.all([
             verdictsOf(c.id, concept, branches, sealed),
             casesOf(c.id),
-            hasMulti ? verdictsOf(c.id, concept, branches, { ...sealed, scope: "tree" }) : Promise.resolve(new Map<string, Sample[]>()),
+            readTree ? verdictsOf(c.id, concept, branches, { ...sealed, scope: "tree" }) : Promise.resolve(new Map<string, Sample[]>()),
           ]);
           verdicts.set(c.id, v);
           cases.set(c.id, k);
-          if (hasMulti) treeVerdicts.set(c.id, tv);
+          if (readTree) treeVerdicts.set(c.id, tv);
         }),
       );
       // A trial's time and cost, from its run's summary: read once a run,
@@ -1111,12 +1122,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         ref_id: page.ref_id,
         version: page.version,
         ...(treeVersion ? { treeVersion } : {}),
+        ...(byTree ? { byTree: true as const } : {}),
         docs: page.docs,
         ...(source ? { fromGit: { set: source.set, ...(source.checkout ? { checkout: source.checkout } : {}), ...(source.why ? { why: source.why } : {}) } } : {}),
         checks: list.map((c) => ({
           ...claimOf(c),
           cases: cases.get(c.id) ?? [],
-          samples: verdicts.get(c.id)?.get(page.version) ?? [],
+          samples: (byTree ? treeVerdicts.get(c.id)?.get(treeVersion!) : verdicts.get(c.id)?.get(page.version)) ?? [],
         })),
         tests: tests.map((t) => {
           const multi = isMultiTest(t);

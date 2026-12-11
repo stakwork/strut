@@ -271,7 +271,7 @@ describe("concept files (pure)", () => {
     );
   });
 
-  it("ships Requirements First under Job and Asking About Needs under Orchestrator, each holding its claims and their cases", async () => {
+  it("ships Requirements First under Job and Asking About Needs under Orchestrator, whose check on the question sits on Orchestrator", async () => {
     const read = async (file: string) => parseConceptFile(file, await readFile(join(STRUT_CONCEPTS.dir, file), "utf-8"), STRUT_CONCEPTS.prefix);
     const first = await read("Requirements First.md");
     const asking = await read("Asking About Needs.md");
@@ -280,10 +280,21 @@ describe("concept files (pure)", () => {
     assert.match(first.docs!, /With someone who talks in technical terms, a technical question is fine when it helps/);
     assert.match(first.docs!, /two or more decisions for the person hands them back as the Requirements card[^]*a single question stays one line/);
     assert.match(asking.docs!, /`Requirements First` Concept under `Job`/);
-    // A claim for each kind of asker, each case a plan job; the assistant's, its own turn on both askers.
+    // A claim for each kind of asker, each case a plan job.
     const cases = (c: ConceptFile) => c.claims!.map((claim) => claim.cases.map((x) => [x.workflow, (x.input as { kind?: string }).kind ?? null]));
     assert.deepEqual(cases(first), [[["job", "Plan"], ["job", "Plan"]], [["job", "Plan"], ["job", "Plan"]]]);
-    assert.deepEqual(cases(asking), [[["orchestrator", null], ["orchestrator", null]]]);
+    // The assistant's, its own turn on both askers, is on the root: a check judges only work that opened its
+    // page, every turn opens Orchestrator, and most asked their question without opening this one (peel, 2026-12).
+    assert.equal(asking.claims, undefined);
+    const orchestrator = await read("Orchestrator.md");
+    const fits = orchestrator.claims!.find((c) => c.text.startsWith("Its question, when it asks one, fits the asker"));
+    assert.deepEqual(
+      fits?.cases.map((x) => [x.workflow, (x.input as { prompt?: string }).prompt?.slice(0, 20)]),
+      [
+        ["orchestrator", "I run a small bakery"],
+        ["orchestrator", "Add Google sign-in t"],
+      ],
+    );
   });
 
   it("ships Dream as a root with a page per kind of source under it: the dream's rules, general, none of them naming a kind of task", async () => {

@@ -16,7 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useChecks } from "../lib/read";
 import {
-  allSamples, askOf, capped, caseFor, caseLabel, drawnOf, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor,
+  allSamples, askOf, capped, caseFor, caseLabel, countedOn, drawnOf, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor,
   type Check, type ChecksView, type PageTest, type Sample,
 } from "../lib/checks";
 import { CLAIM_STATUS, byStatus, claimsUnavailable, evidenceLine } from "../lib/learning";
@@ -218,7 +218,7 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
         <div className="min-w-0 flex-1 space-y-0.5">
           <p className="break-words text-sm font-medium leading-snug">{check.text}</p>
           <p className="text-xs text-muted-foreground">
-            {speakerLabel(check.speaker)} · {judged ? `${tallyWords(check.samples)} on the concept` : unopened ? unopenedWords(unopened) : "Not run yet"}
+            {speakerLabel(check.speaker)} · {judged ? `${tallyWords(check.samples)} ${countedOn(view)}` : unopened ? unopenedWords(unopened) : "Not run yet"}
           </p>
           {said && <p className="break-words text-xs text-muted-foreground">{said}</p>}
         </div>
