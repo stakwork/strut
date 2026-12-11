@@ -259,35 +259,47 @@ const localText = z.union([z.string(), z.record(z.string(), z.string())]);
 
 /**
  * `tasks:` — the task types the app answers, by name (src/tasks/app-types.ts).
- * Each holds only `APP_TASK_FIELDS`; their checks are the task store's, run
- * at every build. A publish makes a new type turned off and invite-only, and
- * sets these fields on one this app's type already holds, leaving the
- * admin's alone. A name another app's type holds does not build.
+ * On the task store each holds only `APP_TASK_FIELDS` (`appTasksOnTheStore`,
+ * on the manifest's schema); their checks are the task store's, run at every
+ * build. A publish makes a new type turned off and invite-only, and sets
+ * these fields on one this app's type already holds, leaving the admin's
+ * alone. A name another app's type holds does not build. An app on a
+ * package (`worker:`) may write more: its block is handed to that package
+ * as written, which says what an app may write (`keep`, `start`,
+ * say).
  */
 export const appTasksSchema = z.record(
   z.string(),
-  z.strictObject(
-    {
-      title: localText.optional(),
-      intro: localText.optional(),
-      /** The answer's shape, a JSON Schema in the subset strut checks. */
-      answer: z.record(z.string(), z.unknown()).optional(),
-      /** The files a worker sends with an answer: `{ max, min, types }`. */
-      attachments: z.record(z.string(), z.unknown()).optional(),
-      /** Workers pick their task from a list (the page calls `task/next { task }`). */
-      pick: z.boolean().optional(),
-      leaseSeconds: z.number().optional(),
-      withinHours: z.number().optional(),
-    },
-    {
-      error: (iss) =>
-        iss.code === "unrecognized_keys"
-          ? `${iss.keys.join(", ")}: an app declares a task type's ${APP_TASK_FIELDS.join(", ")} — whether it is on, who takes it and what it pays are an admin's, in the Workers app`
-          : undefined,
-    },
-  ),
+  z.looseObject({
+    title: localText.optional(),
+    intro: localText.optional(),
+    /** The answer's shape, a JSON Schema in the subset strut checks. */
+    answer: z.record(z.string(), z.unknown()).optional(),
+    /** The files a worker sends with an answer: `{ max, min, types }`. */
+    attachments: z.record(z.string(), z.unknown()).optional(),
+    /** Workers pick their task from a list (the page calls `task/next { task }`). */
+    pick: z.boolean().optional(),
+    leaseSeconds: z.number().optional(),
+    withinHours: z.number().optional(),
+  }),
 );
 export type AppTasks = z.infer<typeof appTasksSchema>;
+
+/** An app on the task store (no `worker:`) declares only `APP_TASK_FIELDS`:
+ *  each other key of a type, one issue per type. */
+function appTasksOnTheStore(m: { worker?: string | undefined; tasks?: AppTasks | undefined }, ctx: z.core.$RefinementCtx): void {
+  if (m.worker) return;
+  for (const [name, fields] of Object.entries(m.tasks ?? {})) {
+    const extra = Object.keys(fields).filter((k) => !(APP_TASK_FIELDS as readonly string[]).includes(k));
+    if (extra.length) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["tasks", name],
+        message: `${extra.join(", ")}: an app declares a task type's ${APP_TASK_FIELDS.join(", ")} — whether it is on, who takes it and what it pays are an admin's, in the Workers app`,
+      });
+    }
+  }
+}
 
 export const manifestSchema = z
   .object({
@@ -349,7 +361,8 @@ export const manifestSchema = z
     /** The task types the app answers (`appTasksSchema`). */
     tasks: appTasksSchema.optional(),
   })
-  .strict();
+  .strict()
+  .superRefine(appTasksOnTheStore);
 
 export type AppManifest = z.infer<typeof manifestSchema>;
 export type AppGrants = AppManifest["grants"];

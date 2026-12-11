@@ -26,7 +26,7 @@ import { useAppState, useHost } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
+import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { conversationDeliverables, conversationLive, foldConversationConcepts } from "../lib/trace";
 import type { ConversationTurn, RunConcept, WakeMark } from "../lib/types";
@@ -140,8 +140,14 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   };
   // One card per pull request, and per Requirements card: the newest turn that names it shows it.
   const cards = useMemo(() => threadCards(turns), [turns]);
-  // The jobs whose cards the thread shows: a wake on one of them needs no line.
-  const carded = useMemo(() => new Set(turns.flatMap((t) => t.jobs.map((j) => j.job))), [turns]);
+  // Each job's newest card in the thread (it follows the job's newer turns),
+  // and so the jobs whose cards the thread shows: a wake on one of them needs no line.
+  const jobCards = useMemo(() => newestJobCards(turns), [turns]);
+  const carded = useMemo(() => new Set(jobCards.keys()), [jobCards]);
+  // A turn launched or settled may have continued a carded job: its card reads the job again.
+  useEffect(() => {
+    if (conv.view?.rev !== undefined) void qc.invalidateQueries({ queryKey: ["assistant", "job-view"] });
+  }, [conv.view?.rev]);
   const newest = conv.view?.turns[0];
   const running = newest && inFlight(newest.status) ? newest : undefined;
   const stopping = !!running && (stop.isPending || running.status === "cancelling" || stoppingRunId === running.runId);
@@ -361,6 +367,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
                   turn={t}
                   conversation={session!}
                   carded={carded}
+                  jobCards={jobCards}
                   newest={t.runId === newest?.runId}
                   details={details}
                   cacheExpiresAt={t.runId === newest?.runId ? cacheExpiresAt : undefined}
@@ -472,6 +479,7 @@ function Turn({
   turn,
   conversation,
   carded,
+  jobCards,
   newest,
   details,
   cacheExpiresAt,
@@ -485,6 +493,8 @@ function Turn({
   turn: ConversationTurn;
   conversation: string;
   carded: ReadonlySet<string>;
+  /** Each job's newest card's run (`newestJobCards`). */
+  jobCards: ReadonlyMap<string, string>;
   newest: boolean;
   /** Show the turn's details line. */
   details?: boolean;
@@ -609,6 +619,7 @@ function Turn({
           conversation={conversation}
           {...(conceptsByJob?.get(j.runId) ? { concepts: conceptsByJob.get(j.runId) } : {})}
           showDetails={!!details}
+          follows={jobCards.get(j.job) === j.runId}
         />
       ))}
       {/* A card a newer one replaced while it waited is gone: the newer one says it all. */}

@@ -5,7 +5,7 @@
 // browser-captcha with it), naming the conversation so strut wakes it when
 // that turn ends. Never solved by a model.
 import { useEffect, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ShieldQuestion } from "lucide-react";
 import { useStrutClient } from "@strut/kit";
 import { Button } from "@/components/ui/button";
@@ -28,6 +28,7 @@ interface RunFile {
 
 export function CaptchaCard({ title, job, path, run: given, conversation }: { title: string; job: string; path: string; run?: FileRun; conversation?: string }) {
   const client = useStrutClient();
+  const qc = useQueryClient();
   const { sent: model } = useModelPick();
   const viewer = useViewer();
   const found = useJobRun(given ? undefined : job);
@@ -82,6 +83,8 @@ export function CaptchaCard({ title, job, path, run: given, conversation }: { ti
         ...(conversation ? { conversation } : {}),
       });
       setSent({ state: "sent" });
+      // Its card shows the turn this answer started.
+      void qc.invalidateQueries({ queryKey: jobViewQuery(client, job).queryKey });
     } catch (err) {
       const r = sendRefusal(errorText(err));
       setSent({ state: "failed", error: r.kind === "busy" ? "The job is still working — try again in a minute." : r.text });

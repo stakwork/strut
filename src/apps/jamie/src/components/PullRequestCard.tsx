@@ -111,7 +111,11 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
         // Its end wakes this conversation (plans/jamie-app.md §2.2).
         ...(conversation ? { conversation } : {}),
       }),
-    onSuccess: () => setFixSent(true),
+    onSuccess: () => {
+      setFixSent(true);
+      // Its job's card shows the turn the fix started.
+      if (job) void qc.invalidateQueries({ queryKey: jobViewQuery(client, job).queryKey });
+    },
   });
   const pill = prPill(s?.state);
   const line = s ? checksLine(s.counts) : "";
