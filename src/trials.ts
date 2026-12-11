@@ -47,7 +47,7 @@ import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
 import type { RunResult, RunTrial, StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
 import type { GraphBackend } from "./graph/backend.js";
-import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow } from "./graph/claims.js";
+import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef } from "./graph/claims.js";
 import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
 import { budgetSpentMessage, jobRoot, readJobRecord, type JobBudget } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
@@ -186,9 +186,12 @@ export interface ChecksView {
   tests: TestView[];
   running: Batch[];
   /** The last run here left samples with no verdict (a run that failed, a
-   *  judge that could not be reached): how many, and why, in a line. Gone
-   *  when the next one starts. */
+   *  run that never opened the page, a judge that could not be reached): how
+   *  many, and why, in a line. Gone when the next one starts. */
   problem?: string;
+  /** Of those, the samples whose run never opened the page, by case id: a
+   *  check on a Concept judges only work that read it. Gone with `problem`. */
+  unopened?: Record<string, number>;
 }
 
 interface TestSideRecord {
@@ -289,7 +292,8 @@ export interface TrialsDeps {
   /** The backend, unscoped: main is its own namespace. */
   graph: GraphBackend;
   claims: ClaimsAuthoring;
-  verifier: { verifyRun(key: string, runId: string): Promise<unknown> };
+  /** The pass over a sample's run: `subjects`, what it observed that carries claims, says whether it opened the page. */
+  verifier: { verifyRun(key: string, runId: string): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
   store: Pick<RunStore, "getRunSummary">;
   branches?: BranchesCapability;
   sources?: ConceptSources;
@@ -344,6 +348,19 @@ export function sampleOf(e: EvidenceRow): (Sample & { version?: string; treeVers
 }
 
 const isMultiTest = (rec: Pick<TestRecord, "root" | "changes">): boolean => Boolean(rec.root || rec.changes?.length);
+
+/** Pure: what a batch left with no verdict, in a line: `missing` of `total`
+ *  samples, `unopened` of them because their run never opened the page, the
+ *  rest for `why` (the first error) or, with none, the judge gave none. */
+export function unjudgedLine(o: { total: number; missing: number; unopened: number; why?: string }): string {
+  const why = o.why && o.why.length > 300 ? `${o.why.slice(0, 300)}…` : o.why;
+  const rest = o.missing - o.unopened;
+  const parts = [
+    ...(o.unopened ? [`${o.unopened === o.missing ? "their runs" : `${o.unopened} of them`} never opened the concept`] : []),
+    ...(rest > 0 ? [why ? `${rest === o.missing ? "" : `${rest} more: `}${why}` : `the judge gave none${rest === o.missing ? "" : ` for ${rest}`}`] : []),
+  ];
+  return `${o.missing} of ${o.total} samples have no verdict: ${parts.join("; ")}`;
+}
 
 /** Pure: a single-Concept test as the Concept reads it now (`version`: the Concept's). */
 export function orient(rec: Pick<TestRecord, "sides">, version: string): { page: 0 | 1; live: boolean } {
@@ -890,10 +907,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const actors = new Map<string, string>();
   /** The job whose budget each batch's samples spend: the asking run's (`trial`'s `budgetJob`). */
   const budgets = new Map<string, string>();
-  /** Each batch's samples as they ran: the claims judging it and the run, to see which were judged. */
-  const ran = new Map<string, Array<{ claims: string[]; run: string }>>();
-  /** What the last batch on a page left unjudged, in a line (`ChecksView.problem`). */
-  const problems = new Map<string, string>();
+  /** Each batch's samples as they ran: the claims judging it, the run and its case, to see which
+   *  were judged; `opened` whether the run's work opened the page, when its verify pass could say. */
+  const ran = new Map<string, Array<{ claims: string[]; run: string; case: string; opened?: boolean }>>();
+  /** What the last batch on a page left unjudged, in a line, and the runs of each case that
+   *  never opened the page (`ChecksView.problem`, `unopened`). */
+  const problems = new Map<string, { line: string; unopened?: Record<string, number> }>();
   /** The deliverables' bytes each batch's samples kept (`sampleRun`). */
   const retained = new Map<string, number>();
 
@@ -927,9 +946,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       });
       runId = res.runId;
       output = res.output;
-      ran.get(batch.id)?.push({ claims: s.claims, run: res.runId });
       if (res.status !== "success") batch.errors.push(res.error?.message ?? `the run ended ${res.status}`);
-      await deps.verifier.verifyRun(s.c.workflow, res.runId);
+      const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
+      ran.get(batch.id)?.push(sample);
+      const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId);
+      // A run that ended well and whose pass observed no such page never opened it: nothing judged it on the page.
+      if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => x.kind === "concept" && x.name === batch.concept);
     } catch (err) {
       batch.errors.push(errorText(err));
     } finally {
@@ -1007,9 +1029,11 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     }
     const missing = batch.total - runs.filter((r) => judged.has(r.run)).length;
     if (!missing) return;
-    const why = batch.errors[0];
-    const line = `${missing} of ${batch.total} samples have no verdict${why ? `: ${why.length > 300 ? `${why.slice(0, 300)}…` : why}` : " (the judge gave none)"}`;
-    problems.set(batch.concept, line);
+    const unopened: Record<string, number> = {};
+    for (const r of runs) if (r.opened === false && !judged.has(r.run)) unopened[r.case] = (unopened[r.case] ?? 0) + 1;
+    const never = Object.values(unopened).reduce((n, k) => n + k, 0);
+    const line = unjudgedLine({ total: batch.total, missing, unopened: never, ...(batch.errors[0] ? { why: batch.errors[0] } : {}) });
+    problems.set(batch.concept, { line, ...(never ? { unopened } : {}) });
     console.warn(`[trials] ${batch.concept}: ${line}`);
   };
 
@@ -1067,6 +1091,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         ...[...treeVerdicts.values()].flatMap((m) => [...m.values()].flat()),
       ].filter((s) => s.trial && s.workflow);
       await Promise.all(allSamples.map(async (s) => Object.assign(s, await spentBy(s.workflow!, s.run))));
+      const problem = problems.get(concept);
       const side = (s: TestSideRecord, multi: boolean): TestSide => ({
         version: s.version,
         docs: s.docs,
@@ -1110,7 +1135,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           };
         }),
         running: [...batches.values()].filter((b) => b.concept === concept).map((b) => ({ ...b, errors: [...b.errors] })),
-        ...(problems.has(concept) ? { problem: problems.get(concept)! } : {}),
+        ...(problem ? { problem: problem.line, ...(problem.unopened ? { unopened: problem.unopened } : {}) } : {}),
       };
     },
 

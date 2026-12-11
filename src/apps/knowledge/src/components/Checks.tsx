@@ -16,7 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useChecks } from "../lib/read";
 import {
-  allSamples, capped, caseFor, caseLabel, drawnOf, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, useLabel, verdictOf, workflowFor,
+  allSamples, askOf, capped, caseFor, caseLabel, drawnOf, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor,
   type Check, type ChecksView, type PageTest, type Sample,
 } from "../lib/checks";
 import { CLAIM_STATUS, byStatus, claimsUnavailable, evidenceLine } from "../lib/learning";
@@ -101,6 +101,7 @@ function SamplePanel({ sample, admin }: { sample: Sample; admin: boolean }) {
     },
   });
   const held = q.data ? heldOf(q.data) : null;
+  const ask = q.data ? askOf(q.data) : null;
   return (
     <div className="space-y-2 rounded-md bg-muted/50 p-3 text-xs" data-testid="check-sample">
       {open && q.isLoading && <Skeleton className="h-10" />}
@@ -114,6 +115,12 @@ function SamplePanel({ sample, admin }: { sample: Sample; admin: boolean }) {
             <p className="text-muted-foreground">Reply</p>
             <p className="whitespace-pre-wrap break-words font-serif text-sm">{replyOf(q.data)}</p>
           </div>
+          {ask && (
+            <div data-testid="check-sample-ask">
+              <p className="text-muted-foreground">Question</p>
+              <p className="whitespace-pre-wrap break-words font-serif text-sm">{ask}</p>
+            </div>
+          )}
           {held && (
             <div data-testid="check-sample-held">
               <p className="text-muted-foreground">The job it would have started (held: a trial starts none)</p>
@@ -186,6 +193,7 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
   const known = workflowFor(check, others);
   const running = view.running.some((b) => b.claim === check.id);
   const at = `check:${check.id}`;
+  const unopened = unopenedOf(check, view);
   // What a person said about it, when that is the newest word on it (a judge's verdict names nobody).
   const said = check.latest?.mode === "asserted" && check.latest.by ? evidenceLine(check.latest) : null;
   const setCases = (cases: Check["cases"]) => acts.act(async () => void (await client.run("knowledge/cases", { claim: check.id, cases })));
@@ -210,7 +218,7 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
         <div className="min-w-0 flex-1 space-y-0.5">
           <p className="break-words text-sm font-medium leading-snug">{check.text}</p>
           <p className="text-xs text-muted-foreground">
-            {speakerLabel(check.speaker)} · {judged ? `${tallyWords(check.samples)} on the concept` : "Not run yet"}
+            {speakerLabel(check.speaker)} · {judged ? `${tallyWords(check.samples)} on the concept` : unopened ? unopenedWords(unopened) : "Not run yet"}
           </p>
           {said && <p className="break-words text-xs text-muted-foreground">{said}</p>}
         </div>
@@ -234,13 +242,19 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
       <ul className="space-y-0.5 pl-6">
         {check.cases.map((c, k) => {
           const ran = check.samples.filter((s) => !!c.id && s.case === c.id);
+          const missed = (c.id && view.unopened?.[c.id]) || 0;
           const spent = spendOf(ran);
           return (
             <li key={c.id ?? k} className="flex items-center gap-2" data-testid="check-case">
               <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={caseLabel(c)}>
                 {caseLabel(c)}
               </span>
-              <Dots samples={ran} at={`${at}:${c.id ?? k}`} picked={acts.picked} onPick={acts.onPick} />
+              {(ran.length > 0 || !missed) && <Dots samples={ran} at={`${at}:${c.id ?? k}`} picked={acts.picked} onPick={acts.onPick} />}
+              {missed > 0 && (
+                <span className="shrink-0 text-xs text-muted-foreground" data-testid="check-case-unopened">
+                  {unopenedWords(missed)}
+                </span>
+              )}
               {spent && (
                 <span className="shrink-0 text-xs tabular-nums text-muted-foreground" title={spent.runs > 1 ? `On average over ${spent.runs} runs` : undefined} data-testid="check-case-spend">
                   {spendWords(ran)}
@@ -423,7 +437,11 @@ export function ChecksSection({ id, name, admin, wide, onWide }: { id: string; n
             <li key={c.id} className="space-y-0.5" data-testid="concept-check" data-status={c.status}>
               <p className="break-words text-sm">{c.text}</p>
               <div className="flex items-center gap-2">
-                <Dots samples={c.samples} at={`check:${c.id}`} picked={null} onPick={() => onWide(true)} />
+                {c.samples.length > 0 || !unopenedOf(c, view) ? (
+                  <Dots samples={c.samples} at={`check:${c.id}`} picked={null} onPick={() => onWide(true)} />
+                ) : (
+                  <span className="text-xs text-muted-foreground">{unopenedWords(unopenedOf(c, view))}</span>
+                )}
                 {c.samples.length > 0 && <span className="text-xs text-muted-foreground">{tallyWords(c.samples)}</span>}
               </div>
             </li>

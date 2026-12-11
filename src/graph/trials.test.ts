@@ -27,7 +27,7 @@ import { ORCHESTRATOR_PAGE, ORCHESTRATOR_WORKFLOW, orchestratorRules } from "../
 import { createRegistry } from "../steps/registry.js";
 import { emptyUsage } from "../pricing.js";
 import { MemoryRunStore, type RunStore } from "../store.js";
-import { SEED_SPEAKER, createTrials, type ChecksView, type TrialsCapability } from "../trials.js";
+import { SEED_SPEAKER, createTrials, unjudgedLine, type ChecksView, type TrialsCapability } from "../trials.js";
 import type { ConceptSources, PageSource } from "../concept-sources.js";
 
 /** Strut's own Knowledge page shown to an admin: who adds a check as a person (`trials.addCheck`'s caller). */
@@ -387,6 +387,33 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.match((await trials.use({ test: old.id }) as { error: string }).error, /neither wording/);
   });
 
+  it("a sample whose run never opened the page has no verdict, and the page says so by case", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } }]);
+    // One workflow reads the page, the other answers without opening it.
+    await strut.workspace.publishWorkflowByContent(
+      "greeter",
+      ["name: greeter", "steps:", "  - id: page", "    type: context/concept", "    config: { name: Tone, frame: false }", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}" }', ""].join("\n"),
+    );
+    await strut.workspace.publishWorkflowByContent("shrug", ["name: shrug", "steps:", "  - id: result", "    type: pack", '    config: { text: "Hi." }', ""].join("\n"));
+    const added = ok(await trials.addCheck({ concept: "Tone", text: POLITE, by: "ada" }));
+    const [read, skipped] = ok(await trials.setCases({ claim: added.id, cases: [{ workflow: "greeter", input: {} }, { workflow: "shrug", input: {} }] })).cases;
+
+    ok(await trials.trial({ claim: added.id, n: 2 }));
+    const view = await settled(strut, "Tone");
+    assert.deepEqual(of(view, added.id).samples.map((s) => s.case), [read!.id, read!.id], "only the runs that read the page are judged");
+    assert.equal(view.problem, "2 of 4 samples have no verdict: their runs never opened the concept");
+    assert.deepEqual(view.unopened, { [skipped!.id]: 2 });
+
+    // The next run starts clean, and one that leaves nothing unjudged says nothing.
+    ok(await trials.setCases({ claim: added.id, cases: [{ workflow: "greeter", input: {} }] }));
+    ok(await trials.trial({ claim: added.id, n: 1 }));
+    const next = await settled(strut, "Tone");
+    assert.equal(next.problem, undefined);
+    assert.equal(next.unopened, undefined);
+  });
+
   it("a job's case runs as a job of its own, closed once its sample is judged, and what the job held is let go", async () => {
     // A tool that holds something past its run, as a pod is held, and the step that lets it go.
     const released: Array<{ job?: string; pod: string }> = [];
@@ -485,5 +512,16 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const after = await settled(strut, "Tone");
     assert.match(after.problem ?? "", /job_budget_spent: job "experiment"/);
     assert.equal(of(after, added.id).samples.length, 2, "nothing more was judged");
+  });
+});
+
+describe("what a batch left with no verdict, in a line", () => {
+  it("names the runs that never opened the page apart from the rest", () => {
+    assert.equal(unjudgedLine({ total: 8, missing: 6, unopened: 6 }), "6 of 8 samples have no verdict: their runs never opened the concept");
+    assert.equal(unjudgedLine({ total: 8, missing: 6, unopened: 0 }), "6 of 8 samples have no verdict: the judge gave none");
+    assert.equal(unjudgedLine({ total: 8, missing: 6, unopened: 0, why: "boom" }), "6 of 8 samples have no verdict: boom");
+    assert.equal(unjudgedLine({ total: 8, missing: 6, unopened: 4 }), "6 of 8 samples have no verdict: 4 of them never opened the concept; the judge gave none for 2");
+    assert.equal(unjudgedLine({ total: 8, missing: 6, unopened: 4, why: "boom" }), "6 of 8 samples have no verdict: 4 of them never opened the concept; 2 more: boom");
+    assert.equal(unjudgedLine({ total: 1, missing: 1, unopened: 0, why: "x".repeat(400) }), `1 of 1 samples have no verdict: ${"x".repeat(300)}…`);
   });
 });

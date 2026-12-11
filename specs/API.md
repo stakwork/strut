@@ -3194,7 +3194,9 @@ on each, and which of the two it `tried` (`change` until it is used, then
 `page`). The answer is `{ concept, ref_id, version, docs, fromGit?, checks:
 [{ id, text, status, speaker?, latest?, cases, samples }], tests: [{ id,
 at, page: { version, docs, samples }, change: { … }, live, tried }], running: [{
-id, test?, claim?, total, done, errors }], problem? }`, a sample `{ run,
+id, test?, claim?, total, done, errors }], problem?, unopened? }` (`problem`: what the
+last run left with no verdict, in a line; `unopened`: of those, the samples
+whose run never opened the page, by case id), a sample `{ run,
 workflow?, supports, content?, at?, case?, trial?, ms?, cost? }` (`case`: the id of
 the TestCase a trial replayed; `ms` and `cost`, a trial's only: how long its
 run took and what its model calls cost in dollars, 0 when none did, from the
