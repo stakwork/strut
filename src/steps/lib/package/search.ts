@@ -18,7 +18,7 @@ export default defineStep({
     "Search for PACKAGES — workflows, steps, apps and Concepts someone already built and published — before writing an integration yourself. " +
     "Every word of `query` must match a package's name, description or publisher. Returns { packages, peers, errors }: " +
     "`packages` from the indexes this strut server follows, each { package, publisher, version, digest, description?, license?, requires?, index, detail? } — `detail` is what the release HOLDS, read off its archive: `apps` (each with its title and `can`), the counts of `workflows`, `steps` and `concepts`, the `secrets` it needs, `can: { spends, acts, code }` (whether running it reaches a model call, a step that acts on the world, or code — a reading of its files, not a check) and whether it has a `readme`; package/get reads the whole page. " +
-    "`peers` the packages the other struts on file have installed, each { peer, package, version?, digest? }; " +
+    "`peers` what each strut server this one is linked to keeps on its latest, each { peer, package, version, digest, description? } — package/follow { from: peer, package } follows one here; " +
     "`errors` an index or peer that could not be read. " +
     INSTALL_IS_A_PERSONS_ACT,
   input: z.object({
@@ -29,6 +29,8 @@ export default defineStep({
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     const cap = ctx.services?.packages;
     if (!cap) throw new Error("package/search needs strut's package indexes (ctx.services.packages); the standard strut server provides them.");
-    return cap.search(cfg.query, { limit: cfg.limit });
+    // The linked struts as the person reaches them (their own link, else the box's).
+    const actor = ctx.principal ?? ctx.actor;
+    return cap.search(cfg.query, { limit: cfg.limit, ...(actor ? { actor } : {}) });
   },
 });

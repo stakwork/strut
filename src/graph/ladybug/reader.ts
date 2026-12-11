@@ -88,6 +88,7 @@ import {
   untypedOut,
 } from "../search.js";
 import { BRANCH_NAMESPACE_PREFIX, branchedNamespace, type BranchesHeld } from "../search.js";
+import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "../claims.js";
 import { THING_TYPE } from "../strut-schemas.js";
 
 /** The type a branch's namespace holds (`ReadScope.concepts`). */
@@ -126,6 +127,8 @@ const EDGE_LIVE = (alias: string) => `${alias}.deleted_at IS NULL`;
 const live = (alias: string, all?: boolean) => (all ? "true" : LIVE(alias));
 /** A data node: the ontology's Schema rows, the edges' search rows (`EdgeText`), merge records and dictation's mishearings are not read, walked or counted. */
 const DATA = (alias: string) => `NOT ${alias}.node_type IN [${HIDDEN_TYPES.map(lit).join(", ")}]`;
+/** A node or edge not in `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
+const NOT_SEALED = (alias: string) => `(${alias}.namespace IS NULL OR ${alias}.namespace <> '${SEALED_CLAIMS_NAMESPACE}')`;
 
 /** Which temporal edges a read shows, as one condition on an edge or a
  *  search row (both hold the clocks; a plain edge has none, so it always
@@ -188,7 +191,9 @@ interface ScopeSql {
   edge(alias: string): string;
   params: Params;
 }
-const UNSCOPED: ScopeSql = { node: () => "", edge: () => "", params: {} };
+/** The default read scope: every namespace but `sealed`, an eval's claims
+ *  (src/graph/claims.ts), which no typed read shows. */
+const UNSCOPED: ScopeSql = { node: (a) => ` AND ${NOT_SEALED(a)}`, edge: (a) => ` AND ${NOT_SEALED(a)}`, params: {} };
 
 /** A fact search's filter over the search rows, and its full-text read. */
 interface FactQuery {
@@ -240,8 +245,8 @@ export class LadybugReader implements GraphReader {
     const branch = (a: string) =>
       concepts ? ` AND ((${a}.node_type = '${CONCEPT}' AND ${a}.namespace = $scope_concepts) OR (${a}.node_type <> '${CONCEPT}' AND ${a}.namespace <> $scope_concepts))` : "";
     return {
-      node: (a) => `${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${hidden.length ? ` AND NOT ${a}.node_type IN $scope_hidden` : ""}${branch(a)}`,
-      edge: (a) => (ns ? ` AND ${a}.namespace IN $scope_ns` : ""),
+      node: (a) => `${UNSCOPED.node(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${hidden.length ? ` AND NOT ${a}.node_type IN $scope_hidden` : ""}${branch(a)}`,
+      edge: (a) => `${UNSCOPED.edge(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}`,
       params: { ...(ns ? { scope_ns: ns } : {}), ...(hidden.length ? { scope_hidden: hidden } : {}), ...(concepts ? { scope_concepts: concepts } : {}) },
     };
   }
@@ -283,6 +288,7 @@ export class LadybugReader implements GraphReader {
   async registerNamespace(name: string): Promise<{ namespace: string; created: boolean }> {
     const ns = namespaceName(String(name ?? ""), this.engine.namespace);
     if (!String(name ?? "").trim() || ns === null) throw new GraphReadError("INVALID_INPUT", `${String(name)} is not a namespace name`);
+    if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_INPUT", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved`);
     const held = await this.engine.query(`MATCH (n:Node {namespace: $ns}) RETURN n.ref_id AS r LIMIT 1`, { ns });
     return { namespace: ns, created: held.length === 0 };
   }
@@ -290,6 +296,7 @@ export class LadybugReader implements GraphReader {
   async resolveNamespace(namespace: string | undefined): Promise<string> {
     const ns = namespaceName(namespace, this.engine.namespace);
     if (ns === null) throw new GraphReadError("INVALID_NAMESPACE", `${String(namespace)} is not a namespace name`);
+    if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     return ns;
   }
 
@@ -381,6 +388,7 @@ export class LadybugReader implements GraphReader {
   }
 
   async neighbors(ref_id: string, p: NeighborsParams = {}): Promise<{ nodes: NodeEnvelope[]; edges: EdgeEnvelope[] }> {
+    if (p.namespace !== undefined) await this.resolveNamespace(p.namespace);
     // A deleted source shows nothing, though it keeps its edges; deleted
     // edges are hidden. `include_deleted` shows them all.
     const sc = await this.sql();
@@ -457,7 +465,7 @@ export class LadybugReader implements GraphReader {
     if (ref_ids.length === 0) return { edges: [], truncated: false };
     const all = [...new Set([...ref_ids, ...among])];
     const sc = await this.sql();
-    const scoped = sc.node("a") + sc.node("b") + sc.edge("r");
+    const scoped = `` + sc.node("a") + sc.node("b") + sc.edge("r");
     const rows = [
       ...(await this.engine.query(
         `UNWIND $ids AS id MATCH (a:Node {ref_id: id})-[r]->(b:Node)

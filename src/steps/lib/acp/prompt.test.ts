@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import acpStep, { ACP_PRESETS, decidePermission, parseAgent, strutToolOf } from "./prompt.js";
+import acpStep, { ACP_PRESETS, CHECKLIST_NOTE, decidePermission, parseAgent, strutToolOf } from "./prompt.js";
 import modelsStep, { readAgentModels } from "./models.js";
 import { startLocal } from "../../../shell.js";
 import { SignInRequired, signInMessage, signInRequired, terminalCommand } from "./_sign-in.js";
@@ -29,6 +29,10 @@ import { SignInRequired, signInMessage, signInRequired, terminalCommand } from "
  * `default`, or `big` for legacy), its closing chunk says " model=<id>",
  * and with FAKE_SWITCH it moves to `small` during the prompt
  * (config_option_update). Every number of starts goes to FAKE_STARTS.
+ * With FAKE_LAST it ends with the prompt's last block, when that is text
+ * after the first. With FAKE_TODO (a JSON list of plan entries) each prompt sends it twice
+ * as a `plan` update, its to-do list, as Claude's adapter does, and
+ * session/load replays a stale one.
  */
 const FAKE_AGENT = `
 const rl = require("node:readline").createInterface({ input: process.stdin });
@@ -71,6 +75,7 @@ rl.on("line", (line) => {
     const id = m.params.sessionId;
     turns[id] = Number(process.env.FAKE_PRIOR_TURNS || 0);
     update(id, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "(replayed history)" } });
+    if (process.env.FAKE_TODO) update(id, { sessionUpdate: "plan", entries: [{ content: "An old step", priority: "low", status: "in_progress" }] });
     return send({ id: m.id, result: { modes, ...sessionModels() } });
   }
   if (m.method === "session/set_config_option" && shape === "config" && m.params.configId === "model") { model = m.params.value; return send({ id: m.id, result: { configOptions: modelOptions() } }); }
@@ -83,9 +88,11 @@ rl.on("line", (line) => {
     if (process.env.FAKE_SWITCH) { model = "small"; update(sid, { sessionUpdate: "config_option_update", configOptions: modelOptions() }); }
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Turn " + turns[sid] + ": " } });
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "looking." } });
+    if (process.env.FAKE_TODO) for (let i = 0; i < 2; i++) update(sid, { sessionUpdate: "plan", entries: JSON.parse(process.env.FAKE_TODO) });
     update(sid, { sessionUpdate: "tool_call", toolCallId: "e1", title: "Write calc.py", kind: "edit", status: "completed", locations: [{ path: process.cwd() + "/calc.py" }] });
     update(sid, { sessionUpdate: "tool_call", toolCallId: "t1", title: "Run tests", kind: "execute", status: "pending" });
-    pendingPerm = { prompt: m.id, sid, said: m.params.prompt[0].text };
+    const blocks = m.params.prompt;
+    pendingPerm = { prompt: m.id, sid, said: blocks[0].text, last: blocks.length > 1 && blocks[blocks.length - 1].type === "text" ? blocks[blocks.length - 1].text : "" };
     if (process.env.FAKE_PLAN) {
       // Ask to leave plan mode first; the answer is ignored, then the shell call asks too.
       send({ id: 98, method: "session/request_permission", params: { sessionId: sid, toolCall: { toolCallId: "p1", title: "Ready to code?", kind: "switch_mode", rawInput: { plan: "1. Fix add()" } },
@@ -101,7 +108,7 @@ rl.on("line", (line) => {
     const { sid, prompt } = pendingPerm;
     update(sid, { sessionUpdate: "tool_call_update", toolCallId: "t1", status: ok ? "completed" : "failed", content: [{ type: "content", content: { type: "text", text: ok ? "3 passed" : "denied" } }] });
     const leak = process.env.ACP_TEST_LEAK ? " leak=" + process.env.ACP_TEST_LEAK : "";
-    const echo = process.env.FAKE_ECHO ? " prompt=" + pendingPerm.said : "";
+    const echo = (process.env.FAKE_ECHO ? " prompt=" + pendingPerm.said : "") + (process.env.FAKE_LAST && pendingPerm.last ? " last=" + pendingPerm.last : "");
     const ran = shape ? " model=" + model : "";
     update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: (ok ? "All good." : "Could not run tests.") + leak + echo + ran } });
     update(sid, { sessionUpdate: "usage_update", used: 10, size: 100, cost: { amount: 0.01 * turns[sid], currency: "USD" } });
@@ -111,7 +118,7 @@ rl.on("line", (line) => {
 });
 `;
 
-function setup(control?: { state: string; checkpoint: () => Promise<void> }) {
+function setup(control?: { state: string; checkpoint: () => Promise<void> }, more: Record<string, any> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "acp-test-"));
   const agent = join(dir, "fake-agent.cjs");
   writeFileSync(agent, FAKE_AGENT);
@@ -121,7 +128,8 @@ function setup(control?: { state: string; checkpoint: () => Promise<void> }) {
     path: "wf/work",
     scope: {},
     input: {},
-    services: { dataDir: dir },
+    ...more,
+    services: { dataDir: dir, ...more.services },
     emit: async (e: Record<string, any>) => void events.push(e),
     ...(control ? { control } : {}),
   } as any;
@@ -289,6 +297,44 @@ describe("acp/prompt", () => {
     const none = await run({ prompt: "x", mode: "auto", model: "small" });
     assert.equal(none.model, undefined);
     assert.equal(none.text, "Turn 1: looking.\n\nAll good.");
+  });
+
+  it("on a job's turn the agent's plan is the job's checklist, and Claude Code keeps one; a replayed plan, a sub-agent's or a run with no job tells no job", async () => {
+    const told: unknown[][] = [];
+    const jobs = { notify: (...a: unknown[]) => void told.push(a) };
+    const todo = JSON.stringify([
+      { content: "Read the code", priority: "high", status: "completed" },
+      { content: "Fix add()", priority: "high", status: "in_progress" },
+    ]);
+    const { run } = setup(undefined, { job: "j1", services: { jobs } });
+    await run({ prompt: "one", session: "job-1", mode: "auto" }, { FAKE_TODO: todo });
+    // The second turn loads the thread, which replays "An old step".
+    await run({ prompt: "two", session: "job-1", mode: "auto" }, { FAKE_TODO: todo });
+    const update = {
+      kind: "status",
+      id: "r1",
+      runId: "r1",
+      title: "Fix add()",
+      detail: { items: [{ text: "Read the code", state: "done" }, { text: "Fix add()", state: "doing" }] },
+    };
+    assert.deepEqual(told, [["j1", update], ["j1", update]], "once a turn: a plan that says nothing new is not sent again");
+    await setup(undefined, { job: "j1", agentTool: true, services: { jobs } }).run({ prompt: "x", mode: "auto" }, { FAKE_TODO: todo });
+    await setup(undefined, { services: { jobs } }).run({ prompt: "x", mode: "auto" }, { FAKE_TODO: todo });
+    assert.equal(told.length, 2);
+    // Claude Code keeps a to-do list on a job's turn: its task tools are on.
+    const started: Array<Record<string, string> | undefined> = [];
+    let fake = "";
+    const startProgram = (o: any) => (started.push(o.env), startLocal({ ...o, cmd: process.execPath, args: [fake] }));
+    const claude = setup(undefined, { job: "j1", startProgram, services: { jobs } });
+    fake = join(claude.dir, "fake-agent.cjs");
+    const onJob = await claude.run({ agent: "claude", prompt: "x", mode: "auto" }, { FAKE_TODO: todo, FAKE_LAST: "1" });
+    const noJob = await setup(undefined, { startProgram }).run({ agent: "claude", prompt: "x", mode: "auto" });
+    assert.ok(onJob.text.endsWith(" last=" + CHECKLIST_NOTE), "the note asking for the list ends the job turn's message");
+    assert.doesNotMatch(noJob.text, /last=/);
+    assert.equal(started[0]?.["CLAUDE_CODE_ENABLE_TODO_TOOLS"], "1");
+    assert.equal(started[0]?.["FAKE_TODO"], todo, "beside the step's own env");
+    assert.equal(started[1]?.["CLAUDE_CODE_ENABLE_TODO_TOOLS"], undefined, "not on a turn with no job");
+    assert.equal(told.length, 3);
   });
 
   it("rejects a session name a missing template would produce", async () => {

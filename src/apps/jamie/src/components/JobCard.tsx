@@ -6,10 +6,13 @@
 // job's question (with a password box when it asks for a secret), why it
 // failed, a captcha. So does what the job holds at an address (a pod's
 // app, `urls` in `job/get`): a row that opens it beside the chat, or in a tab.
+// With details on, its run's own details line once it settled: the job's
+// model, time, spend and tool calls, which the turn that started it never counts.
 import { useContext, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, ExternalLink, Loader2, LoaderCircle, Monitor, Square } from "lucide-react";
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
+import { friendlyError } from "@strut/kit/folds";
 import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
@@ -21,10 +24,12 @@ import type { ArtifactRef, JobHold, JobView } from "../lib/types";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ClaimsPanel } from "./ClaimsPanel";
 import { Deliverables } from "./Deliverables";
+import { DetailsLine } from "./DetailsLine";
 import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
 import { Pill, errorText } from "./bits";
 import { ConceptStrip } from "./ConceptStrip";
+import { ErrorCard } from "./ErrorCard";
 import { SecretBox } from "./SecretBox";
 import type { RunConcept } from "../lib/types";
 import { useReadOnly, useViewer } from "../viewer";
@@ -55,6 +60,8 @@ interface JobCardProps {
   onSelectConcept?: (refId: string, name: string, peer?: string) => void;
   /** Every Concept the conversation read, in the artifacts panel. */
   onOpenConcepts?: () => void;
+  /** Show the run's details line (the thread's details toggle). */
+  showDetails?: boolean;
 }
 
 /** A turn that names no workflow for its job run (saved before
@@ -65,7 +72,7 @@ export function JobCard(props: JobCardProps) {
   return <JobRunCard {...props} {...(workflow ? { workflow } : {})} />;
 }
 
-function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConcept, onOpenConcepts }: JobCardProps) {
+function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConcept, onOpenConcepts, showDetails }: JobCardProps) {
   const run = useRun(workflow ?? "", runId, { live: true });
   const status = run.data?.status ?? (run.isError ? "unreadable" : "running");
   const running = inFlight(status);
@@ -98,6 +105,7 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
     return pr && !threadCards.has(prKey(pr));
   });
   const error = run.data?.error?.message;
+  const friendly = error ? friendlyError(error) : null;
   // A secret the build asks for (`ask.secret`): a box under the question,
   // for the person who started the job, until the job takes another turn —
   // never for a build that ran on another strut, whose secret is there.
@@ -132,6 +140,7 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
     );
   };
   const actors = view.data?.actors;
+  const details = showDetails ? view.data?.runs.find((r) => r.runId === runId)?.details : undefined;
   const secret = status === "success" && !peer ? askedSecret(out.ask) : null;
   const secretBox =
     secret && (!actors || (!!viewer && actors.includes(viewer))) && !answeredSince(view.data?.runs, runId) ? (
@@ -174,7 +183,15 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
         </div>
       )}
       {!open && secretBox && <div className="px-3 pb-2">{secretBox}</div>}
-      {!open && error && status === "error" && <p className="border-t px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{error}</p>}
+      {!open && error && status === "error" && (
+        friendly ? (
+          <div className="border-t px-3 py-2">
+            <ErrorCard error={friendly} compact />
+          </div>
+        ) : (
+          <p className="border-t px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{error}</p>
+        )
+      )}
       {!open && [...prs, ...captchas].map((a) => (
         <div key={a.id} className="border-t px-3 py-2">
           <ArtifactCard artifact={a} runs={runs} job={job} {...(conversation ? { conversation } : {})} />
@@ -189,7 +206,7 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
             </div>
           )}
           {secretBox}
-          {error && <p className="text-xs text-rose-700 dark:text-rose-300">{error}</p>}
+          {error && (friendly ? <ErrorCard error={friendly} compact /> : <p className="text-xs text-rose-700 dark:text-rose-300">{error}</p>)}
           <Deliverables
             items={artifacts.map((artifact) => ({ artifact, job }))}
             runs={runs}
@@ -198,6 +215,7 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
           {view.data?.claims && view.data.claims.length > 0 && <ClaimsPanel job={job} claims={view.data.claims} run={claimsRun(view.data.runs, runId, workflow)} />}
         </div>
       )}
+      {details && <DetailsLine details={details} className="border-t px-3 py-1.5" />}
     </div>
   );
 }

@@ -189,22 +189,6 @@ export function livePicture(
   };
 }
 
-/** A claim's pill: its status, or that it waits on a person's look. */
-export type ClaimPill = LedgerClaim["status"] | "needs a look";
-
-/** The evidence id an external check waits on (a person's look), if any. */
-export function openSlot(claim: Pick<LedgerClaim, "checks">): string | undefined {
-  for (const c of claim.checks) {
-    const v: LastVerify | undefined = c.lastVerify;
-    if (v && "planned" in v) return v.planned;
-  }
-  return undefined;
-}
-
-export function claimPill(claim: LedgerClaim): ClaimPill {
-  return openSlot(claim) && claim.status !== "refuted" ? "needs a look" : claim.status;
-}
-
 /** How a check did on the latest pass, in words. */
 export function checkWords(v: LastVerify | undefined): string | null {
   if (!v) return null;
@@ -225,9 +209,9 @@ export function checkWords(v: LastVerify | undefined): string | null {
   }
 }
 
-/** Claims that need the person first: a look, then refuted, then the rest. */
+/** What is wrong first: refuted, then never verified, then the rest. */
 export function sortClaims(claims: readonly LedgerClaim[]): LedgerClaim[] {
-  const rank = (c: LedgerClaim) => ({ "needs a look": 0, refuted: 1, unknown: 2, stale: 3, supported: 4 })[claimPill(c)];
+  const rank = (c: LedgerClaim) => ({ refuted: 0, unknown: 1, stale: 2, supported: 3 })[c.status];
   return [...claims].sort((a, b) => rank(a) - rank(b));
 }
 
@@ -362,6 +346,20 @@ export function answeredSince(runs: Array<{ runId: string; parentRunId?: string 
   return !!runs?.some((r) => !r.parentRunId && r.runId !== runId && Number(r.runId) > Number(runId));
 }
 
+/** Has the job taken a turn since it delivered the artifact at `url` (using
+ *  `view.artifacts`'s own `runId` when present, else `fallbackRunId`)? */
+export function artifactAnswered(
+  view: Pick<JobView, "runs" | "artifacts"> | undefined,
+  url: string | undefined,
+  fallbackRunId: string | undefined,
+): boolean {
+  const path = url?.split(/[?#]/, 1)[0];
+  const delivered =
+    (path ? view?.artifacts?.find((a) => a.url?.split(/[?#]/, 1)[0] === path && a.runId)?.runId : undefined) ??
+    fallbackRunId;
+  return !!delivered && answeredSince(view?.runs, delivered);
+}
+
 // ── What the job holds (plans/job-claims.md §3) ──────────────────────────
 // `job/get`'s `holds`: what the job keeps alive beyond a run, as the tool
 // that claimed it wrote it — a pod, with its workspace's name in `note`, its
@@ -449,7 +447,8 @@ export function holdRows(job: string, holds: readonly JobHold[] | undefined, url
 }
 
 /** Opens a Concept page in the Knowledge app, by its ref_id. */
-export const conceptLink = (refId: string) => `?app=${encodeURIComponent("strut/knowledge")}&input=${encodeURIComponent(`node=${refId}`)}`;
+export const conceptLink = (refId: string, options?: { open?: "page" | "tab" }) =>
+  `?app=${encodeURIComponent("strut/knowledge")}&input=${encodeURIComponent(`node=${refId}`)}${options?.open ? `&open=${options.open}` : ""}`;
 
 /** When a hold was taken, short: the time today, else the day and time. */
 export function sinceWords(since: string | undefined, now = new Date()): string | undefined {

@@ -17,6 +17,7 @@ import { runWorkflow } from "../../runner.js";
 import { MemoryRunStore } from "../../store.js";
 import { createRegistry } from "../registry.js";
 import type { LlmAuth } from "../../llm.js";
+import { setEnv } from "../../test-util/public-door.js";
 import image from "./image.js";
 
 // The `image` step, OFFLINE: a stand-in `fetch` plays each provider (and a
@@ -72,7 +73,10 @@ describe("image step", () => {
   let dir = "";
   let artifacts: ArtifactsCapability;
   let stub: ReturnType<typeof stubFetch> | undefined;
+  let restoreEnv: (() => void) | undefined;
   beforeEach(() => {
+    // No OPENAI_BASE_URL (a pod's commands carry their gateway's): the SDK would send there.
+    restoreEnv = setEnv({ OPENAI_BASE_URL: undefined });
     dir = mkdtempSync(join(tmpdir(), "strut-image-"));
     artifacts = fileArtifactsCapability(join(dir, "artifacts"));
     setModelCatalog(parseModelCatalog(CATALOG));
@@ -81,6 +85,7 @@ describe("image step", () => {
     stub?.restore();
     stub = undefined;
     setModelCatalog(undefined);
+    restoreEnv?.();
     rmSync(dir, { recursive: true, force: true });
   });
 

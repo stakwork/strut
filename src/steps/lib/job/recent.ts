@@ -41,14 +41,14 @@ export default defineStep({
 });
 
 /** What a job delivered, in a few words: its newest pull request as
- *  `owner/repo#n` with the state the job last reported (no call to GitHub),
+ *  `owner/repo#n` with the state the job last reported (no call to its forge),
  *  else its newest deliverable's title. */
 function deliveredBy(artifacts: readonly JobArtifact[]): { delivered?: string; link?: string } {
   for (const a of artifacts) {
     const pr = prOf(a);
     if (!pr) continue;
     const state = stateOf(a.content);
-    return { delivered: `delivered ${pr.owner}/${pr.repo}#${pr.number}${state ? ` (${state})` : ""}`, link: pr.url };
+    return { delivered: `delivered ${pr.repo}#${pr.number}${state ? ` (${state})` : ""}`, link: pr.url };
   }
   const newest = artifacts[0];
   return newest ? { delivered: `delivered "${newest.title}"` } : {};

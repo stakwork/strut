@@ -3,7 +3,8 @@
 // recordings, videos — in a strip of thumbnails, a click opening one in full
 // under the strip (a video beside the chat), brought into view on a phone; things to read or act on as
 // cards; reference material (a log, JSON, code, a diff) folded into one
-// line, each name opening its card under it.
+// line, each name opening its file beside the chat, or the words it carries
+// under it.
 import { Fragment, useState, type ReactNode } from "react";
 import { Play, Video } from "lucide-react";
 import { useHost, useRunFileUrl } from "@strut/kit";
@@ -22,6 +23,7 @@ interface Laid {
 /** `card(shown, open)`: the caller's card for one deliverable, open at once
  *  when a thumbnail or a folded name asked for it. */
 export function Deliverables({ items, runs, card }: { items: Shown[]; runs: TurnRuns; card: (shown: Shown, open?: boolean) => ReactNode }) {
+  const host = useHost();
   const [open, setOpen] = useState<string | null>(null);
   const toggle = (key: string) => setOpen((o) => (o === key ? null : key));
   const laid = items.map((shown) => {
@@ -53,7 +55,12 @@ export function Deliverables({ items, runs, card }: { items: Shown[]; runs: Turn
           {folded.map((l, i) => (
             <Fragment key={l.key}>
               {i > 0 && ", "}
-              <button type="button" onClick={() => toggle(l.key)} aria-expanded={open === l.key} className={cn("cursor-pointer hover:text-foreground hover:underline", open === l.key && "text-foreground")}>
+              <button
+                type="button"
+                onClick={() => (l.place.show === "link" ? void host.openLink(l.place.href) : toggle(l.key))}
+                {...(l.place.show === "link" ? { title: "Open beside the chat" } : { "aria-expanded": open === l.key })}
+                className={cn("cursor-pointer hover:text-foreground hover:underline", open === l.key && "text-foreground")}
+              >
                 {l.shown.artifact.title}
               </button>
             </Fragment>

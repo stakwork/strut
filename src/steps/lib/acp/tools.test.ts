@@ -726,7 +726,7 @@ describe("the seeded workflows' turn on an ACP agent (plans/agent-containers.md 
     assert.deepEqual(first.blocks, ["text", "image", "resource_link"], "the file on the turn it came with");
     assert.deepEqual(second.blocks, ["text"], "not on the next prompt: the agent's thread has it");
     assert.equal(second.started, "ok", "job_start took the earlier turn's file by name");
-    assert.deepEqual(job.blocks, ["text", "image", "resource_link"], "the job got the file");
+    assert.deepEqual(job.blocks, ["text", "image", "resource_link", "text"], "the job got the file, and its checklist note last");
     assert.equal(job.model, "default", "no model picked for the conversation: the job runs on the agent's own, as its turns do");
   });
 

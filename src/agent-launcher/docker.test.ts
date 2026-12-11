@@ -106,7 +106,9 @@ before(async () => {
     res.end(json === undefined ? "" : JSON.stringify(json));
   });
   // `exec/start` hands the connection over, as Docker does: its JSON body
-  // first, then `101`, then frames out and raw stdin in.
+  // first, then `101`, then frames out and raw stdin in. The body comes in
+  // `head` on Node 24 and through `req` on Node 26; what follows it, on the
+  // socket.
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     const length = Number(req.headers["content-length"] ?? 0);
     let buf = head;
@@ -126,6 +128,7 @@ before(async () => {
       const id = c.url.split("/")[3]!;
       (sessions[id] ?? (async (s) => s.end()))(socket, stdin).catch(() => socket.destroy());
     };
+    req.on("data", onData);
     socket.on("data", onData);
     socket.on("end", () => resolveStdin(stdinText)); // the client's half-close: stdin's end
     onData(Buffer.alloc(0));

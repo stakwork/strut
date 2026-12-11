@@ -22,7 +22,7 @@ import { MemoryRunStore } from "../store.js";
 import { WorkspaceManager } from "../workspace.js";
 import { derivePackageDetail } from "./detail.js";
 import { readPackage } from "./format.js";
-import { eventMatches, jobEndedInput, matches, ON_CHAIN_MAX, type InstalledTrigger } from "./on.js";
+import { eventMatches, jobEndedInput, matches, ON_CHAIN_MAX, payoutMatches, payoutPaidInput, type InstalledTrigger } from "./on.js";
 import { WAKE_REPLY_MAX } from "../wake.js";
 
 const PKG = "acme/devbox";
@@ -73,6 +73,14 @@ describe("strut.yaml's on: key (readPackage)", () => {
     assert.deepEqual(d.workflows.find((w) => w.name === "setup")?.on, ["when a job's turn ends, as the job's person"]);
   });
 
+  it("resolves a payout.paid entry to the event and the package's own workflow, which the install card says", async () => {
+    const dir = await writeTree(manifest("on:\n  - event: payout.paid\n    workflow: setup\n"));
+    const info = await readPackage(dir);
+    assert.deepEqual(info.on, [{ event: "payout.paid", workflow: `${PKG}/setup` }]);
+    const d = await derivePackageDetail({ ...info, dir });
+    assert.deepEqual(d.workflows.find((w) => w.name === "setup")?.on, ["when a worker's payout is paid, as the workflow's owner"]);
+  });
+
   it("refuses a workflow not the package's, an entry with no op or two, a bad type, a key it does not know, the same entry twice", async () => {
     const refusal = async (on: string) => {
       try {
@@ -86,8 +94,8 @@ describe("strut.yaml's on: key (readPackage)", () => {
     assert.match(await refusal("on:\n  - workflow: setup\n"), /on\[0\]: an entry names one op — created, updated or deleted — and its type/);
     assert.match(await refusal("on:\n  - created: Workspace\n    updated: Workspace\n    workflow: setup\n"), /names one op .* not created and updated/);
     assert.match(await refusal("on:\n  - created: 9lives\n    workflow: setup\n"), /on\[0\]\.created: a graph type is a letter/);
-    assert.match(await refusal("on:\n  - event: actor.removed\n    workflow: setup\n"), /on\[0\]\.event: "actor\.removed" is not an event strut sends — the one is job\.ended/);
-    assert.match(await refusal("on:\n  - event: job.ended\n    created: Workspace\n    workflow: setup\n"), /names one op .* or one event \(job\.ended\), not created and event/);
+    assert.match(await refusal("on:\n  - event: actor.removed\n    workflow: setup\n"), /on\[0\]\.event: "actor\.removed" is not an event strut sends — they are job\.ended, payout\.paid/);
+    assert.match(await refusal("on:\n  - event: job.ended\n    created: Workspace\n    workflow: setup\n"), /names one op .* or one event \(job\.ended, payout\.paid\), not created and event/);
     assert.match(await refusal("on:\n  - event: job.ended\n    workflow: setup\n  - event: job.ended\n    workflow: setup\n"), /on\[1\]: event: job\.ended runs setup twice/);
     assert.match(await refusal("on:\n  - created: Workspace\n    workflow: setup\n  - created: Workspace\n    workflow: setup\n"), /on\[1\]: created: Workspace runs setup twice/);
   });
@@ -230,6 +238,25 @@ describe("what a job turn's end starts (eventMatches, jobEndedInput)", () => {
       text: undefined,
       artifacts: [{ title: "Add the page", kind: "pull_request", url: "https://github.com/acme/site/pull/12", summary: "The page" }, { title: "Notes" }],
     });
+  });
+});
+
+describe("what a payout paid starts (payoutMatches, payoutPaidInput)", () => {
+  it("each payout.paid entry, of every package, its mark naming the payout; the input is the payout as the hook has it", () => {
+    const triggers: InstalledTrigger[] = [
+      { package: "acme/desk", event: "payout.paid", workflow: "acme/desk/line" },
+      { package: "acme/books", event: "payout.paid", workflow: "acme/books/book" },
+      { package: "acme/desk", event: "job.ended", workflow: "acme/desk/link" },
+    ];
+    const payout = { key: "pay-1", worker: "secp:abc", msat: 2_000_000 };
+    assert.deepEqual(payoutMatches(triggers, payout), [
+      { trigger: triggers[0], mark: { package: "acme/desk", event: "payout.paid", payout: "pay-1", by: "payout:pay-1", depth: 1 } },
+      { trigger: triggers[1], mark: { package: "acme/books", event: "payout.paid", payout: "pay-1", by: "payout:pay-1", depth: 1 } },
+    ]);
+    assert.deepEqual(payoutPaidInput(payout), { event: "payout.paid", key: "pay-1", worker: "secp:abc", msat: 2_000_000 });
+    // A payout.paid run's own writes, and a job it runs, are held to its chain as any on: run's.
+    const fromLine = payoutMatches(triggers, payout)[0]!.mark;
+    assert.deepEqual(eventMatches(triggers, "job.ended", "j-1", { runId: "r1", actor: "alice", mark: fromLine }).launches.map((l) => l.trigger.workflow), []);
   });
 });
 

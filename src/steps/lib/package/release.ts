@@ -9,7 +9,8 @@ import { PACKAGE_DIGEST, PACKAGE_NAME } from "../../../packages/format.js";
  * yes (plans/private-registry.md §2.4). Releasing points the `stable`
  * channel at a release — the latest, what `main` holds, by default; an
  * earlier one is a roll back — so every strut that follows released
- * packages from this server takes it at its next sync. An outward act on
+ * packages from this server takes it at its next sync, and a package on
+ * the store moves there with it (package-homes Decided 28). An outward act on
  * the team's machines, so the step runs ONLY as a proposal an admin
  * accepted (`approver: "admin"`), and the door behind it
  * (`ctx.services.packages.release`, createStrut) checks the accepted record
@@ -44,6 +45,7 @@ export default defineStep({
   description:
     "Release a package of this strut server's catalog: put a release out to everyone who follows released packages from this server (the team's desktops on `stable`). " +
     "Without `digest` it releases the latest, what the team pushed last; an earlier release rolls back. " +
+    "A package on the store goes on the store at that release too. " +
     "The call becomes a proposal on a card that says which release goes out and which it replaces; strut releases it when an ADMIN accepts and tells you the result on a later turn. " +
     "Never releases on its own: a direct call is refused. When the person is not an admin, the call is refused (admin_required:) — tell them an admin releases it.",
   input,
@@ -58,19 +60,24 @@ export default defineStep({
     }
     const title = back ? `Roll back ${cfg.package} to ${release.version}` : `Release ${cfg.package} ${release.version}`;
     const replaces = ch.released ? (ch.released.digest === release.digest ? "nothing: it is released already" : ch.released.version) : "nothing: it is the first release";
+    // The store shows what is Released: a package on it moves with the release.
+    const store = ch.store && ch.store.digest !== release.digest ? ch.store : undefined;
     const fields: CardField[] = [
       { label: "Package", value: cfg.package, kind: "ref" },
       { label: back ? "Rolls back to" : "Releases", value: release.version },
       { label: "Replaces", value: replaces },
+      ...(store ? [{ label: "Store", value: `${release.version}, in place of ${store.version}` }] : []),
     ];
     const summary =
       `Puts ${cfg.package} ${release.version} out to everyone who follows released packages from this server, at their next sync` +
       (ch.released && ch.released.digest !== release.digest ? `, in place of ${ch.released.version}.` : ".") +
+      (store ? ` It goes on the store too, in place of ${store.version}.` : "") +
       (release.yanked ? ` That release is withdrawn here (${release.yanked}), so the release will be refused.` : "");
     return { title, summary, fields, actions: { accept: back ? "Roll back" : "Release", reject: "Don't release" } };
   },
-  outcome(out: { package?: string; version?: string }) {
-    return out?.version ? `Released ${out.package} ${out.version}.` : "Released.";
+  outcome(out: { package?: string; version?: string; store?: boolean }) {
+    if (!out?.version) return "Released.";
+    return `Released ${out.package} ${out.version}${out.store ? ", on the store too" : ""}.`;
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     if (!ctx.proposal) {

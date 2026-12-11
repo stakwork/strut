@@ -33,6 +33,7 @@ import type { LedgerClaim } from "../ledger.js";
 import { createVerifier, type VerifyResult, type Verifier } from "../verify.js";
 import { projectionsSettled } from "./projector.js";
 import type { GraphBackend } from "./backend.js";
+import { readConceptTreeVersion } from "./concept-version.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { nodeCount, testBackends } from "./test-util.js";
 
@@ -86,7 +87,7 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
     // seeds them at open.
     await seedStrutDomain(backend);
     backend.schemas.invalidate();
-    for (const k of ["STRUT_VERIFY_BUDGET_USD", "STRUT_VERIFY_BUDGET_USD_PER_DAY", "STRUT_VERIFY_ALWAYS_EVERY_S"]) savedEnv[k] = process.env[k];
+    for (const k of ["STRUT_VERIFY_BUDGET_USD", "STRUT_VERIFY_BUDGET_USD_PER_DAY", "STRUT_VERIFY_CONCURRENCY", "STRUT_VERIFY_ALWAYS_EVERY_S"]) savedEnv[k] = process.env[k];
   });
   after(async () => {
     for (const [k, v] of Object.entries(savedEnv)) v === undefined ? delete process.env[k] : (process.env[k] = v);
@@ -104,6 +105,7 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
     await tb.clear(backend);
     delete process.env["STRUT_VERIFY_BUDGET_USD"];
     delete process.env["STRUT_VERIFY_BUDGET_USD_PER_DAY"];
+    delete process.env["STRUT_VERIFY_CONCURRENCY"];
     // Every pass of an `always` check fires here; the cap's own test turns it back on.
     process.env["STRUT_VERIFY_ALWAYS_EVERY_S"] = "0";
     judged = 0;
@@ -545,10 +547,10 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
 
     await passes(2);
     const [early, before] = await reading(pass);
-    assert.deepEqual(early.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"], "on_change measured this version already");
+    assert.deepEqual(early.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"], `on_change measured this version already: ${JSON.stringify(early.result.checks.map((k) => k.lastVerify))}`);
     await passes(12);
     const [late, after] = await reading(pass);
-    assert.deepEqual(late.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"]);
+    assert.deepEqual(late.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"], JSON.stringify(late.result.checks.map((k) => k.lastVerify)));
     assert.equal(after, before, "the 16th pass reads the rows the 3rd did");
     assert.equal((await own.reader.evidenceFor(c.id, { kind: "step", type: STEP.name })).length, 16 + 1 + 1, "while the history grew: every `always`, the first `on_change`, the open slot");
 
@@ -991,13 +993,11 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
     assert.deepEqual([fresh.job, fresh.runId, fresh.claims[0]!.status, kinds(fresh as VerifyResult)], ["j-1", t2.runId, "refuted", ["ran", "ran", "planned"]]);
     assert.equal((await post("/jobs/nope/verify", {})).status, 404);
     assert.equal((await strut.app.request("/jobs/j-1/verify", { method: "POST" })).status, 200, "no body is every claim");
-    // The same two doors as strut's own app reaches them (`job/verify`,
-    // `job/evidence`, plans/jamie-app.md §5): ctx.services.jobs.
+    // The same verify as strut's own app reaches it (`job/verify`,
+    // plans/jamie-app.md §5): ctx.services.jobs.
     const viaApp = (await jobsCap.verify!("j-1")) as VerifyResult;
     assert.deepEqual([viaApp.runId, viaApp.claims[0]!.status], [t2.runId, "refuted"]);
     assert.equal(await jobsCap.verify!("nope"), null);
-    const word = (await jobsCap.evidence!({ job: "j-1", claim: claim.id, runId: t2.runId, supports: false, content: "still 404s" })) as { ok?: true; subject?: unknown };
-    assert.deepEqual([word.ok, word.subject], [true, { kind: "job", id: "j-1" }]);
   });
 
   it("door one — meta/verify-job from inside a turn verifies the job at THIS run, in flight; the evidence hangs off the run node the run-end projection settles", async () => {
@@ -1192,9 +1192,11 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
          RETURN eb.strength AS strength, e.evidence_mode AS mode, p.name AS about, r.run_id AS run, hs.context AS context`,
         { c: onPlanning.id, k: onPlanning.checks[0] },
       );
+      // An ordinary run's evidence carries the Concept's version, and its whole tree's, read once the check fired
+      // (its read recorded none): what a page with pages under it counts its checks by (trials.checks, `byTree`).
       assert.deepEqual(
         written.map((w) => ({ ...w, context: JSON.parse(w["context"] as string) })),
-        [{ strength: 1, mode: "observed", about: "Planning", run: good.run.runId, context: { path: "concept:Planning", version: v1, checkVersion: "exec" } }],
+        [{ strength: 1, mode: "observed", about: "Planning", run: good.run.runId, context: { path: "concept:Planning", version: v1, treeVersion: await readConceptTreeVersion(backend, ref["planning"]!), checkVersion: "exec" } }],
       );
       // The run view carries it beside the workflow's own.
       const view = (await (await strut.app.request(`/workflows/planner/evidence?runId=${good.run.runId}`)).json()) as { evidence: Array<{ claim: { text: string }; subject?: { kind: string; name: string; version: string }; verdict: string }> };

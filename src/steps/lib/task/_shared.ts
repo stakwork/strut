@@ -9,9 +9,13 @@
  * Where a worker's money goes (plans/human-steps.md §8.2) is decided the same
  * way: the Sphinx address their SESSION carries, which the door hands to a
  * worker step's own bag beside the worker's calls (`WORKER_ADDRESS`), never
- * a field a page sends. This is the one place a step reads it.
+ * a field a page sends. This is the one place a step reads it. The
+ * person's balance and withdrawal are their own door on the same bag
+ * (`payouts`, src/payments/payouts.ts), bound to them and that address: a
+ * worker step reaches it with no task store in the way.
  */
 import { type StepContext } from "../../../core.js";
+import type { PayoutsCapability } from "../../../payments/payouts.js";
 import { pageCall } from "../../../run-step.js";
 import type { WorkerTasksCapability } from "../../../tasks/tasks.js";
 
@@ -48,6 +52,9 @@ export interface WorkerCall {
   apps?: WorkerApps;
   /** The server's exchange rate; absent on a server that reads none. */
   rate?: WorkerRate;
+  /** The caller's own balance and withdrawal (`ctx.services.payouts`);
+   *  absent where nobody withdraws (a host's own task store). */
+  payouts?: PayoutsCapability;
 }
 
 export function workerCall(type: string, ctx: StepContext | undefined): WorkerCall {
@@ -61,6 +68,7 @@ export function workerCall(type: string, ctx: StepContext | undefined): WorkerCa
   const address = bag?.[WORKER_ADDRESS];
   const apps = bag?.[WORKER_APPS];
   const rate = bag?.[WORKER_RATE];
+  const payouts = bag?.["payouts"] as PayoutsCapability | undefined;
   return {
     tasks,
     actor: ctx.actor,
@@ -68,6 +76,7 @@ export function workerCall(type: string, ctx: StepContext | undefined): WorkerCa
     ...(typeof address === "string" && address ? { address } : {}),
     ...(typeof apps === "function" ? { apps: apps as WorkerApps } : {}),
     ...(typeof rate === "function" ? { rate: rate as WorkerRate } : {}),
+    ...(typeof payouts?.view === "function" && typeof payouts.withdraw === "function" ? { payouts } : {}),
   };
 }
 

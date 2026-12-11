@@ -24,7 +24,7 @@
  * the workflow's `publisher` stamp — and only a harness the surface never
  * wrote to records `observed` evidence.
  */
-import type { StepRegistry } from "./core.js";
+import { isFirstParty, workflowOf, type StepContext, type StepRegistry } from "./core.js";
 import { globToRegExp, type FlowClosure } from "./closure.js";
 import { bootEnv } from "./env.js";
 
@@ -69,4 +69,30 @@ export function sealedInClosure(closure: FlowClosure, registry: StepRegistry, pa
     if (reached) return `grant "${grant}" (reaches "${reached}")`;
   }
   return null;
+}
+
+/** A page's own call: the single-step run (src/run-step.ts `RUN_STEP_FLOW`,
+ *  `pageCall`), kept here as text as graph/scope.ts keeps `PAGE_CALL`. */
+const PAGE_CALL = "__run_step__";
+
+type CallerCtx = Partial<Pick<StepContext, "app" | "nested" | "path" | "workflow" | "trial" | "agentTool" | "frame">>;
+
+/** Strut's own page shown to an admin of this server, making its own call
+ *  (src/run-step.ts `pageCall`): never a run it launched, never an app's. */
+export function isAdminPage(ctx: CallerCtx | undefined): boolean {
+  const app = ctx?.app;
+  return !!app && isFirstParty(app) && app.admin === true && !ctx!.nested && workflowOf(ctx!) === PAGE_CALL;
+}
+
+/**
+ * May this caller write and read SEALED claims (the `sealed` namespace,
+ * src/graph/claims.ts)? The sealed rule above, applied to claims: a grading
+ * harness's own steps — a workflow `sealed: true`, which the meta surface
+ * can never publish — and strut's own page shown to an admin. Never a
+ * trial's run (the solver), never an agent's tool call (the optimizer, or
+ * any model), never anything else. Who calls decides it: no parameter
+ * widens it, and a budget has nothing to do with it.
+ */
+export function sealedCaller(ctx: CallerCtx | undefined): boolean {
+  return !!ctx && !ctx.trial && !ctx.agentTool && (isAdminPage(ctx) || ctx.frame?.sealed === true);
 }

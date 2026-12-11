@@ -550,6 +550,55 @@ export async function checkPackageTypes(
   return out;
 }
 
+/**
+ * INSTALL, after the types are checked: the domains each package keeps to
+ * itself (`private.domains`, ./format.ts; src/graph/scope.ts
+ * `PrivateDomains`). A private domain is one package's, holds a type of that
+ * package, and holds no type that is not its own: neither another package's
+ * in the set nor one this graph has already. `here`: the packages on the
+ * box the set does not replace. Refusals go to `problems`.
+ */
+export async function checkPrivateDomains(
+  graph: GraphBackend | undefined,
+  members: ReadonlyArray<{ pkg: string; domains: readonly string[] }>,
+  checked: CheckedTypes,
+  here: ReadonlyArray<{ package: string; privateDomains?: readonly string[] }>,
+  problems: string[],
+): Promise<void> {
+  const at = "strut.yaml: private.domains";
+  const keeper = new Map<string, string>();
+  for (const p of here) for (const d of p.privateDomains ?? []) keeper.set(d, p.package);
+  for (const m of members) {
+    for (const d of m.domains) {
+      const other = keeper.get(d);
+      if (other && other !== m.pkg) problems.push(`${m.pkg}: ${at}: the domain ${d} is ${other}'s already: a private domain is one package's`);
+      else keeper.set(d, m.pkg);
+    }
+  }
+  if (!keeper.size) return;
+  const ownerOf = new Map<string, string>();
+  for (const [pkg, names] of checked.byPackage) for (const n of names) ownerOf.set(n, pkg);
+  const domainOf = (t: PackageType) => String(t.input.domain ?? "entity").trim().toLowerCase();
+  // A type coming in a domain that is another package's own.
+  for (const t of checked.types) {
+    const k = keeper.get(domainOf(t));
+    if (k && k !== ownerOf.get(t.type)) problems.push(`${t.file}: the domain ${domainOf(t)} is ${k}'s own (its private.domains): only its types are in it`);
+  }
+  for (const m of members) {
+    const mine = new Set(checked.byPackage.get(m.pkg) ?? []);
+    for (const d of m.domains) {
+      if (keeper.get(d) !== m.pkg) continue;
+      if (!checked.types.some((t) => mine.has(t.type) && domainOf(t) === d)) {
+        problems.push(`${m.pkg}: ${at}: no graph type of the package is in the domain ${d} — a private domain is the \`domain:\` of its own types (graph/<Type>.yaml)`);
+      }
+      // The graph as it is: nothing there already that is not the package's.
+      for (const s of graph ? (await graph.reader.listSchemas({ domains: [d] })).schemas : []) {
+        if (!mine.has(s.type)) problems.push(`${m.pkg}: ${at}: this graph's ${s.type} is in the domain ${d} already and is not a type of the package: a private domain holds only its package's types`);
+      }
+    }
+  }
+}
+
 /** INSTALL: register the checked types, parents first, then their edges.
  *  Each type's status for the report: `installed` new here, `updated`
  *  extended with attributes, `present` as it was. */

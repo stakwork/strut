@@ -37,9 +37,15 @@
  * hash, so one invoice is one payout; and the send is `withdrawals.payout`,
  * which has no cancel — a stale one waits for a person.
  *
- * Never on a services bag: createStrut hands it to the task service
- * (`deps.payouts`), whose worker's `withdraw` counts the call against the
- * worker's budget, and to the staff's `/tasks/payouts` routes.
+ * Never on a services bag itself: createStrut holds it for the staff's
+ * `/tasks/payouts` routes and `POST /visitors/withdraw`. What a bag carries
+ * is ONE PERSON'S DOOR (`of(actor, address)`, a `PayoutsCapability`): their
+ * balance and a withdrawal of an amount to the address their session
+ * carries, bound to them, on the bag of a call they made themself
+ * (`ctx.services.payouts`). It takes no actor and no invoice, so a step
+ * that holds it names nobody else and sends nothing anywhere but their own
+ * address; an invoice is paid only through `POST /visitors/withdraw`,
+ * signed by the person's key.
  */
 
 import { randomBytes } from "node:crypto";
@@ -48,6 +54,7 @@ import { defaultMaxFeeMsat } from "./fee.js";
 import type { LightningCapability } from "./lightning.js";
 import {
   DEFAULT_PAYOUT_SETTINGS,
+  ZERO_BALANCE,
   payoutMaxMsat,
   type LedgerStore,
   type PayeeBalance,
@@ -169,11 +176,24 @@ export interface PayoutsDeps {
  *  shows in place of the invoice. */
 export type PayoutTo = { address?: string; msat: number } | { invoice: string; to?: string };
 
+/** One person's own door (`Payouts.of`), bound to them and the address
+ *  their session carries: `ctx.services.payouts` on a call they made. */
+export interface PayoutsCapability {
+  /** What they are owed here, held and withdrawable, and whether they may
+   *  withdraw now and how much. */
+  view(): Promise<{ balance: PayeeBalance; payout: PayoutView }>;
+  /** They withdraw `msat`, what they receive, to the Sphinx address their
+   *  session carries (`pay`). Throws a `PayoutError` for a refusal. */
+  withdraw(o: { msat: number }): Promise<PayoutAnswer>;
+}
+
 export interface Payouts {
+  /** `actor`'s own door, with the Sphinx address their session carries. */
+  of(actor: string, address?: string): PayoutsCapability;
   /** A worker's withdrawal: the checks, the reserve, the send. Throws a
    *  `PayoutError` for a refusal. */
   pay(actor: string, o: PayoutTo): Promise<PayoutAnswer>;
-  /** `task/me`'s `payout`, from the balance it already read. */
+  /** Whether `actor` may withdraw now, from the balance already read. */
   view(actor: string, o: { address?: string; balance: PayeeBalance }): Promise<PayoutView>;
   settings(): Promise<PayoutSettings>;
   saveSettings(input: Omit<PayoutSettingsInput, "by" | "at">, by?: string): Promise<PayoutSettings>;
@@ -329,6 +349,20 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
   const used = () => new PayoutError("bad_invoice", "this invoice was already used here: make a new one");
 
   const api: Payouts = {
+    of(actor, address) {
+      const own = address ? { address } : {};
+      return Object.freeze({
+        view: async () => {
+          const ledger = await deps.ledgerIfAny();
+          const balance = ledger ? await ledger.payeeBalance(actor, { now: now() }) : { ...ZERO_BALANCE };
+          return { balance, payout: await api.view(actor, { balance, ...own }) };
+        },
+        // An amount, and the session's address: never an invoice or another
+        // address a step names.
+        withdraw: (o: { msat: number }) => api.pay(actor, { msat: o?.msat, ...own }),
+      });
+    },
+
     async pay(actor, o) {
       // 1. Where it goes: the session's address, the actor's own — or, for a
       // sign-in that carries none, the invoice their host page sent.

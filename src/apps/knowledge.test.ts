@@ -31,7 +31,7 @@ import {
 } from "./knowledge/src/lib/learning.js";
 import { cycleSpan, cycleWords, cyclesFor, cyclesUnavailable, runsOf, CYCLES_STEP, type DreamCycle } from "./knowledge/src/lib/cycles.js";
 import {
-  DOTS_MAX, allSamples, capped, caseFor, caseLabel, costWords, drawnOf, durationWords, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, useLabel, verdictOf, workflowFor, type Sample,
+  DOTS_MAX, allSamples, askOf, capped, caseFor, caseLabel, costWords, countedOn, drawnOf, durationWords, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor, type Sample,
 } from "./knowledge/src/lib/checks.js";
 import { readDiff, readLog, readPage, readProposalEntry } from "./views/src/lib/history.js";
 import { foldConceptDiff } from "../../kit/src/folds/concept-diff.js";
@@ -350,6 +350,9 @@ describe("strut/knowledge: a Concept's checks and the tests of its page", () => 
     assert.deepEqual(tally(many), { passed: 10, judged: 16 });
     assert.equal(tallyWords(many), "10 of 16 passed");
     assert.equal(tallyWords([]), "Not run yet");
+    // What the count is on: the concept, and the ones under it when it has some (its verdicts count by them too).
+    assert.equal(countedOn({}), "on the concept");
+    assert.equal(countedOn({ byTree: true }), "on the concept and those under it");
   });
 
   it("beside the verdicts, what their runs took and cost on average: each run once, however many checks judged it", () => {
@@ -443,6 +446,16 @@ describe("strut/knowledge: a Concept's checks and the tests of its page", () => 
     assert.equal(replyOf({ output: { text: "Yes.", artifacts: [] } }), "Yes.");
     assert.equal(replyOf({ output: "plain" }), "plain");
     assert.equal(replyOf({ error: "boom" }), "The run failed: boom");
+    // The question is the output's `ask`, shown apart from the reply's text.
+    assert.equal(askOf({ output: { text: "One question first.", ask: { message: "Where does your website live?" } } }), "Where does your website live?");
+    assert.equal(askOf({ output: { text: "Yes." } }), null);
+    assert.equal(askOf({ output: { text: "Yes.", ask: { message: " " } } }), null);
+    assert.equal(askOf({ error: "boom" }), null);
+    assert.equal(unopenedWords(1), "1 run never opened the concept");
+    assert.equal(unopenedWords(4), "4 runs never opened the concept");
+    // A check's count is its cases' own: a case of another check's is not.
+    assert.equal(unopenedOf({ cases: [{ id: "a", workflow: "w", input: {} }, { id: "b", workflow: "w", input: {} }, { workflow: "w", input: {} }] }, { unopened: { a: 2, b: 1, c: 4 } }), 3);
+    assert.equal(unopenedOf({ cases: [{ id: "a", workflow: "w", input: {} }] }, {}), 0);
     // The job a trial's reply would have started (the orchestrator's `held`), drawn under the reply.
     assert.equal(heldOf({ output: { text: "Yes." } }), null);
     assert.equal(heldOf({ output: { text: "On it.", held: { title: "x" } } }), null, "no brief, no job");

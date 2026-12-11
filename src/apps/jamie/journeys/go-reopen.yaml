@@ -1,0 +1,23 @@
+claim: After tapping Go on a requirements card, returning to the chat shows the card already sent with Go no longer active
+viewport: desktop
+seed:
+  workflows: { orchestrator: fixtures/assistant.yaml, job: fixtures/job.yaml }
+  files: { journey/prd.json: fixtures/prd.json }
+steps:
+  - open: strut/jamie
+  - fill: { placeholder: Message Jamie, value: "I run a small bakery. I'd like customers to order a custom cake on my website, and I get a text when they do." }
+  - press: Enter
+  - expect: { text: [Custom cake orders, They pay at pickup] }
+  - tap: { text: Go, exact: true }
+  - expect: { text: ["5 things it must do · Pay at pickup · A daily limit · A list page · 3 days", What Go sent] }
+  - tap: New chat
+  - expect: { text: ["What should we work on?"] }
+  - tap: I run a small bakery
+  - expect:
+      text: ["5 things it must do · Pay at pickup · A daily limit · A list page · 3 days"]
+      no_text: [What it must do]
+      selector: ['[data-testid="prd-card"][data-state="sent"]']
+  - tap: Custom cake orders
+  - expect:
+      text: [What it must do, Sent]
+      selector: ['[data-testid="prd-card"][data-state="sent"] button[disabled]']

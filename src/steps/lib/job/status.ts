@@ -37,6 +37,32 @@ export function statusUpdate(input: unknown, runId: string | undefined): JobUpda
   };
 }
 
+/** A checklist's state for each of an ACP plan entry's. */
+const PLAN_STATES: Record<string, "todo" | "doing" | "done"> = { pending: "todo", in_progress: "doing", completed: "done" };
+
+/**
+ * The update a coding agent's plan makes: ACP's `plan` session update
+ * (agentclientprotocol.com, "Agent Plan"), its to-do list, which Claude
+ * Code's task tools and any ACP agent's plan arrive as and acp/prompt reads.
+ * Its entries are the checklist and the step in progress (else the next,
+ * else the last) is the line. A plan comes whole each time, as `items` is
+ * sent. One longer than `items` takes is the 8 entries from the one before
+ * the first that is not done. Undefined for a plan with no entries.
+ */
+export function planUpdate(entries: unknown, runId: string | undefined): JobUpdateInput | undefined {
+  if (!Array.isArray(entries)) return undefined;
+  const all = entries.flatMap((e: { content?: unknown; status?: unknown } | null) => {
+    const text = typeof e?.content === "string" ? e.content.trim().slice(0, 200) : "";
+    const state = PLAN_STATES[String(e?.status)];
+    return text && state ? [{ text, state }] : [];
+  });
+  if (!all.length) return undefined;
+  const next = all.findIndex((i) => i.state !== "done");
+  const from = Math.max(0, Math.min((next < 0 ? all.length : next) - 1, all.length - 8));
+  const title = (all.find((i) => i.state === "doing") ?? all.find((i) => i.state === "todo") ?? all.at(-1)!).text;
+  return statusUpdate({ title, items: all.slice(from, from + 8) }, runId);
+}
+
 /**
  * Progress (plans/live-feeds.md §4): `job.update { kind: "status", id:
  * <runId>, title, detail? }` to the run's JOB — its host's callback and
@@ -45,8 +71,9 @@ export function statusUpdate(input: unknown, runId: string | undefined): JobUpda
  * replaces it. With `items`, it carries the turn's checklist too
  * (`detail.items`), sent whole each time, as a to-do list is rewritten: no
  * item ids to keep straight. A workflow writes it between its steps; the
- * job and builder agents are granted it to narrate a long turn. Nothing
- * without a job.
+ * job and builder agents are granted it to narrate a long turn. A turn on a
+ * coding agent over ACP has its agent's own plan as the list too
+ * (`planUpdate`). Nothing without a job.
  */
 export default defineStep({
   type: "job/status",

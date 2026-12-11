@@ -129,7 +129,7 @@ export function ConceptReader({
         {!selected.peer && (
           <button
             type="button"
-            onClick={() => void host.openLink(conceptLink(selected.ref_id))}
+            onClick={() => void host.openLink(conceptLink(selected.ref_id, { open: "tab" }))}
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             Open in Knowledge

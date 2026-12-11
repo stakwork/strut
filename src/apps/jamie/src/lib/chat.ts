@@ -4,12 +4,12 @@
 // composer's "/Concept" trigger and its model picker. Nothing here imports
 // React or the kit.
 
-import type { AccountLinks, AgentList, AgentModelList, ConversationListItem, ModelCatalog, TurnDetails } from "./types";
+import type { AccountLinks, AgentList, AgentModelList, ConversationListItem, ConversationTurn, ModelCatalog, TurnDetails, WakeMark } from "./types";
 
 /** Where this conversation is read, as the orchestrator's `context.where`
  *  says it (plans/jamie-app.md §1.3): what the person sees beside the reply. */
 export const WHERE =
-  "In the assistant app: your reply is read in full, and each job you start shows under it as a card the person opens — its reply, what it made, its checks. A secret your question names (`ask.secret`) gets a masked box under it. ";
+  "In the assistant app: your reply is read in full, and each job you start shows under it as a card the person opens — its reply, what it made, its checks, and any question it stopped on (`Asks:`). When a job stops for the person's answer, its card already shows the question: stay silent with `[silent]` unless you have something new to add beyond its card, and never repeat its question in `ask` or `text`. A secret your question names (`ask.secret`) gets a masked box under it. ";
 
 /** "Wed 4 Nov 2026, 14:02, Europe/London. ": the time where the person is,
  *  as Hive writes it (`orchestratorContextLine`) — UTC when the zone is
@@ -205,6 +205,25 @@ export function inFlight(status: string | undefined): boolean {
 /** A wake turn the orchestrator answered with `[silent]`: nothing to show. */
 export function silentReply(text: string | undefined): boolean {
   return (text ?? "").trim() === "[silent]";
+}
+
+/** Every job a wake woke on has its card in the thread, whose pill already
+ *  says it ended; a decided proposal's card is in the thread, saying so. */
+export function wakeCarded(wake: WakeMark | true, carded: ReadonlySet<string>): boolean {
+  return wake !== true && [wake, ...(wake.also ?? [])].every((w) => w.proposal !== undefined || (w.job !== undefined && carded.has(w.job)));
+}
+
+/** A wake turn whose woken job(s) all stopped with a question and already
+ *  have a JobCard in the thread (and the wake neither continued/started a job
+ *  nor proposed anything): the job card owns the questions, so Jamie hides
+ *  any repetitive wake summary or duplicate ask box beneath it. */
+export function wakeOwnedByCard(
+  turn: Pick<ConversationTurn, "wake" | "wakeAsked" | "jobs" | "proposals">,
+  carded: ReadonlySet<string>,
+): boolean {
+  if (!turn.wake || !turn.wakeAsked) return false;
+  if (turn.jobs.length > 0 || turn.proposals.length > 0) return false;
+  return wakeCarded(turn.wake, carded);
 }
 
 // ── the composer's "/Concept" ──────────────────────────────────────────────
