@@ -281,7 +281,11 @@ container in the compose (strut and any service that registers steps).
   (the newest link's; "Host keys" below). The graph gets a COPY of two
   things: one `Person` node per actor, with its `actor` and its name, made
   by the run projector so the graph can reach what someone did
-  (`LAUNCHED`, `STARTED`; docs/server.md). Linked accounts, places and the
+  (`LAUNCHED`, `STARTED`; docs/server.md). A package links its own nodes
+  to someone through the `people/person` step (`src/steps/lib/people/`):
+  the Person for an actor, made the first time and named as above, the
+  projector's own (`personNode`); `ref_id` null where the graph's `Person`
+  is not strut's. Linked accounts, places and the
   person tokens' checks never leave `people.db`: agents, memory, the
   janitor and accepted proposals all write the graph, and a strut may have
   none.
