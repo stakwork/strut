@@ -3892,7 +3892,7 @@ its `effect` — else the install is `400 bad_package: strut.yaml: job.tools:
 <why>`; a glob that matches none of its steps, a helper or another
 package's step refuses the package, `plans/followed-repos.md` §3, stadeum
 `plans/software.md` §5 item 16, `provides?: {
-secrets?, git?: [{ host, secret, repositories?, pull_request?, pull_request_status?, merge_pull_request? }], human?: { ask, settled, cancel? }, worker?: [<step>] }` — the secrets its steps manage, "Secrets a package
+secrets?, git?: [{ host, secret, repositories?, pull_request?, pull_request_status?, merge_pull_request? }], human?: { ask, settled, cancel?, declare? }, worker?: [<step>] }` — the secrets its steps manage, "Secrets a package
 provides" below, the hosts a token it holds serves, "Git credentials
 by host" below, its steps that answer the `human` step, "A package
 answers the human step" below, and its worker steps, "A package's worker
@@ -4261,6 +4261,16 @@ it is on, who takes it and what it pays stay the admin's (`PUT
 /tasks/types/:name`, the Workers app): `GET /packages` reports each
 declared type not turned on in `missing.types` until one does.
 
+An app whose `worker:` names a package (its page's work is that package's)
+brings its `tasks:` to that package instead, never to the task store: the
+package that answers the human step here and names a `declare` step
+("A package answers the human step"), else the app does not build. The
+block goes as written, and the package says which fields an app may write
+(beyond those above: `keep` or `start`, say), what a new one
+starts as, and what it refuses; its refusal refuses the publish. The
+result's `tasks` is what the package answered, and `missing.types` leaves
+such an app out: the package's admin page shows what is off.
+
 A package's CONCEPTS are seeded in batches (`seedConcepts`,
 `src/concept-seed.ts`): the nodes under every page's name in one read per
 250, the creates and the updates written 250 at a time, the parents' live
@@ -4422,6 +4432,7 @@ provides:
     ask: ask            # steps/ask.ts
     settled: settled    # steps/settled.ts
     cancel: cancel      # steps/cancel.ts, optional
+    declare: declare    # steps/declare.ts, optional
 ```
 
 Each is the package's own step by its name inside the package (else
@@ -4435,6 +4446,7 @@ full types under `provides.human`.
 | `ask` | `{ task, show?, files?, withinHours?, copies?, workflow, runId, path, job? }`: the `human` step's config and its place in the run. Called each time the step runs: when the run reaches it and after every wake, so the same ask comes again | `{ status: "open", id }`: still waiting, and the run parks on `human:<package>:<id>` (`id`: letters, digits, `.`, `_`, `:`, `-`, at most 128). `{ status: "settled", output }`: the `human` step's output, `{ answer, by, task, pay?, answers?, attachments? }`. `{ status: "none" }`: not one of its task types, and strut's own task store is asked. A throw fails the `human` step with that message, so its `onError` runs |
 | `settled` | `{ id }` | `{ settled: boolean }`: whether the ask is no longer open. Asked right after a run parks and for every waiting run when the server starts |
 | `cancel` | `{ id, workflow, runId }` | anything: the run that waited on the ask was cancelled |
+| `declare` | `{ app, title, tasks }`: an app whose `worker:` names the package, by its full name, its title, and its `tasks:` as written (src/tasks/app-types.ts). Called at each publish of the app, before its version is recorded | `{ created: [name], changed: [name] }`: the kinds of work it made and the ones whose app's fields it changed. A throw refuses the publish: `app.yaml: tasks: <its message>`. Which fields an app may write and what a new one starts as are the package's |
 
 When an ask leaves `open`, the package wakes its run from any step of its
 own:
@@ -4451,7 +4463,7 @@ async run(cfg, ctx) {
 The run replays, its `human` step calls `ask` again and returns the output.
 A wake is only "look again": one that comes before the answer parks the
 run on the same ask, and one for a run that does not wait is dropped.
-`ask` runs as the run's person; `settled` and `cancel` run as the server,
+`ask` runs as the run's person; `settled`, `cancel` and `declare` run as the server,
 with no person, and are kept nowhere. A run anyone may start, a run another
 strut launched with no person's credential, and the runs either started
 are never handed to the package: they ask the task store.
