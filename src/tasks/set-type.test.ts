@@ -4,8 +4,9 @@
  * proposal an admin accepted, and the door behind it (`taskTypes.save`)
  * opens only for that accepted record on disk; its input is checked as the
  * store checks a type before any proposal is made; it is merged over the
- * type; the card says what changes, marks a missing or unfit app and a rise
- * in pay as dangers, and shows no test's expected answer; only the builder
+ * type; the card says what changes, marks a missing or unfit app as a
+ * danger, says a rise in pay in its line, and shows no test's expected
+ * answer; only the builder
  * seed grants and gates it. `task/types` reads what is there.
  */
 import { after, before, beforeEach, afterEach, describe, it } from "node:test";
@@ -180,17 +181,17 @@ describe("task/set-type: its input, the merge and the card", () => {
     assert.match(answerText(BOX), /^needs the app's own view \(the answer is not an object of fields\):\n\{"type":"array"/);
   });
 
-  it("the card for a new type, for a person who is not technical: a sentence, then what a worker hands in, when, who and the pay in their words; the type's settings under Details", () => {
+  it("the card for a new type, for a person who is not technical: a sentence, then what a worker hands in, when, who and the pay in their words; all of it under Details", () => {
     const card = typeCard({ name: "pet-match", app: "workers", answer: MATCH, withinHours: 48 });
     assert.equal(card.title, "New task: pet match");
     assert.deepEqual(card.actions, { accept: "Approve", reject: "Don't" });
     assert.deepEqual(
-      card.fields!.map((f) => [f.label, f.value, f.detail ? "detail" : f.danger ? "danger" : "shown"]),
+      card.fields!.map((f) => [f.label, f.value, f.danger ? "danger" : "detail"]),
       [
-        ["A worker hands in", "Answers:\n• The same pet? — yes or no\n• Note — a few words (optional)", "shown"],
-        ["When", "When a workflow sends one out: one for each thing it asks about.", "shown"],
-        ["Who can do it", "Anyone signed in to the worker page.", "shown"],
-        ["Pay", "Unpaid.", "shown"],
+        ["A worker hands in", "Answers:\n• The same pet? — yes or no\n• Note — a few words (optional)", "detail"],
+        ["When", "When a workflow sends one out: one for each thing it asks about.", "detail"],
+        ["Who can do it", "Anyone signed in to the worker page.", "detail"],
+        ["Pay", "Unpaid.", "detail"],
         ["Task type", "pet-match, in the app workers", "detail"],
         ["The answer", 'same ("The same pet?"): yes or no, required\nnote: text up to 200 characters', "detail"],
         ["Time limits", "10 minutes to finish one once started; one nobody takes expires after 48 hours", "detail"],
@@ -230,24 +231,23 @@ describe("task/set-type: its input, the merge and the card", () => {
     // A new type with no answer: nothing to hand in but what the files rule says; nothing that fails.
     const none = typeCard({ name: "pet-match", app: "workers" });
     assert.equal(field(none, "A worker hands in")!.value, "nothing");
-    assert.deepEqual(field(none, "The answer"), { label: "The answer", value: "no fields: only the files sent with it", detail: true });
+    assert.deepEqual(field(none, "The answer"), { label: "The answer", value: "no fields: only the files sent with it" });
     assert.doesNotMatch(none.summary!, /Approving it fails/);
     // Made switched off: said in the sentence.
     assert.match(typeCard({ name: "pet-match", app: "workers", answer: MATCH, enabled: false }).summary!, /It starts switched off: nobody gets one until it is turned on\.$/);
-    // A paid new type: dollars first, then sats, and the wait; a rise from nothing, so a danger, never folded.
+    // A paid new type: dollars first, then sats, and the wait; a rise from nothing, said in the card's line.
     const paid = typeCard({ name: "pet-match", app: "workers", answer: MATCH, open: false, paySats: 10, tests: { qualify: 3 }, copies: { max: 2, agree: 2 } }, { usdPerBtc: 100_000 });
-    assert.deepEqual(field(paid, "Pay"), { label: "Pay", value: "$0.01 (10 sats) for each one, from this server's wallet. Workers can withdraw it at once.", danger: true });
+    assert.deepEqual(field(paid, "Pay"), { label: "Pay", value: "$0.01 (10 sats) for each one, from this server's wallet. Workers can withdraw it at once." });
     const held = typeCard({ name: "pet-match", app: "workers", answer: MATCH, open: false, paySats: 10, holdHours: 72 }, { usdPerBtc: 100_000 });
     assert.match(field(held, "Pay")!.value, /Workers can withdraw it 3 days later\.$/);
     assert.match(paid.summary!, /for \$0\.01 \(10 sats\) each, paid from this server's wallet\.$/);
     assert.match(field(paid, "Tests")!.value, /^on: 5% of tasks are tests \(25% until a worker has answered 50 real ones\); 3 tests to qualify before any real task; a grant is revoked under 80% passed of the last 20 graded, read once 10 are; graded by equal answers$/);
     assert.equal(field(paid, "Copies")!.value, "on: a step may ask up to 2 workers, each paid; 2 matching answers settle a task, compared by equal answers; when they disagree one more worker is asked, up to 2");
-    // Ruling 12: a new PAID type anyone may take is the admin's call — said plainly as a danger, never refused.
+    // Ruling 12: a new PAID type anyone may take is the admin's call — said plainly in the card's line, never refused.
     const paidOpen = typeCard({ name: "pet-match", app: "workers", answer: MATCH, paySats: 10, tests: { qualify: 3 } });
     assert.deepEqual(field(paidOpen, "Who can do it"), {
       label: "Who can do it",
       value: "Anyone signed in to the worker page, after passing a test of 3 tasks, but only 0 of its 3 test tasks are ready, so nobody new can start until 3 more are made.",
-      danger: true,
     });
     assert.match(paidOpen.summary!, /Nobody new can start it until 3 more test tasks are made\.$/);
     assert.doesNotMatch(paidOpen.summary!, /Approving it fails/);
@@ -255,7 +255,6 @@ describe("task/set-type: its input, the merge and the card", () => {
     assert.deepEqual(field(noTests, "Who can do it"), {
       label: "Who can do it",
       value: "Anyone signed in to the worker page, and they are paid from their first one: there is no qualifying test, so only your own review of their answers checks them.",
-      danger: true,
     });
     assert.match(noTests.summary!, /Anyone signed in is paid from their first one, with no qualifying test\.$/);
     // §5.7: a standing type is "any time", and names the workflow each one starts.
@@ -266,11 +265,8 @@ describe("task/set-type: its input, the merge and the card", () => {
     // A round type: one for each item, sent from Workers or by asking.
     const round = typeCard({ name: "visits", app: "workers", answer: MATCH, round: { workflow: "shop-visits" } });
     assert.equal(field(round, "When")!.value, "One for each item, when you send a round: from Workers (Send a round), or by asking here. The workflow shop-visits makes them.");
-    // What the person decides on is never folded, nor is any danger.
-    for (const c of [card, invite, paid, paidOpen, noTests, standing, round]) {
-      for (const f of c.fields!) assert.ok(!(f.detail && f.danger), `${f.label}: a danger is never folded`);
-      assert.deepEqual(c.fields!.filter((f) => !f.detail && !f.danger).map((f) => f.label).filter((l) => l !== "Pay" && l !== "Who can do it" && l !== "Checked when handed in"), ["A worker hands in", "When"]);
-    }
+    // A type that saves has no error on its card: a pay, or anyone paid untested, is said in its line.
+    for (const c of [card, invite, paid, paidOpen, noTests, standing, round]) assert.deepEqual(c.fields!.filter((f) => f.danger), []);
   });
 
   it("a check before an answer is accepted (§5.6.7 c): taken whole, kept when left out, gone with null; the card says what pay waits on", () => {
@@ -318,7 +314,6 @@ describe("task/set-type: its input, the merge and the card", () => {
     assert.deepEqual(field(card, "Pay"), {
       label: "Pay",
       value: "4 sats for each one marked OK — by you, or by the workflow itself — from this server's wallet; one marked rejected is never paid. Workers can withdraw it once it is OK'd.",
-      danger: true,
     });
     assert.equal(field(card, "Checked when handed in")!.value, "No: every answer that fits is accepted the moment it is handed in.");
     assert.equal(field(typeCard({ name: "pages", app: "workers", payOn: "ok" }, { existing: row({ paySats: 4 }) }), "What changes")!.value, "paid: as handed in → once marked OK");
@@ -340,7 +335,7 @@ describe("task/set-type: its input, the merge and the card", () => {
     assert.match(field(typeCard({ name: "is-it-a-bird", app: "strut/tasks", starter: false }, { existing: was }), "What changes")!.value, /no longer given with every invite/);
   });
 
-  it("the card for a change: what changes in the person's words, the pay rise a danger with the last week's cost, the app's problem a danger; a cut in pay is none", () => {
+  it("the card for a change: what changes in the person's words, the pay rise in its line with the last week's cost under Details, the app's problem a danger; a pay is never one", () => {
     const was = row({ paySats: 10, openTasks: 3, workers: 4, answeredWeek: 40 });
     const card = typeCard({ name: "pet-match", app: "pets", answer: { ...MATCH, required: ["same", "note"] }, paySats: 25, leaseSeconds: 1200, tests: { rate: 0.1 } }, { existing: was, usdPerBtc: 100_000, appProblem: "app pets does not grant task/submit: its page cannot answer this type's tasks" });
     assert.equal(card.title, "Change task: pet match");
@@ -350,12 +345,11 @@ describe("task/set-type: its input, the merge and the card", () => {
       ["worker app: workers → pets", "questions: new ones (see A worker hands in)", "time to finish: 10 minutes → 20 minutes", "pay: $0.01 (10 sats) → $0.03 (25 sats)", "tests: off → on"].join("\n"),
     );
     assert.equal(card.fields![0]!.label, "What changes", "a change's card leads with it");
-    assert.deepEqual(field(card, "Open tasks"), { label: "Open tasks", value: "3: their answers are checked against the new questions when handed in", detail: true });
+    assert.deepEqual(field(card, "Open tasks"), { label: "Open tasks", value: "3: their answers are checked against the new questions when handed in" });
     assert.equal(field(card, "Workers")!.value, "4 hold it");
     assert.deepEqual(field(card, "Pay"), {
       label: "Pay",
       value: "$0.03 (25 sats) for each one, from this server's wallet. Workers can withdraw it 3 days later. It is $0.01 (10 sats) now. The last week's 40 answers would have cost $1.00 (1,000 sats), against $0.40 (400 sats) at the pay now.",
-      danger: true,
     });
     assert.equal(
       card.summary,
@@ -375,12 +369,12 @@ describe("task/set-type: its input, the merge and the card", () => {
     assert.deepEqual(field(opened, "Who can do it"), { label: "Who can do it", value: "Anyone signed in to the worker page, after passing a test of 10 tasks." });
     const short = typeCard({ name: "pet-match", app: "workers", open: true }, { existing: { ...ready, readyTests: 7 } });
     assert.match(field(short, "Who can do it")!.value, /but only 7 of its 10 test tasks are ready, so nobody new can start until 3 more are made\.$/);
-    assert.equal(field(short, "Who can do it")!.danger, true);
+    assert.equal(field(short, "Who can do it")!.danger, undefined, "said in the card's line, below");
     assert.match(short.summary!, /Nobody new can start it until 3 more test tasks are made\.$/);
     // Made standing, and off again: "any time" against "when a workflow sends one".
     assert.equal(field(typeCard({ name: "pet-match", app: "workers", standing: { workflow: "labels" } }, { existing: was }), "What changes")!.value, "when: when a workflow sends one → any time");
     assert.equal(field(typeCard({ name: "pet-match", app: "workers", standing: null }, { existing: { ...was, standing: { workflow: "labels" } } }), "What changes")!.value, "when: any time → when a workflow sends one");
-    // A cut in pay is no danger; unchanged, the card says so.
+    // A cut in pay is said too; unchanged, the card says so.
     const cut = typeCard({ name: "pet-match", app: "workers", paySats: 5 }, { existing: was });
     assert.equal(field(cut, "Pay")!.danger, undefined);
     assert.equal(field(typeCard({ name: "pet-match", app: "workers" }, { existing: was }), "What changes")!.value, "nothing: it is already so");
@@ -606,7 +600,7 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     // Ruling 12: a new open paid type defaults to payOn: "ok" + qualifying tests on when not explicitly set.
     const open = (await ask({ name: "pet-match", app: "workers", answer: MATCH, paySats: 10 })) as { proposal: string };
     const openRec = await record(open.proposal);
-    assert.equal(openRec.card?.fields.find((f) => f.label === "Who can do it")?.danger, true);
+    assert.match(openRec.card!.summary!, /Nobody new can start it until 10 more test tasks are made\./);
     const opened = await decide(open.proposal, { cookie: await signIn("ada", "admin") });
     assert.equal(opened.body.status, "applied");
     assert.deepEqual((await types()).map((t) => [t.name, t.open, t.paySats, t.payOn, t.tests?.qualify]), [["pet-match", true, 10, "ok", 10]]);
@@ -622,7 +616,7 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     assert.equal(rec.card?.actions.accept, "Approve");
     // No app named workers here: a danger on the card.
     assert.deepEqual(rec.card?.fields.find((f) => f.label === "Task type"), { label: "Task type", value: "pet-match, in the app workers — no app workers on this server", danger: true });
-    assert.deepEqual(rec.card?.fields.find((f) => f.label === "Pay"), { label: "Pay", value: "$0.01 (10 sats) for each one, from this server's wallet. Workers can withdraw it at once.", danger: true });
+    assert.deepEqual(rec.card?.fields.find((f) => f.label === "Pay"), { label: "Pay", value: "$0.01 (10 sats) for each one, from this server's wallet. Workers can withdraw it at once." });
 
     // A member is refused: their own page's accept (strut's own app, `proposal/decide`), their
     // session at the route, and their person token. Nothing saved, still pending.
@@ -692,7 +686,8 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     assert.equal(fields["What changes"]!.value, "pay: $0.01 (10 sats) → $0.03 (25 sats)\ntests: rate 0.05 → 0.2");
     assert.equal(fields["Open tasks"]!.value, "1");
     assert.equal(fields["Workers"]!.value, "1 hold it");
-    assert.equal(fields["Pay"]!.danger, true);
+    assert.equal(fields["Pay"]!.danger, undefined);
+    assert.match(rec.card!.summary!, /Its pay goes up from \$0\.01 \(10 sats\) to \$0\.03 \(25 sats\) each\./);
     assert.equal(fields["Pay"]!.value, "$0.03 (25 sats) for each one, from this server's wallet. Workers can withdraw it 1 day later. It is $0.01 (10 sats) now. None were done in the last week.");
 
     // The admin's edit that breaks the shape: 400, still pending, nothing changed.

@@ -1640,11 +1640,21 @@ card?: {
   v: 1,
   title: string,
   summary?: string,
-  fields: { label: string; value: string; kind?: "text" | "code" | "markdown" | "ref"; danger?: boolean; detail?: boolean }[], // ≤ 12; value ≤ 500 chars; `detail`: a setting most people need not read, which a host folds under "Details" (one that does not know the flag shows it with the rest); a danger is never one
+  fields: { label: string; value: string; kind?: "text" | "code" | "markdown" | "ref"; danger?: boolean }[], // ≤ 12; value ≤ 500 chars
   actions: { accept: string; reject: string },   // button labels, e.g. "Install" / "Don't install"
   full: boolean   // true when `fields` cover everything that will run (nothing cut, nothing left out)
 }
 ```
+
+A host shows the card MINIMAL by default: `title` (the headline: what
+happens, "Commit 15 changes to stakwork/strut-canvas → main"), `summary` (one
+short line, a commit's message title — never what the title or the fields
+say), the `danger` fields, and the buttons; every other field, and the
+record's `rationale`, behind Details. A `danger` is only what goes wrong or
+is lost — the yes fails, or it deletes or overwrites something — never a
+normal value however much it matters (a push to the followed branch, a
+pay); a host draws it in the colour of an error. Each name is said once: a
+package's items without the package's prefix.
 
 `title` / `summary` are `describe`'s, else the description's first sentence.
 A step's `describe` may also return `fields`, `actions`, `full` and `input` — the input to KEEP on the record, the one asked with a default it read now filled in (`app/make-public` names the version live when asked), parsed by the step's schema and ignored when it does not parse, so the yes applies what the card showed; and `replaces`, a WAITING proposal this one replaces (one `ctx.services.proposals.waiting(step, { runId, job? })` found: the step's pending proposals in the run's thread, else its job's, newest first) — strut closes it when this one is made, `rejected` by `strut` with "Replaced by a newer card", `replacedBy` on it (and on its brief) and `replaces` on the new one — recorded only when one was in fact closed, and read back by the proposing agent as `replaced` — reported at once, and only when it is still pending, of the same step, in the same thread, so a host may leave a replaced card out of the thread (Jamie does); with no
@@ -5627,16 +5637,15 @@ release.
 **An agent's ask** (`app/make-public`, ruled 2026-11-13): the builder job
 or the assistant may ASK to add an app; only an ADMIN's yes adds it (§12,
 `approver: "admin"`). The card is for an admin who is not technical:
-`Put "<title>" online`, actions "Put it online" / "Don't", a few plain
-sentences (who can open it, how they sign in, how much else becomes
-visible, a stranger reading runs whole or the page calling an outside
-service with this server's credentials said plainly), then **Who can open
-it** and **What else they can see** (a count by kind). Under Details
-(`detail: true`, §12): the app and the version live when it was asked
-(pinned on the record), the hold, every line `GET /public-view/needs`
-pre-checks with what it exposes, and who can sign in and with which key; a
-danger (runs read whole, an outside read, a live version that moves, no
-sign-in) is never folded. Asked again for an app whose card still waits in
+`Put "<title>" online`, actions "Put it online" / "Don't", and a line:
+whether it is online already and how much else it shows (a count by kind).
+In place (`danger`, §12): a yes that would fail, runs a stranger reads
+whole or an outside service the page calls with this server's credentials
+(**Anyone with the link reads**), and no sign-in. Under Details: **Who can
+use it** (how they sign in, with which key), the app and the version live
+when it was asked (pinned on the record), the hold (and a live version
+that moves), and every line `GET /public-view/needs` pre-checks with what
+it exposes. Asked again for an app whose card still waits in
 the same thread (the build asked, then the assistant), the new card
 replaces it (`replaces`, §12), so the person sees one. The yes
 writes through `PUT`'s own save (`savePublicView`, the same checks, a served
