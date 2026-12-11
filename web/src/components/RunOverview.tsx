@@ -204,11 +204,15 @@ export function RunOverview(props: {
             Waiting on <WaitingOn on={o.waitingOn} workersApp={props.workersApp} onOpenApp={props.onOpenApp} />
           </div>
         )}
-        {o.error && (
-          <button class="ov-error" title={o.error.path ? `Open ${o.error.path}` : undefined} onClick={() => o.error?.path && props.onOpenStep(o.error.path)}>
-            {o.error.message || "failed"}
-          </button>
-        )}
+        {o.error && (() => {
+          const friendly = friendlyError(o.error.message);
+          const label = friendly ? `${friendly.title} — ${friendly.message}` : (o.error.message || "failed");
+          return (
+            <button class="ov-error" title={o.error.path ? `Open ${o.error.path}` : undefined} onClick={() => o.error?.path && props.onOpenStep(o.error.path)}>
+              {label}
+            </button>
+          );
+        })()}
         {/* A run that called no model (exec, http, …) has nothing to say here, but a public run's charge. */}
         {(o.cost > 0 || o.modelCalls > 0 || o.toolCalls > 0 || tokens > 0 || ledgerEntries) && (
           <div class="ov-tiles">

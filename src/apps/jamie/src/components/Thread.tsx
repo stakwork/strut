@@ -23,6 +23,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Eye, Hash, Info, Layers, Loader2, MessageCircle, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Square, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
+import { friendlyError } from "@strut/kit/folds";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
@@ -41,6 +42,7 @@ import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
 import { SecretBox } from "./SecretBox";
 import { SignInCard } from "./SignInCard";
+import { ErrorCard } from "./ErrorCard";
 import { ProposalCard } from "./ProposalCard";
 import { CopyButton, IconButton, Notice, RenameInput, errorText } from "./bits";
 import { ShareMenu } from "./Share";
@@ -370,7 +372,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
                   onOpenConcepts={() => setPanel("concepts")}
                   onSecretStored={reading || hosted ? undefined : onSecretStored}
                   onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
-                  onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent && pickedAgent(remembered) === startedAgent ? remembered : "")}
+                  onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent ? (pickedAgent(remembered) === startedAgent ? remembered : "") : (pickedAgent(remembered) ? "" : remembered))}
                 />
               ))}
             </ThreadCards.Provider>
@@ -509,6 +511,7 @@ function Turn({
   // Its coding agent is not signed in: how to sign in, and on the newest
   // turn the message again — its words back in the composer when it had files.
   const signIn = turn.status === "error" ? signInOf(turn.error) : null;
+  const friendly = turn.status === "error" && !signIn ? friendlyError(turn.error) : null;
   const prompt = newest && !turn.wake ? turn.prompt : undefined;
   const files = !!turn.attachments?.length;
   const ownedByCard = wakeOwnedByCard(turn, carded);
@@ -576,6 +579,12 @@ function Turn({
           {...(signIn.command ? { command: signIn.command } : {})}
           {...(prompt && onRetry && !files ? { onRetry: () => onRetry(prompt) } : {})}
           {...(prompt && onEditPrompt && files ? { onEdit: () => onEditPrompt(prompt) } : {})}
+        />
+      ) : friendly ? (
+        <ErrorCard
+          error={friendly}
+          {...(friendly.retryable && prompt && onRetry && !files ? { onRetry: () => onRetry(prompt) } : {})}
+          {...(friendly.retryable && prompt && onEditPrompt && files ? { onEdit: () => onEditPrompt(prompt) } : {})}
         />
       ) : (
         turn.status === "error" && <Notice tone="error">{turn.error ?? "This turn failed."}</Notice>
