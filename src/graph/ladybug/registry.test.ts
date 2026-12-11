@@ -48,14 +48,14 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
   it("the base types: the user is a Person marked is_owner, keyed by ref_id and named by email; a Lingo word is keyed by ref_id too", () => {
     const person = ladybugSchema("Person")!;
     assert.equal(person.key_spec, "ref_id", "two people may share a name");
-    assert.deepEqual(person.identifiers, ["email"]);
+    assert.deepEqual(person.identifiers, ["email", "actor"]);
     assert.equal(person.role, "entity");
     assert.equal(person.attributes["is_owner"], "?boolean");
     const lingo = ladybugSchema("Lingo")!;
     assert.equal(lingo.key_spec, "ref_id", "a word with no Latin letters is a word too");
     assert.equal(lingo.role, "entity");
     const seeded = ontologySeed().schemas.find((f) => f["type"] === "Person")!;
-    assert.deepEqual([seeded["role"], seeded["identifiers"], seeded["key_spec"]], ["entity", ["email"], "ref_id"]);
+    assert.deepEqual([seeded["role"], seeded["identifiers"], seeded["key_spec"]], ["entity", ["email", "actor"], "ref_id"]);
   });
 
   it("edges: the kept Strut rows, the six claim edges, the Concept tree — and nothing to a dropped type", () => {
@@ -76,7 +76,9 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.ok(ladybugEdge("ACCESSED", "StrutRun", "Concept"), "what a run read, from the run itself");
     assert.ok(ladybugEdge("PUBLISHED_BY", "StrutStepVersion", "Person"), "the Strut row to Person, now that the file has Person");
     assert.equal(ladybugEdge("RELATED_TO", "Concept", "Concept"), null, "no jarvis allowlist");
-    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "HAS_ARTIFACT", "HAS_SOURCE", "IN_JOB", "IN_RUN", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "PUBLISHED_BY", "SUPERSEDES", "TESTS", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
+    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "HAS_ARTIFACT", "HAS_SOURCE", "IN_JOB", "IN_RUN", "LAUNCHED", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "PUBLISHED_BY", "STARTED", "SUPERSEDES", "TESTS", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
+    assert.ok(ladybugEdge("LAUNCHED", "Person", "StrutRun"), "who launched a run themself");
+    assert.ok(ladybugEdge("STARTED", "Person", "StrutJob"), "who started a job");
     // Apps (plans/apps.md §1.3): the version → app pair and the workflows a version's grants name.
     assert.ok(ladybugEdge("VERSION_OF", "StrutAppVersion", "StrutApp") && ladybugEdge("ACTIVE_VERSION", "StrutApp", "StrutAppVersion") && ladybugEdge("USES_WORKFLOW", "StrutAppVersion", "StrutWorkflow"));
   });
@@ -123,7 +125,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:adffbbe461929e36");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:8187bf18c1203d2e");
   });
 
   it("holds the types and edge rules both engines seed (seed-types.ts), in place", () => {

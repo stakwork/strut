@@ -108,9 +108,11 @@ export interface SeedReport {
   /** Schema statements skipped because an equivalent jarvis-owned object
    *  already exists under another shape (see `schemaStatement`). */
   skippedSchemaObjects: string[];
-  /** A vocabulary type the graph already holds as another type (an app's
-   *  own `Lingo`) with something of it there, left exactly as it is: type →
-   *  why. Dictation refuses to write on such a graph. */
+  /** A seed type the graph already holds under another key (jarvis's
+   *  `Person`, keyed by its name), or a vocabulary type it holds as another
+   *  type (an app's own `Lingo`) with something of it there, left exactly as
+   *  it is: type → why. Strut writes none of its own nodes of such a type
+   *  (the projector's `Person`, dictation's words). */
   foreign: Record<string, string>;
   /** A vocabulary type the graph held as another type with nothing of it
    *  (no node, live or deleted, no subtype), replaced by dictation's: type → why. */
@@ -221,10 +223,19 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
   //     above. On a graph strut holds alone the row is strut's, so an
   //     attribute added in code since (`Concept.step`) is added to it,
   //     add-only, as a Strut type's is. One jarvis seeded is left exactly as
-  //     it is.
+  //     it is, and so is one keyed another way (jarvis's `Person`, keyed by
+  //     its name, or one a box declared so), which gets no rule of ours
+  //     either (`notOurs`, 6).
+  const notOurs = new Set<string>();
   for (const t of SEED_TYPES) {
     const hit = await src.schemaRow(t.type);
     if (hit) {
+      const held = await resolver.schema(hit.type);
+      if (held && held.key_spec !== t.key_spec) {
+        notOurs.add(t.type);
+        report.foreign[t.type] = `${hit.type}: keyed by ${held.key_spec}, not ${t.key_spec}`;
+        continue;
+      }
       if (!alone) continue;
       const missing: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(t.attributes)) if (!(k in hit.props)) missing[k] = v;
@@ -296,6 +307,7 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
   //    a graph jarvis seeded gets no rows of ours beside its own.
   resolver.invalidate();
   for (const e of SEED_EDGES) {
+    if (notOurs.has(e.source) || notOurs.has(e.target)) continue;
     if (await resolver.edgeSchema(e.edge, e.source, e.target)) continue;
     if ((await src.ensureEdgeSchema(e.source, e.edge, e.target, { ref_id: randomUUID() }))?.created) {
       report.createdEdgeSchemas.push(`${e.source}-[${e.edge}]->${e.target}`);

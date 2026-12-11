@@ -278,7 +278,13 @@ container in the compose (strut and any service that registers steps).
   shown, never checked: nothing authorizes by it, and no other answer
   carries one (runs, tasks and conversations keep the actor). With no name
   of their own, a person's name is the one on an account linked to them
-  (the newest link's; "Host keys" below).
+  (the newest link's; "Host keys" below). The graph gets a COPY of two
+  things: one `Person` node per actor, with its `actor` and its name, made
+  by the run projector so the graph can reach what someone did
+  (`LAUNCHED`, `STARTED`; docs/server.md). Linked accounts, places and the
+  person tokens' checks never leave `people.db`: agents, memory, the
+  janitor and accepted proposals all write the graph, and a strut may have
+  none.
 - **Host keys and linked accounts** (plans/jamie-in-tribes.md §5.1, §5.2;
   plans/people-and-hosts.md §2; specs/API.md §13.4). A HOST is a program
   that brings people to strut — the Sphinx daemon on a box — and should not

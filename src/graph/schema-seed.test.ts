@@ -59,18 +59,22 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     const r1 = await seedStrutDomain(bolt);
     assert.equal(r1.mode, "standalone");
     assert.deepEqual(r1.createdSchemas.sort(), [...STRUT_SCHEMAS, ...SEED_TYPES, ...VOCABULARY_TYPES].map((s) => s.type).sort());
-    // PUBLISHED_BY → Person is skipped (no Person schema in standalone).
-    assert.deepEqual(r1.skippedEdgeSchemas, ["StrutStepVersion-[PUBLISHED_BY]->Person", "HiveWorkspaceMember-[SENT]->StrutAgentSession", "Person-[SENT]->StrutAgentSession"]);
-    // Every row but PUBLISHED_BY's and the Ladybug-only one: Neo4j's seed as
-    // before. Then every seed type's rule (no jarvis here, so no allowlist)
-    // but CHILD_OF's: on Neo4j the type tree's own CHILD_OF links (Concept to
-    // Thing) already allow it, through the ancestor walk. 21 since an app's
-    // claims (plans/journey-claims.md): ABOUT StrutApp, and ABOUT and
-    // HAS_SOURCE StrutAppVersion. A package node's two rules are registered
-    // when its first claim is, never seeded (plans/workspace-journey-claims.md).
+    // Only the member's SENT is skipped (no member type in standalone);
+    // Person is a seed type, so PUBLISHED_BY → Person and Person's SENT are
+    // seeded.
+    assert.deepEqual(r1.skippedEdgeSchemas, ["HiveWorkspaceMember-[SENT]->StrutAgentSession"]);
+    // Every row but the Ladybug-only one: Neo4j's seed as before. Then every
+    // seed type's rule (no jarvis here, so no allowlist) but CHILD_OF's: on
+    // Neo4j the type tree's own CHILD_OF links (Concept to Thing) already
+    // allow it, through the ancestor walk. 21 since an app's claims
+    // (plans/journey-claims.md): ABOUT StrutApp, and ABOUT and HAS_SOURCE
+    // StrutAppVersion; 23 since a Person's LAUNCHED and STARTED. A package
+    // node's two rules are registered when its first claim is, never seeded
+    // (plans/workspace-journey-claims.md).
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
-    assert.equal(seedRows.length, 21);
-    assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly && e.target !== "Person").map((e) => `${e.source}-[${e.edge}]->${e.target}`), ...seedRows]);
+    assert.equal(seedRows.length, 23);
+    assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), "Person-[SENT]->StrutAgentSession", ...seedRows]);
+    assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));
 
     const snap1 = await graphSnapshot(bolt);
@@ -111,7 +115,8 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     const accessed = snap1.rels.filter((r) => r.type === "ACCESSED");
     assert.deepEqual(accessed.map((r) => (r.from as { type: string }).type).sort(), ["StrutProposal", "StrutToolCall"]);
     for (const r of accessed) assert.equal((r.to as { type: string }).type, "Thing");
-    assert.equal(snap1.rels.filter((r) => r.type === "PUBLISHED_BY").length, 0);
+    // Person is a seed type now, so PUBLISHED_BY's rule to it is seeded too.
+    assert.deepEqual(snap1.rels.filter((r) => r.type === "PUBLISHED_BY").map((r) => [(r.from as { type: string }).type, (r.to as { type: string }).type]), [["StrutStepVersion", "Person"]]);
     const ledger = snap1.nodes.find((n) => n.labels.includes("Migration"))!;
     assert.equal(ledger.properties["migration_id"], STRUT_MIGRATION_ID);
     assert.equal(typeof ledger.properties["executed_at"], "number");
@@ -207,8 +212,11 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     const before = await graphSnapshot(bolt);
     const r = await seedStrutDomain(bolt);
     assert.equal(r.mode, "shared");
-    assert.equal(r.createdSchemas.length, 13 + SEED_TYPES.length + VOCABULARY_TYPES.length);
-    assert.ok(!r.createdSchemas.includes("StrutRun"));
+    // Every seed type but jarvis's Person, which is keyed by its name: not ours.
+    assert.equal(r.createdSchemas.length, 13 + SEED_TYPES.length - 1 + VOCABULARY_TYPES.length);
+    assert.ok(!r.createdSchemas.includes("StrutRun") && !r.createdSchemas.includes("Person"));
+    assert.deepEqual(r.foreign, { Person: "Person: keyed by person-name, not ref_id" });
+    assert.ok(!r.createdEdgeSchemas.some((e) => e.startsWith("Person-[LAUNCHED]") || e.startsWith("Person-[STARTED]")), "no rule of ours on a Person that is not ours");
     assert.deepEqual(r.reconciled, { StrutRun: ["summary"] });
     assert.deepEqual(r.skippedEdgeSchemas, ["HiveWorkspaceMember-[SENT]->StrutAgentSession"], "no member type in this jarvis");
     assert.ok(r.createdEdgeSchemas.includes("StrutStepVersion-[PUBLISHED_BY]->Person"));
@@ -244,8 +252,10 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // A swarm: jarvis's library, and its About node (its migrations make one).
     await seedJarvisOntology(bolt);
     await bolt.run(`CREATE (:About {hidden_domains: []})`);
-    // jarvis's own: every seed type but TestCase, which is strut's and which a swarm lacks.
-    const jarvis = new Set(SEED_TYPES.map((t) => t.type).filter((t) => t !== TESTCASE_TYPE));
+    // jarvis's own: every seed type but TestCase, which is strut's and which a
+    // swarm lacks, and Person, whose rules to strut's own types strut has
+    // always added (PUBLISHED_BY, SENT); checked on its own below.
+    const jarvis = new Set(SEED_TYPES.map((t) => t.type).filter((t) => t !== TESTCASE_TYPE && t !== "Person"));
     const typeOf = (end: unknown) => String((end as { type?: string }).type);
     const touching = (snap: Awaited<ReturnType<typeof graphSnapshot>>) => ({
       nodes: snap.nodes.filter((n) => n.labels.includes("Schema") && jarvis.has(String(n.properties["type"]))),
@@ -260,6 +270,10 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     assert.deepEqual(r.createdEdgeSchemas.filter((e) => seedRows.has(e)), [], "jarvis's rules already allow every seed edge between its types");
     assert.ok(!r.createdEdgeSchemas.includes(`${TESTCASE_TYPE}-[TESTS]->Claim`), "TESTS is on jarvis's allowlist: a test case needs no rule of its own there");
     assert.deepEqual(touching(await graphSnapshot(bolt)), before);
+    // jarvis's Person is keyed by its name: not ours, so neither made nor
+    // given LAUNCHED or STARTED.
+    assert.ok(!r.createdSchemas.includes("Person"));
+    assert.match(r.foreign["Person"] ?? "", /keyed by person-name, not ref_id/);
     assert.ok(!(await schemaObjectNames(bolt)).indexes.includes(SEARCH_TEXT_INDEX), "jarvis's per-domain keyword indexes stay the ones read");
   });
 });
