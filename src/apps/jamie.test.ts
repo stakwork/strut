@@ -899,7 +899,7 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(prPill("draft"), { label: "Draft", tone: "muted" });
     assert.match(prIconColor("open"), /emerald/);
     assert.match(prIconColor("merged"), /violet/);
-    assert.match(prIconColor("closed"), /rose/);
+    assert.equal(prIconColor("closed"), "text-muted-foreground");
     assert.equal(prIconColor("draft"), "text-muted-foreground");
     assert.equal(prIconColor(undefined), "text-muted-foreground");
     assert.equal(prSummaryState([]), undefined);

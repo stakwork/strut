@@ -60,7 +60,7 @@ function RunTranscript({ workflow, runId, path, full, marks, live, className }: 
     () => (cut?.messages ? [...(marks ?? []), { at: cut.messages.at, label: `${cut.messages.count} messages left out` }] : marks),
     [cut, marks],
   );
-  if (q.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.error)}</p>;
+  if (q.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.error)}</p>;
   if (q.isPending) return <Skeleton className={cn("h-48 w-full", className)} />;
   return (
     <div className={cn("flex flex-col gap-2", className)}>
@@ -155,7 +155,7 @@ function Notice({ content }: { content: string }) {
 const STATUS_ICON = {
   pending: { icon: Loader2, className: "animate-spin text-brand" },
   ok: { icon: CheckCircle2, className: "text-success" },
-  error: { icon: XCircle, className: "text-destructive" },
+  error: { icon: XCircle, className: "text-warning" },
   unknown: { icon: CircleDashed, className: "text-muted-foreground" },
 } as const;
 
@@ -179,7 +179,7 @@ function ToolChip({ group, live }: { group: ToolGroup; live: boolean }) {
             <div key={c.toolCallId ?? i} className="grid gap-1">
               <pre className="max-h-48 overflow-auto rounded bg-muted p-2 font-mono whitespace-pre-wrap">{json(c.input)}</pre>
               {c.result && (
-                <pre className={cn("max-h-64 overflow-auto rounded p-2 font-mono whitespace-pre-wrap", c.result.isError ? "bg-destructive/10 text-destructive" : "bg-muted/50")}>
+                <pre className={cn("max-h-64 overflow-auto rounded p-2 font-mono whitespace-pre-wrap", c.result.isError ? "bg-warning/10 text-warning" : "bg-muted/50")}>
                   {json(c.result.output)}
                 </pre>
               )}

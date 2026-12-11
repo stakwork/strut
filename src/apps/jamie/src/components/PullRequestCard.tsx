@@ -76,7 +76,7 @@ export function usePullRequestStatuses(prs: readonly ConversationPr[]): Readonly
 const said = (err: unknown) => errorText(err).replace(/^[a-z_]+: /, "");
 
 const CHECK_ICON = {
-  failed: <CircleX className="size-3.5 shrink-0 text-rose-600" />,
+  failed: <CircleX className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />,
   running: <CircleDashed className="size-3.5 shrink-0 animate-spin text-amber-600 [animation-duration:3s]" />,
   passed: <CircleCheck className="size-3.5 shrink-0 text-emerald-600" />,
   skipped: <CircleMinus className="size-3.5 shrink-0 text-muted-foreground" />,

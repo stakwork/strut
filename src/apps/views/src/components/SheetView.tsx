@@ -244,7 +244,7 @@ export function SheetView(props: SheetViewProps) {
           )}
         </div>
       )}
-      {error && <p className="border-b px-3 py-1.5 text-xs text-destructive">{error}</p>}
+      {error && <p className="border-b px-3 py-1.5 text-xs text-warning">{error}</p>}
       {table && table.rows.length ? (
         <Grid table={table} flash={flash} marks={marks} showFormulas={formulas} sel={sel} onSelect={setSel} onOpenNode={onOpenNode} maxHeight={props.maxHeight ?? "28rem"} />
       ) : book && !table ? (

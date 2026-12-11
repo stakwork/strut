@@ -123,7 +123,7 @@ export function ParamsPanel(props: {
             Edits mark the workflow changed — Publish saves them as a new version. Invalid YAML blocks publishing.
           </span>
         </div>
-        {publishError && <div class="flyout-section" style="color:var(--danger);font-size:12px;">{publishError}</div>}
+        {publishError && <div class="flyout-section" style="color:var(--warning);font-size:12px;">{publishError}</div>}
       </div>
       {props.dirty && (
         <div class="flyout-actions">

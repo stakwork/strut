@@ -172,7 +172,7 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
   }, [clock, cursor, toHead]);
 
   if (!model) {
-    if (q.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.error)}</p>;
+    if (q.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.error)}</p>;
     return <Skeleton className={cn("h-40 w-full", className)} />;
   }
   if (!model.agents.length) return <p className={cn("text-sm text-muted-foreground", className)}>{model.finished ? "The run started no agents." : "No agent has started yet."}</p>;

@@ -22,7 +22,7 @@ export function NodeCard({ refId, node: given, onOpen, className }: NodeCardProp
   const q = useNode(given ? undefined : refId);
   const node = given ?? q.data;
   if (!node) {
-    if (q.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.error)}</p>;
+    if (q.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.error)}</p>;
     return <Skeleton className={cn("h-28 w-full", className)} />;
   }
   const prose = nodeText(node.properties ?? {}).prose[0];

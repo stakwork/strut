@@ -276,7 +276,7 @@ export function TaskPhotos({ task, photos, onChange, title, className }: TaskPho
       <p className="text-[13px] text-muted-foreground">
         {w.rule(rule, images, photos.length)}
       </p>
-      {error && <p className="rounded-xl border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{error}</p>}
+      {error && <p className="rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-warning">{error}</p>}
       <input ref={picker} type="file" accept={rule.types.join(",")} multiple={room > 1} hidden onChange={(e) => void chosen(e.target.files)} />
     </div>
   );
@@ -1226,7 +1226,7 @@ function InHand({ holding, title, onContinue, onGone }: { holding: NonNullable<W
       {asking && (
         <div className={cn("mt-3 flex flex-col gap-2 border-t pt-3", ACCENT_EDGE)}>
           <p className="text-sm">{w.letGoAsk}</p>
-          {error && <p className="text-sm text-destructive">{error}</p>}
+          {error && <p className="text-sm text-warning">{error}</p>}
           <div className="grid grid-cols-2 gap-2">
             <Button variant="outline" className="h-10 rounded-xl" disabled={skip.pending} onClick={() => setAsking(false)}>
               {w.keepIt}
@@ -1597,7 +1597,7 @@ function Badge({ children, tone, ...rest }: { children: ReactNode; tone?: "accen
         tone === "accent" && cn("text-foreground", ACCENT_EDGE, ACCENT_TINT),
         tone === "done" && "border-success/35 bg-success/10 text-success",
         tone === "warn" && "border-warning/35 bg-warning/10 text-warning",
-        tone === "error" && "border-destructive/35 bg-destructive/10 text-destructive",
+        tone === "error" && "border-warning/35 bg-warning/10 text-warning",
       )}
     >
       {children}
@@ -1627,7 +1627,7 @@ function Screen({ icon, heading, text, bar, tone = "accent", children }: { icon:
             tone === "accent" && cn("text-foreground", ACCENT_EDGE, ACCENT_TINT),
             tone === "done" && "border-transparent bg-success text-background",
             tone === "warn" && "border-warning/35 bg-warning/10 text-warning",
-            tone === "error" && "border-destructive/35 bg-destructive/10 text-destructive",
+            tone === "error" && "border-warning/35 bg-warning/10 text-warning",
           )}
         >
           {icon}
