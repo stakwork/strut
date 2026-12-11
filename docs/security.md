@@ -953,21 +953,41 @@ instead of baked into env at deploy time.
   the person's servers; it can never copy the key out. Revoking is taking
   the public half out of `authorized_keys`, or deleting the actor secret.
 
+- **The server's own credentials are not secrets a step reads**
+  (`hiddenFromSteps`, env.ts). Every `STRUT_` name is hidden but the
+  settings strut's own steps read (`STEP_READABLE_STRUT`: the default
+  model, the host's models and providers, the memory db, the graph's
+  namespace and embeddings, the privacy vault's key), so STRUT_API_KEY
+  (the admin key, which also signs sessions, invites and file links),
+  STRUT_SECRET_KEY, STRUT_PEER_KEY, STRUT_HOST_KEYS, STRUT_PEERS,
+  STRUT_VOICE_TOKEN, STRUT_MOTHERSHIP_GRANTS_TOKEN and any server
+  credential added later are hidden unless listed. A test in env.test.ts
+  keeps the list equal to the `STRUT_` names strut's code reads through a
+  step's secrets. `NEO4J_PASSWORD` (the whole graph, past every reader
+  list) and `BROWSER_WS_PATH` (the browser server's path) are hidden by
+  name; `graph/*` with no graph on the bag opens Neo4j with the boot env's
+  password. A hidden name answers nothing through `ctx.services.secrets` —
+  from the env snapshot, the deployment's store or an actor's — and
+  createStrut wraps a host's own `secrets` the same way (`hideSecrets`);
+  `PUT /secrets` and an app's `secret/add` refuse one. Not isolation: a
+  step is TypeScript in this process, and `exec` or an agent's bash can
+  read the process's exec-time environment on Linux (`/proc/<pid>/environ`,
+  env.ts "Known limit"). What it closes is a workflow naming one
+  (`secretsEnv`, `http/verify`, `storageStateSecret`, a package's
+  `requires.secrets`).
+
 - **The wallet's credentials are not secrets a step reads**
   (plans/paid-runs.md decision 20; `src/payments/settings.ts`). The server's
   wallet (`LIGHTNING_*`, `PUT /earnings/wallet`) lives in `payments.json`,
   its own encrypted file, never `secrets.json`. Every name the
   `HIDDEN_FROM_STEPS_PREFIXES` cover (`env.ts`: `LIGHTNING_`, any case),
-  and `STRUT_SECRET_KEY` (`HIDDEN_FROM_STEPS_NAMES`: it decrypts that file),
-  answers nothing through `ctx.services.secrets` — from the env snapshot,
-  the deployment's store or an actor's — and createStrut wraps a host's
-  own `secrets` the same way (`hideSecrets`); `PUT /secrets` and an app's
-  `secret/add` refuse one. What a step gets is `ctx.services.lightning`,
-  the receive side, which cannot pay. The run archive's settings
-  (`STRUT_ARCHIVE_S3_*`: a bucket and a key pair that reads every archived
-  run log) are hidden by the same prefix list; only the server's object
-  store (`src/object-store.ts`) uses them, handed to the S3 client directly
-  and never put in `process.env`, so no child inherits them.
+  and `STRUT_SECRET_KEY` (it decrypts that file) are hidden as above. What
+  a step gets is `ctx.services.lightning`, the receive side, which cannot
+  pay. The run archive's settings (`STRUT_ARCHIVE_S3_*`: a bucket and a
+  key pair that reads every archived run log) are hidden as `STRUT_`
+  names; only the server's object store (`src/object-store.ts`) uses
+  them, handed to the S3 client directly and never put in `process.env`,
+  so no child inherits them.
 
 - **Credit bought at another strut is not a secret a step reads either**
   (plans/paid-runs.md §10; `src/remote.ts`). The L402 token this strut

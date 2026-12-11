@@ -15,6 +15,10 @@ import { buildTools } from "../../../ai/tools.js";
 import { MemoryRunStore } from "../../../store.js";
 
 const cfg = testGraphConfig();
+// The steps open their own Neo4j here (no graph on the bag), and its
+// password is the boot env's: no step reads it (env.ts `hiddenFromSteps`).
+// Each test file is its own process.
+if (cfg) process.env["NEO4J_PASSWORD"] = cfg.password;
 const STEP_TYPES = [
   "graph/get-ontology", "graph/get-ontology-type", "graph/graph-search", "graph/graph-get",
   "graph/graph-get-batched", "graph/graph-neighbors", "graph/graph-edges", "graph/register-namespace", "graph/create-node",
@@ -50,7 +54,6 @@ describe("graph/* lib steps (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO
   const secrets: Record<string, string> = {
     NEO4J_URI: cfg?.uri ?? "",
     NEO4J_USER: cfg?.user ?? "neo4j",
-    NEO4J_PASSWORD: cfg?.password ?? "",
     STRUT_GRAPH_NAMESPACE: cfg?.namespace ?? "default",
     STRUT_GRAPH_EMBEDDINGS: "off",
   };
@@ -671,7 +674,7 @@ describe("graph/project step", () => {
       await wipeGraph(bolt);
       await bolt.close();
       const secrets: Record<string, string> = {
-        NEO4J_URI: cfg!.uri, NEO4J_USER: cfg!.user, NEO4J_PASSWORD: cfg!.password,
+        NEO4J_URI: cfg!.uri, NEO4J_USER: cfg!.user,
         STRUT_GRAPH_NAMESPACE: cfg!.namespace, STRUT_GRAPH_EMBEDDINGS: "off",
       };
       const ctx = {

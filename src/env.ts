@@ -96,31 +96,49 @@ export const KEEP_ENV: readonly string[] = [
  *  `LIGHTNING_DAEMON_TOKEN`, `LIGHTNING_DAEMON_PAY_TOKEN`,
  *  `LIGHTNING_NWC_URL`, `LIGHTNING_NWC_PAY_URL`, and any other name the
  *  prefix covers. Server code reads them from `bootEnv()` at boot into
- *  `payments.json` (src/payments/settings.ts). Not `STRUT_`: strut's own
- *  steps read their settings (`STRUT_DEFAULT_MODEL`, `STRUT_MEMORY_DB`)
- *  through the same door. And `ENTITLEMENT_`: the names in
- *  `entitlements.json` (src/remote.ts), the credit this strut BOUGHT at
- *  other struts (plans/paid-runs.md §10), a bearer credential the
+ *  `payments.json` (src/payments/settings.ts). And `ENTITLEMENT_`: the
+ *  names in `entitlements.json` (src/remote.ts), the credit this strut
+ *  BOUGHT at other struts (plans/paid-runs.md §10), a bearer credential the
  *  `remote/*` steps present through `ctx.services.remote` and no step
  *  reads — a value of such a name set anywhere else is never a step's
- *  either. And `STRUT_ARCHIVE_S3_`: the run archive's bucket and key pair
- *  (plans/run-archive.md), which the server's object store alone uses; a
- *  step that read them could read every archived run log. */
-export const HIDDEN_FROM_STEPS_PREFIXES: readonly string[] = ["LIGHTNING_", "ENTITLEMENT_", "STRUT_ARCHIVE_S3_"];
+ *  either. Every `STRUT_` name is hidden too, but one in
+ *  `STEP_READABLE_STRUT` (`hiddenFromSteps`). */
+export const HIDDEN_FROM_STEPS_PREFIXES: readonly string[] = ["LIGHTNING_", "ENTITLEMENT_"];
 
-/** Exact names hidden the same way. `STRUT_SECRET_KEY` decrypts every
- *  encrypted file under the data dir, `payments.json` among them: a step
- *  that read it could read the wallet's pay credential off the disk.
- *  `L402_ROOT` signs every credit token (plans/paid-runs.md §4.2): it lives
- *  in `payments.json`, and a value of that name set anywhere else is never
- *  a step's either. `CONNECT_TOKEN` is what strut shows the connect seam
- *  to refresh a person's token (src/actor-secrets.ts): strut's alone. */
-export const HIDDEN_FROM_STEPS_NAMES: readonly string[] = ["STRUT_SECRET_KEY", "L402_ROOT", "CONNECT_TOKEN"];
+/** Exact names hidden the same way. `L402_ROOT` signs every credit token
+ *  (plans/paid-runs.md §4.2): it lives in `payments.json`, and a value of
+ *  that name set anywhere else is never a step's either. `CONNECT_TOKEN` is
+ *  what strut shows the connect seam to refresh a person's token
+ *  (src/actor-secrets.ts): strut's alone. `NEO4J_PASSWORD` opens the whole
+ *  graph past the reader lists every `graph/*` step is held to
+ *  (src/graph/scope.ts); the server opens it. `BROWSER_WS_PATH` is the
+ *  browser server's secret path (src/browser/service.ts). */
+export const HIDDEN_FROM_STEPS_NAMES: readonly string[] = ["L402_ROOT", "CONNECT_TOKEN", "NEO4J_PASSWORD", "BROWSER_WS_PATH"];
+
+/** The `STRUT_` names a step reads: strut's settings that its own steps
+ *  read through `ctx.services.secrets`, so a host changes them at run time
+ *  (the secret store, then env). Every other `STRUT_` name is the server's
+ *  alone: STRUT_API_KEY (the admin key, and what signs sessions, invites and
+ *  file links), STRUT_SECRET_KEY (the key to every encrypted file under the
+ *  data dir), STRUT_PEER_KEY, STRUT_HOST_KEYS, STRUT_PEERS, the run
+ *  archive's STRUT_ARCHIVE_S3_* and any name added later. Hidden unless
+ *  listed, so a new server credential is never a step's by omission. A
+ *  name goes here only when a step of strut's own reads it. */
+export const STEP_READABLE_STRUT: readonly string[] = [
+  "STRUT_DEFAULT_MODEL", // agent, llm, grade/judge (llm.ts `defaultModel`)
+  "STRUT_MODELS", // llm.ts `hostModels`
+  "STRUT_PROVIDERS", // llm.ts `providerRecords`
+  "STRUT_MEMORY_DB", // memory/* (steps/lib/memory/_db.ts)
+  "STRUT_GRAPH_EMBEDDINGS", // graph/* with no graph on the bag
+  "STRUT_GRAPH_NAMESPACE", // the same
+  "STRUT_ANONYMIZATION_VAULT_KEY", // privacy/* file vaults (privacy/keys.ts)
+];
 
 /** Whether the secrets capability must answer nothing for `name`. Case does
  *  not matter: Windows' `process.env` reads any case. */
 export function hiddenFromSteps(name: string): boolean {
   const upper = name.toUpperCase();
+  if (upper.startsWith("STRUT_")) return !STEP_READABLE_STRUT.includes(upper);
   return HIDDEN_FROM_STEPS_NAMES.includes(upper) || HIDDEN_FROM_STEPS_PREFIXES.some((p) => upper.startsWith(p));
 }
 
