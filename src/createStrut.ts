@@ -164,7 +164,7 @@ import { packageTorrent } from "./packages/torrent.js";
 import { buildPackage, type BuildRequest } from "./packages/build.js";
 import { createRepos, type RepoItem, type Repos } from "./packages/repos.js";
 import { originResolver, refRepository, strutRepository } from "./packages/origin.js";
-import { MEMBERS_PUSH, PUBLISHER_FILE, PUBLISHER_NAME, catalogStore, ensurePublicCatalog, moveChannel, publicCatalogStore, publishRelease, publisherStore, type MembersPush } from "./packages/publisher.js";
+import { MEMBERS_PUSH, PUBLIC_CHANNEL, PUBLISHER_FILE, PUBLISHER_NAME, catalogStore, ensurePublicCatalog, moveChannel, publicCatalogStore, publishRelease, publisherStore, type MembersPush } from "./packages/publisher.js";
 import { PUSH_CHANNEL, PUSHES_FILE, PushRefusal, RELEASE_CHANNEL, RELEASE_MESSAGE_HEADER, createPushSender, createPushes } from "./packages/pushes.js";
 import { SUBSCRIPTIONS_FILE, createSubscriptions, subscriptionProblem, type Subscription, type SubscriptionInfo, type Subscriptions } from "./packages/subscriptions.js";
 import { TOKEN_SECRET_GONE } from "./packages/git-source.js";
@@ -7541,9 +7541,11 @@ export async function createStrut<TServices = unknown>(
     };
     const latest = at(PUSH_CHANNEL);
     const released = at(RELEASE_CHANNEL);
+    const store = at(PUBLIC_CHANNEL);
     return {
       ...(latest ? { latest } : {}),
       ...(released ? { released } : {}),
+      ...(store ? { store } : {}),
       releases: entry.releases.map((r) => ({ version: r.version, digest: r.digest, ...(r.yanked ? { yanked: r.yanked } : {}) })),
       waiting: (await pushes.list()).filter((p) => p.package === pkg && p.state === "waiting").map((p) => ({ version: p.version, digest: p.digest, ...(p.actor ? { actor: p.actor } : {}), at: p.at })),
     };
@@ -7562,7 +7564,9 @@ export async function createStrut<TServices = unknown>(
     });
     pingSubscribers(out.file.card.key);
     void pingPublic(publicBefore);
-    return { package: pkg, version: out.version, digest: out.digest, channel: RELEASE_CHANNEL };
+    // A package on the store moved there with it (package-homes Decided 28).
+    const store = out.file.card.channels?.[PUBLIC_CHANNEL]?.[pkg] === out.digest;
+    return { package: pkg, version: out.version, digest: out.digest, channel: RELEASE_CHANNEL, ...(store ? { store: true as const } : {}) };
   };
   packagesBag["pushed"] ??= async (digest: string) => {
     const rec = (await pushes.list()).find((p) => p.digest === digest);
