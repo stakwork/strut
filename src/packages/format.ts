@@ -40,7 +40,8 @@
  *
  * Its `requires.pay: true` says its steps record what people earn here
  * (`ctx.services.pay`, src/payments/package-pay.ts): rows of its own in the
- * ledger's worker pay, which a person withdraws through strut's own door.
+ * ledger's worker pay, which a person withdraws through strut's own door,
+ * paid by the house or charged to a customer's account.
  * Without it no step of the package holds `pay` (src/packages/fence.ts).
  *
  * Its `requires.sphinx: true` says its own steps send as SUPPORT, the
@@ -324,7 +325,8 @@ const manifestSchema = z
         git: z.literal(true, { message: "requires.git is true or left out" }).optional(),
         // Its steps record what people earn here (`ctx.services.pay`,
         // src/payments/package-pay.ts), which they withdraw from this
-        // server's wallet. Shown at install; without it no step holds `pay`.
+        // server's wallet, and may charge it to a customer's account.
+        // Shown at install; without it no step holds `pay`.
         pay: z.literal(true, { message: "requires.pay is true or left out" }).optional(),
         // Its steps invite people to its own pages, a Sphinx invite with
         // starting sats from this server's wallet (`ctx.services.invites`,

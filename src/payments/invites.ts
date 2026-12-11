@@ -61,6 +61,16 @@
  * hands the package the token its link carried (`take`, `takenBy`), for
  * good. Only that package lists, cancels and takes its invites.
  *
+ * A CUSTOMER (a member whose account an admin opened, src/payments/accounts.ts)
+ * invites people through a package's door too, on its own pages: the invite
+ * is noted as theirs (`owner`), and only they list and cancel it there. A
+ * Sphinx invite's starting sats come out of their account before the wallet
+ * pays for it (an adjustment, refused when the account has less free), and
+ * go back to it once the wallet has them again: the daemon cancelled it (a
+ * cancel, or its person had Peel already, `spent`) or never paid for it
+ * (`failed`). A cancel, a `spent` and a listing each give back what they
+ * find, once (`returnedAt`; the ledger's key makes it once whatever).
+ *
  * Never on a services bag: the staff's `/tasks/invites` routes hold it, and
  * the invite door holds it for a package, bound to that package.
  */
@@ -69,7 +79,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { LightningError } from "./lightning.js";
 import { INVITE_CODE, NO_INVITES, type InviteStatus, type Payer, type WalletInvite } from "./payer.js";
-import { INVITE_SATS_MAX } from "./ledger.js";
+import { INVITE_SATS_MAX, type LedgerStore } from "./ledger.js";
 import { publicAppLinks } from "../public-routes.js";
 import { JOIN_LANGS, type JoinLang } from "../public-join.js";
 import { inviteOf, inviteToken } from "../auth.js";
@@ -131,6 +141,11 @@ export interface InviteNote {
   /** A package's Sphinx invite: the person who came in by it (the first whose call handed the package its link's token) and when. A no-Peel invite's person is `signIn.actor`. */
   takenBy?: string;
   takenAt?: string;
+  /** The customer whose invite it is (src/payments/accounts.ts): made on their call through a package's door, listed and cancelled by them alone. */
+  owner?: string;
+  /** A customer's Sphinx invite: the starting sats taken from their account (keyed `invite:<short>`), and when they went back to it. */
+  chargedMsat?: number;
+  returnedAt?: string;
 }
 
 /** A no-Peel invite's `note`: at most this many characters. */
@@ -206,7 +221,8 @@ export type InviteErrorCode =
   | "unknown_invite"
   | "wallet_unavailable"
   | "wallet_refused"
-  | "forbidden";
+  | "forbidden"
+  | "insufficient_funds";
 
 const STATUS: Record<InviteErrorCode, 400 | 403 | 404 | 409 | 501 | 502> = {
   bad_request: 400,
@@ -218,6 +234,7 @@ const STATUS: Record<InviteErrorCode, 400 | 403 | 404 | 409 | 501 | 502> = {
   unknown_invite: 404,
   wallet_unavailable: 502,
   wallet_refused: 409,
+  insufficient_funds: 409,
 };
 
 /** A refusal: `code: sentence`, with the HTTP status its route answers. */
@@ -297,6 +314,9 @@ export interface InvitesDeps {
   /** The worker whose grants came by this invite (the task store's
    *  `grantedBy("invite:"+code)`, the first), if any. Left out: no one. */
   takenBy?(code: string): Promise<string | undefined>;
+  /** The owner accounts a customer's Sphinx invite is paid from. Left out:
+   *  an invite with an `owner` is refused. */
+  ledger?(): Promise<Pick<LedgerStore, "accountCredit">>;
 }
 
 /** What resolving a short invite code (`/public/i/:code`) yields. */
@@ -311,11 +331,12 @@ export interface Invites {
   /** A new invite, its link opening Tasks on `type` (when a single type) and granting all invite-only types in `types`/`type`. */
   /** `peel: false`: a no-Peel invite, signing in `name` on `app` (Tasks when left out), with no Sphinx invite and no sats. */
   /** `package`: made by that package's invite door, opening `app` (a Sphinx invite too) with no kinds of work: the package keeps what it is for. */
-  create(o: { sats?: number; type?: string; types?: string[]; label?: string; lang?: JoinLang; base: string; by?: string; peel?: boolean; name?: string; app?: string; note?: string; package?: string }): Promise<InviteView>;
-  /** Every invite the daemon keeps, newest first; with `package`, only the ones that package made. */
-  list(o: { base: string; package?: string }): Promise<InvitesList>;
-  /** Cancel a Sphinx invite at the daemon, or revoke a no-Peel invite (`revoked`). With `package`, only one that package made. */
-  cancel(code: string, o?: { package?: string }): Promise<{ code: string; status: InviteStatus | SignInInviteStatus }>;
+  /** `owner`: a customer's, a Sphinx one's starting sats taken from their account first (`insufficient_funds` when it has less free). */
+  create(o: { sats?: number; type?: string; types?: string[]; label?: string; lang?: JoinLang; base: string; by?: string; peel?: boolean; name?: string; app?: string; note?: string; package?: string; owner?: string }): Promise<InviteView>;
+  /** Every invite the daemon keeps, newest first; with `package`, only the ones that package made; with `owner`, only that customer's. */
+  list(o: { base: string; package?: string; owner?: string }): Promise<InvitesList>;
+  /** Cancel a Sphinx invite at the daemon, or revoke a no-Peel invite (`revoked`). With `package`, only one that package made; with `owner`, only that customer's. */
+  cancel(code: string, o?: { package?: string; owner?: string }): Promise<{ code: string; status: InviteStatus | SignInInviteStatus }>;
   /** Whether an invite may still let someone in: a Sphinx invite while the daemon has it (sending, ready, used), a `link_` code until revoked. */
   live(code: string): Promise<boolean>;
   /** A Sphinx invite has let its person in: when the daemon still holds it `ready` (an account Peel already had ignored it), cancel it so its starting sats come back. A failure is only logged. */
@@ -431,6 +452,30 @@ export function createInvites(deps: InvitesDeps): Invites {
     if (!payer.invite || !payer.invites || !payer.cancelInvite) throw new InviteError("no_invites", "this server's wallet cannot make Sphinx invites: only a Sphinx daemon can");
     return payer as Payer & Required<Pick<Payer, "invite" | "invites" | "cancelInvite">>;
   };
+  /** A customer's Sphinx invite's starting sats: taken from their account, and given back under the same key. */
+  type Charge = { owner: string; msat: number; key: string };
+  const accounts = async () => {
+    if (!deps.ledger) throw new InviteError("no_invites", "this server keeps no accounts to pay a customer's invite from");
+    return deps.ledger();
+  };
+  const charge = async (c: Charge, by: string | undefined) => {
+    const r = await (await accounts()).accountCredit({ owner: c.owner, kind: "adjustment", msat: -c.msat, key: c.key, ...(by ? { actor: by } : {}), why: "a Peel invite's starting sats" });
+    if (!r.ok) throw new InviteError("insufficient_funds", `${c.owner}'s account has ${r.account.freeMsat / 1000} sats free; this invite starts its person with ${c.msat / 1000}`);
+  };
+  const giveBack = async (c: Charge, why: string) => {
+    await (await accounts()).accountCredit({ owner: c.owner, kind: "adjustment", msat: c.msat, key: `${c.key}:back`, why });
+  };
+  /** A customer's Sphinx invite whose sats the wallet has again — the daemon
+   *  cancelled it, or never paid for it — gives them back to the account, once. */
+  const returned = async (code: string, status: string): Promise<void> => {
+    if (status !== "cancelled" && status !== "failed") return;
+    const note = (await notes.all())[code];
+    if (!note?.owner || !note.chargedMsat || !note.short || note.returnedAt) return;
+    await giveBack({ owner: note.owner, msat: note.chargedMsat, key: `invite:${note.short}` }, `invite ${code} came back unused`);
+    await notes.set(code, { ...((await notes.all())[code] ?? note), returnedAt: new Date().toISOString() });
+  };
+  const returnedLater = (code: string, status: string) =>
+    returned(code, status).catch((err) => console.warn(`invite ${code}: giving its sats back to its customer failed; the next listing tries again:`, err instanceof Error ? err.message : err));
 
   return {
     async create(o) {
@@ -477,6 +522,7 @@ export function createInvites(deps: InvitesDeps): Invites {
         const code = `${GRANT_LINK_PREFIX}${randomBytes(9).toString("hex")}`;
         const note = {
           ...(o.package ? { package: o.package } : {}),
+          ...(o.owner ? { owner: o.owner } : {}),
           ...(requestedTypes.length === 1 ? { type: requestedTypes[0] } : {}),
           ...(requestedTypes.length > 0 ? { types: requestedTypes } : {}),
           ...(o.by ? { by: o.by } : {}),
@@ -491,7 +537,14 @@ export function createInvites(deps: InvitesDeps): Invites {
       }
       // Before anything is paid: the wallet that can.
       const payer = await payerOf();
-      const inv = await payer.invite({ sats }).catch(fromWallet);
+      const short = randomBytes(8).toString("base64url");
+      // A customer's: their account pays first, and gets it back if the wallet made none.
+      const paid = o.owner ? { owner: o.owner, msat: sats * 1000, key: `invite:${short}` } : undefined;
+      if (paid) await charge(paid, o.by);
+      const inv = await payer.invite({ sats }).catch(async (err: unknown) => {
+        if (paid) await giveBack(paid, "the wallet made no invite").catch((e) => console.error(`a customer's invite: giving back ${paid.msat / 1000} sats to ${paid.owner} failed:`, e));
+        return fromWallet(err);
+      });
       const note: InviteNote = {
         ...(requestedTypes.length === 1 ? { type: requestedTypes[0] } : {}),
         ...(requestedTypes.length > 0 ? { types: requestedTypes } : {}),
@@ -500,7 +553,8 @@ export function createInvites(deps: InvitesDeps): Invites {
         ...(o.lang ? { lang: o.lang } : {}),
         ...(o.package ? { package: o.package, app: opens } : {}),
         ...(o.package && text ? { note: text } : {}),
-        short: randomBytes(8).toString("base64url"),
+        ...(paid ? { owner: paid.owner, chargedMsat: paid.msat } : {}),
+        short,
       };
       await notes.set(inv.code, note);
       return view(inv, o.base, apps, note);
@@ -508,8 +562,8 @@ export function createInvites(deps: InvitesDeps): Invites {
 
     async list(o) {
       const [apps, sats, noted] = await Promise.all([deps.publicApps(), deps.inviteSats(), notes.all()]);
-      // With a package: only the invites it made.
-      const mine = (code: string) => !o.package || noted[code]?.package === o.package;
+      // With a package: only the invites it made; with an owner, only that customer's.
+      const mine = (code: string) => (!o.package || noted[code]?.package === o.package) && (!o.owner || noted[code]?.owner === o.owner);
       // No-Peel invites are strut's own: listed whatever the wallet can do.
       const own = Object.entries(noted).flatMap(([code, n]) => (n.signIn && mine(code) ? [signInView(code, { ...n, signIn: n.signIn }, o.base)] : []));
       const head = { sats };
@@ -547,6 +601,8 @@ export function createInvites(deps: InvitesDeps): Invites {
           if (who) taken.set(inv.code, who);
         }
       }
+      // A customer's whose sats the wallet has again: back to their account.
+      for (const inv of invites) if (noted[inv.code]?.chargedMsat && !noted[inv.code]?.returnedAt) await returnedLater(inv.code, inv.status);
       // Newest first; one with no time keeps the daemon's order, last.
       const sorted = invites.map((inv, i) => ({ inv, i })).sort((a, b) => (b.inv.createdAt ?? "").localeCompare(a.inv.createdAt ?? "") || a.i - b.i);
       const daemon = sorted.map(({ inv }) => {
@@ -586,15 +642,18 @@ export function createInvites(deps: InvitesDeps): Invites {
 
     async cancel(code, o = {}) {
       if (typeof code !== "string" || !INVITE_CODE.test(code)) throw new InviteError("bad_request", "an invite's code is 1 to 128 letters, digits, - or _");
-      if (o.package && (await notes.all())[code]?.package !== o.package) throw new InviteError("unknown_invite", `no invite ${code} of ${o.package}`);
+      const noted = (await notes.all())[code];
+      if (o.package && noted?.package !== o.package) throw new InviteError("unknown_invite", `no invite ${code} of ${o.package}`);
+      if (o.owner && noted?.owner !== o.owner) throw new InviteError("unknown_invite", `no invite ${code} of yours`);
       if (code.startsWith(GRANT_LINK_PREFIX)) {
-        const note = (await notes.all())[code];
-        if (!note?.signIn) throw new InviteError("unknown_invite", `no invite ${code}`);
-        if (!note.revokedAt) await notes.set(code, { ...note, revokedAt: new Date().toISOString() });
+        if (!noted?.signIn) throw new InviteError("unknown_invite", `no invite ${code}`);
+        if (!noted.revokedAt) await notes.set(code, { ...noted, revokedAt: new Date().toISOString() });
         return { code, status: "revoked" };
       }
       const payer = await payerOf();
-      return payer.cancelInvite({ code }).catch(fromWallet);
+      const r = await payer.cancelInvite({ code }).catch(fromWallet);
+      await returnedLater(code, r.status);
+      return r;
     },
 
     async linkLive(code) {
@@ -667,7 +726,7 @@ export function createInvites(deps: InvitesDeps): Invites {
       const inv = (await payer.invites()).find((i) => i.code === code);
       if (inv?.status !== "ready") return;
       try {
-        await payer.cancelInvite({ code });
+        await returnedLater(code, (await payer.cancelInvite({ code })).status);
       } catch (err) {
         // A 409 not_cancellable (used meanwhile) or cancel_unconfirmed is fine: the person is in.
         console.warn(`invite ${code}: cancel not done:`, err instanceof Error ? err.message : err);

@@ -2134,6 +2134,9 @@ export async function createStrut<TServices = unknown>(
   // nothing earned asking `task/me`, never makes the file.
   const ledgerIfAny = async (): Promise<LedgerStore | null> =>
     ledgerOpen || store instanceof MemoryRunStore || existsSync(ledgerPath(dataDir)) ? ledger() : null;
+  /** A CUSTOMER (plans/task-owners.md): a member whose account an admin
+   *  opened, under their own id. */
+  const isCustomer = async (actor: string): Promise<boolean> => !!(await (await ledgerIfAny())?.account(actor));
   // The task store (plans/human-steps.md §4, src/tasks/): opened on first
   // use, so a strut that never runs a `human` step makes no `tasks/tasks.db`;
   // memory where the run store is, since its tasks are those runs' steps.
@@ -2848,7 +2851,7 @@ export async function createStrut<TServices = unknown>(
    *  server. Handed to the fence the same way. */
   const fenceDoors: FenceDoors = {
     pay: payDoor({ ledger, ledgerIfAny, ...(opts.tasks?.now ? { now: opts.tasks.now } : {}) }),
-    invites: invitesDoor({ invites: () => inviteService, base: () => lastBase ?? (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined) }),
+    invites: invitesDoor({ invites: () => inviteService, base: () => lastBase ?? (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined), customer: isCustomer }),
   };
   /** The workspace's registry: core, lib and its custom steps, a step a
    *  package installed behind that package's fence (src/packages/fence.ts). */
@@ -9120,8 +9123,9 @@ export async function createStrut<TServices = unknown>(
         ...(hostTasks
           ? {}
           : {
-              customer: async (principal: string) => !!(await (await ledgerIfAny())?.account(principal)),
+              customer: isCustomer,
               account: (owner: string, o?: { before?: number; limit?: number }) => tasks.owners.get(owner, o),
+              deposits,
             }),
       }),
     );
@@ -9159,6 +9163,8 @@ export async function createStrut<TServices = unknown>(
       typeApp: async (name) => (await (hostTasks ?? tasks.capability).types()).find((t) => t.name === name)?.app,
       takenBy: async (code) => (await tasks.grantedBy(`invite:${code}`))[0],
       setName: (actor, name) => people.setName(actor, name, "host").then(() => undefined),
+      // A customer's Peel invite is paid from their account (plans/task-owners.md).
+      ledger,
       ...(store instanceof MemoryRunStore ? {} : { notes: fileInviteNotes(join(dataDir, "tasks", "invites.json")) }),
     })),
     // Tasks online (§5.8): the one app a Workers page puts in the public view

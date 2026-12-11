@@ -173,8 +173,69 @@ for (const impl of impls) {
       assert.equal(await ledger.payOf("acme/work:r"), undefined);
     });
 
+    it("holds, releases and charges a customer's account: the charge one write with the earning, short refused", async () => {
+      const CUSTOMER = "ada-cm4x7k2q90000abcdefghij";
+      await ledger.openAccount({ owner: CUSTOMER });
+      await ledger.accountCredit({ owner: CUSTOMER, kind: "deposit", msat: 10_000, key: "seed" });
+      const acme = pay("acme/work", "staff-1");
+      const account = async () => acme.account(CUSTOMER);
+      assert.deepEqual(await account(), { owner: CUSTOMER, paidMsat: 10_000, spentMsat: 0, heldMsat: 0, freeMsat: 10_000 });
+      assert.equal(await acme.account("nobody"), null);
+      assert.deepEqual(Object.keys(await acme.accounts([CUSTOMER, "nobody"])), [CUSTOMER]);
+      assert.deepEqual(await acme.accounts([]), {});
+
+      // A turn's pay set aside, once per ref; more than is free is refused, and nothing is held.
+      assert.deepEqual(await acme.hold({ owner: CUSTOMER, ref: "turn-1", msat: 4_000 }), { held: 4_000, existing: false });
+      assert.deepEqual(await acme.hold({ owner: CUSTOMER, ref: "turn-1", msat: 4_000 }), { held: 4_000, existing: true });
+      await assert.rejects(acme.hold({ owner: CUSTOMER, ref: "turn-2", msat: 7_000 }), /^Error: insufficient_funds: .* 6 sats free; this sets aside 7/);
+      await assert.rejects(acme.hold({ owner: "nobody", ref: "turn-2", msat: 1_000 }), /^Error: unknown_owner: /);
+      await assert.rejects(acme.hold({ owner: "Not An Owner", ref: "turn-2", msat: 1_000 }), /^Error: bad_request: owner: /);
+      assert.deepEqual(await account(), { owner: CUSTOMER, paidMsat: 10_000, spentMsat: 0, heldMsat: 4_000, freeMsat: 6_000 });
+
+      // A release gives back what a ref set aside, once; another package never reaches it.
+      await acme.hold({ owner: CUSTOMER, ref: "turn-r", msat: 2_000 });
+      assert.deepEqual(await pay("other/work").release({ ref: "turn-r" }), { releasedMsat: 0 });
+      assert.deepEqual(await acme.release({ ref: "turn-r" }), { releasedMsat: 2_000 });
+      assert.deepEqual(await acme.release({ ref: "turn-r" }), { releasedMsat: 0 });
+      assert.equal((await account())!.freeMsat, 6_000);
+
+      // The earning and its charge: the hold under the same ref first.
+      const booked = await acme.book({ to: "bob", msat: 4_000, ref: "turn-1", payer: CUSTOMER });
+      assert.equal(booked.existing, false);
+      assert.deepEqual([booked.chargedMsat, booked.shortMsat], [4_000, 0]);
+      assert.deepEqual(await account(), { owner: CUSTOMER, paidMsat: 10_000, spentMsat: 4_000, heldMsat: 0, freeMsat: 6_000 });
+      const again = await acme.book({ to: "bob", msat: 4_000, ref: "turn-1", payer: CUSTOMER });
+      assert.deepEqual([again.existing, again.chargedMsat, again.shortMsat], [true, 0, 0], "the same ref again charges nothing");
+      const charge = (await ledger.accountEntries(CUSTOMER)).find((e) => e.kind === "charge")!;
+      assert.equal(charge.lease, "acme/work:turn-1");
+
+      // Then what is free; what neither covers is the house's.
+      await acme.hold({ owner: CUSTOMER, ref: "turn-3", msat: 1_000 });
+      const short = await acme.book({ to: "bob", msat: 8_000, ref: "turn-3", payer: CUSTOMER });
+      assert.deepEqual([short.chargedMsat, short.shortMsat], [6_000, 2_000]);
+      assert.deepEqual(await account(), { owner: CUSTOMER, paidMsat: 10_000, spentMsat: 10_000, heldMsat: 0, freeMsat: 0 });
+      assert.equal((await acme.balance("bob")).totalMsat, 12_000, "the worker earns it all");
+
+      // One write: a payer with no account books nothing.
+      await assert.rejects(acme.book({ to: "bob", msat: 1_000, ref: "turn-4", payer: "nobody" }), /^Error: unknown_owner: /);
+      assert.equal(await ledger.payOf("acme/work:turn-4"), undefined);
+      assert.equal((await acme.balance("bob")).totalMsat, 12_000);
+      // A book without a payer is the house's, as before.
+      assert.equal("chargedMsat" in (await acme.book({ to: "bob", msat: 1_000, ref: "turn-5" })), false);
+
+      // An adjustment is charged from what is free, or refused.
+      await assert.rejects(acme.adjust({ to: "bob", msat: 1_000, key: "time-1", payer: CUSTOMER }), /^Error: insufficient_funds: .* 0 sats free/);
+      assert.equal((await acme.balance("bob")).totalMsat, 13_000, "nothing given");
+      await ledger.accountCredit({ owner: CUSTOMER, kind: "deposit", msat: 3_000, key: "more" });
+      const time = await acme.adjust({ to: "bob", msat: 1_000, key: "time-1", payer: CUSTOMER });
+      assert.deepEqual([time.existing, time.chargedMsat, time.shortMsat], [false, 1_000, 0]);
+      assert.equal((await acme.adjust({ to: "bob", msat: 1_000, key: "time-1", payer: CUSTOMER })).chargedMsat, 0);
+      assert.deepEqual(await account(), { owner: CUSTOMER, paidMsat: 13_000, spentMsat: 11_000, heldMsat: 0, freeMsat: 2_000 });
+      await assert.rejects(acme.adjust({ to: "bob", msat: 1_000, key: "time-2", payer: "nobody" }), /^Error: unknown_owner: /);
+    });
+
     it("has nothing that sends money, reads the wallet or names a destination", () => {
-      assert.deepEqual(Object.keys(pay("acme/work")).sort(), ["adjust", "balance", "balances", "book", "earned", "earnings", "restore", "takeBack"]);
+      assert.deepEqual(Object.keys(pay("acme/work")).sort(), ["account", "accounts", "adjust", "balance", "balances", "book", "earned", "earnings", "hold", "release", "restore", "takeBack"]);
       assert.ok(Object.isFrozen(pay("acme/work")));
     });
   });
@@ -195,6 +256,9 @@ describe("the pay door's reads with no ledger yet", () => {
     assert.deepEqual(await acme.balances(["ada"]), {});
     assert.equal(await acme.earned("ada"), 0);
     assert.deepEqual(await acme.earnings(["r"]), []);
+    assert.equal(await acme.account("ada"), null);
+    assert.deepEqual(await acme.accounts(["ada"]), {});
+    assert.deepEqual(await acme.release({ ref: "r" }), { releasedMsat: 0 });
     assert.equal(opened, 0);
   });
 });

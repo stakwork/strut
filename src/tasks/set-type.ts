@@ -27,6 +27,7 @@ import type { CardField, ProposalDescription } from "../core.js";
 import type { Proposal } from "../proposals.js";
 import type { LocalText, OwnerView } from "./tasks.js";
 import type { AccountEntry } from "../payments/accounts.js";
+import type { Deposits } from "../payments/deposits.js";
 import { answerSchemaProblem } from "./answer-schema.js";
 import { copiesRuleOf } from "./task-copies.js";
 import { attachmentRuleOf, KEPT_FILES_MAX, type AttachmentRule } from "./answer-files.js";
@@ -327,10 +328,33 @@ export interface TaskTypesCapability {
   /** The customer's own account: its balance and entries, newest first —
    *  on a customer's view (`forPrincipal`) alone. */
   account(o?: { before?: number; limit?: number }): Promise<{ owner: OwnerView; entries: AccountEntry[] }>;
+  /** An invoice into this server's wallet that credits the customer's own
+   *  account once it is paid — on a customer's view alone. */
+  deposit(o: { sats: number }): Promise<CustomerDeposit>;
+  /** One of the customer's own deposits, read now (and credited, once
+   *  paid) — on a customer's view alone. */
+  depositRead(o: { paymentHash: string }): Promise<CustomerDepositState>;
   /** The door as `principal`'s run sees it (runner.ts `bindPrincipal`): a
    *  CUSTOMER lists and reports their own types alone, and reads their own
    *  account; anyone else sees every type, as before. */
   forPrincipal(principal: string): TaskTypesCapability;
+}
+
+/** A customer's own deposit invoice (`task/deposit`). */
+export interface CustomerDeposit {
+  paymentHash: string;
+  /** The Lightning invoice to pay. */
+  invoice: string;
+  sats: number;
+  /** ISO 8601, when the invoice expires. */
+  expires: string;
+}
+
+/** A customer's own deposit, read now (`task/deposit-read`): `sats` is what
+ *  was credited once paid, else what the invoice asks. */
+export interface CustomerDepositState {
+  status: "pending" | "paid" | "expired";
+  sats: number;
 }
 
 /** `task/grant`'s step type: the record `grant` checks. */
@@ -346,6 +370,10 @@ export interface TaskTypesDeps {
   customer?(principal: string): Promise<boolean>;
   /** A customer's account and its entries (`OwnersService.get`). */
   account?(owner: string, o?: { before?: number; limit?: number }): Promise<{ owner: OwnerView; entries: AccountEntry[] }>;
+  /** The invoices that credit an owner's account (src/payments/deposits.ts),
+   *  as staff's `/tasks/owners/:owner/deposits` asks and reads them. Left
+   *  out: a customer adds no sats here. */
+  deposits?: Pick<Deposits, "ask" | "read">;
   appProblem?(app: string): Promise<string | undefined>;
   usdPerBtc?(): Promise<number>;
 }
@@ -534,9 +562,20 @@ export function createTaskTypes(deps: TaskTypesDeps): TaskTypesCapability {
     async account() {
       throw new Error("not_a_customer: a customer's own run reads their account (task/account)");
     },
+    async deposit() {
+      throw new Error("not_a_customer: a customer's own run adds sats to their account (task/deposit)");
+    },
+    async depositRead() {
+      throw new Error("not_a_customer: a customer's own run reads their deposit (task/deposit-read)");
+    },
 
     forPrincipal(principal) {
       const own = () => isCustomer(principal);
+      const deposits = async () => {
+        if (!(await own())) throw new Error("not_a_customer: only a customer adds sats to an account of their own here (an admin opens it)");
+        if (!deps.deposits) throw new Error("not_available: this server takes no deposits for customers");
+        return deps.deposits;
+      };
       const view: TaskTypesCapability = {
         ...door,
         async list() {
@@ -552,6 +591,24 @@ export function createTaskTypes(deps: TaskTypesDeps): TaskTypesCapability {
         async account(o) {
           if (!(await own()) || !deps.account) throw new Error("not_a_customer: only a customer has an account of their own here (an admin opens it)");
           return deps.account(principal, o);
+        },
+        // Staff's owner deposit, bound to the customer: their own account alone.
+        async deposit(o) {
+          const d = await deposits();
+          const a = await d.ask({ sats: o?.sats as number, owner: principal, actor: principal });
+          return { paymentHash: a.paymentHash, invoice: a.invoice ?? "", sats: a.msat / 1000, expires: a.expires };
+        },
+        async depositRead(o) {
+          const d = await deposits();
+          const hash = typeof o?.paymentHash === "string" ? o.paymentHash.toLowerCase() : "";
+          if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error("bad_request: paymentHash is 64 hex characters");
+          // Another's deposit reads as one never asked for.
+          const notFound = new Error(`not_found: no deposit ${hash} of yours`);
+          const a = await d.read(hash).catch((err: unknown) => {
+            throw err instanceof Error && err.message.startsWith("not_found:") ? notFound : err;
+          });
+          if ((a.owner ?? a.deposit?.owner) !== principal) throw notFound;
+          return { status: a.state === "settled" ? "paid" : a.state, sats: (a.deposit?.msat ?? a.msat) / 1000 };
         },
       };
       return Object.freeze(view);

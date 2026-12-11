@@ -25,7 +25,20 @@
  *
  * The run that booked is on the row (`workflow`, `runId`, `path`), and the
  * run's person is `by` on a take-back, a restore and an adjustment.
+ *
+ * WHO PAYS. Left out, the house: the wallet pays what a person earned, as
+ * always. A `payer` on `book` or `adjust` is a CUSTOMER's account
+ * (src/payments/accounts.ts, plans/task-owners.md): the account is charged
+ * in the same write as the earning, as strut's own task store charges it.
+ * A package sets a task's pay aside first (`hold`, under the ref its
+ * booking will name), so a booking takes that hold first, then what is
+ * free; what neither covers is the house's (`shortMsat`). An adjustment is
+ * charged from what is free, and refused when that is less, as the task
+ * store's are. `release` gives back what a ref set aside and will not be
+ * charged. A hold's ref is namespaced like the rest, so a package reaches
+ * its own holds alone.
  */
+import { ownerProblem, type Account } from "./accounts.js";
 import { LedgerError, type Adjustment, type Earning, type LedgerStore, type PayeeBalance, ZERO_BALANCE } from "./ledger.js";
 
 /** One earning a package recorded, in its own terms. */
@@ -76,6 +89,10 @@ export interface PayBookInput {
   /** Held until then, epoch ms: it may be taken back until it releases.
    *  Absent or past: withdrawable at once. */
   holdUntil?: number;
+  /** The customer whose account pays it, in the same write: what `hold`
+   *  set aside under this ref first, then what is free; the rest is the
+   *  house's. Absent: the house pays. */
+  payer?: string;
 }
 
 export interface PayAdjustInput {
@@ -91,6 +108,42 @@ export interface PayAdjustInput {
   capMsat?: number;
   /** A note for whoever reads the books. */
   note?: string;
+  /** The customer whose account pays it, in the same write, from what is
+   *  free: refused (`insufficient_funds`) when that is less. Absent: the
+   *  house pays. */
+  payer?: string;
+}
+
+/** What a payer was charged on a `book` or an `adjust` that named one:
+ *  `chargedMsat` from their account, `shortMsat` the house's. A call that
+ *  wrote nothing (`existing`) charged nothing. */
+export interface PayCharge {
+  chargedMsat: number;
+  shortMsat: number;
+}
+
+/** A customer's account (src/payments/accounts.ts), in msat: `paidMsat`
+ *  in, `spentMsat` out, `heldMsat` set aside, `freeMsat` what a hold may
+ *  take. */
+export interface PayAccount {
+  owner: string;
+  paidMsat: number;
+  spentMsat: number;
+  heldMsat: number;
+  freeMsat: number;
+}
+
+export interface PayHoldInput {
+  /** The customer whose account it is set aside from. */
+  owner: string;
+  /** The package's own reference: the `book` that names it as its ref (with
+   *  `payer`) is charged from it first. The same ref again holds nothing
+   *  more and answers the first. */
+  ref: string;
+  /** Whole msat > 0. */
+  msat: number;
+  /** What it is for, as on `book`: give the label its booking will. Default `pay`. */
+  label?: string;
 }
 
 export type PayTakeBackResult = { ref: string; result: "taken" | "released" | "none"; earning?: PackageEarning };
@@ -99,14 +152,14 @@ export type PayRestoreResult = { ref: string; result: "restored" | "released" | 
 /** `ctx.services.pay`: what a package with `requires.pay` may do. */
 export interface PayCapability {
   /** Records what `to` earned: withdrawable once `holdUntil` passes. */
-  book(input: PayBookInput): Promise<{ earning: PackageEarning; existing: boolean }>;
+  book(input: PayBookInput): Promise<{ earning: PackageEarning; existing: boolean } & Partial<PayCharge>>;
   /** Takes an earning back while it is held: `released` past its hold (the
    *  person's), `taken` now or already, `none` when the ref booked nothing. */
   takeBack(input: { ref: string; why: string }): Promise<PayTakeBackResult>;
   /** Undoes a take-back while the earning is still held. */
   restore(input: { ref: string }): Promise<PayRestoreResult>;
   /** Gives `to` sats at once, beside what they earned: no hold, no take-back. */
-  adjust(input: PayAdjustInput): Promise<{ adjustment: PackageAdjustment; existing: boolean }>;
+  adjust(input: PayAdjustInput): Promise<{ adjustment: PackageAdjustment; existing: boolean } & Partial<PayCharge>>;
   /** The earnings these refs booked (this package's alone). */
   earnings(refs: readonly string[]): Promise<PackageEarning[]>;
   /** What a person is owed here, held and withdrawable: their one balance,
@@ -116,6 +169,16 @@ export interface PayCapability {
   balances(actors: readonly string[]): Promise<Record<string, PayeeBalance>>;
   /** Everything a person ever earned here, msat (a withdrawal never lowers it). */
   earned(actor: string): Promise<number>;
+  /** A customer's account now; null when none is open. */
+  account(owner: string): Promise<PayAccount | null>;
+  /** The same for several customers; one with no account is left out. */
+  accounts(owners: readonly string[]): Promise<Record<string, PayAccount>>;
+  /** Sets `msat` aside from a customer's free balance under `ref`:
+   *  `insufficient_funds` when it is more than is free, `unknown_owner` with
+   *  no account. `held` is what the ref has set aside now. */
+  hold(input: PayHoldInput): Promise<{ held: number; existing: boolean }>;
+  /** Gives back to its account what `ref` set aside and was not charged. */
+  release(input: { ref: string }): Promise<{ releasedMsat: number }>;
 }
 
 /** What the door reads and writes through. */
@@ -164,6 +227,27 @@ function msatOf(name: string, v: unknown): number {
   return v;
 }
 
+function ownerOf(name: string, v: unknown): string {
+  const problem = ownerProblem(v);
+  if (problem) throw refused("bad_request", `${name}: ${problem}`);
+  return v as string;
+}
+
+const accountView = (a: Account): PayAccount => ({ owner: a.owner, paidMsat: a.paidMsat, spentMsat: a.spentMsat, heldMsat: a.heldMsat, freeMsat: a.freeMsat });
+
+/** The ledger's refusals of an account in the door's words: one that is
+ *  not open is `unknown_owner`. */
+async function accountCall<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (err) {
+    if (err instanceof LedgerError && (err.code === "unknown_account" || err.code === "insufficient_funds")) {
+      throw refused(err.code === "unknown_account" ? "unknown_owner" : err.code, err.message.slice(`${err.code}: `.length));
+    }
+    throw err;
+  }
+}
+
 /**
  * The door: `door(pkg, run)` is the `pay` a step of `pkg` holds in `run`.
  * Only the fence calls it, for a package whose installed version holds the
@@ -209,20 +293,25 @@ export function payDoor(deps: PayDoorDeps): PayDoor {
         const msat = msatOf("msat", input.msat);
         const type = ownLabel(input.label);
         if (input.holdUntil !== undefined && !Number.isSafeInteger(input.holdUntil)) throw refused("bad_request", "holdUntil is epoch ms");
+        const payer = input.payer === undefined ? undefined : ownerOf("payer", input.payer);
         const at = now();
-        const r = await (await deps.ledger()).pay({
-          lease,
-          task: lease,
-          worker: to,
-          type,
-          msat,
-          at,
-          releases: Math.max(at, input.holdUntil ?? at),
-          ...(run.workflow ? { workflow: run.workflow } : {}),
-          ...(run.runId ? { runId: run.runId } : {}),
-          ...(run.path ? { path: run.path } : {}),
-        });
-        return { earning: earningOf(r.earning), existing: r.existing };
+        // The lease is the task too: a hold under the same ref is what the charge takes first.
+        const r = await accountCall(async () =>
+          (await deps.ledger()).pay({
+            lease,
+            task: lease,
+            worker: to,
+            type,
+            msat,
+            at,
+            releases: Math.max(at, input.holdUntil ?? at),
+            ...(run.workflow ? { workflow: run.workflow } : {}),
+            ...(run.runId ? { runId: run.runId } : {}),
+            ...(run.path ? { path: run.path } : {}),
+            ...(payer ? { owner: payer } : {}),
+          }),
+        );
+        return { earning: earningOf(r.earning), existing: r.existing, ...(payer ? { chargedMsat: r.charge?.msat ?? 0, shortMsat: r.charge?.shortMsat ?? 0 } : {}) };
       },
       async takeBack(input) {
         const lease = own(input.ref);
@@ -244,12 +333,16 @@ export function payDoor(deps: PayDoorDeps): PayDoor {
         const capMsat = input.capMsat === undefined ? undefined : msatOf("capMsat", input.capMsat);
         if (capMsat !== undefined && ref === undefined) throw refused("bad_request", "capMsat caps what was given on a ref: name the ref");
         const note = input.note === undefined ? undefined : text("note", input.note, 2000);
+        const payer = input.payer === undefined ? undefined : ownerOf("payer", input.payer);
         try {
-          const r = await (await deps.ledger()).adjust(
-            { key, worker: to, kind: ADJUSTMENT_KIND, type, msat, at: now(), ...(note ? { why: note } : {}), ...by, ...(ref ? { ref } : {}) },
-            capMsat === undefined ? {} : { capMsat },
+          const r = await accountCall(async () =>
+            (await deps.ledger()).adjust(
+              { key, worker: to, kind: ADJUSTMENT_KIND, type, msat, at: now(), ...(note ? { why: note } : {}), ...by, ...(ref ? { ref } : {}), ...(payer ? { owner: payer } : {}) },
+              capMsat === undefined ? {} : { capMsat },
+            ),
           );
-          return { adjustment: adjustmentOf(r.row), existing: r.existing };
+          // Charged from what is free, or refused: never short.
+          return { adjustment: adjustmentOf(r.row), existing: r.existing, ...(payer ? { chargedMsat: r.existing ? 0 : msat, shortMsat: 0 } : {}) };
         } catch (err) {
           // The ledger names the row by its namespaced ref: say it in the package's terms.
           if (err instanceof LedgerError && err.code === "over_cap" && ref) throw refused("over_cap", err.message.slice("over_cap: ".length).split(ref).join(bare(ref)));
@@ -276,6 +369,32 @@ export function payDoor(deps: PayDoorDeps): PayDoor {
       async earned(actor) {
         const ledger = await readLedger();
         return ledger ? ledger.payeeEarned(text("actor", actor, ACTOR_MAX)) : 0;
+      },
+      async account(owner) {
+        const id = ownerOf("owner", owner);
+        const a = await (await readLedger())?.account(id);
+        return a ? accountView(a) : null;
+      },
+      async accounts(owners) {
+        if (!Array.isArray(owners)) throw refused("bad_request", "owners is a list");
+        const ids = new Set(owners.map((o) => ownerOf("owner", o)));
+        const ledger = ids.size ? await readLedger() : undefined;
+        if (!ledger) return {};
+        return Object.fromEntries((await ledger.accounts()).filter((a) => ids.has(a.owner)).map((a) => [a.owner, accountView(a)]));
+      },
+      async hold(input) {
+        const owner = ownerOf("owner", input.owner);
+        const task = own(input.ref);
+        const msat = msatOf("msat", input.msat);
+        const type = ownLabel(input.label);
+        const r = await accountCall(async () => (await deps.ledger()).accountHold({ owner, task, type, msat, at: now() }));
+        if (!r.ok) throw refused("insufficient_funds", `${owner}'s account has ${r.freeMsat / 1000} sats free; this sets aside ${msat / 1000}`);
+        return { held: r.hold.leftMsat, existing: r.existing };
+      },
+      async release(input) {
+        const task = own(input?.ref);
+        const ledger = await readLedger();
+        return { releasedMsat: ledger ? await ledger.accountRelease({ task, at: now() }) : 0 };
       },
     };
     return Object.freeze(cap);

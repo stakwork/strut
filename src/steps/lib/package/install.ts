@@ -113,7 +113,7 @@ export default defineStep({
     const req = hit.requires;
     if (req?.packages?.length) fields.push({ label: "Installs with it", value: req.packages.map((p) => p.package).join(", ") });
     if (req?.binaries?.length || req?.runtimes?.length) fields.push({ label: "Needs on this machine", value: [...(req.binaries ?? []), ...(req.runtimes ?? [])].join(", ") });
-    if (req?.pay) fields.push({ label: "Pays people", value: "yes: it records what people earn here, paid from this server's wallet" });
+    if (req?.pay) fields.push({ label: "Pays people", value: "yes: it records what people earn here, paid from this server's wallet or a customer's account" });
     if (req?.invites) fields.push({ label: "Invites people", value: "yes: a Peel invite with starting sats from this server's wallet" });
     fields.push({ label: "Checked", value: `Read off the index's copy, unsigned (digest ${hit.digest.replace(/^sha256:/, "").slice(0, 12)}). ${verified}, and the key above is pinned.` });
     return { title, ...(hit.description ? { summary: hit.description } : {}), fields, actions, full: !!d };

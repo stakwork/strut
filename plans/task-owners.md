@@ -3,7 +3,9 @@
 Status: part 1 (the money) built, stakwork/strut#1069. Part 2 (access)
 built as customers below; it replaces stakwork/strut#1072's design (a people
 list per owner with its own roles, and an owner's door for app pages), ruled
-2026-12-05: a customer IS a member.
+2026-12-05: a customer IS a member. Part 3 (a package's customers) built:
+the pay door charges a customer's account, a customer adds sats themselves,
+and a customer invites people through a package's invite door.
 
 ## The decision
 
@@ -156,6 +158,64 @@ Not built, on purpose: a people list per customer, customer admins, a
 separate door for app pages, worker pseudonyms, customers granting workers.
 Workers and their grants stay the admins'.
 
+## Part 3: a package's customers
+
+A package that keeps its own task store (stakwork/stakwork: skills, tasks,
+leases, invites in its private graph) has customers too, on the same
+accounts: a customer is still a member whose account an admin opened, under
+their member id. The package keeps everything else a customer has (the
+record, which skills they pay for, requests, invites' meaning); the money
+stays in strut's ledger. Three existing doors widen; nothing new is added.
+
+1. **The pay door charges a customer's account** (`ctx.services.pay`,
+   `requires.pay`, src/payments/package-pay.ts):
+   - `account(owner)` → `{ owner, paidMsat, spentMsat, heldMsat, freeMsat }`
+     or null; `accounts(owners)` → the same by owner, those with none left
+     out.
+   - `hold({ owner, ref, msat, label? })` → `{ held, existing }`: sets a
+     turn's pay aside from what is free (`ledger.accountHold`, the ref as its
+     task). `insufficient_funds:` when short, `unknown_owner:` with no
+     account; the same ref again holds once.
+   - `release({ ref })` → `{ releasedMsat }`: what the ref set aside and was
+     not charged goes back (`ledger.accountRelease`).
+   - `book({ …, payer })`: the earning and the charge are one ledger
+     transaction (`ledger.pay({ owner })`), the hold under the same ref
+     first, then what is free; what neither covers is the house's. The
+     answer adds `chargedMsat` and `shortMsat`.
+   - `adjust({ …, payer })`: charged from what is free in the same
+     transaction, or refused (`insufficient_funds:`), as the task store's
+     adjustments are; the answer adds `chargedMsat` (and `shortMsat`, 0).
+   - Refs and labels are namespaced by package as the door's rows are
+     (`<package>:<ref>`), so a package reaches its own holds alone, and the
+     task store's sweep never releases them (they are no task of its store).
+   The install card says so: "Pays people: … paid from this server's wallet
+   or a customer's account".
+2. **A customer adds sats themselves**: `task/deposit { sats }` →
+   `{ paymentHash, invoice, sats, expires }` and `task/deposit-read
+   { paymentHash }` → `{ status: pending | paid | expired, sats }`. They are
+   `staff/owner-deposit(-read)` bound to the run's person through the task
+   types door (`forPrincipal`, as `task/account`): the invoice credits the
+   caller's own account, another's deposit reads as `not_found:`, and anyone
+   who is no customer is refused (`not_a_customer:`).
+3. **A customer's own invites** (`ctx.services.invites`, `requires.invites`,
+   src/payments/package-invites.ts): `create`, `list` and `cancel` answer a
+   customer calling from one of the package's own pages (never an agent's
+   tool) as they answer an admin, for the invites they made alone (the
+   invite's note keeps them as its `owner`). A Peel invite's starting sats
+   (the payout settings' default, at most `INVITE_SATS_MAX`) are taken from
+   their account before the wallet pays (a − adjustment keyed
+   `invite:<short>`; `insufficient_funds:` when short) and `create` answers
+   `chargedSats`. They go back (a + adjustment, keyed `…:back`) once the
+   wallet has them again: the daemon cancelled the invite (the customer's
+   cancel, staff's, or `spent` when its person had Peel already) or never
+   paid for it (`failed`), found by a cancel, a `spent` or a listing; or the
+   wallet made no invite at all.
+
+What the package keeps in its own terms: a customer's balance is the account
+under their member id — deposited `paidMsat`, spent `spentMsat`, in progress
+`heldMsat`, available `freeMsat` — and a turn's hold and its earning share
+one ref, the turn's name.
+
 ## What strut-workers does next
 
 - Move its Customers onto owners: open an account per customer
@@ -189,5 +249,8 @@ Workers and their grants stay the admins'.
   key, the console, an automation. A customer who could make such a run
   (an automation a host lets a member create) would ask any customer's
   types.
-- Customers top up by an admin's hand or an admin's Lightning invoice
-  (`staff/owner-deposit`); a customer's own deposit is not built.
+- A customer's invite whose sats come back is credited by a + adjustment,
+  so it reads as paid in (`paidMsat`), beside the − adjustment that took it
+  as spent; the balance is right, the two totals both carry it.
+- No house fee on deposits or charges, no per-skill budget on a package's
+  holds, and no customer withdrawing unspent sats (staff refund by hand).

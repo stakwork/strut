@@ -8408,11 +8408,15 @@ says yes. Two steps, on every step's bag, over `ctx.services.taskTypes`:
 | `task/grant` | `{ type, worker? }` | `{ worker, type, status, notice? }`, as a PROPOSAL an admin accepted: `worker` left out is the person who asked |
 | `task/set-own-type` | `task/set-type`'s config without `owner`, `starter`, `standing`, `round`, `onGroupSubmit`, `check` | `{ type: TaskType }`, owned by the CUSTOMER who accepted the PROPOSAL (below) |
 | `task/account` | `{ before?, limit? }` | `{ owner, entries }` (`GET /tasks/owners/:owner`'s): the run's customer's own account |
+| `task/deposit` | `{ sats }` | `{ paymentHash, invoice, sats, expires }`: a Lightning invoice that credits the run's customer's own account once paid |
+| `task/deposit-read` | `{ paymentHash }` | `{ status: pending \| paid \| expired, sats }`: one of the run's customer's own deposits, read now (credited once paid) |
 
 - **Customers** (`plans/task-owners.md`): a customer is a member whose
   account an admin opened under the member's own id. On a customer's run,
   `task/types` and `task/report` answer their own types alone, and
-  `task/account` their own account (`not_a_customer:` for anyone else).
+  `task/account` their own account (`not_a_customer:` for anyone else);
+  `task/deposit` and `task/deposit-read` add sats to it by invoice and read
+  one back (another's reads `not_found:`).
   `task/set-own-type` is a proposal the CUSTOMER accepts; its door opens
   only for that accepted record, saves the type owned by them, and refuses
   a name another customer or the house has (`name_taken:`), a step grader

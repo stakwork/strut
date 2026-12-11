@@ -265,7 +265,7 @@ describe("package/install's card — the job agent's tools", () => {
     });
     const cardOf = async (pay: boolean) => def.describe!({ package: "acme/work" }, { services: { packages: { search: async () => ({ packages: [hit(pay)], peers: [] }) } } } as unknown as StepContext);
     const paying = await cardOf(true);
-    assert.deepEqual(paying.fields!.find((f) => f.label === "Pays people"), { label: "Pays people", value: "yes: it records what people earn here, paid from this server's wallet" });
+    assert.deepEqual(paying.fields!.find((f) => f.label === "Pays people"), { label: "Pays people", value: "yes: it records what people earn here, paid from this server's wallet or a customer's account" });
     const plain = await cardOf(false);
     assert.equal(plain.fields!.find((f) => f.label === "Pays people"), undefined);
   });

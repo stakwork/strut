@@ -975,6 +975,15 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
     and `task/account` their own account; anyone else's view is every type,
     as before. Pages, Jamie's turns and jobs all run through `runWorkflow`,
     so one binding covers them.
+  - **A customer's own deposit** (plans/task-owners.md part 3):
+    `task/deposit { sats }` → `{ paymentHash, invoice, sats, expires }` and
+    `task/deposit-read { paymentHash }` → `{ status: pending | paid |
+    expired, sats }`, `staff/owner-deposit(-read)` bound to the run's
+    person on the same view (`TaskTypesCapability.deposit`, `depositRead`,
+    over createStrut's `deposits`): the invoice credits the caller's own
+    account once paid, another's deposit reads `not_found:`, anyone who is
+    no customer is `not_a_customer:`. Granted by an app's manifest (a
+    package's customer page); no seed grants them.
   - **A customer's own types**: `task/set-own-type` (src/steps/lib/task/
     set-own-type.ts), `task/set-type`'s twin without an admin. Its input is
     `ownTypeInput` (`typeChangeInput` without `ADMIN_TYPE_FIELDS`: owner,
@@ -991,8 +1000,8 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
     `approve:`) and, `task/account` alone, `orchestrator`.
   - Tests: src/tasks/customers.test.ts (the service and the door),
     src/tasks/customer-door.test.ts (a member's session on a server: an app
-    page's reads, and run/launch of their own, another customer's and the
-    house's).
+    page's reads, their own deposit on a fake wallet, and run/launch of
+    their own, another customer's and the house's).
 
 ## Files
 

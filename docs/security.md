@@ -706,12 +706,14 @@ instead of baked into env at deploy time.
   `requires.pay: true`, which the install card shows as **Pays people:
   yes**, handed to the fence by the registry and never on the shared bag;
   it records what a person is owed as the package's own rows and sends
-  nothing. The invite door (src/payments/package-invites.ts, docs/payments.md
+  nothing; it may charge it to a customer's account (`payer`, `hold`), which
+  the card says. The invite door (src/payments/package-invites.ts, docs/payments.md
   "The invite door") is granted the same way, by `requires.invites: true`
   (**Invites people: yes**): a Sphinx invite spends the wallet's starting
   sats, so it is made only on an admin's call from one of the package's own
-  pages (`ctx.app.admin`, the app under the package's name), never an
-  agent's tool, and a package lists, cancels and takes only its own. And an
+  pages (`ctx.app.admin`, the app under the package's name), or a
+  customer's there, whose account pays its sats; never an agent's tool, and
+  a package lists, cancels and takes only its own (a customer only theirs). And an
   admin's app (`admin: true`, strut's or a package's) answers an admin
   alone: a page's call of one without `AppRef.admin` — a member holding
   its token — is refused before its grants (`is an admin's app`,

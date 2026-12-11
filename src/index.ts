@@ -829,7 +829,7 @@ export {
 export { createPayments, receiveProvider, type Payments } from "./payments/wallet.js";
 // The pay door (src/payments/package-pay.ts): what a package with
 // `requires.pay` holds as `ctx.services.pay`.
-export type { PayCapability, PackageEarning, PackageAdjustment, PayBookInput, PayAdjustInput, PayTakeBackResult, PayRestoreResult } from "./payments/package-pay.js";
+export type { PayCapability, PackageEarning, PackageAdjustment, PayBookInput, PayAdjustInput, PayTakeBackResult, PayRestoreResult, PayAccount, PayHoldInput, PayCharge } from "./payments/package-pay.js";
 // A package invites people to its own pages (`ctx.services.invites`, `requires.invites`).
 export type { InvitesCapability, PackageInvite, PackageInviteInput, TakenInvite } from "./payments/package-invites.js";
 export type { PayeeBalance } from "./payments/ledger.js";

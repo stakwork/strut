@@ -17,6 +17,12 @@
  * - On an admin's call from one of the package's own apps (`ctx.app.admin`),
  *   never an agent's tool: `create`, `list` and `cancel`, of the package's
  *   own invites alone.
+ * - On a CUSTOMER's call (a member whose account an admin opened,
+ *   src/payments/accounts.ts) from one of the package's own apps, never an
+ *   agent's tool: the same three, of the invites they made alone. A Peel
+ *   invite's starting sats come out of their account (`chargedSats`;
+ *   `insufficient_funds` when it has less free) and go back to it once the
+ *   wallet has them again (src/payments/invites.ts).
  * - On a person's call (`ctx.actor`): `take`, the package's invites that
  *   person came in by. A Sphinx invite's link carries a token to its page,
  *   which hands it to the step; the first person whose call hands it over
@@ -32,6 +38,8 @@ export type { TakenInvite } from "./invites.js";
 export type PackageInvite = Omit<InviteView, "type" | "types"> & {
   /** A link to show a person to scan: `shortLink`, else `link`, as a QR code (an SVG). On a new invite, and on a listed web invite. */
   qrSvg?: string;
+  /** A customer's new Peel invite: the starting sats taken from their account. */
+  chargedSats?: number;
 };
 
 export interface PackageInviteInput {
@@ -53,11 +61,11 @@ export interface PackageInviteInput {
 
 /** `ctx.services.invites`, bound to one package and one call. */
 export interface InvitesCapability {
-  /** A new invite, opening an app in the public view. An admin's call alone. */
+  /** A new invite, opening an app in the public view. An admin's call, or a customer's (a Peel invite's sats from their account). */
   create(o: PackageInviteInput): Promise<PackageInvite>;
-  /** The package's invites, newest first, each with who came in by it (`takenBy`). An admin's call alone. */
+  /** The package's invites, newest first, each with who came in by it (`takenBy`). An admin's call; a customer's lists their own. */
   list(): Promise<Omit<InvitesList, "invites"> & { invites: PackageInvite[] }>;
-  /** Cancel a Sphinx invite the daemon still holds ready, or revoke a web invite (its link, and its person's sign-in by it, stop). An admin's call alone. */
+  /** Cancel a Sphinx invite the daemon still holds ready, or revoke a web invite (its link, and its person's sign-in by it, stop). An admin's call; a customer's cancels their own. */
   cancel(code: string): Promise<{ code: string; status: string }>;
   /** The package's invites the caller came in by: with `token` (what a Sphinx invite's link carried), that one is theirs from now on when nobody took it. A person's call. */
   take(o?: { token?: string }): Promise<{ invites: TakenInvite[] }>;
@@ -68,6 +76,8 @@ export interface InvitesDoorDeps {
   invites(): Invites | undefined;
   /** Where people reach this server: the base of an invite's links. */
   base(): string | undefined;
+  /** Whether `actor` is a CUSTOMER: a member whose account an admin opened. Left out: nobody is. */
+  customer?(actor: string): Promise<boolean>;
 }
 
 /** What the door reads of the call. */
@@ -104,15 +114,17 @@ export function invitesDoor(deps: InvitesDoorDeps): InvitesDoor {
       if (!b) throw new Error("no_public_url: this server does not know where people reach it yet: open it in a browser once, or set STRUT_PUBLIC_URL");
       return b;
     };
-    const admin = (what: string): string | undefined => {
-      if (call.agentTool === true || call.app?.admin !== true || !call.app.name.startsWith(`${pkg}/`)) {
-        throw new InviteError("forbidden", `${what} is for an admin, on one of ${pkg}'s own pages`);
-      }
-      return call.actor;
+    /** Whose call it is, from one of the package's own pages and never an
+     *  agent's tool: an admin's, or a customer's (`owner`: their own invites alone). */
+    const caller = async (what: string): Promise<{ by?: string; owner?: string }> => {
+      const own = call.agentTool !== true && !!call.app?.name.startsWith(`${pkg}/`);
+      if (own && call.app?.admin === true) return call.actor ? { by: call.actor } : {};
+      if (own && call.actor && (await deps.customer?.(call.actor).catch(() => false))) return { by: call.actor, owner: call.actor };
+      throw new InviteError("forbidden", `${what} is for an admin, or a customer, on one of ${pkg}'s own pages`);
     };
     return Object.freeze({
       async create(o: PackageInviteInput) {
-        const by = admin("making an invite");
+        const who = await caller("making an invite");
         if (!o || typeof o.app !== "string" || !o.app) throw new InviteError("bad_request", "app is the name of the app an invite opens, in the public view");
         if (o.peel !== undefined && typeof o.peel !== "boolean") throw new InviteError("bad_request", "peel is true or false");
         if (o.label !== undefined && (typeof o.label !== "string" || o.label.length > 80)) throw new InviteError("bad_request", "label is a text of at most 80 characters");
@@ -128,20 +140,22 @@ export function invitesDoor(deps: InvitesDoorDeps): InvitesDoor {
           ...(o.note !== undefined ? { note: o.note } : {}),
           ...(label ? { label } : {}),
           ...(o.lang !== undefined ? { lang: o.lang } : {}),
-          ...(by ? { by } : {}),
+          ...(who.by ? { by: who.by } : {}),
+          ...(who.owner ? { owner: who.owner } : {}),
         });
-        return withQr(packageView(made));
+        const view = await withQr(packageView(made));
+        return who.owner && made.peel !== false ? { ...view, chargedSats: made.sats } : view;
       },
       async list() {
-        admin("listing invites");
-        const out = await service().list({ base: base(), package: pkg });
+        const who = await caller("listing invites");
+        const out = await service().list({ base: base(), package: pkg, ...(who.owner ? { owner: who.owner } : {}) });
         // A web invite's QR, as staff's list draws it: what staff show a person to scan.
         const invites = await Promise.all(out.invites.map((v) => (v.peel === false ? withQr(packageView(v)) : packageView(v))));
         return { ...out, invites };
       },
       async cancel(code: string) {
-        admin("cancelling an invite");
-        return service().cancel(code, { package: pkg });
+        const who = await caller("cancelling an invite");
+        return service().cancel(code, { package: pkg, ...(who.owner ? { owner: who.owner } : {}) });
       },
       async take(o: { token?: string } = {}) {
         if (!call.actor) throw new InviteError("forbidden", "an invite is taken by a person: this call has none");
