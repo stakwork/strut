@@ -396,6 +396,20 @@ describe("the app build", () => {
     assert.equal((await readBuildInfo(none))!.account, undefined);
   });
 
+  it("a page that names the package whose worker steps answer it (`worker:`) carries it in its document and build.json, for the kit's worker hooks and the host's account widget; an app without one says nothing", async () => {
+    const dir = await writeApp(fresh(), { ...minimal(), "app.yaml": "title: Tasks\nworker: acme/work\n" });
+    assert.ok((await build(dir)).ok);
+    assert.equal((await readBuildInfo(dir))!.worker, "acme/work");
+    assert.match(await readFile(join(dir, "dist", "index.html"), "utf8"), /<meta name="strut-worker" content="acme\/work">/);
+    const none = await writeApp(fresh(), minimal());
+    assert.ok((await build(none)).ok);
+    assert.equal((await readBuildInfo(none))!.worker, undefined);
+    assert.doesNotMatch(await readFile(join(none, "dist", "index.html"), "utf8"), /strut-worker/);
+    const errors = (yaml: string) => (parseManifest(`title: X\n${yaml}`) as { errors?: string[] }).errors?.join("\n") ?? "";
+    assert.match(errors("worker: Acme Work\n"), /worker/);
+    assert.match(errors("worker: task\n"), /worker/);
+  });
+
   it("build.json carries the hosts the version declares for its pictures, for the host that loads one for the page", async () => {
     const dir = await writeApp(fresh(), { ...minimal(), "app.yaml": 'title: Map\ncsp:\n  resourceDomains: ["https://tile.openstreetmap.org", "https://*.tiles.example.com"]\n' });
     const built = await build(dir);

@@ -3499,7 +3499,11 @@ leased until it is pressed) and Back to your work. Strut's account widget
 `task/withdraw`; `permissions: [camera]`. First-party, but a
 visitor's page gets no first-party rights, and its grants are the worker's
 steps alone. `createStrut({ worker: false })` or `STRUT_HOST_CONFIG`'s
-`"worker": false` seeds nothing.
+`"worker": false` seeds nothing. The same screen runs over a package's worker steps on a page whose
+app.yaml names the package (`worker: acme/work`): the kit's worker hooks,
+the account widget and its withdraw sheet call `acme/work/next`,
+`acme/work/me`, `acme/work/withdraw`… in the place of `task/*`
+(docs/apps.md "WORKER STEPS BY APP").
 
 ### 14.17 An app's own SQLite (`src/apps/data.ts`; `plans/apps.md` §4.4)
 

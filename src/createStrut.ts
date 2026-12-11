@@ -2441,6 +2441,7 @@ export async function createStrut<TServices = unknown>(
     withdrawals,
     payer: () => payments.payer(),
     lightning: () => payments.lightning(),
+    rate: () => payments.rate.read(),
     ...(opts.tasks?.now ? { now: opts.tasks.now } : {}),
   });
   // Add sats (§8, §9; src/payments/deposits.ts): an invoice INTO the wallet,

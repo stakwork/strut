@@ -7,7 +7,7 @@
 // the one state the widget draws. That state is only a corner and a
 // `collapsed` flag — there is no value in it that hides the widget, so no
 // message can; a collapsed widget is a handle that stays visible.
-import { formats, withdrawState, type FiatRate, type Formats, type PayoutRead } from "@strut/kit/folds";
+import { WORKER_META, formats, withdrawState, type FiatRate, type Formats, type PayoutRead } from "@strut/kit/folds";
 import { ACCOUNT_CORNERS, type AccountCorner, type AccountPlacement } from "@strut/kit/visitor";
 import { HOST_WORDS, type HostWords } from "./words";
 
@@ -156,6 +156,14 @@ export function createPlacementController(initial: AccountState, o: ControllerOp
  *  app's viewer. */
 export function appIdentityOf(html: string): string | undefined {
   return metaOf(html, "strut-app-token");
+}
+
+/** The package whose worker steps answer the page (its app.yaml's
+ *  `worker:`, `<meta name="strut-worker">`, src/apps/build.ts), when it
+ *  names one: the account widget and the withdraw sheet use its `me` and
+ *  `withdraw` in the place of strut's own `task/*`. */
+export function workerPackageOf(html: string): string | undefined {
+  return metaOf(html, WORKER_META)?.trim() || undefined;
 }
 
 /** The strut server's name the document was served with (its brand's

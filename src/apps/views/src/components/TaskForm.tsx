@@ -19,6 +19,8 @@ export interface TaskFormProps {
    *  §9.5: staff reading what a worker answered): every field disabled, no
    *  buttons. */
   readOnly?: boolean;
+  /** An answer given: read only, what the form shows; else what it starts
+   *  filled with, to change (work sent back to fix). */
   value?: Record<string, unknown>;
   /** Passes on the task: `useTask().skip`. No Skip button without it. */
   onSkip?: () => Promise<unknown> | unknown;
@@ -94,7 +96,7 @@ export function TaskForm({ task, onSubmit, onSkip, readOnly = false, value, labe
   const problem = useMemo(() => formProblem(task.answer, locale), [task.answer, locale]);
   const schema = task.answer as FormSchema;
   const fields = useMemo(() => (problem ? [] : fieldsOf(schema, { other: false, locale })), [problem, schema, locale]);
-  const start = () => (problem ? {} : readOnly && value ? { ...value } : initialContent(schema));
+  const start = () => (problem ? {} : readOnly && value ? { ...value } : { ...initialContent(schema), ...value });
   const [content, setContent] = useState<Record<string, unknown>>(start);
   const [busy, setBusy] = useState<"submit" | "skip" | null>(null);
   const [error, setError] = useState<string | null>(null);

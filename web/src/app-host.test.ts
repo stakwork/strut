@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, namesApp, pageOpen, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink } from "./app-links";
+import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink } from "./app-links";
+import { workerSteps } from "../../kit/src/folds/worker-steps";
 import { appLink } from "../../kit/src/links";
 
 /** The pure parts of the app host's relay (./app-links, what ./app-host
@@ -223,6 +224,15 @@ describe("the app host", () => {
     assert.equal(publicAppHop({ app: "@acme/guide" }, "strut/tasks", page), null, "a peer's app is not this public view's");
     assert.equal(publicAppHop({ app: "guide@v2" }, "strut/tasks", page), null, "nor a pinned version");
     assert.equal(publicAppHop({ wf: "x" }, "strut/tasks", page), null);
+  });
+
+  it("a page's withdrawal, which the host's sheet answers for a browser-key visitor, is its own worker steps' withdraw: strut's task/withdraw, or its package's", () => {
+    const call = (type: string) => ({ name: "step_run", arguments: { type, config: { msat: 5_000 } } });
+    assert.equal(isWithdrawal(call("task/withdraw"), workerSteps().withdraw), true);
+    assert.equal(isWithdrawal(call("acme/work/withdraw"), workerSteps("acme/work").withdraw), true);
+    assert.equal(isWithdrawal(call("task/withdraw"), workerSteps("acme/work").withdraw), false, "a package's page withdraws by its package's step");
+    assert.equal(isWithdrawal(call("acme/work/me"), workerSteps("acme/work").withdraw), false);
+    assert.equal(isWithdrawal({ name: "launch", arguments: { type: "acme/work/withdraw" } }, workerSteps("acme/work").withdraw), false);
   });
 
   it("a page's message names the app it is about", () => {

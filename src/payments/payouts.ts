@@ -49,6 +49,7 @@
  */
 
 import { randomBytes } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Bolt11Error, decodeBolt11 } from "./bolt11.js";
 import { defaultMaxFeeMsat } from "./fee.js";
 import type { LightningCapability } from "./lightning.js";
@@ -65,6 +66,7 @@ import {
   type PayoutSettingsInput,
 } from "./ledger.js";
 import type { Payer } from "./payer.js";
+import { levelOf, type Level } from "../tasks/levels.js";
 import { KEYSEND_STALE_MS, WithdrawError, type WithdrawAnswer, type Withdrawals } from "./withdrawals.js";
 
 /** How long the solvency check waits for the wallet's balance. */
@@ -167,6 +169,24 @@ export interface PayoutsDeps {
   balanceMs?: number;
   /** A payout's key: 32 random bytes in hex (a test's: its own). */
   key?(): string;
+  /** The exchange rate this server trusts (src/payments/rate.ts), for `view`'s
+   *  `rate`; absent on a server that reads none. */
+  rate?(): Promise<{ perBtc?: Record<string, number>; usdPerBtc: number; at: string; source: string }>;
+}
+
+/** How long `view` waits on a rate the server has not read yet: as `task/me`. */
+const RATE_WAIT_MS = 1_500;
+
+/** Their XP (plans/worker-progress.md): everything they ever earned here in
+ *  whole sats, a withdrawal never lowering it, and the level it reaches. */
+export type PayeeXp = { sats: number } & Level;
+
+/** The exchange rate, to show fiat beside sats: units of each currency per
+ *  bitcoin by ISO 4217 code, when and where it was read. */
+export interface PayeeRate {
+  perBtc: Record<string, number>;
+  at: string;
+  source: string;
 }
 
 /** Where a withdrawal goes. `address`: the Sphinx address the session
@@ -180,8 +200,10 @@ export type PayoutTo = { address?: string; msat: number } | { invoice: string; t
  *  their session carries: `ctx.services.payouts` on a call they made. */
 export interface PayoutsCapability {
   /** What they are owed here, held and withdrawable, and whether they may
-   *  withdraw now and how much. */
-  view(): Promise<{ balance: PayeeBalance; payout: PayoutView }>;
+   *  withdraw now and how much; their XP and level, with a ledger; and the
+   *  exchange rate, when one can be read: a worker's page (`task/me`, or a
+   *  package's own worker steps) shows what strut's worker screen shows. */
+  view(): Promise<{ balance: PayeeBalance; payout: PayoutView; xp?: PayeeXp; rate?: PayeeRate }>;
   /** They withdraw `msat`, what they receive, to the Sphinx address their
    *  session carries (`pay`). Throws a `PayoutError` for a refusal. */
   withdraw(o: { msat: number }): Promise<PayoutAnswer>;
@@ -354,8 +376,19 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       return Object.freeze({
         view: async () => {
           const ledger = await deps.ledgerIfAny();
-          const balance = ledger ? await ledger.payeeBalance(actor, { now: now() }) : { ...ZERO_BALANCE };
-          return { balance, payout: await api.view(actor, { balance, ...own }) };
+          const [balance, earned, rate] = await Promise.all([
+            ledger ? ledger.payeeBalance(actor, { now: now() }) : { ...ZERO_BALANCE },
+            ledger ? ledger.payeeEarned(actor) : undefined,
+            // No rate (the source down, or slow) is no figure, never an error and never a wait: sats are the truth.
+            deps.rate ? Promise.race([deps.rate().catch(() => undefined), sleep(RATE_WAIT_MS, undefined, { ref: false })]) : undefined,
+          ]);
+          const sats = earned === undefined ? undefined : Math.floor(earned / 1000);
+          return {
+            balance,
+            payout: await api.view(actor, { balance, ...own }),
+            ...(sats !== undefined ? { xp: { sats, ...levelOf(sats) } } : {}),
+            ...(rate ? { rate: { perBtc: { ...rate.perBtc, USD: rate.usdPerBtc }, at: rate.at, source: rate.source } } : {}),
+          };
         },
         // An amount, and the session's address: never an invoice or another
         // address a step names.
