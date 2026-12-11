@@ -122,9 +122,9 @@ export interface CardField {
   label: string;
   value: string;
   kind?: "text" | "code" | "markdown" | "ref";
+  /** An error, or something deleted or overwritten: shown in place, never
+   *  folded under Details. */
   danger?: boolean;
-  /** Folded under "Details": a setting most people need not read. */
-  detail?: boolean;
 }
 
 export interface EditableField {

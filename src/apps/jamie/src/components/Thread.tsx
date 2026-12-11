@@ -23,9 +23,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Eye, Hash, Info, Layers, Loader2, MessageCircle, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Square, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
+import { friendlyError } from "@strut/kit/folds";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
+import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { conceptsReadBy, conversationDeliverables, conversationLive } from "../lib/trace";
 import type { ConversationTurn, WakeMark } from "../lib/types";
@@ -40,6 +41,7 @@ import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
 import { SecretBox } from "./SecretBox";
 import { SignInCard } from "./SignInCard";
+import { ErrorCard } from "./ErrorCard";
 import { ProposalCard } from "./ProposalCard";
 import { CopyButton, IconButton, Notice, RenameInput, errorText } from "./bits";
 import { ShareMenu } from "./Share";
@@ -126,8 +128,14 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   );
   // One card per pull request, and per Requirements card: the newest turn that names it shows it.
   const cards = useMemo(() => threadCards(turns), [turns]);
-  // The jobs whose cards the thread shows: a wake on one of them needs no line.
-  const carded = useMemo(() => new Set(turns.flatMap((t) => t.jobs.map((j) => j.job))), [turns]);
+  // Each job's newest card in the thread (it follows the job's newer turns),
+  // and so the jobs whose cards the thread shows: a wake on one of them needs no line.
+  const jobCards = useMemo(() => newestJobCards(turns), [turns]);
+  const carded = useMemo(() => new Set(jobCards.keys()), [jobCards]);
+  // A turn launched or settled may have continued a carded job: its card reads the job again.
+  useEffect(() => {
+    if (conv.view?.rev !== undefined) void qc.invalidateQueries({ queryKey: ["assistant", "job-view"] });
+  }, [conv.view?.rev]);
   const newest = conv.view?.turns[0];
   const running = newest && inFlight(newest.status) ? newest : undefined;
   const stopping = !!running && (stop.isPending || running.status === "cancelling" || stoppingRunId === running.runId);
@@ -347,13 +355,14 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
                   turn={t}
                   conversation={session!}
                   carded={carded}
+                  jobCards={jobCards}
                   newest={t.runId === newest?.runId}
                   details={details}
                   cacheExpiresAt={t.runId === newest?.runId ? cacheExpiresAt : undefined}
                   stopping={stopping && t.runId === running?.runId}
                   onSecretStored={reading || hosted ? undefined : onSecretStored}
                   onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
-                  onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent && pickedAgent(remembered) === startedAgent ? remembered : "")}
+                  onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent ? (pickedAgent(remembered) === startedAgent ? remembered : "") : (pickedAgent(remembered) ? "" : remembered))}
                 />
               ))}
             </ThreadCards.Provider>
@@ -453,6 +462,7 @@ function Turn({
   turn,
   conversation,
   carded,
+  jobCards,
   newest,
   details,
   cacheExpiresAt,
@@ -464,6 +474,8 @@ function Turn({
   turn: ConversationTurn;
   conversation: string;
   carded: ReadonlySet<string>;
+  /** Each job's newest card's run (`newestJobCards`). */
+  jobCards: ReadonlyMap<string, string>;
   newest: boolean;
   /** Show the turn's details line. */
   details?: boolean;
@@ -480,6 +492,7 @@ function Turn({
   // Its coding agent is not signed in: how to sign in, and on the newest
   // turn the message again — its words back in the composer when it had files.
   const signIn = turn.status === "error" ? signInOf(turn.error) : null;
+  const friendly = turn.status === "error" && !signIn ? friendlyError(turn.error) : null;
   const prompt = newest && !turn.wake ? turn.prompt : undefined;
   const files = !!turn.attachments?.length;
   const ownedByCard = wakeOwnedByCard(turn, carded);
@@ -551,6 +564,12 @@ function Turn({
           {...(prompt && onRetry && !files ? { onRetry: () => onRetry(prompt) } : {})}
           {...(prompt && onEditPrompt && files ? { onEdit: () => onEditPrompt(prompt) } : {})}
         />
+      ) : friendly ? (
+        <ErrorCard
+          error={friendly}
+          {...(friendly.retryable && prompt && onRetry && !files ? { onRetry: () => onRetry(prompt) } : {})}
+          {...(friendly.retryable && prompt && onEditPrompt && files ? { onEdit: () => onEditPrompt(prompt) } : {})}
+        />
       ) : (
         turn.status === "error" && <Notice tone="error">{turn.error ?? "This turn failed."}</Notice>
       )}
@@ -580,6 +599,7 @@ function Turn({
           {...(j.workflow ? { workflow: j.workflow } : {})}
           conversation={conversation}
           showDetails={!!details}
+          follows={jobCards.get(j.job) === j.runId}
         />
       ))}
       {/* A card a newer one replaced while it waited is gone: the newer one says it all. */}

@@ -234,7 +234,8 @@ describe("a package kept on a box", () => {
     assert.equal((await box.app.request("/publisher", json({ membersPush: "review" }, "PUT"))).status, 200);
     const asked = await propose("ann", { message: "First" });
     assert.equal(asked.approver, undefined);
-    assert.match(asked.summary ?? "", /Releases acme\/tool 1\.0\.0 here/);
+    assert.equal(asked.title, "Release acme/tool 1.0.0 here");
+    assert.equal(asked.summary, "First", "the message's first line, under the title");
     const waits = await acceptAsMember(asked, "ann");
     assert.equal(waits.body.status, "applied", JSON.stringify(waits.body));
     assert.equal(waits.body.result?.outcome, "acme/tool 1.0.0 waits for an admin's review here.");
@@ -279,6 +280,58 @@ describe("a package kept on a box", () => {
     await deskWs.publishWorkflow("acme/notes/take", "v2", FLOW("acme/notes/take", "Take notes, then sum up", "acme/notes/fetch"));
     assert.equal((await onDesk("/packages/push", { peer: "box", package: "acme/notes" })).status, 201);
     await until(() => said(boxWs, "acme/notes/take"), (s) => s === "Take notes, then sum up", "the next release runs on the box");
+  });
+
+  it("a host's Commit…: the route says what it would do, and an admin's releases it here or sends the team's home", async () => {
+    const commitOn = (strut: Strut, body?: unknown, headers: Record<string, string> = as("evan"), pkg = "acme/tool") =>
+      strut.app.request(`/packages/${pkg}/commit`, body === undefined ? { headers } : { method: "POST", headers, body: JSON.stringify(body) });
+    type Plan = { package: string; home: Record<string, unknown>; version?: string; base?: { version?: string; digest: string }; changes: Array<{ name: string; change: string; replaces?: boolean }>; message?: string; reachable?: boolean; membersPush?: string; error?: string };
+    const planOf = async (strut: Strut, headers?: Record<string, string>, pkg?: string) => {
+      const res = await commitOn(strut, undefined, headers, pkg);
+      return { status: res.status, body: (await res.json()) as Plan };
+    };
+
+    // Kept on the box: a release here, its version counted on, the saved message to start from.
+    await message("acme/tool", "A tool that fetches the issues");
+    const here = await planOf(box);
+    assert.equal(here.status, 200, JSON.stringify(here.body));
+    assert.deepEqual([here.body.home, here.body.version, here.body.base, here.body.message], [{ here: true }, "1.0.0", undefined, "A tool that fetches the issues"]);
+    assert.deepEqual(here.body.changes.map((c) => [c.name, c.change]).sort(), [["acme/tool/fetch", "new"], ["acme/tool/report", "new"], ["acme/tool/sync", "new"]]);
+
+    // Only an admin commits here: a member's own token is refused, and a message is needed.
+    const token = ((await (await box.app.request("/peers/tokens", json({ actor: "ann" }))).json()) as { token: string }).token;
+    assert.equal((await commitOn(box, { message: "Mine" }, { authorization: `Bearer ${token}`, "content-type": "application/json" })).status, 403);
+    assert.equal((await commitOn(box, { message: " " })).status, 400);
+    assert.equal(await mainOf(), undefined, "nothing released");
+
+    const made = await commitOn(box, { message: "A tool that fetches the issues" });
+    assert.equal(made.status, 201, await made.clone().text());
+    const r1 = (await made.json()) as { version: string; digest: string; state: string; to?: string };
+    assert.deepEqual([r1.version, r1.state, r1.to], ["1.0.0", "main", undefined]);
+    assert.equal(await mainOf(), r1.digest);
+    assert.deepEqual((await releases()).map((r) => [r.version, r.actor, r.message]), [["1.0.0", "evan", "A tool that fetches the issues"]]);
+    assert.equal((await planOf(box)).body.message, undefined, "the saved message is spent");
+
+    // The team's, on bo's desk: it goes to the box, over bo's own link, as the box takes members' changes.
+    assert.equal((await onDesk("/packages/subscriptions/tool", { peer: "box", channel: "main", package: "acme/tool" }, "PUT")).status, 200);
+    assert.notEqual((await desk.subscriptions.sync("tool")).status, "error");
+    await edit(deskWs, "acme/tool/report", "Report it weekly");
+    const team = await planOf(desk, as("bo"));
+    assert.equal(team.status, 200, JSON.stringify(team.body));
+    assert.deepEqual([team.body.home, team.body.base?.version, team.body.reachable, team.body.membersPush], [{ peer: "box" }, "1.0.0", true, "on"]);
+    assert.deepEqual(team.body.changes.map((c) => [c.name, c.change]), [["acme/tool/report", "edited"]]);
+    const sent = await commitOn(desk, { message: "Report weekly" }, as("bo"));
+    assert.equal(sent.status, 201, await sent.clone().text());
+    const r2 = (await sent.json()) as { version: string; state: string; to?: string };
+    assert.deepEqual([r2.version, r2.state, r2.to], ["1.0.1", "main", "box"]);
+    assert.deepEqual((await releases()).map((r) => [r.version, r.actor, r.message]).find((r) => r[0] === "1.0.1"), ["1.0.1", "bo", "Report weekly"]);
+    await until(() => said(boxWs, "acme/tool/report"), (s) => s === "Report it weekly", "the box runs bo's change");
+
+    // Nowhere to send it: a package nothing here keeps or follows.
+    const none = await planOf(box, as("evan"), "acme/nothing");
+    assert.equal(none.status, 409);
+    assert.match(none.body.error!, /^package_commit_no_home: acme\/nothing is not kept here or followed from another strut server/);
+    assert.equal((await commitOn(box, { message: "x" }, as("evan"), "acme/nothing")).status, 409);
   });
 
   it("a package under another name than the box's is not kept here: its card says why, and offers no release", async () => {

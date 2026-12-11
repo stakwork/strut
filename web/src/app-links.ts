@@ -58,6 +58,19 @@ export function appPageAddress(href: string, key: string): string {
   return page.href;
 }
 
+/** The address a new tab opens a side panel's app on: this page's origin
+ *  and path with `?app=<key>&solo=1`, plus `input` and `theme` when set.
+ *  Every other param (the page beside it, `apps`, `embed_page`) is dropped. */
+export function panelAppTabAddress(href: string, target: { app: string; input?: string }, theme?: "light" | "dark"): string {
+  const url = new URL(href);
+  const page = new URL(url.pathname, url.origin);
+  page.searchParams.set("app", target.app);
+  if (target.input) page.searchParams.set("input", target.input);
+  page.searchParams.set("solo", "1");
+  if (theme) page.searchParams.set("theme", theme);
+  return page.href;
+}
+
 /** A strut link from a PEER's app, as this strut's UI follows it. The page
  *  names apps and files where it lives, so `app=<name>` is that peer's
  *  `@<peer>/<name>`, its `input` kept, and `artifact=<served path>` that
@@ -282,4 +295,12 @@ export function soloTheme(param: string | null | undefined): "light" | "dark" | 
  *  overlay widget for a host client that manages identity itself. */
 export function soloAccount(param: string | null | undefined): "none" | undefined {
   return param === "none" ? "none" : undefined;
+}
+
+/** Is a page's call its withdrawal, which the host's own sheet answers for a
+ *  visitor signed in with this browser's key (plans/browser-workers.md)?
+ *  `withdraw`: the page's worker step for it, strut's own `task/withdraw` or
+ *  its package's (`worker:` in its app.yaml, @strut/kit `workerSteps`). */
+export function isWithdrawal(p: { name?: string; arguments?: unknown }, withdraw: string): boolean {
+  return p.name === "step_run" && (p.arguments as { type?: unknown } | undefined)?.type === withdraw;
 }

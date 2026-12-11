@@ -316,7 +316,7 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
         <ModelPicker value={model} onChange={setModel} started={started} agentModels={agentModels} onOpen={setPicking} />
         {/* A coding agent thinks as it is set to: strut's effort never reaches it. */}
         {effort && !started?.agent && !pickedAgent(model) && <EffortPicker value={effort.value} onChange={effort.onChange} />}
-        {fileError && <span className="truncate text-xs text-rose-600">{fileError}</span>}
+        {fileError && <span className="truncate text-xs text-amber-700 dark:text-amber-300">{fileError}</span>}
         <div className="ml-auto shrink-0">
           {running ? (
             <button

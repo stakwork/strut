@@ -346,6 +346,20 @@ export function answeredSince(runs: Array<{ runId: string; parentRunId?: string 
   return !!runs?.some((r) => !r.parentRunId && r.runId !== runId && Number(r.runId) > Number(runId));
 }
 
+/** The turn a job's card shows: its own run, or, on the job's newest card
+ *  in the thread (`follows`), the job's newest turn once the job took one
+ *  after it — a Go on its Requirements card, an answer to its question, any
+ *  job/continue — so its pill says what the job is doing now, not what it
+ *  asked before. `runs` are `job/get`'s, newest first. */
+export function cardTurn(
+  own: { workflow?: string; runId: string },
+  runs: ReadonlyArray<{ workflow: string; runId: string; parentRunId?: string }> | undefined,
+  follows: boolean,
+): { workflow?: string; runId: string } {
+  const newest = follows ? runs?.find((r) => !r.parentRunId) : undefined;
+  return newest && Number(newest.runId) > Number(own.runId) ? { workflow: newest.workflow, runId: newest.runId } : own;
+}
+
 /** Has the job taken a turn since it delivered the artifact at `url` (using
  *  `view.artifacts`'s own `runId` when present, else `fallbackRunId`)? */
 export function artifactAnswered(

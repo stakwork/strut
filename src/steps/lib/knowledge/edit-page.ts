@@ -53,6 +53,7 @@ export default defineStep({
     return {
       ...card,
       ...(card.title ? { title: card.title.replace(/^Edit node /, "Edit Concept: ") } : {}),
+      ...(card.summary ? { summary: card.summary.replace(/\bdocs\b/, "text") } : {}),
       ...(card.fields ? { fields: card.fields.map((f) => (f.label === "Change docs" ? { ...f, label: "Change text" } : f)) } : {}),
       ...(editable ? { editable } : {}),
     };

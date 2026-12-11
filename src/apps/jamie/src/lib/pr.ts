@@ -93,8 +93,8 @@ export function prPill(state: PrStatus["state"] | string | undefined): { label: 
   }
 }
 
-/** Tailwind text color class for a PR icon matching GitHub's PR state colors:
- *  open = green, merged = purple, closed = red, draft / unknown = grey. */
+/** Tailwind text color class for a PR icon:
+ *  open = green, merged = purple, closed / draft / unknown = grey. */
 export function prIconColor(state: PrStatus["state"] | string | undefined): string {
   switch (state) {
     case "open":
@@ -102,7 +102,6 @@ export function prIconColor(state: PrStatus["state"] | string | undefined): stri
     case "merged":
       return "text-violet-600 dark:text-violet-400";
     case "closed":
-      return "text-rose-600 dark:text-rose-400";
     case "draft":
     default:
       return "text-muted-foreground";

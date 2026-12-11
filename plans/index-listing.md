@@ -454,6 +454,10 @@ after that. A strut can also follow the index by hand meanwhile.
 - **A catalog served elsewhere** (GitHub Releases, a laptop's upload): a
   request with `urls`, which needs some other proof for the host — a
   domain record, or the operator.
+  - A laptop's upload is planned in
+    [`store-keeps-the-file.md`](store-keeps-the-file.md): the store keeps
+    the catalog and files a desktop sends it, proven by the publisher's
+    own seal.
 - **A domain proof** (`_strut.<domain>` TXT, or a `/.well-known/` file),
   for a Stadeum box on its own domain, once a rule from a domain to a
   name is worth having.

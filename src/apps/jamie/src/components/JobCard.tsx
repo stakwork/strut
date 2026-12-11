@@ -13,10 +13,11 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Bot, ChevronRight, ExternalLink, Loader2, Monitor, Square } from "lucide-react";
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
+import { friendlyError } from "@strut/kit/folds";
 import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { answeredSince, askedSecret, askMarkdown, canStopJob, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveUpdate } from "../lib/jobs";
+import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, sinceWords, type HoldView, type LiveUpdate } from "../lib/jobs";
 import { planConcepts } from "../lib/trace";
 import { jobViewQuery, useConceptPage, useStop } from "../hooks";
 import { inFlight } from "../lib/chat";
@@ -30,6 +31,7 @@ import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
 import { Pill, errorText } from "./bits";
 import { ConceptGroup, Plan } from "./Concepts";
+import { ErrorCard } from "./ErrorCard";
 import { SecretBox } from "./SecretBox";
 import { useReadOnly, useViewer } from "../viewer";
 
@@ -57,6 +59,9 @@ interface JobCardProps {
   conversation?: string;
   /** Show the run's details line (the thread's details toggle). */
   showDetails?: boolean;
+  /** The job's newest card in the thread: it follows the job's newer turns
+   *  (`cardTurn`), so a job continued from elsewhere shows as it is now. */
+  follows?: boolean;
 }
 
 /** A turn that names no workflow for its job run (saved before
@@ -67,11 +72,15 @@ export function JobCard(props: JobCardProps) {
   return <JobRunCard {...props} {...(workflow ? { workflow } : {})} />;
 }
 
-function JobRunCard({ job, runId, workflow, conversation, showDetails }: JobCardProps) {
+function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversation, showDetails, follows = false }: JobCardProps) {
+  // Read again every few seconds while the turn runs or waits on an answer,
+  // which may come from elsewhere (a Go, another tab, the assistant).
+  const [watch, setWatch] = useState(false);
+  const view = useJob(job, watch);
+  const { workflow, runId } = cardTurn({ ...(cardWorkflow ? { workflow: cardWorkflow } : {}), runId: cardRunId }, view.data?.runs, follows);
   const run = useRun(workflow ?? "", runId, { live: true });
   const status = run.data?.status ?? (run.isError ? "unreadable" : "running");
   const running = inFlight(status);
-  const view = useJob(job, running);
   // Once more when the turn ends: what it made in its last seconds (a pod's link).
   const wasRunning = useRef(running);
   useEffect(() => {
@@ -99,7 +108,11 @@ function JobRunCard({ job, runId, workflow, conversation, showDetails }: JobCard
   const peer = runPeer(run.data);
   const tag = jobTag(workflow, peer);
   const text = typeof out.text === "string" ? out.text : undefined;
-  const ask = typeof out.ask === "string" ? out.ask : (out.ask as { message?: string } | undefined)?.message;
+  // A question the job took another turn since is answered: no longer asked.
+  const asked = typeof out.ask === "string" ? out.ask : (out.ask as { message?: string } | undefined)?.message;
+  const ask = asked && !answeredSince(view.data?.runs, runId) ? asked : undefined;
+  const waiting = follows && status === "success" && !!ask;
+  useEffect(() => setWatch(running || waiting), [running, waiting]);
   const look = run.isError ? { label: "Unreadable", tone: "muted" as const } : jobLook(status, ask);
   const title = view.data?.title ?? (typeof run.data?.["title"] === "string" ? run.data["title"] : job);
   const artifacts = ((run.data?.artifacts ?? []) as ArtifactRef[]).filter(carded);
@@ -113,6 +126,7 @@ function JobRunCard({ job, runId, workflow, conversation, showDetails }: JobCard
     return pr && !threadCards.has(prKey(pr));
   });
   const error = run.data?.error?.message;
+  const friendly = error ? friendlyError(error) : null;
   // A secret the build asks for (`ask.secret`): a box under the question,
   // for the person who started the job, until the job takes another turn —
   // never for a build that ran on another strut, whose secret is there.
@@ -171,7 +185,7 @@ function JobRunCard({ job, runId, workflow, conversation, showDetails }: JobCard
             aria-label={isStopping ? "Stopping job…" : "Stop job"}
             title={isStopping ? "Stopping…" : "Stop job"}
             data-testid="job-stop"
-            className="mr-2 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 dark:hover:text-rose-300"
+            className="mr-2 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 dark:hover:text-amber-300"
           >
             {isStopping ? <Loader2 className="size-3 animate-spin" /> : <Square className="size-2.5 fill-current" />}
             <span>{isStopping ? "Stopping…" : "Stop"}</span>
@@ -191,7 +205,15 @@ function JobRunCard({ job, runId, workflow, conversation, showDetails }: JobCard
         </div>
       )}
       {!open && secretBox && <div className="px-3 pb-2">{secretBox}</div>}
-      {!open && error && status === "error" && <p className="border-t px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{error}</p>}
+      {!open && error && status === "error" && (
+        friendly ? (
+          <div className="border-t px-3 py-2">
+            <ErrorCard error={friendly} compact />
+          </div>
+        ) : (
+          <p className="border-t px-3 py-2 text-xs text-rose-700 dark:text-rose-300">{error}</p>
+        )
+      )}
       {!open && [...prs, ...captchas].map((a) => (
         <div key={a.id} className="border-t px-3 py-2">
           <ArtifactCard artifact={a} runs={runs} job={job} {...(conversation ? { conversation } : {})} />
@@ -206,7 +228,7 @@ function JobRunCard({ job, runId, workflow, conversation, showDetails }: JobCard
             </div>
           )}
           {secretBox}
-          {error && <p className="text-xs text-rose-700 dark:text-rose-300">{error}</p>}
+          {error && (friendly ? <ErrorCard error={friendly} compact /> : <p className="text-xs text-rose-700 dark:text-rose-300">{error}</p>)}
           <Deliverables
             items={artifacts.map((artifact) => ({ artifact, job }))}
             runs={runs}
@@ -245,7 +267,7 @@ function HoldRow({ hold }: { hold: HoldView }) {
         <span className="shrink-0 capitalize">{hold.kind}</span>
         {name && <span className="shrink-0 text-muted-foreground">·</span>}
         {name && page.data ? (
-          <button type="button" onClick={() => void host.openLink(conceptLink(page.data!))} title="Open its page in Knowledge" className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 hover:underline" data-testid="job-hold-page">
+          <button type="button" onClick={() => void host.openLink(conceptLink(page.data!, { open: "tab" }))} title="Open its page in Knowledge" className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 hover:underline" data-testid="job-hold-page">
             <span className="truncate">{name}</span>
             <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" />
           </button>

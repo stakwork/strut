@@ -27,7 +27,7 @@ export function Buying() {
   const sellers = q.data?.sellers ?? [];
   return (
     <Section title="Credit bought at other servers">
-      {q.error && <p className="text-sm text-destructive">{q.error instanceof Error ? q.error.message : String(q.error)}</p>}
+      {q.error && <p className="text-sm text-warning">{q.error instanceof Error ? q.error.message : String(q.error)}</p>}
       {q.data && sellers.length === 0 && <p className="text-sm text-muted-foreground">This server holds no credit at another strut server.</p>}
       {sellers.map((s) => (
         <div key={s.seller} className="flex flex-col gap-1 rounded-md border p-3 text-sm">
@@ -48,7 +48,7 @@ export function Buying() {
           )}
         </div>
       ))}
-      {said && <p className="text-sm text-destructive">{said}</p>}
+      {said && <p className="text-sm text-warning">{said}</p>}
       <p className="text-xs text-muted-foreground">
         To buy credit at another server, ask the assistant: it proposes the purchase, and an admin accepts it.
       </p>

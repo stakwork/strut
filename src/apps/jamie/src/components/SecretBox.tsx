@@ -11,19 +11,21 @@
 // a paste of several lines and a chosen file are kept whole, as they came,
 // and the box shows the file's name or the line count in their place.
 import { useRef, useState, type ClipboardEvent, type FormEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, FileText, KeyRound, Paperclip, X } from "lucide-react";
 import { useStrutClient } from "@strut/kit";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { pastedLines, secretAlreadySet, secretPrompt } from "../lib/jobs";
 import { modelParams, sendRefusal } from "../lib/chat";
-import { useModelPick } from "../hooks";
+import { jobViewQuery, useModelPick } from "../hooks";
 import { IconButton, Notice, errorText } from "./bits";
 
 type State = { kind: "idle" | "busy" | "sent" } | { kind: "failed"; error: string; already?: boolean };
 
 export function SecretBox({ name, job, workflow, conversation, tell: tellChat }: { name: string; job?: string; workflow?: string; conversation?: string; tell?: (prompt: string, model: string) => Promise<void> }) {
   const client = useStrutClient();
+  const qc = useQueryClient();
   const { sent: model } = useModelPick();
   const [value, setValue] = useState("");
   // A value kept whole: the file's name or "N lines pasted", shown in the box's place.
@@ -74,6 +76,8 @@ export function SecretBox({ name, job, workflow, conversation, tell: tellChat }:
         ...(conversation ? { conversation } : {}),
       });
       setState({ kind: "sent" });
+      // Its card shows the turn this started.
+      if (job) void qc.invalidateQueries({ queryKey: jobViewQuery(client, job).queryKey });
     } catch (err) {
       const r = sendRefusal(errorText(err));
       const who = tellChat ? "Jamie" : "the build";

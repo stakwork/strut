@@ -130,7 +130,7 @@ export function WalkView({ workflow, runId, live, events: given, path, onPathCha
   );
 
   if (!events) {
-    if (q.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.error)}</p>;
+    if (q.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.error)}</p>;
     return <Skeleton className={cn("h-40 w-full", className)} />;
   }
   if (!walk) {
@@ -174,7 +174,7 @@ export function WalkView({ workflow, runId, live, events: given, path, onPathCha
         ) : (
           <span className="max-w-[40%] shrink-0 truncate font-mono text-xs font-semibold" title={sourceOf(walk)}>{walk.label}</span>
         )}
-        <span className={cn("min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground", walk.error && done && "text-destructive")} title={summary} data-testid="walk-summary">{summary}</span>
+        <span className={cn("min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground", walk.error && done && "text-warning")} title={summary} data-testid="walk-summary">{summary}</span>
         <span className="inline-flex shrink-0 rounded-md border p-0.5" role="group" aria-label="View">
           {([["trail", ListTree, "Trail"], ["tree", GitFork, "Tree"]] as const).map(([m, Icon, label]) => (
             <button key={m} type="button" onClick={() => setMode(m)} aria-pressed={mode === m} className={cn("inline-flex items-center gap-1 rounded px-2 py-0.5 text-xs", mode === m ? "bg-muted font-medium" : "text-muted-foreground hover:text-foreground")}>
@@ -296,7 +296,7 @@ function NodeDrawer({ node: brief, top, height, width, onClose }: { node: WalkBr
         {node ? (
           <NodeReaderBody properties={node.properties ?? {}} />
         ) : q.isError ? (
-          <p className="text-sm text-destructive">{errorText(q.error)}</p>
+          <p className="text-sm text-warning">{errorText(q.error)}</p>
         ) : (
           <Skeleton className="h-28 w-full" />
         )}

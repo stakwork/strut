@@ -19,6 +19,8 @@ export interface TaskFormProps {
    *  §9.5: staff reading what a worker answered): every field disabled, no
    *  buttons. */
   readOnly?: boolean;
+  /** An answer given: read only, what the form shows; else what it starts
+   *  filled with, to change (work sent back to fix). */
   value?: Record<string, unknown>;
   /** Passes on the task: `useTask().skip`. No Skip button without it. */
   onSkip?: () => Promise<unknown> | unknown;
@@ -94,7 +96,7 @@ export function TaskForm({ task, onSubmit, onSkip, readOnly = false, value, labe
   const problem = useMemo(() => formProblem(task.answer, locale), [task.answer, locale]);
   const schema = task.answer as FormSchema;
   const fields = useMemo(() => (problem ? [] : fieldsOf(schema, { other: false, locale })), [problem, schema, locale]);
-  const start = () => (problem ? {} : readOnly && value ? { ...value } : initialContent(schema));
+  const start = () => (problem ? {} : readOnly && value ? { ...value } : { ...initialContent(schema), ...value });
   const [content, setContent] = useState<Record<string, unknown>>(start);
   const [busy, setBusy] = useState<"submit" | "skip" | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -170,7 +172,7 @@ export function TaskForm({ task, onSubmit, onSkip, readOnly = false, value, labe
           <Field key={f.name} field={f} long={long(schema, f.name)} scale={scaleOf(schema, f.name)} value={content[f.name]} set={(v) => set(f.name, v)} />
         ))}
         {(error || (waitingFor && !readOnly)) && (
-          <p className={cn("rounded-xl px-3 py-2", error ? "border border-destructive/30 bg-destructive/10 text-destructive" : "bg-muted text-muted-foreground")} role={error ? "alert" : undefined}>
+          <p className={cn("rounded-xl px-3 py-2", error ? "border border-warning/30 bg-warning/10 text-warning" : "bg-muted text-muted-foreground")} role={error ? "alert" : undefined}>
             {error ?? waitingFor}
           </p>
         )}
@@ -187,7 +189,7 @@ function Field({ field: f, long, scale, value, set }: { field: FormField; long: 
     <div className="grid gap-1">
       <Label htmlFor={id} id={`${id}-label`} className="text-sm font-semibold">
         {f.label ?? f.name}
-        {f.required && <span className="text-destructive">*</span>}
+        {f.required && <span className="text-warning">*</span>}
       </Label>
       {f.description && <p className="text-[13px] leading-snug text-muted-foreground">{f.description}</p>}
     </div>

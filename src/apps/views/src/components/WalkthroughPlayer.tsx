@@ -71,7 +71,7 @@ export function WalkthroughPlayer({ workflow, runId, path, mode = "full", onOpen
   if (mode === "thumb") return <Thumb workflow={workflow} runId={runId} w={w} pending={q.isPending} onOpen={onOpen} className={className} />;
   const alone = (body: ReactNode) => (head ? <div className={cn("flex flex-col gap-2", className)}>{head}{body}</div> : body);
   if (q.data === undefined) {
-    if (q.isError) return alone(<p className={cn("text-sm text-destructive", !head && className)}>{errorText(q.error)}</p>);
+    if (q.isError) return alone(<p className={cn("text-sm text-warning", !head && className)}>{errorText(q.error)}</p>);
     return alone(<Skeleton className={cn("aspect-video w-full", !head && className)} />);
   }
   if (!q.data) return alone(<p className={cn("text-sm text-muted-foreground", !head && className)}>No recording at {relPath(path)} in run {runId}.</p>);
@@ -199,7 +199,7 @@ function Player({ workflow, runId, w, compact, head, className }: { workflow: st
         </span>
       )}
       {w.status && (
-        <span data-testid="walkthrough-status" className={cn("ml-auto shrink-0 text-muted-foreground", w.status === "stopped" && "text-destructive")}>
+        <span data-testid="walkthrough-status" className={cn("ml-auto shrink-0 text-muted-foreground", w.status === "stopped" && "text-warning")}>
           {statusText(w.status)}
         </span>
       )}
@@ -235,7 +235,7 @@ function Player({ workflow, runId, w, compact, head, className }: { workflow: st
       )}
     </div>
   );
-  const failedLine = frame?.failed && <p className="text-xs text-destructive">{frame.failed}</p>;
+  const failedLine = frame?.failed && <p className="text-xs text-warning">{frame.failed}</p>;
   const empty = !frame && <p className="py-6 text-center text-xs text-muted-foreground">{recording ? "Recording — no frames yet." : "The recording has no frames."}</p>;
   const controls = count > 1 && (
     <div className={cn("flex items-center gap-1.5", tall && cn("order-4 shrink-0", SIDE, "@min-[620px]:mt-auto"))} onClick={keep}>
@@ -258,7 +258,7 @@ function Player({ workflow, runId, w, compact, head, className }: { workflow: st
       </div>
     </div>
   );
-  const allFailed = !compact && w.failed.length > 0 && !w.frames.some((f) => f.failed) && <p className={cn("text-xs text-destructive", tall && cn("order-5", SIDE))}>{w.failed.join(" · ")}</p>;
+  const allFailed = !compact && w.failed.length > 0 && !w.frames.some((f) => f.failed) && <p className={cn("text-xs text-warning", tall && cn("order-5", SIDE))}>{w.failed.join(" · ")}</p>;
   const root = {
     "data-testid": "walkthrough",
     "data-mode": compact ? "compact" : "full",
@@ -281,7 +281,7 @@ function Player({ workflow, runId, w, compact, head, className }: { workflow: st
               "order-2 flex max-w-full shrink-0 items-center justify-center self-center overflow-hidden rounded-md border bg-muted/40 @min-[620px]:self-start",
               SIDE,
               TALL_H,
-              frame.failed && "border-destructive/60",
+              frame.failed && "border-warning/60",
             )}
           >
             {picture}
@@ -327,7 +327,7 @@ function Player({ workflow, runId, w, compact, head, className }: { workflow: st
             className={cn(
               "flex aspect-video w-full items-center justify-center overflow-hidden rounded-md border bg-muted/40",
               compact && "max-h-56",
-              frame.failed && "border-destructive/60",
+              frame.failed && "border-warning/60",
             )}
           >
             {picture}
@@ -362,7 +362,7 @@ function TrailRow({ frame, n, active, onPick }: { frame: WalkthroughFrame; n: nu
         className={cn(
           "flex w-full gap-2 rounded px-1.5 py-0.5 text-left text-muted-foreground hover:bg-muted/60",
           active && "bg-muted text-foreground",
-          frame.failed && "text-destructive",
+          frame.failed && "text-warning",
         )}
       >
         <span className="w-6 shrink-0 text-right tabular-nums">{n + 1}</span>
@@ -398,8 +398,8 @@ function StepLineView({ line, failed, caption, className }: { line: StepLine; fa
   const Icon = failed ? CircleX : STEP_ICONS[line.icon];
   return (
     <span data-testid="walkthrough-step" title={caption} className={cn("min-w-0 flex-1 leading-5 wrap-anywhere", className)}>
-      <Icon aria-hidden className={cn("mr-1.5 inline size-3.5 align-[-3px]", failed ? "text-destructive" : line.check ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")} />
-      <span className={cn("font-medium", failed ? "text-destructive" : line.check && "text-emerald-700 dark:text-emerald-300")}>{line.lead}</span>
+      <Icon aria-hidden className={cn("mr-1.5 inline size-3.5 align-[-3px]", failed ? "text-warning" : line.check ? "text-emerald-600 dark:text-emerald-400" : "text-muted-foreground")} />
+      <span className={cn("font-medium", failed ? "text-warning" : line.check && "text-emerald-700 dark:text-emerald-300")}>{line.lead}</span>
       {line.chips.map((c, n) => (
         <Fragment key={n}>
           {" "}
@@ -461,7 +461,7 @@ function FilmFrame({ workflow, runId, frame, n, active, onPick }: { workflow: st
       className={cn(
         "aspect-video w-24 shrink-0 overflow-hidden rounded border-2 bg-muted/40 opacity-70 hover:opacity-100",
         active ? "border-foreground/60 opacity-100" : "border-transparent",
-        frame.failed && "border-destructive/60",
+        frame.failed && "border-warning/60",
       )}
     >
       {src && <img src={src} alt="" className="block size-full object-cover object-top" />}

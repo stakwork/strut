@@ -23,8 +23,22 @@
  * - `appTypesMissing`: of the types some apps declare, those absent or
  *   turned off — `missing.types` on `GET /packages` and on an install, what
  *   a host asks an admin to turn on.
+ *
+ * AN APP ON A PACKAGE (its `worker:` names one, src/apps/manifest.ts) brings
+ * its kinds of work to that package, where its page's work is: never to the
+ * task store, so an app still on the task store and one on a package run
+ * side by side. The package is the one that answers `human` here and names
+ * a `declare` step (src/human-provider.ts); it is handed `{ app, title,
+ * tasks }`, the declarations as written, and says which fields an app may write and
+ * what a new one starts as.
+ * - `packageTaskProblems` (every build): only that the package takes them.
+ * - `declareToPackage` (a publish, where `declareAppTaskTypes` runs): its
+ *   `declare` step, whose throw refuses the publish.
+ * `appTypesMissing` leaves such an app out: the package's own admin page
+ * shows what is off.
  */
 import { APP_TASK_FIELDS, MANIFEST_FILE, type AppManifest } from "../apps/manifest.js";
+import { humanDeclared, type HumanDeclare, type HumanProvider } from "../human-provider.js";
 import { taskAppProblem } from "./answer-schema.js";
 import { mergeType, typeChangeInput, type TypeFields } from "./set-type.js";
 import { sameJson } from "./task-tests.js";
@@ -86,10 +100,39 @@ export async function declareAppTaskTypes(tasks: Pick<TasksCapability, "types" |
   return out;
 }
 
+/** What is wrong with the kinds of work an app on a package declares: that
+ *  package (`worker:`) is not the one that answers `human` here, or names
+ *  no `declare` step. `provider` is the box's. Empty when nothing is. */
+export function packageTaskProblems(manifest: AppManifest, provider: HumanProvider | undefined): string[] {
+  const pkg = manifest.worker;
+  if (!pkg || !Object.keys(manifest.tasks ?? {}).length) return [];
+  if (provider?.package === pkg && provider.declare) return [];
+  const why = provider?.package === pkg ? "it names no step that takes them (provides.human.declare)" : "it does not answer the human step here (provides.human)";
+  return [`${MANIFEST_FILE}: tasks: this app's work is ${pkg}'s (worker:), which takes no kinds of work an app declares: ${why}`];
+}
+
+/** Hand the kinds of work an app on a package declares to that package's
+ *  `declare` step. `run` runs one of its steps as strut's own call, in its
+ *  package, and answers the step's output. */
+export async function declareToPackage(
+  run: (type: string, pkg: string, input: HumanDeclare) => Promise<unknown>,
+  provider: HumanProvider | undefined,
+  app: string,
+  manifest: AppManifest,
+): Promise<DeclaredTaskTypes> {
+  const problems = packageTaskProblems(manifest, provider);
+  if (problems.length) throw new Error(problems.join("; "));
+  const step = provider!.declare!;
+  const out = humanDeclared.safeParse(await run(step, provider!.package, { app, title: manifest.title, tasks: (manifest.tasks ?? {}) as HumanDeclare["tasks"] }));
+  if (!out.success) throw new Error(`${step} answered something that is not { created, changed } — ${out.error.issues.map((i) => `${i.path.join(".") || "answer"}: ${i.message}`).join("; ")}`);
+  return out.data;
+}
+
 /** Of the task types these apps' manifests declare, the names `types` lacks
- *  or holds turned off, sorted; undefined when they declare none. */
+ *  or holds turned off, sorted; undefined when they declare none. An app on
+ *  a package (`worker:`) is left out: its kinds of work are the package's. */
 export function appTypesMissing(manifests: ReadonlyArray<AppManifest | null | undefined>, types: ReadonlyArray<Pick<TaskType, "name" | "enabled">>): string[] | undefined {
-  const names = new Set(manifests.flatMap((m) => Object.keys(m?.tasks ?? {})));
+  const names = new Set(manifests.flatMap((m) => (m?.worker ? [] : Object.keys(m?.tasks ?? {}))));
   if (!names.size) return undefined;
   return [...names].filter((n) => !types.find((t) => t.name === n)?.enabled).sort();
 }

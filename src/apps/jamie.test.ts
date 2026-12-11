@@ -25,9 +25,9 @@ import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
@@ -732,6 +732,31 @@ describe("strut/jamie — the pure parts", () => {
     );
   });
 
+  it("a job's card follows the job's newer turns once it is continued, on the job's newest card in the thread", () => {
+    // The card's turn asked; the person pressed Go and the job runs again.
+    const asked = { workflow: "job", runId: "1793900000000" };
+    const runs = [
+      { workflow: "job", runId: "1793900009000", status: "running" },
+      { workflow: "browser-explore", runId: "1793900008000", status: "success", parentRunId: "1793900000000" },
+      { workflow: "job", runId: "1793900000000", status: "success" },
+    ];
+    assert.deepEqual(cardTurn(asked, runs, true), { workflow: "job", runId: "1793900009000" }, "the turn the Go started");
+    assert.deepEqual(cardTurn(asked, runs, false), asked, "a newer card in the thread shows that turn");
+    assert.deepEqual(cardTurn(asked, runs.slice(1), true), asked, "a run a turn launched is not a turn");
+    assert.deepEqual(cardTurn(asked, undefined, true), asked, "the job is being read");
+    assert.deepEqual(cardTurn({ runId: "1793900009000" }, runs, true), { runId: "1793900009000" }, "already the newest");
+    // The question it asked is answered once the job took a turn since.
+    assert.equal(answeredSince(runs, asked.runId), true);
+    assert.equal(answeredSince(runs, "1793900009000"), false);
+    // Each job's newest card in a thread, oldest turn first.
+    const cards = newestJobCards([
+      { jobs: [{ job: "j1", runId: "r1" }] },
+      { jobs: [] },
+      { jobs: [{ job: "j2", runId: "r2" }, { job: "j1", runId: "r3" }] },
+    ]);
+    assert.deepEqual([...cards], [["j1", "r3"], ["j2", "r2"]]);
+  });
+
   it("a job's card: its pill, and the live strip's line and tally for the run in flight", () => {
     assert.deepEqual(jobLook("success", "Which repo?"), { label: "Needs an answer", tone: "attention" });
     assert.deepEqual(jobLook("success"), { label: "Done", tone: "ok" });
@@ -841,7 +866,7 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(prPill("draft"), { label: "Draft", tone: "muted" });
     assert.match(prIconColor("open"), /emerald/);
     assert.match(prIconColor("merged"), /violet/);
-    assert.match(prIconColor("closed"), /rose/);
+    assert.equal(prIconColor("closed"), "text-muted-foreground");
     assert.equal(prIconColor("draft"), "text-muted-foreground");
     assert.equal(prIconColor(undefined), "text-muted-foreground");
     assert.equal(prSummaryState([]), undefined);

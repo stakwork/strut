@@ -1,0 +1,13 @@
+claim: Once Go continues a job that stopped on a question, its card in the chat shows it running at once, the question no longer pending, and the turn's result when it ends
+viewport: desktop
+seed:
+  workflows: { orchestrator: fixtures/assistant.yaml, job: fixtures/job-asks.yaml }
+  files: { journey/prd.json: fixtures/prd.json }
+steps:
+  - open: strut/jamie
+  - fill: { placeholder: Message Jamie, value: "I run a small bakery. I'd like customers to order a custom cake on my website, and I get a text when they do." }
+  - press: Enter
+  - expect: { text: [Custom cake orders, Needs an answer, Is this what you meant?] }
+  - tap: { text: Go, exact: true }
+  - expect: { text: [Cake orders plan, Running], no_text: [Needs an answer, Is this what you meant?] }
+  - expect: { text: [Done], no_text: [Needs an answer, Is this what you meant?, Running], timeoutMs: 30000 }

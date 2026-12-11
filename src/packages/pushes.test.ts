@@ -285,7 +285,8 @@ describe("a box that takes its members' pushes", () => {
     assert.equal(asked["title"], "Merge ana's push of acme/tool 1.0.0");
     let rec = await record(asked["proposal"] as string);
     assert.equal(rec.approver, "admin");
-    assert.match(rec.summary!, /Changed since the release it was built on: .*fetch\.ts/);
+    assert.equal(rec.summary, "Onto the team's latest, where every teammate's machine takes it at its next sync.");
+    assert.match(rec.card!.fields.find((f) => f.label === "Changes")!.value, /fetch\.ts/);
     assert.equal((await accept(rec.id)).status, "applied");
     assert.equal((await catalog()).channels?.["main"]?.["acme/tool"], v1.digest);
 
@@ -293,7 +294,7 @@ describe("a box that takes its members' pushes", () => {
     asked = (await gated("package/release").execute({ package: "acme/tool" }, { strutToolPath: "orchestrator/turn/002-package_release" })) as Record<string, unknown>;
     assert.equal(asked["title"], "Release acme/tool 1.0.0");
     rec = await record(asked["proposal"] as string);
-    assert.match(rec.summary!, /^Puts acme\/tool 1\.0\.0 out to everyone who follows released packages/);
+    assert.equal(rec.summary, "Out to everyone who follows released packages from this server, at their next sync.");
     assert.equal((await accept(rec.id)).status, "applied");
     assert.equal((await catalog()).channels?.["stable"]?.["acme/tool"], v1.digest);
     await assert.rejects(doors.release("acme/tool", { proposal: rec.id }), /package_release_needs_person: .*is applied/, "spent");
@@ -308,8 +309,8 @@ describe("a box that takes its members' pushes", () => {
     asked = (await gated("package/release").execute({ package: "acme/tool" }, { strutToolPath: "orchestrator/turn/003-package_release" })) as Record<string, unknown>;
     assert.equal(asked["title"], "Release acme/tool 1.1.0");
     rec = await record(asked["proposal"] as string);
-    assert.match(rec.summary!, /in place of 1\.0\.0\. It goes on the store too, in place of 1\.0\.0\.$/);
-    assert.equal(rec.card?.fields.find((f) => f.label === "Store")?.value, "1.1.0, in place of 1.0.0");
+    assert.equal(rec.card?.fields.find((f) => f.label === "In place of")?.value, "1.0.0");
+    assert.equal(rec.card?.fields.find((f) => f.label === "On the store")?.value, "too, in place of 1.0.0");
     const released = await accept(rec.id);
     assert.equal(released.status, "applied");
     assert.equal(released.result?.outcome, "Released acme/tool 1.1.0, on the store too.");
@@ -570,7 +571,7 @@ describe("desktops pushing to their box", () => {
     // Her agent asks; the card names what it replaces, and her yes sends it over his.
     const rec = await propose("ana");
     assert.deepEqual(rec.card?.fields.find((f) => f.label === "Replaces the team's change to"), { label: "Replaces the team's change to", value: "acme/tool/report", danger: true });
-    assert.match(rec.summary!, /Locked here, and the team changed it since: acme\/tool\/report\. This push replaces the team's change\./);
+    assert.equal(rec.card?.fields.find((f) => f.label === "Changes")?.value, "report", "each name once, without the package's own prefix");
     const decided = await accept("ana", rec);
     assert.equal(decided.status, "applied", JSON.stringify(decided));
     assert.equal(await poll("bo"), "applied");
@@ -596,8 +597,10 @@ describe("desktops pushing to their box", () => {
     // Her agent asks to push an edit; she accepts.
     await edit("ana", "acme/tool/report", "Report it monthly");
     const rec = await propose("ana");
-    assert.match(rec.summary!, /it waits on box for an admin there to review and merge it/);
-    assert.match(rec.summary!, /Changed here since 1\.0\.0: acme\/tool\/report/);
+    const field = (label: string) => rec.card?.fields.find((f) => f.label === label)?.value;
+    assert.equal(field("On box"), "It waits for an admin there to review and merge it.");
+    assert.equal(field("Builds on"), "1.0.0");
+    assert.equal(field("Changes"), "report");
     // ana accepts on her own desktop: the push goes as her, with her link.
     const decided = await accept("ana", rec);
     assert.equal(decided.status, "applied", JSON.stringify(decided));
