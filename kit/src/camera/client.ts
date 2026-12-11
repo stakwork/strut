@@ -26,6 +26,18 @@ export interface CameraClient {
   captureOrAction(params?: CameraCaptureParams): Promise<CameraOutcome>;
 }
 
+/** The bytes of a base64 string: the engine's own decoder where it has one
+ *  (`Uint8Array.fromBase64`, recent Chrome and Safari), else a loop over `atob`.
+ *  Not `fetch` on a data: URL: the app's frame is an opaque-origin sandbox, whose CSP may refuse it. */
+export function bytesOfBase64(data: string): Uint8Array<ArrayBuffer> {
+  const native = (Uint8Array as unknown as { fromBase64?: (s: string) => Uint8Array<ArrayBuffer> }).fromBase64;
+  if (typeof native === "function") return native.call(Uint8Array, data);
+  const bin = atob(data);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
 const NO_CAMERA_ERROR = "this page's host draws no camera (declare camera in app.yaml's permissions:)";
 
 export function createBridgeCamera(app: CameraBridgeApp): CameraClient {
@@ -50,9 +62,7 @@ export function createBridgeCamera(app: CameraBridgeApp): CameraClient {
     if (r && typeof r.action === "string") return { action: r.action };
     if (r && r.code && typeof r.code.value === "string" && typeof r.code.format === "string") return { code: { format: r.code.format, value: r.code.value } } as CameraScanResult;
     if (!r || r.cancelled === true || typeof r.data !== "string") return null;
-    const bin = atob(r.data);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    const bytes = bytesOfBase64(r.data);
     const type = typeof r.mediaType === "string" ? r.mediaType : "image/jpeg";
     return { photo: new File([bytes], typeof r.name === "string" && r.name ? r.name : "photo.jpg", { type }) };
   };
