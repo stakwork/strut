@@ -25,7 +25,7 @@ import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -323,6 +323,34 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(readRefusal("fetch failed"), null, "any other error is shown as it is");
     assert.ok(silentReply(" [silent]\n"));
     assert.ok(!silentReply("Done."));
+  });
+
+  it("wakeOwnedByCard: a wake for carded job(s) that stopped with an ask lets the JobCard own the question and hides redundant wake text/ask", () => {
+    const carded = new Set(["j-1", "j-2"]);
+    const base = { jobs: [], proposals: [] };
+    assert.equal(wakeCarded({ job: "j-1", runId: "r-1" }, carded), true);
+    assert.equal(wakeCarded({ job: "j-3", runId: "r-3" }, carded), false);
+    assert.equal(wakeCarded(true, carded), false);
+    assert.equal(wakeOwnedByCard({ ...base, wake: { job: "j-1", runId: "r-1" }, wakeAsked: true }, carded), true, "single carded job with ask");
+    assert.equal(
+      wakeOwnedByCard({ ...base, wake: { job: "j-1", runId: "r-1", also: [{ job: "j-2", runId: "r-2" }] }, wakeAsked: true }, carded),
+      true,
+      "batch of carded jobs all with ask",
+    );
+    assert.equal(wakeOwnedByCard({ ...base, wake: { job: "j-1", runId: "r-1" } }, carded), false, "job finished without an ask: summary still shows");
+    assert.equal(wakeOwnedByCard({ ...base, wake: { job: "j-3", runId: "r-3" }, wakeAsked: true }, carded), false, "uncarded job: no card to own the ask");
+    assert.equal(wakeOwnedByCard({ ...base, wake: true, wakeAsked: true }, carded), false, "unmarked wake: cannot confirm a card");
+    assert.equal(
+      wakeOwnedByCard({ wake: { job: "j-1", runId: "r-1" }, wakeAsked: true, jobs: [{ job: "j-1", runId: "r-2" }], proposals: [] }, carded),
+      false,
+      "wake continued the job: keep its one-line update",
+    );
+    assert.equal(
+      wakeOwnedByCard({ wake: { job: "j-1", runId: "r-1" }, wakeAsked: true, jobs: [], proposals: [{ id: "p-1", step: "knowledge/edit-page", status: "pending", createdAt: "2026-01-01T00:00:00Z" }] }, carded),
+      false,
+      "wake proposed something: keep its reply",
+    );
+    assert.equal(wakeOwnedByCard({ ...base, wakeAsked: true }, carded), false, "not a wake turn");
   });
 
   it("a turn its coding agent refused until the person signs in: the agent and the command, as acp/prompt words it", () => {
