@@ -5,8 +5,12 @@
  * root for names — and the crawler behind it: the index strut FOLLOWS every
  * listed publisher's public catalog, verified against the row's key, and
  * serves search and package pages over them. The npm experience with no
- * accounts, no upload door and no bytes it alone holds: everything here is
- * derived, and an install re-verifies against the publisher's own catalog.
+ * accounts: everything here is derived, and an install re-verifies against
+ * the publisher's own catalog. A publisher no one can reach (a desktop)
+ * has its row KEPT (./index-kept.ts, plans/store-keeps-the-file.md): it
+ * sends its sealed public catalog and its tars here, and the row's `urls`
+ * name the copy this index serves — still sealed by the publisher, so the
+ * index can keep a file and never change one.
  *
  * The index key lives in `publisher.json` beside the publisher's keys
  * (`INDEX`), minted at the first row. The sealed index cards live under
@@ -34,6 +38,7 @@ import { CARD_VERSION, PUBLISHER_PREFIX, Z32_KEY, canonicalJson, keyFromSeed, re
 export type { IndexLiveRow, IndexRow } from "./card.js";
 import { derivePackageDetail, summarizeDetail, type ConceptDetail, type DetailSummary, type PackageDetail, type StepFacts } from "./detail.js";
 export type { AppDetail, AppScreenshotDetail, ConceptDetail, DetailSummary, PackageCan, PackageDetail, StepDetail, WorkflowDetail } from "./detail.js";
+import { KEEP_DEFAULTS, createKeptStore, isKeptRow, type KeepLimits, type KeptStore } from "./index-kept.js";
 import { fetchCatalog, releaseUrls, tarOf } from "./pk.js";
 import { CatalogStore, type CatalogFile } from "./publisher.js";
 
@@ -357,6 +362,10 @@ export interface IndexDeps {
   dataDir?: string;
   /** What git runs with (tests). */
   shell?: ShellCapability;
+  /** The KEPT store's limits (./index-kept.ts), over `KEEP_DEFAULTS`. */
+  keep?: Partial<KeepLimits>;
+  /** Free bytes on the kept store's disk (tests); default `statfs`. */
+  freeBytes?: (dir: string) => Promise<number>;
   fetch?: typeof fetch;
   now?: () => number;
 }
@@ -413,6 +422,9 @@ export interface PackageIndex {
   installs(name: string): InstallStats;
   /** Close the installs file. */
   close(): void;
+  /** The KEPT store (./index-kept.ts): the catalogs and tars publishers with
+   *  a kept row send here, served at the address their row names. */
+  kept: KeptStore;
 }
 
 interface IndexRecord {
@@ -478,6 +490,19 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
   const repoPagesDir = (prefix: string) => join(crawlDir, "repos", prefix);
   const repoPageFile = (prefix: string, name: string) => join(repoPagesDir(prefix), `${name.slice(prefix.length + 1)}.json`);
   const now = () => deps.now?.() ?? Date.now();
+
+  // The KEPT store (./index-kept.ts): what a publisher with a kept row sends
+  // here. The crawl reads a kept row's catalog and archives from it, never
+  // over the network: `crawlFetch` answers the store's own URLs from disk.
+  const kept = createKeptStore({
+    dir: join(deps.dir, "kept"),
+    limits: { ...KEEP_DEFAULTS, ...deps.keep },
+    prefixesOf: async (key) => Object.entries(await rows()).filter(([, row]) => row.key === key && isKeptRow(row)).map(([prefix]) => prefix),
+    onCurrent: (key) => void index.crawl({ key }).catch(() => undefined),
+    ...(deps.freeBytes ? { freeBytes: deps.freeBytes } : {}),
+  });
+  const crawlFetch = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+    (await kept.local(String(input instanceof Request ? input.url : input))) ?? (deps.fetch ?? fetch)(input, init)) as typeof fetch;
 
   // The installs (./index-installs.ts): opened on the first ping; a read
   // before any ping reads zeros and makes no file.
@@ -602,7 +627,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       }
       const page: PageFile = { package: pkg, digest: release.digest, version: release.version, derivedAt: new Date().toISOString() };
       try {
-        const info = await fetchArchive({ urls: releaseUrls(url, pkg, release), digest: release.digest, cache: deps.cache, package: pkg, ...tarOf(release), ...(deps.fetch ? { fetch: deps.fetch } : {}) });
+        const info = await fetchArchive({ urls: releaseUrls(url, pkg, release), digest: release.digest, cache: deps.cache, package: pkg, ...tarOf(release), fetch: crawlFetch });
         page.detail = await derivePackageDetail(info, { ...(deps.stepInfo ? { stepInfo: deps.stepInfo } : {}) });
         derived++;
       } catch (err) {
@@ -708,7 +733,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     const failures: string[] = [];
     for (const url of row.urls) {
       try {
-        const { card, digest } = await fetchCatalog(row.key, url, { cache: deps.cache, ...(deps.fetch ? { fetch: deps.fetch } : {}) });
+        const { card, digest } = await fetchCatalog(row.key, url, { cache: deps.cache, fetch: crawlFetch });
         if (state.accepted?.digest !== digest) await writeFileAtomic(cardFile(prefix), canonicalJson(card));
         state.accepted = { seq: card.seq, digest, at, url };
         state.packages = Object.keys(card.packages).filter((pkg) => underPrefix(prefix, pkg)).length;
@@ -942,6 +967,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
 
   const index: PackageIndex = {
     info,
+    kept,
     async setRow(prefix, row, opts = {}) {
       const problem = indexRowProblem(prefix, row);
       if (problem) throw new Error(`index_row_invalid: ${problem}`);

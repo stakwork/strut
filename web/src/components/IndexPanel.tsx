@@ -92,13 +92,13 @@ export function IndexPanel(props: { onChanged?: (waiting: number) => void }) {
             </div>
             <div class="auto-meta">
               <span title={p.key}>key {short(p.key)}</span>
-              <span class="package-url">{p.base}</span>
+              {p.keep ? <span class="badge">Kept here</span> : <span class="package-url">{p.base}</span>}
               <span title={new Date(p.receivedAt).toLocaleString()}>asked {ago(secs(p.receivedAt))}</span>
             </div>
             {p.description && <div class="auto-hint">{p.description}</div>}
-            <div class="auto-meta">{p.catalog.packages.length ? `Its catalog holds ${p.catalog.packages.join(", ")}` : p.view ? `No package yet: its public view shows ${viewWords(p.view)}` : "Its catalog holds no package"}</div>
+            {p.catalog && <div class="auto-meta">{p.catalog.packages.length ? `Its catalog holds ${p.catalog.packages.join(", ")}` : p.view ? `No package yet: its public view shows ${viewWords(p.view)}` : "Its catalog holds no package"}</div>}
             {p.reason === "takeover" && p.heldBy && <div class="auto-error">The name is held by {short(p.heldBy)}. Approving gives it to the new key: new installs follow it, copies already installed keep the old one.</div>}
-            {p.reason === "move" && p.from && <div class="auto-hint">Listed at {p.from} now; approving moves it to {p.host}.</div>}
+            {p.reason === "move" && p.from && <div class="auto-hint">Listed at {p.from} now; approving moves it to {p.keep ? "this store" : p.host}.</div>}
             {p.reason === "live row" && (
               <div class="auto-hint">
                 You list {p.prefix} as a live row{p.from ? ` at ${p.from}` : ""}, with no key. Approving lists this key under the name

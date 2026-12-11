@@ -22,6 +22,17 @@
  * The catalog is read either way: it is what proves the base holds the key,
  * empty or not.
  *
+ * A KEPT listing (`keep: true`, plans/store-keeps-the-file.md) names no
+ * base: the index keeps what the publisher sends (./index-kept.ts), and the
+ * row's `urls` name the index's own copy. Nothing is read, and the name need
+ * not be used yet. It is listed at once when the name is free and the key
+ * holds no row (ruling d1: anyone, first come first served), and its row's
+ * own key edits a kept row at once; a second name for the key, another key
+ * asking for a held name, a live row, and a row served elsewhere moving
+ * onto the store (`move`) wait, as any request does. A kept row is not taken
+ * off by its key (`listing_kept`): putting a name on the store is not undone
+ * yet.
+ *
  * On disk under `<indexDir>/requests/`: `pending/<id>.json` (the request
  * as sent and what the index read, the id its fingerprint), `refused.json`
  * (a refusal is answered for 30 days without a fetch), `seq.json` (the last
@@ -35,6 +46,7 @@ import type { PackageCache } from "./cache.js";
 import type { IndexLiveRow, IndexRow } from "./card.js";
 import { readCapped } from "./archive.js";
 import { liveRunnableOf, type PackageIndex } from "./index.js";
+import { isKeptRow } from "./index-kept.js";
 import { LISTING_FRESH_MS, catalogUrlOf, hostMatches, hostOf, listingId, normalizeBase, readListing, type Listing } from "./listing.js";
 import { fetchCatalog } from "./pk.js";
 
@@ -70,15 +82,18 @@ export interface PendingListing {
   id: string;
   prefix: string;
   key: string;
-  base: string;
-  host: string;
+  /** Where the server is, and its host: none for a kept listing. */
+  base?: string;
+  host?: string;
+  /** A kept listing: the index keeps what the publisher sends. */
+  keep?: true;
   reason: ListingWait;
   description?: string;
   url?: string;
   live?: boolean;
   receivedAt: string;
-  /** What the index read at the base when it arrived. */
-  catalog: { seq: number; digest: string; packages: string[] };
+  /** What the index read at the base when it arrived; none for a kept listing. */
+  catalog?: { seq: number; digest: string; packages: string[] };
   /** What `<base>/public` showed, when the name is used by the view alone. */
   view?: ViewCounts;
   /** The key that holds the name now, on a takeover. */
@@ -126,17 +141,21 @@ export interface RequestsDeskDeps {
   allowHttp?: boolean;
   /** Runs a write to the card one at a time with the strut's other package writes. */
   serial?: <T>(fn: () => Promise<T>) => Promise<T>;
+  /** Where a kept row's catalog is served (./index-kept.ts `keptUrlsFor`):
+   *  `origin` is where the request reached this index. */
+  keptUrls?: (key: string, origin?: string) => string[];
   fetch?: typeof fetch;
   now?: () => number;
 }
 
 export interface RequestsDesk {
-  /** A request's bytes as received → its outcome, or a coded error. */
-  submit(bytes: string): Promise<ListingAnswer>;
+  /** A request's bytes as received → its outcome, or a coded error.
+   *  `origin`: where it reached this index (a kept row's address). */
+  submit(bytes: string, opts?: { origin?: string }): Promise<ListingAnswer>;
   /** What waits, newest first, the refusals of the last 30 days, and the auto list. */
   list(): Promise<{ pending: PendingListing[]; refused: ListingRefusal[]; autoHosts: string[] }>;
   /** The operator lists a waiting request (the catalog read again first). */
-  approve(id: string, by?: string): Promise<ListingAnswer>;
+  approve(id: string, by?: string, opts?: { origin?: string }): Promise<ListingAnswer>;
   /** The operator refuses one; a re-send from that key for that name gets the reason for 30 days. */
   refuse(id: string, reason: string, by?: string): Promise<ListingRefusal>;
   /** A publisher's ping: read the rows naming `key`, at most once a minute each. */
@@ -147,6 +166,7 @@ export interface RequestsDesk {
 /** A desk error's code → its HTTP status. */
 export const LISTING_ERROR_STATUS: Record<string, 400 | 403 | 404 | 409 | 422 | 429 | 503> = {
   listing_invalid: 400,
+  listing_kept: 409,
   listing_reserved: 403,
   listing_refused: 403,
   listing_rollback: 409,
@@ -156,6 +176,7 @@ export const LISTING_ERROR_STATUS: Record<string, 400 | 403 | 404 | 409 | 422 | 
   listing_repo_invalid: 422,
   listing_busy: 429,
   index_no_key: 503,
+  index_no_address: 503,
 };
 
 export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
@@ -252,7 +273,7 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
 
   /** The request's catalog, read from the one URL the index builds: the
    *  proof the server at the base holds the key, empty or not. */
-  const readCatalog = async (r: Listing): Promise<PendingListing["catalog"]> => {
+  const readCatalog = async (r: Listing): Promise<NonNullable<PendingListing["catalog"]>> => {
     const url = catalogUrlOf(r.base!);
     try {
       // That URL and no other: the host is the sender's to choose, so a redirect is refused.
@@ -288,7 +309,7 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
   /** The base holds the key (its catalog), and the name is used: a package
    *  under it, or — asked for with `live: true` — a public view that shows
    *  something (plans/public-view-listing.md §2). */
-  const readUsed = async (r: Listing): Promise<{ catalog: PendingListing["catalog"]; view?: ViewCounts }> => {
+  const readUsed = async (r: Listing): Promise<{ catalog: NonNullable<PendingListing["catalog"]>; view?: ViewCounts }> => {
     const catalog = await readCatalog(r);
     // The packages it keeps in git: each repository it names read as anyone
     // reads it, holding the package its name says — a name used, as a
@@ -307,12 +328,19 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
     return { catalog, view };
   };
 
-  const rowOf = (r: Listing, kept?: IndexRow): IndexRow => {
+  /** A kept row's address: the index's own copy of the key's catalog. */
+  const keptUrlsOf = (key: string, origin?: string): string[] => {
+    const urls = deps.keptUrls?.(key, origin) ?? [];
+    if (!urls.length) throw new Error("index_no_address: this index does not know where it is served, so it cannot keep a catalog (STRUT_INDEX_URLS)");
+    return urls;
+  };
+
+  const rowOf = (r: Listing, kept?: IndexRow, origin?: string): IndexRow => {
     // A request with no `repos` leaves the row's as they are (the same key's).
-    const repos = r.repos ?? (kept?.key === r.key ? kept.repos : undefined);
+    const repos = r.keep ? undefined : (r.repos ?? (kept?.key === r.key ? kept.repos : undefined));
     return {
       key: r.key,
-      urls: [catalogUrlOf(r.base!)],
+      urls: r.keep ? keptUrlsOf(r.key, origin) : [catalogUrlOf(r.base!)],
       ...(r.description !== undefined ? { description: r.description } : {}),
       ...(r.url !== undefined ? { url: r.url } : {}),
       ...(repos && Object.keys(repos).length ? { repos } : {}),
@@ -320,8 +348,8 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
   };
 
   /** Write the row (and the live row the request asks for), then read the publisher, detached. */
-  const apply = async (r: Listing): Promise<ListingAnswer & { status: "listed" }> => {
-    const row = rowOf(r, (await card()).publishers[r.prefix]);
+  const apply = async (r: Listing, origin?: string): Promise<ListingAnswer & { status: "listed" }> => {
+    const row = rowOf(r, (await card()).publishers[r.prefix], origin);
     let live: IndexLiveRow | undefined;
     await serial(async () => {
       await deps.index.setRow(r.prefix, row, { crawl: false });
@@ -337,24 +365,24 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
   };
 
   /** Keep a request for the operator. */
-  const wait = async (r: Listing, reason: ListingWait, read: { catalog: PendingListing["catalog"]; view?: ViewCounts }, extra: Pick<PendingListing, "heldBy" | "from"> = {}): Promise<ListingAnswer> => {
-    const host = hostOf(r.base!);
+  const wait = async (r: Listing, reason: ListingWait, read: { catalog?: PendingListing["catalog"]; view?: ViewCounts }, extra: Pick<PendingListing, "heldBy" | "from"> = {}): Promise<ListingAnswer> => {
+    const host = r.base !== undefined ? hostOf(r.base) : undefined;
     const others = (await readPending()).filter((p) => !(p.prefix === r.prefix && p.key === r.key));
     if (others.length >= QUEUE_MAX) throw new Error(`listing_busy: ${QUEUE_MAX} requests already wait for this index's operator — try again later`);
-    if (others.filter((p) => p.host === host).length >= QUEUE_PER_HOST) throw new Error(`listing_busy: ${QUEUE_PER_HOST} requests from ${host} already wait for this index's operator`);
+    if (host && others.filter((p) => p.host === host).length >= QUEUE_PER_HOST) throw new Error(`listing_busy: ${QUEUE_PER_HOST} requests from ${host} already wait for this index's operator`);
     const id = listingId(r);
     const pending: PendingListing = {
       id,
       prefix: r.prefix,
       key: r.key,
-      base: normalizeBase(r.base!),
-      host,
+      ...(r.base !== undefined ? { base: normalizeBase(r.base), host: host! } : {}),
+      ...(r.keep ? { keep: true as const } : {}),
       reason,
       ...(r.description !== undefined ? { description: r.description } : {}),
       ...(r.url !== undefined ? { url: r.url } : {}),
       ...(r.live !== undefined ? { live: r.live } : {}),
       receivedAt: iso(),
-      catalog: read.catalog,
+      ...(read.catalog ? { catalog: read.catalog } : {}),
       ...(read.view ? { view: read.view } : {}),
       ...extra,
       request: r,
@@ -362,7 +390,7 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
     // One request waits per (name, key): the newest.
     await dropPending(r.prefix, r.key);
     await writeJson(join(pendingDir, `${id}.json`), pending);
-    await log({ prefix: r.prefix, key: r.key, host, outcome: "waiting", reason });
+    await log({ prefix: r.prefix, key: r.key, ...(host ? { host } : {}), outcome: "waiting", reason });
     return { status: "pending", id, prefix: r.prefix, reason };
   };
 
@@ -388,7 +416,7 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
   };
 
   return {
-    async submit(bytes) {
+    async submit(bytes, { origin } = {}) {
       // 1–4: the request itself, then the index's key, then its order — no fetch.
       const r = readListing(bytes, { ...(deps.allowHttp ? { allowHttp: true } : {}) });
       const info = await card();
@@ -409,7 +437,7 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
       // own key changing its row where it is.
       if (reserved.has(r.prefix)) throw new Error(`listing_reserved: ${r.prefix} is reserved — only this index's operator lists it`);
       const held = info.publishers[r.prefix];
-      const own = !!r.remove || (held?.key === r.key && hostOrNone(held.urls[0]) === hostOf(r.base!));
+      const own = !!r.remove || (held?.key === r.key && (r.keep ? isKeptRow(held) : hostOrNone(held.urls[0]) === hostOf(r.base!)));
       const refusal = own ? undefined : (await readRefused())[refusalKey(r.prefix, r.key)];
       if (refusal) throw new Error(`listing_refused: ${refusal.reason} (refused ${refusal.at.slice(0, 10)}; this key may ask again after 30 days)`);
 
@@ -418,6 +446,8 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
           const cur = await card();
           const row = cur.publishers[r.prefix];
           if (row && row.key === r.key) {
+            // Put on the store, for now, is not undone (plans/store-keeps-the-file.md).
+            if (isKeptRow(row)) throw new Error(`listing_kept: ${r.prefix} is kept on this store, and a name put on the store is not taken off it yet`);
             await serial(async () => {
               await deps.index.removeRow(r.prefix);
               if (cur.live[r.prefix]) await deps.index.removeLive(r.prefix);
@@ -436,6 +466,36 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
         });
       }
 
+      // A kept listing: nothing to read, the decision alone.
+      if (r.keep) {
+        return locked(async () => {
+          const { publishers, live } = await card();
+          const row = publishers[r.prefix];
+          if (row) {
+            if (row.key !== r.key) return wait(r, "takeover", {}, { heldBy: row.key });
+            // A row served elsewhere moving onto the store is a move, as to
+            // another host: a key alone never moves where new installs read.
+            if (!isKeptRow(row)) {
+              const from = hostOrNone(row.urls[0]);
+              return wait(r, "move", {}, from ? { from } : {});
+            }
+            const listed = await apply(r, origin);
+            await dropPending(r.prefix, r.key);
+            await log({ prefix: r.prefix, key: r.key, outcome: "edited" });
+            return listed;
+          }
+          if (live[r.prefix]) {
+            const from = hostOrNone(live[r.prefix]!.url);
+            return wait(r, "live row", {}, from ? { from } : {});
+          }
+          if (Object.values(publishers).some((x) => x.key === r.key)) return wait(r, "second name", {});
+          const listed = await apply(r, origin);
+          await dropPending(r.prefix, r.key);
+          await log({ prefix: r.prefix, key: r.key, outcome: "listed" });
+          return listed;
+        });
+      }
+
       // 6: the base publishes with that key, and the name is used there.
       const read = await readUsed(r);
       const host = hostOf(r.base!);
@@ -448,7 +508,7 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
           if (row.key !== r.key) return wait(r, "takeover", read, { heldBy: row.key });
           const from = hostOrNone(row.urls[0]);
           if (from !== host) return wait(r, "move", read, from ? { from } : {});
-          const listed = await apply(r);
+          const listed = await apply(r, origin);
           await dropPending(r.prefix, r.key);
           await log({ prefix: r.prefix, key: r.key, host, outcome: "edited" });
           return listed;
@@ -459,7 +519,7 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
         const liveRow = live[r.prefix];
         if (liveRow) {
           if (sameBase(liveRow.url, r.base!) && !rows.some((x) => x.key === r.key)) {
-            const listed = await apply(r);
+            const listed = await apply(r, origin);
             await dropPending(r.prefix, r.key);
             await log({ prefix: r.prefix, key: r.key, host, outcome: "claimed" });
             return listed;
@@ -470,7 +530,7 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
         if (rows.some((x) => x.key === r.key)) return wait(r, "second name", read);
         if (rows.some((x) => x.urls.some((u) => hostOrNone(u) === host))) return wait(r, "same host", read);
         if (!autoHosts.some((p) => hostMatches(p, host))) return wait(r, "host", read);
-        const listed = await apply(r);
+        const listed = await apply(r, origin);
         await dropPending(r.prefix, r.key);
         await log({ prefix: r.prefix, key: r.key, host, outcome: "listed" });
         return listed;
@@ -486,16 +546,16 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
       });
     },
 
-    async approve(id, by) {
+    async approve(id, by, { origin } = {}) {
       const pending = (await readPending()).find((p) => p.id === id);
       if (!pending) throw new Error(`listing_unknown: no request ${id} waits here`);
-      // The catalog (and the view) again: they may have moved since the request arrived.
-      await readUsed(pending.request);
+      // The catalog (and the view) again: they may have moved since the request arrived. A kept one has none.
+      if (!pending.request.keep) await readUsed(pending.request);
       return locked(async () => {
         if (!(await readPending()).some((p) => p.id === id)) throw new Error(`listing_unknown: no request ${id} waits here`);
-        const listed = await apply(pending.request);
+        const listed = await apply(pending.request, origin);
         await dropPending(pending.prefix, pending.key);
-        await log({ prefix: pending.prefix, key: pending.key, host: pending.host, outcome: "approved", reason: pending.reason, ...(by ? { by } : {}) });
+        await log({ prefix: pending.prefix, key: pending.key, ...(pending.host ? { host: pending.host } : {}), outcome: "approved", reason: pending.reason, ...(by ? { by } : {}) });
         return listed;
       });
     },
@@ -504,12 +564,12 @@ export function createRequestsDesk(deps: RequestsDeskDeps): RequestsDesk {
       return locked(async () => {
         const pending = (await readPending()).find((p) => p.id === id);
         if (!pending) throw new Error(`listing_unknown: no request ${id} waits here`);
-        const refusal: ListingRefusal = { prefix: pending.prefix, key: pending.key, host: pending.host, reason, at: iso(), ...(by ? { by } : {}) };
+        const refusal: ListingRefusal = { prefix: pending.prefix, key: pending.key, ...(pending.host ? { host: pending.host } : {}), reason, at: iso(), ...(by ? { by } : {}) };
         const all = await readRefused();
         all[refusalKey(pending.prefix, pending.key)] = refusal;
         await writeJson(refusedFile, all);
         await dropPending(pending.prefix, pending.key);
-        await log({ prefix: pending.prefix, key: pending.key, host: pending.host, outcome: "refused", reason, ...(by ? { by } : {}) });
+        await log({ prefix: pending.prefix, key: pending.key, ...(pending.host ? { host: pending.host } : {}), outcome: "refused", reason, ...(by ? { by } : {}) });
         return refusal;
       });
     },
