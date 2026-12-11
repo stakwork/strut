@@ -17,6 +17,7 @@ import { seedStrutDomain } from "./schema-seed.js";
 import { edgeCount, nodeCount, rawWrite, seedConceptSchema, testBackends } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import {
+  backfillPeople,
   conversationNode,
   jobNode,
   messageText,
@@ -1409,6 +1410,67 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
     assert.deepEqual(started.map((r) => [r["actor"], r["job"]]), [["ada-c1", "j-a"]]);
     assert.deepEqual(await launched(), [["ben-c2", "102"]]);
     assert.equal(await edges("STARTED"), 1, "one edge, however many of its runs are projected");
+  });
+
+  // The graph as an older strut left it: the run and job nodes, no people.
+  const strip = (n: NodeInput): NodeInput => (neo ? n : { ...n, data: Object.fromEntries(Object.entries(n.data).filter(([k]) => k !== "unique_source_id")) });
+  const oldProjection = async (runId: string, workflow = WF) => {
+    const p = projectRunEvents(workflow, runId, await store.getRunEvents(workflow, runId), null)!;
+    await backend.nodes.writeMany([p.run, ...(neo ? p.sessions : [])].map(strip), "upsert");
+  };
+  const jobView = (job: string, createdBy: string, runs: string[]) =>
+    ({
+      job, title: job, usedAt: ts(9), holds: [], repos: [], files: [], sessions: [], artifacts: [], createdBy,
+      runs: runs.map((r) => ({ workflow: WF, runId: r, at: ts(0), status: "success" as const })),
+    }) as unknown as JobView;
+
+  it("backfills, once, the people of the runs and jobs the graph held before", async () => {
+    await launch("101", { actor: "ada-c1" });
+    await launch("102", { actor: "ada-c1", origin: "schedule", automation: { id: "a1" } });
+    await launch("103", { actor: "ben-c2", job: "j-a" });
+    await launch("104", {});
+    for (const id of ["101", "102", "103", "104"]) await oldProjection(id);
+    const view = jobView("j-a", "cleo-c3", ["103"]);
+    await backend.nodes.writeMany([strip(jobNode(view))], "upsert");
+    assert.equal(await count("Person"), 0);
+
+    const jobs = { get: async (id: string) => (id === "j-a" ? view : null) };
+    const r = await backfillPeople(backend, store, { jobs, people: names({ "ada-c1": "Ada" }) });
+    assert.deepEqual([r.status, r.runs, r.jobs, r.edges], ["done", 2, 1, 3]);
+    assert.deepEqual(await launched(), [["ada-c1", "101"], ["ben-c2", "103"]], "not the schedule's run, nor a run with no actor");
+    const started = await backend.query(`MATCH ${d().node("p", "Person")}-[:STARTED]->${d().node("j", "StrutJob")} RETURN p.actor AS actor, j.job_id AS job`);
+    assert.deepEqual(started.map((s) => [s["actor"], s["job"]]), [["cleo-c3", "j-a"]]);
+    assert.deepEqual((await people()).map((p) => [p.name, p.actor]), [["Ada", "ada-c1"], ["ben-c2", "ben-c2"], ["cleo-c3", "cleo-c3"]]);
+
+    // Once per graph: stamped, so the next boot reads nothing.
+    assert.equal((await backfillPeople(backend, store, { jobs })).status, "already_done");
+    // A run the projector links later is no second edge.
+    await projectRuns(backend, store, { workflows: [WF], skipSettled: false, jobs });
+    assert.equal(await edges("LAUNCHED"), 2);
+    assert.equal(await edges("STARTED"), 1);
+  });
+
+  it("a close ends the backfill between pages, unstamped, and the next one does it all", async () => {
+    await launch("101", { actor: "ada-c1" });
+    await oldProjection("101");
+    assert.equal((await backfillPeople(backend, store, { stopped: () => true })).status, "stopped");
+    assert.equal(await edges("LAUNCHED"), 0);
+    assert.equal((await backfillPeople(backend, store)).status, "done");
+    assert.deepEqual(await launched(), [["ada-c1", "101"]]);
+  });
+
+  it("backfills a Jamie turn's SENT", neoOnly("agent sessions are not in the file"), async () => {
+    const turn = (i: number, type: RunEvent["type"], path: string, extra: Partial<RunEvent> = {}): RunEvent => ({ ...ev(i, type, path, extra), runId: "201" });
+    for (const e of [
+      turn(0, "run.start", "orchestrator", { input: {}, actor: "ada-c1" }),
+      turn(1, "step.start", "orchestrator/turn", { stepType: "agent", input: { prompt: "hello" } }),
+      turn(2, "step.end", "orchestrator/turn", { stepType: "agent", output: "hi" }),
+      turn(3, "run.end", "orchestrator"),
+    ]) await store.append("orchestrator", "201", e);
+    await oldProjection("201", "orchestrator");
+    await backfillPeople(backend, store);
+    const sent = await backend.query(`MATCH ${d().node("p", "Person")}-[:SENT]->${d().node("s", "StrutAgentSession")} RETURN p.actor AS actor, s.path AS path`);
+    assert.deepEqual(sent.map((r) => [r["actor"], r["path"]]), [["ada-c1", "orchestrator/turn"]]);
   });
 
   it("refuses a second Person with the same actor", async () => {

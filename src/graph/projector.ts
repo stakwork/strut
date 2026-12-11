@@ -1109,6 +1109,123 @@ async function ensurePerson(backend: GraphBackend, actor: string, people?: Peopl
   }
 }
 
+/** The ledger stamp of the one-time people backfill (`backfillPeople`). */
+export const PEOPLE_BACKFILL_MIGRATION_ID = "strut_people_backfill_v1";
+/** Nodes read per page by the backfill. */
+const BACKFILL_PAGE = 500;
+
+export interface PeopleBackfillReport {
+  /** `already_done`: the ledger holds the stamp, nothing read. `stopped`:
+   *  `stopped()` said so between pages, no stamp (the next boot starts over). */
+  status: "done" | "already_done" | "stopped" | "no_person_type";
+  /** Runs read whose `Person` got `LAUNCHED` (written or already there). */
+  runs: number;
+  /** Jobs whose `Person` got `STARTED`. */
+  jobs: number;
+  edges: number;
+}
+
+/**
+ * ONCE PER GRAPH, the people links the projector writes at each run's end,
+ * for what the graph already held before it did: `Person -LAUNCHED->` each
+ * `StrutRun` a person launched themself (read from its log's `run.start`,
+ * `personOf`), `-SENT->` a Jamie turn's session, and `-STARTED->` each
+ * `StrutJob` from its record's `createdBy`. Only nodes the graph holds: a
+ * run never projected gets nothing. A page at a time, its edges in one
+ * write; the edge writer keeps one edge per (source, type, target), so a
+ * run the projector linked since is no second edge. Stamped in the ledger
+ * when done; `stopped()` (strut closing) ends it between pages, unstamped.
+ * A graph whose `Person` is not strut's gets nothing, stamped.
+ */
+export async function backfillPeople(
+  backend: GraphBackend,
+  store: RunStore,
+  opts: { jobs?: JobReader; people?: PeopleReader; stopped?: () => boolean } = {},
+): Promise<PeopleBackfillReport> {
+  const report: PeopleBackfillReport = { status: "done", runs: 0, jobs: 0, edges: 0 };
+  const { namespace: ns, dialect: d } = backend;
+  const [ledger] = await backend.query(`MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c`, { id: PEOPLE_BACKFILL_MIGRATION_ID });
+  if (Number(ledger?.["c"] ?? 0) > 0) return { ...report, status: "already_done" };
+  const stamp = () => backend.schemaSource?.stampMigration(PEOPLE_BACKFILL_MIGRATION_ID);
+  const schema = await backend.schemas.schema(PERSON_TYPE);
+  if (!schema || schema.key_spec !== "ref_id" || !schema.attributes["actor"]) {
+    await stamp();
+    return { ...report, status: "no_person_type" };
+  }
+  const refs = new Map<string, string | null>();
+  const personRef = async (actor: string) => {
+    if (!refs.has(actor)) refs.set(actor, await personNode(backend, actor, opts.people));
+    return refs.get(actor)!;
+  };
+  const sessions = await holds(backend, "StrutAgentSession");
+  /** Every live node of `type` with `fields`, a page at a time by ref_id. */
+  async function* pages(type: string, fields: string[], where = "") {
+    let after = "";
+    for (;;) {
+      if (opts.stopped?.()) return;
+      const rows = await backend.query(
+        `MATCH ${d.node("n", type, { namespace: "$ns" })} WHERE ${d.live("n")} AND n.ref_id > $after${where} RETURN n.ref_id AS ref_id, ${fields.map((f) => `n.${f} AS ${f}`).join(", ")} ORDER BY n.ref_id LIMIT ${BACKFILL_PAGE}`,
+        { ns, after },
+      );
+      if (!rows.length) return;
+      yield rows;
+      after = String(rows[rows.length - 1]!["ref_id"]);
+      if (rows.length < BACKFILL_PAGE) return;
+    }
+  }
+  const write = async (edges: EdgeInput[], edge: string) => {
+    if (!edges.length) return;
+    try {
+      await backend.edges.writeMany(edges);
+      report.edges += edges.length;
+    } catch (e) {
+      // A graph with no `Person -SENT-> StrutAgentSession` rule refuses those.
+      if (edge !== "SENT") throw e;
+    }
+  };
+
+  for await (const rows of pages("StrutRun", ["run_id", "workflow_name"], " AND n.actor IS NOT NULL")) {
+    const launched: EdgeInput[] = [];
+    const turns: Array<{ person: string; runId: string }> = [];
+    for (const r of rows) {
+      const workflow = String(r["workflow_name"] ?? "");
+      const runId = String(r["run_id"] ?? "");
+      if (!workflow || !runId) continue;
+      const actor = personOf((await store.getRunStart(workflow, runId).catch(() => null)) ?? undefined);
+      const person = actor ? await personRef(actor) : null;
+      if (!person) continue;
+      launched.push({ edge: "LAUNCHED", source_ref_id: person, target_ref_id: String(r["ref_id"]) });
+      if (workflow === ORCHESTRATOR_WORKFLOW_NAME) turns.push({ person, runId });
+      report.runs++;
+    }
+    await write(launched, "LAUNCHED");
+    if (sessions && turns.length) {
+      const held = await backend.query(
+        `MATCH ${d.node("s", "StrutAgentSession", { namespace: "$ns", path: "$path" })} WHERE s.run_id IN $ids RETURN s.run_id AS run_id, s.ref_id AS ref_id`,
+        { ns, path: ORCHESTRATOR_TURN_PATH, ids: turns.map((t) => t.runId) },
+      );
+      const sessionOf = new Map(held.map((h) => [String(h["run_id"]), String(h["ref_id"])]));
+      await write(turns.flatMap((t) => (sessionOf.has(t.runId) ? [{ edge: "SENT", source_ref_id: t.person, target_ref_id: sessionOf.get(t.runId)! }] : [])), "SENT");
+    }
+  }
+  if (opts.jobs?.get) {
+    for await (const rows of pages("StrutJob", ["job_id"])) {
+      const started: EdgeInput[] = [];
+      for (const r of rows) {
+        const view = await opts.jobs.get(String(r["job_id"] ?? ""), { threads: false }).catch(() => null);
+        const person = view?.createdBy ? await personRef(view.createdBy) : null;
+        if (!person) continue;
+        started.push({ edge: "STARTED", source_ref_id: person, target_ref_id: String(r["ref_id"]) });
+        report.jobs++;
+      }
+      await write(started, "STARTED");
+    }
+  }
+  if (opts.stopped?.()) return { ...report, status: "stopped" };
+  await stamp();
+  return report;
+}
+
 /**
  * `SENT`: the speaker's EXISTING `HiveWorkspaceMember` (matched on `user_id`;
  * one per workspace they belong to, each its own node) → the turn's

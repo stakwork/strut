@@ -98,7 +98,14 @@ index. A change in this area updates this file, not AGENTS.md.
   the person's name once one is known, and one the graph gave them since
   is kept. A graph whose `Person` is not strut's (jarvis's, keyed by its
   name, with no `actor`) gets none. `people.db` stays the record of who
-  someone is (docs/security.md "People"). Then the
+  someone is (docs/security.md "People"). What the graph held before
+  these links gets them ONCE PER GRAPH at boot (`backfillPeople`,
+  detached): every live `StrutRun` with an `actor` (its `run.start` read
+  for `personOf`), a Jamie turn's session, and every `StrutJob` from its
+  record, a page of 500 at a time, stamped `strut_people_backfill_v1` in
+  the migration ledger when done; a close ends it between pages,
+  unstamped, and the next boot starts over (the edge writer keeps one
+  edge per source, type and target). Then the
   workflow's RUN COUNTS are
   recounted onto its `StrutWorkflow` (`refreshWorkflowUsage`, one at a time
   per workflow): `usage_count`, `usage_count_30d`, `success_count`,

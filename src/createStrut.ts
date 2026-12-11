@@ -210,7 +210,7 @@ import { MergeConflict, MergeRefused } from "./branch-merge.js";
 import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSources } from "./concept-sources.js";
 import { graphFor, graphView, mayQueryRaw, sealedHeldBy, readerFor, listFor, type GraphReaders, type PrivateDomains } from "./graph/scope.js";
 import { isStrutType } from "./graph/strut-schemas.js";
-import { projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
+import { backfillPeople, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
@@ -13676,6 +13676,10 @@ export async function createStrut<TServices = unknown>(
   let ledgerSweepTimer: ReturnType<typeof setInterval> | undefined;
   let nodeFilesSweepTimer: ReturnType<typeof setInterval> | undefined;
   let nodeFilesSwept: Promise<void> | undefined;
+  /** The one-time people backfill (graph/projector.ts `backfillPeople`),
+   *  and the flag that ends it between pages when strut closes. */
+  let peopleBackfilled: Promise<void> | undefined;
+  let peopleBackfillStop = false;
 
   /** Record that this process is stopping on purpose (`stopped.json`, read
    *  by the next boot: its resumes are `planned`, not crashes). Sync: a
@@ -13705,6 +13709,8 @@ export async function createStrut<TServices = unknown>(
     if (nodeFilesSweepTimer) clearInterval(nodeFilesSweepTimer);
     nodeFilesSweepTimer = undefined;
     await nodeFilesSwept;
+    peopleBackfillStop = true;
+    await peopleBackfilled;
     await followUps.stop();
     tasks.stop();
     publicTools.close();
@@ -13897,6 +13903,19 @@ export async function createStrut<TServices = unknown>(
       nodeFilesSwept = sweepNodeFiles();
     }, 24 * 60 * 60 * 1000);
     nodeFilesSweepTimer.unref?.();
+  }
+  // Once per graph, at boot: the people links for the runs and jobs the
+  // graph held before the projector wrote them (graph/projector.ts
+  // `backfillPeople`: `Person -LAUNCHED->` a run, `-STARTED->` a job).
+  // Detached; a close ends it between pages, and the next boot starts over.
+  if (runGraph) {
+    const jobsReader = (services as Record<string, unknown>)["jobs"] as JobsCapability | undefined;
+    peopleBackfilled = backfillPeople(runGraph, store, { jobs: jobsReader, people, stopped: () => peopleBackfillStop }).then(
+      (r) => {
+        if (r.status === "done" && (r.runs || r.jobs)) console.log(`[projector] people backfilled: ${r.runs} run(s), ${r.jobs} job(s) linked to the person who started them`);
+      },
+      (err) => console.error(`[projector] the people backfill failed (the next boot tries again):`, err),
+    );
   }
   // The task store is the `task` SOURCE of parked runs (plans/human-steps.md
   // §2.3, §3): a `human` step parks on `task:<id>`; a task that leaves
