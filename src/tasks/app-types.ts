@@ -28,8 +28,8 @@
  * its kinds of work to that package, where its page's work is: never to the
  * task store, so an app still on the task store and one on a package run
  * side by side. The package is the one that answers `human` here and names
- * a `declare` step (src/human-provider.ts); it is handed `{ app, tasks }`,
- * the declarations as written, and says which fields an app may write and
+ * a `declare` step (src/human-provider.ts); it is handed `{ app, title,
+ * tasks }`, the declarations as written, and says which fields an app may write and
  * what a new one starts as.
  * - `packageTaskProblems` (every build): only that the package takes them.
  * - `declareToPackage` (a publish, where `declareAppTaskTypes` runs): its
@@ -123,7 +123,7 @@ export async function declareToPackage(
   const problems = packageTaskProblems(manifest, provider);
   if (problems.length) throw new Error(problems.join("; "));
   const step = provider!.declare!;
-  const out = humanDeclared.safeParse(await run(step, provider!.package, { app, tasks: (manifest.tasks ?? {}) as HumanDeclare["tasks"] }));
+  const out = humanDeclared.safeParse(await run(step, provider!.package, { app, title: manifest.title, tasks: (manifest.tasks ?? {}) as HumanDeclare["tasks"] }));
   if (!out.success) throw new Error(`${step} answered something that is not { created, changed } — ${out.error.issues.map((i) => `${i.path.join(".") || "answer"}: ${i.message}`).join("; ")}`);
   return out.data;
 }

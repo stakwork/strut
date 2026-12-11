@@ -29,8 +29,8 @@
  * - `cancel` is told `{ id, workflow, runId }` when the run that waited on
  *   an ask is cancelled.
  * - `declare` is handed the kinds of work an app declares (`tasks:` in its
- *   app.yaml) when the app's `worker:` names this package: `{ app, tasks }`,
- *   each declaration as the app wrote it, at the app's publish, before its
+ *   app.yaml) when the app's `worker:` names this package: `{ app, title,
+ *   tasks }`, the app's name and title and each declaration as it wrote it, at the app's publish, before its
  *   version is recorded (src/tasks/app-types.ts). It answers `{ created,
  *   changed }` (`humanDeclared`), the names it made and the ones whose
  *   app's fields it changed; a throw refuses the publish with its message.
@@ -66,10 +66,11 @@ export interface HumanProvider {
   declare?: string;
 }
 
-/** What a `declare` step is handed: the app, by its full name, and its
- *  `tasks:` as written. */
+/** What a `declare` step is handed: the app, by its full name, its title
+ *  (what an admin knows it by), and its `tasks:` as written. */
 export interface HumanDeclare {
   app: string;
+  title: string;
   tasks: Record<string, Record<string, unknown>>;
 }
 

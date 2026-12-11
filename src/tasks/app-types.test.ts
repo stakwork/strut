@@ -211,7 +211,7 @@ export default defineStep({ type: "acme/work/${name}", input: ${input}, output: 
     "steps/settled.ts": workStep("settled", "z.object({ id: z.string() })", `return { settled: false };`),
     "steps/declare.ts": workStep(
       "declare",
-      "z.object({ app: z.string(), tasks: z.record(z.string(), z.record(z.string(), z.unknown())) })",
+      "z.object({ app: z.string(), title: z.string(), tasks: z.record(z.string(), z.record(z.string(), z.unknown())) })",
       `
       const s = load(ctx);
       s.calls.push({ input: cfg, package: ctx.package ?? null, actor: ctx.actor ?? null, app: ctx.app?.name ?? null });
@@ -231,7 +231,7 @@ export default defineStep({ type: "acme/work/${name}", input: ${input}, output: 
     }
     await strut.packages.install(`file:${dir}`, { door: "distro" });
   };
-  type Call = { input: { app: string; tasks: Record<string, Record<string, unknown>> }; package: string | null; actor: string | null; app: string | null };
+  type Call = { input: { app: string; title: string; tasks: Record<string, Record<string, unknown>> }; package: string | null; actor: string | null; app: string | null };
   const declared = (): Call[] => (globalThis as { __acmeWork?: Record<string, { calls: Call[] }> }).__acmeWork?.[strut.dataDir]?.calls ?? [];
   const listedAs = async (pkg: string) => ((await (await strut.app.request("/packages")).json()) as { packages: InstalledPackage[] }).packages.find((p) => p.package === pkg)!;
 
@@ -241,7 +241,7 @@ export default defineStep({ type: "acme/work/${name}", input: ${input}, output: 
 
     const first = await strut.packages.install(await release("1.0.0", { "apps/drive/app.yaml": ON_PACKAGE }), { door: "distro" });
     assert.equal(declared().length, 1);
-    assert.deepEqual(declared()[0], { input: { app: "acme/teleop/drive", tasks: manifest(ON_PACKAGE).tasks }, package: "acme/work", actor: null, app: null });
+    assert.deepEqual(declared()[0], { input: { app: "acme/teleop/drive", title: "Mower rescue", tasks: manifest(ON_PACKAGE).tasks }, package: "acme/work", actor: null, app: null });
     assert.ok(first.warnings.some((w) => /^the app acme\/teleop\/drive: tasks: mower-rescue made in acme\/work — an admin turns it on in that package's admin page/.test(w)), first.warnings.join("\n"));
     assert.equal(first.missing.types, undefined, "the package's admin page shows what is off");
     assert.equal(await type("mower-rescue"), undefined, "the task store holds none of it");
