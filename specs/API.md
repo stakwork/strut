@@ -775,6 +775,27 @@ Two doors write and verify a node's claims:
   verifying run. Both `node/add-claim` and `node/verify` are fenced per package
   (`src/packages/fence.ts`, `upstream.graphTypes`) to graph types declared in
   the calling package's `graph/*.yaml`.
+- **One rule, many instances:** four more steps on the same capability and
+  fence, for a node that names a KIND of thing its package makes and the
+  nodes of what it made. `node/set-claims { node, claims: [{ text, checks }] }`
+  is the caller's whole word on the node: a claim it said before that the list
+  drops is retired, a changed check is edited in place, every check `manual`;
+  it answers `{ claims: [{ id, text, checks: [{ id, name, external, type? }] }] }`.
+  `node/judge { node, source, input?, claims?, version? }` runs each
+  executable check of the caller's claims on `node` over `{ ...input, node,
+  version, source }` now and records each verdict as Evidence `ABOUT` the node
+  with `HAS_SOURCE → source` (the instance, `"<Type>/<name>"`, held to the
+  same fence); it answers `{ node, source, version, verdicts, evidence,
+  costUsd }`, each verdict `{ claim, text, check, name, supports, content,
+  mode, evidence }`, `{ …, external: true }` for a check nothing runs, or
+  `{ …, skipped, reason }` when it gave none. A check written through
+  `node/set-claims` from a person's call runs as that person; no input names
+  whom to bill. `node/vouch { node, source, claim, check?, supports, content }`
+  records the caller's own word on the instance, always `asserted`, and
+  answers `{ evidence }`. `node/verdicts { source }` answers `{ verdicts:
+  [{ claim, text, status: "supported" | "refuted", assertedOnly, verdicts:
+  [{ evidence, check?, supports, content?, mode?, by?, observedAt? }] }] }`:
+  each check's newest verdict on the instance, a refutation winning.
 
 `GET /claims?kind=node&name=<Type>/<name>` reads them (`ClaimListing`; sealed
 claims require admin auth + `?includeSealed=true`, same on `GET /claims`,

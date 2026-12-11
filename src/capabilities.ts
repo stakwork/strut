@@ -60,8 +60,9 @@ import type { BranchesCapability } from "./branches.js";
 import type { ConceptSources } from "./concept-sources.js";
 import type { ConceptFiles } from "./concept-seed.js";
 import type { NodeFilesCapability } from "./node-files.js";
-import type { CheckSpecInput, ClaimsResult } from "./claims-authoring.js";
-import type { NodeVerifyResult } from "./verify.js";
+import type { CheckSpecInput, ClaimSpecInput, ClaimsResult } from "./claims-authoring.js";
+import type { SourceVerdict } from "./graph/claims.js";
+import type { NodeJudged, NodeVerifyResult } from "./verify.js";
 import type { StepContext } from "./core.js";
 
 // ── secrets ────────────────────────────────────────────────────────────────
@@ -642,6 +643,26 @@ export function shellCapability(start: StartProgram = startLocal): ShellCapabili
 export interface NodeClaimsCapability {
   addClaim(input: { node: string; text: string; checks: CheckSpecInput[]; sealed?: boolean }, ctx: StepContext): Promise<ClaimsResult<{ id: string; checks: string[] }>>;
   verify(input: { node: string; version: string; input: Record<string, unknown>; claims?: readonly string[]; explicit?: boolean }, ctx: StepContext): Promise<NodeVerifyResult>;
+  /** ONE RULE, MANY INSTANCES (src/verify.ts `judgeNode`). What must hold
+   *  of a node, EXACTLY, as its keeper says it: a sentence the list drops
+   *  is retired, a check is edited in place (`node/set-claims`). */
+  setClaims(input: { node: string; claims: ClaimSpecInput[] }, ctx: StepContext): Promise<ClaimsResult<{ claims: NodeSaidClaim[] }>>;
+  /** One instance (`source`, a node of the keeper's too) judged against the
+   *  node's claims now: each verdict's source is the instance (`node/judge`). */
+  judge(input: { node: string; source: string; input?: Record<string, unknown>; claims?: readonly string[]; version?: string }, ctx: StepContext): Promise<NodeJudged>;
+  /** Someone's word on one instance, always `asserted` (`node/vouch`): the
+   *  caller's, never a name the input gives. */
+  vouch(input: { node: string; source: string; claim: string; check?: string; supports: boolean; content: string; version?: string }, ctx: StepContext): Promise<ClaimsResult<{ evidence: string }>>;
+  /** The verdicts on one instance, by claim (`node/verdicts`). */
+  verdicts(input: { source: string }, ctx: StepContext): Promise<SourceVerdict[]>;
+}
+
+/** A claim as it stands after `setClaims`: its id (what `judge` narrows to
+ *  and `vouch` answers) and its checks'. */
+export interface NodeSaidClaim {
+  id: string;
+  text: string;
+  checks: Array<{ id: string; name: string; external: boolean; type?: string }>;
 }
 
 /** The standard capability shape adapters rely on. Consumers extend this with

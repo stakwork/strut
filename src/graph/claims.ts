@@ -11,7 +11,7 @@
  *   Claim    —EVIDENCED_BY {strength ±1}→ Evidence
  *   Evidence —PRODUCED_BY→  Check                            (absent: no check produced it)
  *   Evidence —ABOUT→        StrutStepVersion | StrutWorkflowVersion | StrutRun (a job's TURN) | Concept | StrutAppVersion | a package's node
- *   Evidence —HAS_SOURCE {context, …}→ StrutRun | a version node (a publish check's, an app's)
+ *   Evidence —HAS_SOURCE {context, …}→ StrutRun | a version node (a publish check's, an app's) | a package's node (the instance judged)
  *
  * An APP (plans/journey-claims.md) is the fifth: its claims are its
  * JOURNEYS, its version the published version's tree hash, and nothing runs
@@ -34,6 +34,14 @@
  * what that read returned (`concept-version.ts`). A Concept has no version
  * node: its evidence is ABOUT the Concept itself and carries the version on
  * its source (`SourceContext.version`).
+ *
+ * ONE RULE, MANY INSTANCES (`node/judge`, src/verify.ts `judgeNode`): a
+ * package keeps a node that says what kind of thing it makes (a kind of
+ * task) and a node for each one made (an answer). A claim is about the
+ * first, each instance is judged against it, and a verdict is an Evidence
+ * ABOUT the first whose SOURCE is the instance: a node, where every other
+ * evidence's source is a run or a version. `evidenceOfSource` reads the
+ * verdicts on one instance, and `verdictsOfSource` folds them.
  *
  * None of the three is a Strut type: their schemas live in the database
  * (jarvis migrations 119/120/124/125, or the bundled ontology fixture) and
@@ -754,6 +762,56 @@ export interface CaseRunVerdict {
   supports: boolean;
 }
 
+/** What one instance was found to be against one claim: the verdicts on
+ *  one SOURCE (`ClaimsReader.evidenceOfSource`), folded. */
+export interface SourceVerdict {
+  claim: string;
+  text: string;
+  /** A refutation among the newest verdicts wins, as `claimStatus` rules. */
+  status: "supported" | "refuted";
+  /** No newest verdict was observed: every one is a model's or a person's word. */
+  assertedOnly: boolean;
+  /** Each instrument's newest verdict on the instance: one per check, and
+   *  one for evidence no check produced. Newest first. */
+  verdicts: Array<{ evidence: string; check?: string; supports: boolean; content?: string; mode?: string; by?: string; observedAt?: number }>;
+}
+
+/**
+ * The verdicts on one instance, by claim: of the evidence whose source it
+ * is, each check's NEWEST counted one (collected, with a strength), and the
+ * newest that no check produced. An instance judged again is measured
+ * again, and the newest measurement decides; an instrument retired since
+ * still measured it then, so its verdict stands (an answer accepted under
+ * yesterday's check was accepted). Claims in the order first judged. Pure.
+ */
+export function verdictsOfSource(rows: readonly RunEvidenceRow[]): SourceVerdict[] {
+  const byClaim = new Map<string, RunEvidenceRow[]>();
+  const counted = rows.filter((e) => e.evidence_status === "collected" && typeof e.strength === "number" && e.strength !== 0);
+  for (const e of [...counted].sort((a, b) => -newestFirst(a, b))) byClaim.set(e.claim_id, [...(byClaim.get(e.claim_id) ?? []), e]);
+  const out: SourceVerdict[] = [];
+  for (const [claim, all] of byClaim) {
+    const newest = new Map<string, RunEvidenceRow>();
+    for (const e of all.sort(newestFirst)) if (!newest.has(e.check_id ?? NO_CHECK)) newest.set(e.check_id ?? NO_CHECK, e);
+    const latest = [...newest.values()].sort(newestFirst);
+    out.push({
+      claim,
+      text: all[0]!.claim_text,
+      status: latest.some((e) => e.strength! < 0) ? "refuted" : "supported",
+      assertedOnly: !latest.some((e) => e.evidence_mode === "observed"),
+      verdicts: latest.map((e) => ({
+        evidence: e.id,
+        ...(e.check_id ? { check: e.check_id } : {}),
+        supports: e.strength! > 0,
+        ...(e.content ? { content: e.content } : {}),
+        ...(e.evidence_mode ? { mode: String(e.evidence_mode) } : {}),
+        ...(typeof e.source?.context?.by === "string" ? { by: e.source.context.by } : {}),
+        ...(typeof e.observed_at === "number" ? { observedAt: e.observed_at } : {}),
+      })),
+    });
+  }
+  return out;
+}
+
 /** One side of a COMPARE (plans/concept-evals.md item d): a claim's status
  *  where it is read — main, or a branch — and what the works judged there
  *  said. `supports` / `refutes` count the verdicts on that side's CURRENT
@@ -1334,6 +1392,23 @@ export class ClaimsReader {
     return rows.sort(
       (a, b) => runMs(b) - runMs(a) || path(a).localeCompare(path(b)) || a.claim_id.localeCompare(b.claim_id) || (a.check_id ?? "").localeCompare(b.check_id ?? ""),
     );
+  }
+
+  /**
+   * Every `Evidence` whose source is one NODE a package keeps: the verdicts
+   * on one instance (`node/judge`), whichever claims they answer. Read from
+   * the instance, so it costs what the instance was judged, never what its
+   * claim has been judged in all. A sealed claim's are left out. Newest first.
+   */
+  async evidenceOfSource(source: { type: string; ref: string }): Promise<RunEvidenceRow[]> {
+    const d = this.d;
+    const claimNs = this.claimNamespaces(false);
+    const rows = await this.evidenceRows(
+      `MATCH ${d.node("src", source.type)}<-[hr:\`${CLAIM_EDGES.HAS_SOURCE}\`]-${d.node("e", EVIDENCE_TYPE)}<-[eb:\`${CLAIM_EDGES.EVIDENCED_BY}\`]-${d.node("c", CLAIM_TYPE)}
+       WHERE src.ref_id = $src AND c.namespace IN $claimNs AND e.namespace IN $claimNs AND ${d.edgeLive("hr")} AND ${d.edgeLive("eb")} AND ${d.live("e")}`,
+      { src: source.ref, claimNs },
+    );
+    return rows.sort(newestFirst);
   }
 
   /** The rows behind both evidence reads: `match` binds `c` (the claim),

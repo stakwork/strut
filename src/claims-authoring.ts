@@ -422,7 +422,11 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       const want = new Map(journeys.filter((j) => j.claim.trim()).map((j) => [keyOf(j.journey, j.claim), j]));
       let existing = 0;
       let retired = 0;
+      const speaker = publisher || YAML_STAMP;
       for (const claim of await reader.claimsFor(ref)) {
+        // What a node's keeper said of it (`node/set-claims`, `node/add-claim`)
+        // is another speaker's, whatever its checks are named: not a journey's.
+        if (ref.kind === "node" && claim.speaker_name !== speaker) continue;
         const named = (await reader.checksFor(claim.id)).map(journeyOfCheck).filter((j): j is string => !!j);
         if (named.length === 0) continue;
         const key = named.length === 1 ? keyOf(named[0]!, claim.claim_text) : undefined;
@@ -438,7 +442,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       if (want.size) {
         if (!(await reader.subjectRefId(ref))) throw new ClaimsError("NOT_FOUND", `${ref.kind} "${name}" is not in the graph`);
         ctx.normalize ??= await normalizeCtx();
-        const actor: ClaimActor = { publisher: publisher || YAML_STAMP, scoped: false };
+        const actor: ClaimActor = { publisher: speaker, scoped: false };
         const specs = [...want.values()].map((j) => ({ text: j.claim.trim(), checks: [specOf(j.journey)] }));
         for (const c of await normalizeClaims(specs, actor, ctx.normalize)) {
           await writer.addClaim({ subjects: [ref], text: c.text, speaker: actor.publisher, checks: c.checks });
@@ -667,9 +671,17 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
   async function applyPackageClaims(
     entries: ReadonlyArray<{ subject: SubjectInput; claims: readonly ClaimSpecInput[] }>,
     publisher: string,
+    // SAID OF A NODE (`setNodeClaims`, `opts.said`): the list is the
+    // speaker's word on a node it keeps, said for a person. Every check on a
+    // claim the speaker spoke is the list's to edit and retire, whoever it
+    // was written for; a check written or changed now is stamped with that
+    // person (`checksBy`), whom its runs are billed to (src/verify.ts
+    // `judgeNode`); a check the list leaves as it was keeps the stamp it had.
+    opts: { said?: boolean; checksBy?: string; checksAsAi?: boolean } = {},
   ): Promise<ClaimsReconcileOutcome[]> {
     const out: ClaimsReconcileOutcome[] = [];
-    const actor: ClaimActor = { publisher, scoped: false };
+    const actor: ClaimActor = { publisher: opts.checksBy ?? publisher, scoped: false, ...(opts.checksAsAi ? { checksAsAi: true } : {}) };
+    const mine = (k: CheckRow) => !!opts.said || k.publisher === publisher;
     let ctx: NormalizeCtx | undefined;
     for (const { subject, claims } of entries) {
       const ref = toSubjectRef(subject);
@@ -704,7 +716,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
           const own = same.find((h) => h.speaker_name === publisher);
           if (!own) continue;
           // The package's own first: where one of its checks and someone else's match alike, it is the package's.
-          const pool = (await reader.checksFor(own.id)).sort((a, b) => Number(b.publisher === publisher) - Number(a.publisher === publisher));
+          const pool = (await reader.checksFor(own.id)).sort((a, b) => Number(mine(b)) - Number(mine(a)));
           const pairs: Array<[CheckData, CheckRow]> = [];
           let left = c.checks;
           const take = (match: (w: CheckData, k: CheckRow) => boolean) => {
@@ -716,9 +728,9 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
             });
           };
           for (const match of CHECK_MATCHES) take(match);
-          take((_, k) => k.publisher === publisher);
+          take((_, k) => mine(k));
           for (const [w, k] of pairs) {
-            if (k.publisher !== publisher || sameCheck(w, k)) continue;
+            if (!mine(k) || sameCheck(w, k)) continue;
             await writer.editCheck(k.id, w);
             checks.edited++;
           }
@@ -729,7 +741,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
           // What the package wrote that the file no longer names: retired, after the
           // file's are in, so the claim is never left without a check.
           for (const k of pool) {
-            if (k.publisher !== publisher) continue;
+            if (!mine(k)) continue;
             await writer.retireCheck(k.id);
             checks.retired++;
           }
@@ -931,6 +943,54 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
         return { name: node, added: 0, existing: 0, error: fail(e).error };
       }
       return reconcileJourneys({ kind: "node", name: node }, journeys, publisher, nodeJourneyCheckSpec, {});
+    },
+
+    /**
+     * What a node's keeper says must hold of it, EXACTLY (`node/set-claims`):
+     * the list is the speaker's word on the node, so a claim it spoke that
+     * the list no longer carries is retired, a check is edited in place, and
+     * nothing another speaker wrote (a journey's claim, a person's) is
+     * touched (`applyPackageClaims`, `said`). Each check fires when its
+     * keeper asks (`manual`: `node/judge`, `node/verify`), never by a policy
+     * of its own. `by`: the person it is said for, stamped on each check
+     * written or changed now. Returns the speaker's claims as they stand,
+     * with their checks, or why nothing was written.
+     */
+    async setNodeClaims(
+      node: string,
+      claims: readonly ClaimSpecInput[],
+      who: { speaker: string; said?: boolean; by?: string; checksAsAi?: boolean },
+    ): Promise<ClaimsResult<{ claims: Array<{ id: string; text: string; checks: Array<{ id: string; name: string; external: boolean; type?: string }> }> }>> {
+      const at = nodeOfSubject(node);
+      if (!at) return { error: `a node is named <Type>/<name> of a package's type, not "${node}"` };
+      const subject: SubjectInput = { kind: "node", name: node };
+      try {
+        if (!Array.isArray(claims)) throw new ClaimsError("INVALID", "claims is a list: each { text, checks }");
+        for (const [i, c] of claims.entries()) {
+          for (const [j, k] of (Array.isArray(c?.checks) ? c.checks : []).entries()) {
+            if (k?.when && k.when !== "run") throw new ClaimsError("INVALID", `claims[${i}].checks[${j}]: a node is never published: its checks run when its keeper asks (when: run)`);
+            if (k?.policy && k.policy !== "manual") throw new ClaimsError("INVALID", `claims[${i}].checks[${j}]: these checks run when the node's keeper asks (policy: manual)`);
+          }
+        }
+        if (!(await reader.subjectRefId(toSubjectRef(subject)))) throw new ClaimsError("NOT_FOUND", `node "${node}" is not in the graph`);
+        await ensureNodeAboutSchemas(at.type);
+      } catch (e) {
+        return fail(e);
+      }
+      const manual: ClaimSpecInput[] = claims.map((c) => ({ ...c, checks: Array.isArray(c?.checks) ? c.checks.map((k: CheckSpecInput) => ({ ...k, policy: "manual" as const })) : c?.checks }));
+      const [outcome] = await applyPackageClaims([{ subject, claims: manual }], who.speaker, {
+        ...(who.said ? { said: true } : {}),
+        ...(who.by ? { checksBy: who.by } : {}),
+        ...(who.checksAsAi ? { checksAsAi: true } : {}),
+      });
+      if (outcome!.error) return { error: outcome!.error };
+      const out = [];
+      for (const c of await reader.claimsFor(toSubjectRef(subject))) {
+        if (c.speaker_name !== who.speaker) continue;
+        const checks = (await reader.checksFor(c.id)).map((k) => ({ id: k.id, name: k.name, external: isExternalCheck(k), ...(k.step_type ? { type: k.step_type } : {}) }));
+        out.push({ id: c.id, text: c.claim_text, checks });
+      }
+      return { ok: true, claims: out };
     },
 
     /** Door one, part 1 — validate a publish tool's `claims` arg BEFORE the
@@ -1155,7 +1215,8 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 }
 
 /**
- * Behind `node/add-claim` and `node/verify`: claims on package-owned graph
+ * Behind `node/add-claim`, `node/set-claims`, `node/verify`, `node/judge`,
+ * `node/vouch` and `node/verdicts`: claims on package-owned graph
  * nodes (`<Type>/<name>`). Who asks is read off the step's context, never
  * the input: an installed package's workflow or app is held to the graph
  * types its package declares (`graph/*.yaml`); an agent's call, or an
@@ -1163,10 +1224,18 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
  * reads the sealed ones, and anyone else's verify comes back without them.
  * Whatever the stamp, only a sealed caller writes a check that reaches a
  * sealed grader: a step's checks may be what its launcher passed in.
+ *
+ * ONE RULE, MANY INSTANCES (`setClaims`, `judge`, `vouch`, `verdicts`): a
+ * keeper says what must hold of a node that names a kind of thing it makes,
+ * and has each one it makes judged against it. The instance is a node of
+ * the keeper's too (`source`, held to the same fence), and each verdict's
+ * source (src/verify.ts `judgeNode`). A check said for a person runs as
+ * that person, read off the call that said it: no input names whom to bill,
+ * or who vouches.
  */
 export function nodeClaimsCapability(deps: {
   claims: ClaimsAuthoring;
-  verifier: Pick<Verifier, "verifyNode">;
+  verifier: Pick<Verifier, "verifyNode" | "judgeNode" | "vouchNode" | "verdictsOn" | "reader">;
   workspace: Pick<WorkspaceStore, "getWorkflowMetadata" | "getApp">;
   /** The graph types an installed release declares (`graphTypesResolver`). */
   graphTypesOf?: (upstream: Upstream) => Promise<string[]>;
@@ -1212,7 +1281,71 @@ export function nodeClaimsCapability(deps: {
     }
   }
 
+  /** Who speaks for a node's claims, and is its keeper when a package is:
+   *  the package of the workflow or app around the call, else the calling
+   *  step's own (its fence). An agent's call is the AI's. */
+  async function speakerOf(nodes: readonly string[], ctx: StepContext): Promise<{ speaker: string; keeper?: string; isAi: boolean }> {
+    let keeper: string | undefined;
+    let isAi = false;
+    for (const node of nodes) {
+      const who = await callerOf(node, ctx);
+      keeper ??= who.pkg ?? ctx.package;
+      isAi ||= who.isAi;
+      await soleKeeper(node, keeper);
+    }
+    return { speaker: isAi ? AI_STAMP : keeper ?? ctx.actor ?? "person", ...(keeper ? { keeper } : {}), isAi };
+  }
+  /** A node named `<Type>/<name>`, found. */
+  async function found(node: string, what: string): Promise<{ type: string; name: string; ref: string }> {
+    const at = nodeOfSubject(node);
+    if (!at) throw new Error(`node_claims_fenced: ${what} is named <Type>/<name> of a package's type, not "${node}"`);
+    const ref = await deps.verifier.reader.subjectRefId({ kind: "node", name: node });
+    if (!ref) throw new Error(`node_claims_no_node: ${what} ${node} is not in the graph`);
+    return { ...at, ref };
+  }
+
   return Object.freeze<NodeClaimsCapability>({
+    async setClaims(input, ctx) {
+      const { speaker, keeper, isAi } = await speakerOf([input.node], ctx);
+      return deps.claims.setNodeClaims(input.node, input.claims, {
+        speaker,
+        // A keeper's list is all its own; said for a person, its checks are that person's to pay for.
+        ...(keeper && !isAi ? { said: true, ...(ctx.principal ? { by: ctx.principal } : {}) } : {}),
+        ...(sealedCaller(ctx) ? {} : { checksAsAi: true }),
+      });
+    },
+    async judge(input, ctx) {
+      const { speaker } = await speakerOf([input.node, input.source], ctx);
+      await found(input.node, "the node");
+      return deps.verifier.judgeNode({
+        node: input.node,
+        source: await found(input.source, "the source"),
+        input: input.input ?? {},
+        speaker,
+        ...(input.claims ? { claims: input.claims } : {}),
+        ...(input.version ? { version: input.version } : {}),
+      });
+    },
+    async vouch(input, ctx) {
+      const { speaker, keeper, isAi } = await speakerOf([input.node, input.source], ctx);
+      if (typeof input.supports !== "boolean") return { error: "supports is true or false" };
+      return deps.verifier.vouchNode({
+        node: input.node,
+        source: await found(input.source, "the source"),
+        speaker,
+        claim: input.claim,
+        ...(input.check ? { check: input.check } : {}),
+        supports: input.supports,
+        content: input.content,
+        // Who vouches is who called: a person, else whoever keeps the node.
+        by: isAi ? AI_STAMP : ctx.actor ?? ctx.principal ?? keeper ?? "person",
+        ...(input.version ? { version: input.version } : {}),
+      });
+    },
+    async verdicts(input, ctx) {
+      await speakerOf([input.source], ctx);
+      return deps.verifier.verdictsOn(await found(input.source, "the source"));
+    },
     async addClaim(input, ctx) {
       if (input.sealed && !sealedCaller(ctx)) {
         return { error: "a sealed claim is written by a person (strut's admin page) or a sealed harness (a workflow `sealed: true`), never here" };

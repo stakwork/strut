@@ -74,6 +74,7 @@ import {
   newEpistemicId,
   newestFirst,
   nodeOfSubject,
+  verdictsOfSource,
   subjectName,
   type CheckNotEvaluated,
   type CheckResult,
@@ -85,6 +86,7 @@ import {
   type PublishCheckSubject,
   type RunCheckSubject,
   type SourceContext,
+  type SourceVerdict,
   type SubjectRef,
   type VersionRef,
 } from "./graph/claims.js";
@@ -564,6 +566,75 @@ export interface NodePlay {
 export interface NodePlayRecorded extends VerifyResult {
   node: string;
   claims: LedgerClaim[];
+}
+
+/** A node a package keeps, found: its type, its `name` and its ref. */
+export interface NodeRef {
+  type: string;
+  name: string;
+  ref: string;
+}
+
+/** One INSTANCE judged against what must hold of a node (`node/judge`):
+ *  what `judgeNode` reads. */
+export interface NodeJudgeInput {
+  /** What the claims are about: `<Type>/<name>`. */
+  node: string;
+  /** The instance: every verdict's source. */
+  source: NodeRef;
+  /** What each check reads as its `input`, with `node`, `version` and `source` beside it. */
+  input: Record<string, unknown>;
+  /** Whose claims are judged (`Claim.speaker_name`). */
+  speaker: string;
+  /** Only these claims, by id. Absent: every one the speaker has on the node. */
+  claims?: readonly string[];
+  /** What the node was when the instance was made; `"1"` when its keeper
+   *  keeps none. Recorded on the source, as a node's verify records its own. */
+  version?: string;
+}
+
+/** What one check said of the instance, or why it said nothing. */
+export interface NodeVerdict {
+  claim: string;
+  text: string;
+  check: string;
+  name: string;
+  /** An external check: nothing runs it; someone's word answers it (`vouchNode`). */
+  external?: true;
+  supports?: boolean;
+  content?: string;
+  mode?: EvidenceMode;
+  /** The Evidence written. */
+  evidence?: string;
+  /** It gave no verdict: why. Nothing was recorded. */
+  skipped?: SkipReason;
+  reason?: string;
+}
+
+export interface NodeJudged {
+  node: string;
+  source: string;
+  version: string;
+  verdicts: NodeVerdict[];
+  /** Evidence written, and what the checks reported spending. */
+  evidence: number;
+  costUsd: number;
+}
+
+/** Someone's word on one instance: what `vouchNode` records. */
+export interface NodeVouchInput {
+  node: string;
+  source: NodeRef;
+  speaker: string;
+  /** The claim, by id; and the check it answers, when it answers one (an
+   *  external check's question). */
+  claim: string;
+  check?: string;
+  supports: boolean;
+  content: string;
+  /** Who vouches. */
+  by: string;
+  version?: string;
 }
 
 export interface AddEvidenceInput {
@@ -1864,6 +1935,127 @@ export function createVerifier(deps: VerifierDeps) {
     }
   }
 
+  /** The rule that lets an evidence's source be a node of `type`, written
+   *  the first time one is (as a node subject's `ABOUT` rules are). */
+  const sourceRules = new Set<string>();
+  async function ensureSourceRule(type: string): Promise<void> {
+    if (sourceRules.has(type)) return;
+    if (!(await graph.schemas.edgeSchema(CLAIM_EDGES.HAS_SOURCE, EVIDENCE_TYPE, type))) await graph.schemas.createEdgeSchema(EVIDENCE_TYPE, CLAIM_EDGES.HAS_SOURCE, type);
+    sourceRules.add(type);
+  }
+
+  /**
+   * Judge ONE INSTANCE against what must hold of a node (`node/judge`):
+   * each step check of the speaker's claims about `node` runs over `input`
+   * now, and its verdict is written ABOUT the node with the instance as its
+   * SOURCE. One rule, many instances: where `verifyNode` measures the node
+   * itself at a version and its evidence's source is the run that asked,
+   * this measures one thing the node's keeper made, and reads nothing of
+   * the claim's history to do it (no policy, no count: the caller asked
+   * for this instance, and judged again it is measured again, the newest
+   * verdict deciding, `verdictsOfSource`). Awaited: the caller decides on
+   * what comes back.
+   *
+   * A check runs as whoever it was written for, when its keeper's claims
+   * were said for a person (`Check.publisher` differs from the speaker:
+   * `setNodeClaims`), and otherwise as nobody; never as the caller, who is
+   * whoever made the instance (a worker's answer is not the worker's to pay
+   * for). One that cannot run writes nothing and says why. An external
+   * check runs nothing: it is listed, for someone's word (`vouchNode`).
+   * A sealed claim is not judged here.
+   */
+  function judgeNode(o: NodeJudgeInput): Promise<NodeJudged> {
+    const judging = nodeJudge(o).finally(() => inflightApps.delete(judging));
+    inflightApps.add(judging);
+    return judging;
+  }
+
+  async function nodeJudge(o: NodeJudgeInput): Promise<NodeJudged> {
+    const subject: SubjectRef = { kind: "node", name: o.node };
+    const version = o.version ?? "1";
+    const path = `node:${o.node}`;
+    const source = `${o.source.type}/${o.source.name}`;
+    const pass = newPass(path, generateRunId(), true);
+    const input: NodeCheckSubject = { ...o.input, node: o.node, version, source, runId: pass.runId };
+    const verdicts: NodeVerdict[] = [];
+    for (const claim of await claimsOf(pass, subject)) {
+      if (claim.speaker_name !== o.speaker || (o.claims && !o.claims.includes(claim.id))) continue;
+      for (const check of await checksOf(pass, claim.id)) {
+        const row = { claim: claim.id, text: claim.claim_text, check: check.id, name: check.name };
+        if (isExternalCheck(check)) {
+          verdicts.push({ ...row, external: true });
+          continue;
+        }
+        try {
+          pass.principal = check.publisher && check.publisher !== o.speaker && check.publisher !== AI_STAMP ? check.publisher : undefined;
+          const ran = await runCheck(pass, check, subject, input);
+          if ("skipped" in ran) verdicts.push({ ...row, skipped: ran.skipped, ...(ran.reason ? { reason: ran.reason } : {}) });
+          else if (ran.mapped.kind === "cannot-run") verdicts.push({ ...row, skipped: "cannot-launch", reason: ran.mapped.reason });
+          else {
+            await ensureSourceRule(o.source.type);
+            const id = newEpistemicId();
+            const written = await writeEvidence({
+              id,
+              claim,
+              check,
+              version: { kind: "node", name: o.node, content_hash: version },
+              sourceRef: o.source.ref,
+              node: { content: ran.mapped.content, evidence_mode: ran.mode, evidence_status: "collected", observed_at: new Date().toISOString() },
+              strength: ran.mapped.supports ? 1 : -1,
+              context: { path, version, checkVersion: ran.checkVersion, ...(ran.model ? { model: ran.model } : {}), ...(ran.checkRun ? { checkRun: ran.checkRun } : {}) },
+              locator: ran.mapped.locator,
+            });
+            if (written !== "written") verdicts.push({ ...row, skipped: "unknown-version", reason: `${o.node} is not in the graph` });
+            else {
+              pass.result.evidence++;
+              verdicts.push({ ...row, supports: ran.mapped.supports, content: ran.mapped.content, mode: ran.mode, evidence: id });
+            }
+          }
+        } catch (err) {
+          verdicts.push({ ...row, skipped: "cannot-launch", reason: bound(err instanceof Error ? err.message : String(err), 300) });
+        }
+      }
+    }
+    return { node: o.node, source, version, verdicts, evidence: pass.result.evidence, costUsd: pass.result.costUsd };
+  }
+
+  /**
+   * Someone's word on one instance (`node/vouch`: a person's review of an
+   * answer): `asserted`, always, ABOUT the node and sourced to the
+   * instance. It answers `check` when it names one of the claim's, an
+   * external check's question; else no check produced it. Said again, it is
+   * the newest word, which decides.
+   */
+  async function vouchNode(o: NodeVouchInput): Promise<{ ok: true; evidence: string } | { error: string }> {
+    const content = o.content?.trim();
+    if (!content) return { error: "content is empty: say what was found" };
+    const claim = await reader.getClaim(o.claim);
+    if (!claim || claim.belief_valid_to !== undefined) return { error: `claim "${o.claim}" is not an active claim` };
+    if (claim.speaker_name !== o.speaker) return { error: `claim "${o.claim}" is not ${o.speaker}'s` };
+    if (!(await reader.subjectsOf(claim.id)).some((s) => s.subject.kind === "node" && s.subject.name === o.node)) return { error: `claim "${o.claim}" is not about ${o.node}` };
+    const check = o.check ? (await reader.checksFor(claim.id)).find((k) => k.id === o.check) : undefined;
+    if (o.check && !check) return { error: `check "${o.check}" is not an active check of that claim` };
+    await ensureSourceRule(o.source.type);
+    const id = newEpistemicId();
+    const version = o.version ?? "1";
+    const written = await writeEvidence({
+      id,
+      claim,
+      ...(check ? { check } : {}),
+      version: { kind: "node", name: o.node, content_hash: version },
+      sourceRef: o.source.ref,
+      node: { content: bound(content), evidence_mode: "asserted", evidence_status: "collected", observed_at: new Date().toISOString() },
+      strength: o.supports ? 1 : -1,
+      context: { path: `node:${o.node}`, version, by: o.by },
+    });
+    return written === "written" ? { ok: true, evidence: id } : { error: `${o.node} is not in the graph` };
+  }
+
+  /** The verdicts on one instance, by claim (`verdictsOfSource`). */
+  async function verdictsOn(source: Pick<NodeRef, "type" | "ref">): Promise<SourceVerdict[]> {
+    return verdictsOfSource(await reader.evidenceOfSource(source));
+  }
+
   /** A node's ledger alone: its claims (its journeys) and their status. */
   async function nodeLedger(node: string, opts: { includeSealed?: boolean } = {}): Promise<LedgerClaim[]> {
     return (await buildLedger(reader, [{ kind: "node", name: node }], opts))[node] ?? [];
@@ -2075,7 +2267,7 @@ export function createVerifier(deps: VerifierDeps) {
   /** The contract of what a launch can execute, every runnable check `pending`. */
   const pendingLedger = (subjects: readonly SubjectRef[]): Promise<Ledger> => buildLedger(reader, subjects, { pending: true });
 
-  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, verifyNode, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
+  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, verifyNode, judgeNode, vouchNode, verdictsOn, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
 }
 
 /** `step:<type>` for a step subject's kept runs; the workflow name otherwise. */
