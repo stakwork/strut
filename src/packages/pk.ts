@@ -22,7 +22,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { archiveUrl, fetchArchive, readCapped } from "./archive.js";
+import { archiveUrl, fetchArchive, readCapped, refusalOf } from "./archive.js";
 import type { CachedPackage, PackageCache } from "./cache.js";
 import { Z32_KEY, readCard, releaseFor, type CardKind, type Catalog, type CatalogRelease, type IndexCatalog } from "./card.js";
 import { PACKAGE_DIGEST, PACKAGE_NAME } from "./format.js";
@@ -114,10 +114,7 @@ export async function fetchCatalog(key: string, url: string, opts: { cache: Pack
     await res.body?.cancel();
     throw new Error(`package_fetch_failed: ${where} answered a redirect, and the ${kind} is read from that address alone`);
   }
-  if (!res.ok) {
-    await res.body?.cancel();
-    throw new Error(`package_fetch_failed: ${where} answered ${res.status} for the ${kind}`);
-  }
+  if (!res.ok) throw new Error(`package_fetch_failed: ${where} answered ${res.status} for the ${kind}${await refusalOf(res)}`);
   let bytes: Buffer;
   try {
     bytes = await readCapped(res, MAX_CATALOG_BYTES, kind);

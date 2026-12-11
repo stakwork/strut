@@ -3977,7 +3977,8 @@ input.package-search:focus { outline: 2px solid var(--accent); outline-offset: -
 .listing-line > .auto-hint { flex-basis: 100%; }
 .listing-form { flex-basis: 100%; display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2); border: 1px solid var(--border); border-radius: var(--r-md); }
 .listing-form label { display: flex; flex-direction: column; gap: 2px; }
-.listing-form input[type="text"] {
+.listing-form input[type="text"],
+.listing-form select {
   font: inherit;
   font-size: 12px;
   background: var(--surface-2);
@@ -3986,7 +3987,8 @@ input.package-search:focus { outline: 2px solid var(--accent); outline-offset: -
   padding: var(--sp-1) var(--sp-2);
   border-radius: var(--r-md);
 }
-.listing-form input[type="text"]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.listing-form input[type="text"]:focus,
+.listing-form select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 .listing-form .listing-check { flex-direction: row; align-items: center; gap: var(--sp-2); font-size: 12px; color: var(--text-muted); }
 /* A package here: one row, the name and its newest release; click opens it. */
 .package-row {

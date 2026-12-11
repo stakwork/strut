@@ -283,14 +283,15 @@ function Shell() {
   const [publishTab, setPublishTab] = useState<PublishTab | null>(installLink ? "get" : null);
   const publishOpen = publishTab !== null;
   const pickPublishTab = (tab: PublishTab) => { setPublishTab(tab); savePref("publishTab", tab); };
-  // On an INDEX strut, the listing requests waiting for its operator
-  // (plans/index-listing.md §3): the Publish dialog's Index tab, and a dot on
-  // the button while any wait. Undefined on any other strut: asked once.
+  // On an INDEX strut, the listing requests and the reports waiting for its
+  // operator (plans/index-listing.md §3, plans/store-keeps-the-file.md item 2):
+  // the Publish dialog's Index tab, and a dot on the button while any wait.
+  // Undefined on any other strut: asked once.
   const [indexWaiting, setIndexWaiting] = useState<number | undefined>(undefined);
   useEffect(() => {
     let timer: ReturnType<typeof setInterval> | undefined;
-    const read = () => api.listIndexRequests().then((r) => {
-      setIndexWaiting(r ? r.pending.length : undefined);
+    const read = () => Promise.all([api.listIndexRequests(), api.listIndexReports().catch(() => null)]).then(([r, reports]) => {
+      setIndexWaiting(r ? r.pending.length + (reports?.reports.length ?? 0) : undefined);
       if (!r && timer) clearInterval(timer);
     }, () => {});
     void read().then(() => { timer = setInterval(() => void read(), 60_000); });
@@ -2093,7 +2094,7 @@ function Shell() {
               const last = loadPref<PublishTab>("publishTab", "packages");
               setPublishTab(last === "index" && indexWaiting === undefined ? "public" : last);
             }}
-          >Publish{!!indexWaiting && <span class="publish-dirty-dot" title={`${indexWaiting} listing request${indexWaiting === 1 ? "" : "s"} waiting for you`} />}</button>
+          >Publish{!!indexWaiting && <span class="publish-dirty-dot" title={`${indexWaiting} waiting for you on the Index tab`} />}</button>
           <button class={`btn btn-ai${showChat ? " is-active" : ""}`} onClick={() => setShowChat(!showChat)}>AI</button>
           <button class="btn btn-icon" onClick={() => setShowSettings(true)} aria-label="Settings" title="Settings">
             <GearIcon />

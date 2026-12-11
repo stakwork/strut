@@ -177,6 +177,7 @@ import { PUBLISHER_PREFIX, Z32_KEY, releaseFor, type IndexLiveRow, type IndexRow
 import { LISTING_MAX_BYTES, baseProblem, hostPatternProblem, perMinute, reposProblem } from "./packages/listing.js";
 import { LISTING_ERROR_STATUS, LISTING_REQUESTS_PER_MINUTE, createRequestsDesk, type RequestsDesk } from "./packages/index-requests.js";
 import { KEEP_DEFAULTS, KEPT_CATALOG_MAX_BYTES, KEPT_ERROR_STATUS, KEPT_SENDS_PER_MINUTE, keepLimitsFromEnv, keptUrlsFor, type KeepLimits } from "./packages/index-kept.js";
+import { REPORTS_PER_MINUTE, REPORT_MAX_BYTES, TAKEDOWN_ERROR_STATUS, takedownDaysFromEnv, type Takedown } from "./packages/index-takedowns.js";
 import { LISTINGS_FILE, createPublisherListings } from "./packages/publisher-listings.js";
 import { packageCache } from "./packages/cache.js";
 import { graphTypesResolver, workspaceFences, type FenceDoors } from "./packages/fence.js";
@@ -740,8 +741,10 @@ export interface StrutOptions<TServices = unknown> {
    *  a publisher listed with `keep: true` sends its catalog and tars to
    *  `/index/kept/:key/…`, open, and the index serves them; `keep` (else
    *  STRUT_INDEX_KEEP_GB, _PACKAGE_MB, _RELEASES, _FLOOR_GB) sets its limits,
-   *  in bytes here. */
-  index?: boolean | { urls?: string[]; autoHosts?: string[]; reserved?: string[]; allowHttp?: boolean; keep?: Partial<KeepLimits> };
+   *  in bytes here. REPORTS AND TAKEDOWNS (src/packages/index-takedowns.ts):
+   *  `takedownDays` (else STRUT_INDEX_TAKEDOWN_DAYS, 30) is how long a
+   *  takedown's kept files are kept before they are deleted. */
+  index?: boolean | { urls?: string[]; autoHosts?: string[]; reserved?: string[]; allowHttp?: boolean; keep?: Partial<KeepLimits>; takedownDays?: number };
 
   /** The HISTORY (src/history.ts, plans/concept-history.md): the whole
    *  workspace as a package directory, committed to `<dataDir>/history.git`
@@ -1321,7 +1324,7 @@ export async function createStrut<TServices = unknown>(
   const voice = voiceConfig(opts.voice, bootEnv());
   // The package index role (src/packages/index.ts): on, its reads — and
   // its MCP door, `POST /index/mcp` — open to anyone.
-  const indexConfig = ((): { urls?: string[]; autoHosts?: string[]; reserved?: string[]; allowHttp?: boolean; keep?: Partial<KeepLimits> } | undefined => {
+  const indexConfig = ((): { urls?: string[]; autoHosts?: string[]; reserved?: string[]; allowHttp?: boolean; keep?: Partial<KeepLimits>; takedownDays?: number } | undefined => {
     /** A JSON list of strings from the environment, each checked. */
     const envList = (name: string, check: (v: string) => string | undefined): string[] | undefined => {
       const raw = bootEnv()[name];
@@ -1339,7 +1342,7 @@ export async function createStrut<TServices = unknown>(
       }
       return list as string[];
     };
-    const listing = (cfg: { autoHosts?: string[]; reserved?: string[]; keep?: Partial<KeepLimits> }) => {
+    const listing = (cfg: { autoHosts?: string[]; reserved?: string[]; keep?: Partial<KeepLimits>; takedownDays?: number }) => {
       for (const p of cfg.autoHosts ?? []) {
         const problem = hostPatternProblem(p);
         if (problem) throw new Error(`index.autoHosts: ${problem}`);
@@ -1348,7 +1351,8 @@ export async function createStrut<TServices = unknown>(
       const autoHosts = cfg.autoHosts ?? envList("STRUT_INDEX_AUTO_HOSTS", hostPatternProblem);
       const reserved = cfg.reserved ?? envList("STRUT_INDEX_RESERVED", (v) => (PUBLISHER_PREFIX.test(v) ? undefined : `${JSON.stringify(v)} is not a publisher name`));
       const keep = { ...keepLimitsFromEnv(bootEnv()), ...cfg.keep };
-      return { ...(autoHosts ? { autoHosts } : {}), ...(reserved ? { reserved } : {}), keep };
+      const takedownDays = cfg.takedownDays ?? takedownDaysFromEnv(bootEnv());
+      return { ...(autoHosts ? { autoHosts } : {}), ...(reserved ? { reserved } : {}), keep, ...(takedownDays !== undefined ? { takedownDays } : {}) };
     };
     if (opts.index !== undefined) return opts.index === false ? undefined : opts.index === true ? listing({}) : { ...opts.index, ...listing(opts.index) };
     if (bootEnv()["STRUT_INDEX"] !== "1") return undefined;
@@ -1359,7 +1363,7 @@ export async function createStrut<TServices = unknown>(
    *  listing request and its ping, each carrying its own proof — the
    *  request its seal, the ping nothing (it only makes the index read a
    *  catalog it already lists). Budgeted per address. */
-  const INDEX_POSTS = new Set(["/index/requests", "/index/ping", "/index/installs"]);
+  const INDEX_POSTS = new Set(["/index/requests", "/index/ping", "/index/installs", "/index/reports"]);
   const INDEX_READ = /^\/index\/(?:catalog|packages(?:\/|$)|concepts(?:\/|$)|icons\/|live$|mcp$|kept\/[^/]+\/packages\/)/;
   /** The kept store's send doors (src/packages/index-kept.ts): a catalog is
    *  POSTed, a tar PUT, each proven by the publisher's own seal. Open,
@@ -8123,6 +8127,9 @@ export async function createStrut<TServices = unknown>(
   };
   /** The index's requests desk, when this strut is an index. */
   let requestsDesk: RequestsDesk | undefined;
+  /** The index's takedowns' sweep (src/packages/index-takedowns.ts): hourly, and the one in flight. */
+  let takedownSweepTimer: ReturnType<typeof setInterval> | undefined;
+  let takedownsSwept: Promise<void> | undefined;
   const index: PackageIndex | null = indexConfig
     ? createPackageIndex({
         secrets: publisherSecrets,
@@ -8133,6 +8140,7 @@ export async function createStrut<TServices = unknown>(
         ...((services as Record<string, unknown>)["shell"] ? { shell: (services as Record<string, unknown>)["shell"] as ShellCapability } : {}),
         ...(indexConfig.urls ? { urls: indexConfig.urls } : {}),
         ...(indexConfig.keep ? { keep: indexConfig.keep } : {}),
+        ...(indexConfig.takedownDays !== undefined ? { takedownDays: indexConfig.takedownDays } : {}),
         // What this strut knows of a step a package's workflow uses — a lib
         // step's `effect` and `secrets` — for the derived page's flags.
         stepInfo: (type) => {
@@ -8190,7 +8198,8 @@ export async function createStrut<TServices = unknown>(
     });
     app.delete("/index/:prefix", async (c) => {
       try {
-        const removed = await oneAtATime(() => index.removeRow(c.req.param("prefix")));
+        const by = await resolveActor(c);
+        const removed = await oneAtATime(() => index.removeRow(c.req.param("prefix"), by ? { by } : {}));
         return removed ? c.json({ ok: true, prefix: c.req.param("prefix") }) : c.json({ error: `no publisher ${c.req.param("prefix")} in this index` }, 404);
       } catch (err) {
         return indexError(c, err);
@@ -8326,6 +8335,62 @@ export async function createStrut<TServices = unknown>(
         return keptError(c, err);
       }
     });
+    // REPORTS AND TAKEDOWNS (plans/store-keeps-the-file.md, item 2;
+    // src/packages/index-takedowns.ts): anyone reports a package the store
+    // shows (open, budgeted per address); the owner reads the reports, takes
+    // down a release, a package or a publisher, and restores one.
+    const reportBudget = perMinute(REPORTS_PER_MINUTE);
+    const takedownError = (c: Context, err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      const code = /^([a-z_]+):/.exec(message)?.[1] ?? "";
+      return c.json({ error: message }, TAKEDOWN_ERROR_STATUS[code] ?? 500);
+    };
+    app.post("/index/reports", async (c) => {
+      if (!reportBudget.allow(visitorAddress(c))) return c.json({ error: `report_busy: ${REPORTS_PER_MINUTE} reports a minute from one address` }, 429, { "retry-after": "60" });
+      if (Number(c.req.header("content-length") ?? 0) > REPORT_MAX_BYTES) return c.json({ error: `report_invalid: a report is at most ${REPORT_MAX_BYTES} bytes` }, 400);
+      try {
+        const report = await index.takedowns.report(await c.req.json<unknown>().catch(() => undefined));
+        return c.json({ id: report.id }, 202);
+      } catch (err) {
+        return takedownError(c, err);
+      }
+    });
+    app.get("/index/reports", async (c) => c.json(await index.takedowns.list()));
+    app.delete("/index/reports/:id", async (c) =>
+      (await index.takedowns.dismiss(c.req.param("id"))) ? c.json({ ok: true }) : c.json({ error: `report_unknown: no report ${c.req.param("id")} waits here` }, 404),
+    );
+    /** The target a takedown or restore names: the key in its path, a package and a release in its body. */
+    const takedownBody = async (c: Context) => {
+      const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+      return { key: c.req.param("key"), package: body["package"], digest: body["digest"], reason: body["reason"] } as unknown as Takedown;
+    };
+    app.post("/index/kept/:key/takedown", async (c) => {
+      try {
+        const by = await resolveActor(c);
+        return c.json(await index.takedowns.takeDown({ ...(await takedownBody(c)), ...(by ? { by } : {}) }));
+      } catch (err) {
+        return takedownError(c, err);
+      }
+    });
+    app.post("/index/kept/:key/restore", async (c) => {
+      try {
+        return c.json(await index.takedowns.restore(await takedownBody(c)));
+      } catch (err) {
+        return takedownError(c, err);
+      }
+    });
+    // A takedown's kept files go once its days pass: at boot and every hour.
+    const sweepTakedowns = () => {
+      takedownsSwept = index.takedowns.sweep().then(
+        (swept) => {
+          if (swept.length) console.log(`[index] ${swept.length} takedown(s) past their days: their kept files deleted`);
+        },
+        (err) => console.error(`[index] the takedowns' sweep failed:`, err),
+      );
+    };
+    sweepTakedowns();
+    takedownSweepTimer = setInterval(sweepTakedowns, 60 * 60 * 1000);
+    takedownSweepTimer.unref?.();
     // Open to anyone from here on.
     // The kept copy, at an address of the shape an install already reads:
     // the catalog's path ends in /packages/catalog, so `releaseUrls` (pk.ts)
@@ -13880,6 +13945,9 @@ export async function createStrut<TServices = unknown>(
     proposalChanges.close();
     wakeJobFeeds(dataDir);
     requestsDesk?.close();
+    if (takedownSweepTimer) clearInterval(takedownSweepTimer);
+    takedownSweepTimer = undefined;
+    await takedownsSwept;
     // A ping still on its way to an index, and the index's installs file.
     await installPings?.settle();
     index?.close();
