@@ -86,7 +86,7 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
     // seeds them at open.
     await seedStrutDomain(backend);
     backend.schemas.invalidate();
-    for (const k of ["STRUT_VERIFY_BUDGET_USD", "STRUT_VERIFY_BUDGET_USD_PER_DAY", "STRUT_VERIFY_ALWAYS_EVERY_S"]) savedEnv[k] = process.env[k];
+    for (const k of ["STRUT_VERIFY_BUDGET_USD", "STRUT_VERIFY_BUDGET_USD_PER_DAY", "STRUT_VERIFY_CONCURRENCY", "STRUT_VERIFY_ALWAYS_EVERY_S"]) savedEnv[k] = process.env[k];
   });
   after(async () => {
     for (const [k, v] of Object.entries(savedEnv)) v === undefined ? delete process.env[k] : (process.env[k] = v);
@@ -104,6 +104,7 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
     await tb.clear(backend);
     delete process.env["STRUT_VERIFY_BUDGET_USD"];
     delete process.env["STRUT_VERIFY_BUDGET_USD_PER_DAY"];
+    delete process.env["STRUT_VERIFY_CONCURRENCY"];
     // Every pass of an `always` check fires here; the cap's own test turns it back on.
     process.env["STRUT_VERIFY_ALWAYS_EVERY_S"] = "0";
     judged = 0;
@@ -545,10 +546,10 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
 
     await passes(2);
     const [early, before] = await reading(pass);
-    assert.deepEqual(early.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"], "on_change measured this version already");
+    assert.deepEqual(early.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"], `on_change measured this version already: ${JSON.stringify(early.result.checks.map((k) => k.lastVerify))}`);
     await passes(12);
     const [late, after] = await reading(pass);
-    assert.deepEqual(late.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"]);
+    assert.deepEqual(late.result.checks.map((k) => Object.keys(k.lastVerify)[0]), ["ran", "skipped", "planned"], JSON.stringify(late.result.checks.map((k) => k.lastVerify)));
     assert.equal(after, before, "the 16th pass reads the rows the 3rd did");
     assert.equal((await own.reader.evidenceFor(c.id, { kind: "step", type: STEP.name })).length, 16 + 1 + 1, "while the history grew: every `always`, the first `on_change`, the open slot");
 
@@ -1190,6 +1191,7 @@ for (const tb of testBackends()) describe(`verify pass on ${tb.name}`, { skip: t
          RETURN eb.strength AS strength, e.evidence_mode AS mode, p.name AS about, r.run_id AS run, hs.context AS context`,
         { c: onPlanning.id, k: onPlanning.checks[0] },
       );
+      // An ordinary run's evidence carries the Concept's version alone: a tree's version is an eval's (a trial's) to record.
       assert.deepEqual(
         written.map((w) => ({ ...w, context: JSON.parse(w["context"] as string) })),
         [{ strength: 1, mode: "observed", about: "Planning", run: good.run.runId, context: { path: "concept:Planning", version: v1, checkVersion: "exec" } }],

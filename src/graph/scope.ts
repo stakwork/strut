@@ -33,6 +33,12 @@ import type { GraphBackend } from "./backend.js";
 import type { Params, Row } from "./engine.js";
 import { branchedNamespace, isBranchNamespace, type GraphReader, type ReadScope } from "./search.js";
 
+/** The namespace an eval's sealed claims are kept in (src/graph/claims.ts
+ *  `SEALED_CLAIMS_NAMESPACE`), kept here as text as `PAGE_CALL` is: no
+ *  reader's list reads it. sealed-claims.test.ts holds the two equal. */
+export const SEALED_NAMESPACE = "sealed";
+const isSealedNamespace = (ns: string) => ns.trim().toLowerCase() === SEALED_NAMESPACE;
+
 export const READER_KINDS = ["assistant", "builder", "jobs", "apps", "peers", "ui"] as const;
 export type ReaderKind = (typeof READER_KINDS)[number];
 
@@ -163,7 +169,7 @@ export function narrowed(list: ReaderList | undefined, n: Narrowing = {}): Reade
   if (n.exclude_domains?.length) out.exclude_domains = [...new Set([...(base.exclude_domains ?? []), ...n.exclude_domains.map((d) => d.trim().toLowerCase())])];
   if (n.namespace !== undefined) {
     const ns = n.namespace.trim().toLowerCase();
-    out.namespaces = base.namespaces.includes(ALL_NAMESPACES) || base.namespaces.includes(ns) ? [ns] : [];
+    out.namespaces = !isSealedNamespace(ns) && (base.namespaces.includes(ALL_NAMESPACES) || base.namespaces.includes(ns)) ? [ns] : [];
   }
   return out;
 }
@@ -174,13 +180,14 @@ const hiddenDomains = (list: ReaderList): string[] => [...new Set([...(list.excl
 /** A list as the reader applies it: `default` as the backend's own
  *  namespace, `"*"` as no namespace filter. Undefined reads everything. On
  *  a Concept branch (`branch`, its namespace) the Concepts are its: a list
- *  that reads the backend's own namespace reads the branch too. */
+ *  that reads the backend's own namespace reads the branch too.
+ *  `SEALED_NAMESPACE` is never included in any reader's list. */
 function readScope(list: ReaderList | undefined, own: string, branch?: string): ReadScope | undefined {
   if (!list) return branch ? { concepts: branch } : undefined;
   const all = list.namespaces.includes(ALL_NAMESPACES);
   const hide = hiddenDomains(list);
   if (all && !hide.length && !branch) return undefined;
-  const namespaces = all ? undefined : [...new Set(list.namespaces.map((n) => (n === "default" ? own : n)))];
+  const namespaces = all ? undefined : [...new Set(list.namespaces.map((n) => (n === "default" ? own : n)).filter((n) => !isSealedNamespace(n)))];
   if (branch && namespaces?.includes(own)) namespaces.push(branch);
   return {
     ...(namespaces ? { namespaces } : {}),
@@ -203,6 +210,8 @@ interface ScopeInfo {
   list?: ReaderList;
   /** A run on a Concept branch (src/branches.ts): its namespace. */
   branch?: string;
+  /** Whether the run is part of an eval now (`withEval`): raw queries off. */
+  evalRun?: () => boolean;
   /** The box's private domains, as its packages name them. */
   privates?: PrivateDomains;
   /** The package this view is (`ownedBy`): its own private domains are its. */
@@ -234,7 +243,7 @@ const EVERYTHING: ReaderList = { namespaces: [ALL_NAMESPACES] };
  *  (`branchedNamespaceOf`). */
 export function boundsOf(b: object): { list: ReaderList; query: GraphBackend["query"] } | undefined {
   const info = infoOf(b);
-  return info?.list || info?.branch ? { list: info.list ?? EVERYTHING, query: info.query } : undefined;
+  return info?.list || info?.branch || info?.evalRun ? { list: info.list ?? EVERYTHING, query: info.query } : undefined;
 }
 
 /** The Concept branch a view reads and writes the Concepts of (its
@@ -259,8 +268,10 @@ export function onBranchSide(b: object, type: string, ns: string): boolean {
   return !branch || (type.trim().toLowerCase() === "concept") === (ns === branch);
 }
 
-/** Whether a list reads a namespace (`own`: the backend's, for `default`). */
+/** Whether a list reads a namespace (`own`: the backend's, for `default`).
+ *  `SEALED_NAMESPACE` is never readable by any reader list. */
 export function readsNamespace(list: ReaderList, ns: string, own: string): boolean {
+  if (isSealedNamespace(ns)) return false;
   return list.namespaces.some((n) => n === ALL_NAMESPACES || (n === "default" ? own : n) === ns);
 }
 
@@ -295,13 +306,22 @@ async function graphNamespaces(reader: GraphReader, own: string): Promise<string
  *  namespace (src/branches.ts) holds copies of the graph's own pages: it
  *  counts as read by a list that reads the own namespace, and against one
  *  that does not. */
-export async function mayQueryRaw(list: ReaderList | undefined, reader: GraphReader, own: string): Promise<boolean> {
+export async function mayQueryRaw(list: ReaderList | undefined, reader: GraphReader, own: string, sealedHeld?: () => Promise<boolean>): Promise<boolean> {
   if (!list) return true;
   if (list.exclude_domains?.length) return false;
   if (list.namespaces.includes(ALL_NAMESPACES)) return true;
   const mine = new Set(list.namespaces.map((n) => (n === "default" ? own : n)));
-  return (await graphNamespaces(reader, own)).every((ns) => mine.has(ns) || (isBranchNamespace(ns) && mine.has(own)));
+  const held = await graphNamespaces(reader, own);
+  if (!held.every((ns) => mine.has(ns) || (isBranchNamespace(ns) && mine.has(own)))) return false;
+  // An eval's sealed claims are written, never registered: a list that does
+  // not name their namespace does not cover a graph that holds them.
+  return mine.has(SEALED_NAMESPACE) || held.includes(SEALED_NAMESPACE) || !(await sealedHeld?.());
 }
+
+/** Does the graph hold an eval's sealed claims? Asked only of a raw query by
+ *  a reader held to a list (`mayQueryRaw`), never of anyone else's. */
+export const sealedHeldBy = (b: { kind?: string }, query: GraphBackend["query"]) => async (): Promise<boolean> =>
+  (await query(b.kind === "ladybug" ? `MATCH (c:Node {node_type: 'Claim', namespace: $ns}) RETURN 1 AS one LIMIT 1` : `MATCH (c:Claim {namespace: $ns}) RETURN 1 AS one LIMIT 1`, { ns: SEALED_NAMESPACE })).length > 0;
 
 /** A run on a Concept branch reads the Concepts of its branch alone: raw
  *  rows carry nothing to hold to that. */
@@ -311,14 +331,24 @@ export class BranchRawQueryRefused extends ScopeRefused {
   }
 }
 
+/** A run that is part of an eval (`withEval`): raw rows carry nothing to
+ *  hold back an eval's sealed claims by, so it reads through typed reads. */
+export class EvalRawQueryRefused extends ScopeRefused {
+  constructor() {
+    super("raw graph queries are off in an eval's runs (a trial, or a job that runs trials): use the typed reads (graph/graph-search, graph/graph-get, graph/graph-neighbors, graph/find)");
+  }
+}
+
 /** Throw `RawQueryRefused` when the backend's list may not run raw queries
- *  (`readQuery` and every view's `query` call it), and on a branch. */
+ *  (`readQuery` and every view's `query` call it), on a branch, or in an
+ *  eval's run (`withEval`). */
 export async function assertRawQuery(b: object): Promise<void> {
   const info = infoOf(b);
   if (info?.branch) throw new BranchRawQueryRefused();
+  if (info?.evalRun?.()) throw new EvalRawQueryRefused();
   if (!info?.list) return;
   const own = (b as { namespace: string }).namespace;
-  if (!(await mayQueryRaw(info.list, info.reader, own))) throw new RawQueryRefused();
+  if (!(await mayQueryRaw(info.list, info.reader, own, sealedHeldBy(b as GraphBackend, info.query)))) throw new RawQueryRefused();
 }
 
 /** What every view made from one keeps of the private domains. */
@@ -421,10 +451,11 @@ export function scopedBackend<B extends GraphBackend>(b: B, list: ReaderList | u
   const reader = info?.reader ?? b.reader;
   const query = info?.query ?? b.query.bind(b);
   const branch = info?.branch;
-  if (!list && !branch) return b;
+  const evalRun = info?.evalRun;
+  if (!list && !branch && !evalRun) return b;
   const scope = readScope(list, b.namespace, branch);
   if (scope && !reader.withScope) throw new ScopeRefused("this graph's reader cannot apply reader lists");
-  const scoped: ScopeInfo = { readers: info?.readers, reader, query, ...(list ? { list } : {}), ...(info?.kind ? { kind: info.kind } : {}), ...(branch ? { branch } : {}), ...carried(info) };
+  const scoped: ScopeInfo = { readers: info?.readers, reader, query, ...(list ? { list } : {}), ...(info?.kind ? { kind: info.kind } : {}), ...(branch ? { branch } : {}), ...(evalRun ? { evalRun } : {}), ...carried(info) };
   const out = {
     ...b,
     // Another package's private domains: not written through this view.
@@ -432,7 +463,8 @@ export function scopedBackend<B extends GraphBackend>(b: B, list: ReaderList | u
     reader: scope ? reader.withScope!(scope) : reader,
     async query(cypher: string, params?: Params): Promise<Row[]> {
       if (branch) throw new BranchRawQueryRefused();
-      if (list && !(await mayQueryRaw(list, reader, b.namespace))) throw new RawQueryRefused();
+      if (evalRun?.()) throw new EvalRawQueryRefused();
+      if (list && !(await mayQueryRaw(list, reader, b.namespace, sealedHeldBy(b, query)))) throw new RawQueryRefused();
       return query(cypher, params);
     },
     [SCOPE]: scoped,
@@ -450,7 +482,18 @@ export function withBranch<B extends GraphBackend>(b: B, branch: string): B {
   const info = infoOf(b);
   if (info?.branch === branch) return b;
   if (info?.branch) throw new ScopeRefused(`this graph view is on another Concept branch already`);
-  const base = { ...b, [SCOPE]: { readers: info?.readers, reader: info?.reader ?? b.reader, query: info?.query ?? b.query.bind(b), ...(info?.kind ? { kind: info.kind } : {}), branch, ...carried(info) } };
+  const base = { ...b, [SCOPE]: { readers: info?.readers, reader: info?.reader ?? b.reader, query: info?.query ?? b.query.bind(b), ...(info?.kind ? { kind: info.kind } : {}), branch, ...(info?.evalRun ? { evalRun: info.evalRun } : {}), ...carried(info) } };
+  return scopedBackend(base as B, info?.list);
+}
+
+/** The backend as a run that is part of an eval reads it: a trial's run (the
+ *  solver), or a run of a job that runs trials (`evalRun` answers, at each
+ *  query). Typed reads never show an eval's sealed claims (the default read
+ *  scope); raw rows carry nothing to hold them back by, so raw queries are
+ *  off while `evalRun` says so. No other run is touched. */
+export function withEval<B extends GraphBackend>(b: B, evalRun: () => boolean): B {
+  const info = infoOf(b);
+  const base = { ...b, [SCOPE]: { readers: info?.readers, reader: info?.reader ?? b.reader, query: info?.query ?? b.query.bind(b), ...(info?.kind ? { kind: info.kind } : {}), ...(info?.branch ? { branch: info.branch } : {}), evalRun, ...carried(info) } };
   return scopedBackend(base as B, info?.list);
 }
 
@@ -467,7 +510,7 @@ export function graphView<B extends GraphBackend>(b: B, readers: GraphReaders | 
   if (!readers && !mine) return b;
   const base = {
     ...b,
-    [SCOPE]: { readers, reader: info?.reader ?? b.reader, query: info?.query ?? b.query.bind(b), ...(kind ? { kind } : {}), ...(info?.branch ? { branch: info.branch } : {}), ...carried(info), ...(mine ? { privates: mine } : {}) },
+    [SCOPE]: { readers, reader: info?.reader ?? b.reader, query: info?.query ?? b.query.bind(b), ...(kind ? { kind } : {}), ...(info?.branch ? { branch: info.branch } : {}), ...(info?.evalRun ? { evalRun: info.evalRun } : {}), ...carried(info), ...(mine ? { privates: mine } : {}) },
   } as B;
   return readers ? scopedBackend(base, listFor(readers, kind ?? "jobs")) : base;
 }

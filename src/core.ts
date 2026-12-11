@@ -216,6 +216,11 @@ export interface RunTrial {
   /** The claims it tested when it was launched: their checks judge the run
    *  whatever their policy, and each verdict names the case. */
   claims: string[];
+  /** Optional target Concept root (Contract §2): when set, `verifyWork`
+   *  always observes this Concept at its active `(version, treeVersion)` even
+   *  when the solver never opened it or missed a newly added child Concept
+   *  (routing miss). */
+  root?: string;
 }
 
 /**
@@ -845,7 +850,7 @@ export interface RunEvent {
    *  verify budget be computed from the run store alone (plans/claims.md
    *  §4.1): a subject's spend today is the cost of today's runs in its
    *  checks' buckets whose `verify.subject` is that subject. */
-  verify?: { checkId: string; subject: string; sourceRunId: string };
+  verify?: { checkId: string; subject: string; sourceRunId: string; budgeted?: true };
   /** On a `subflow` step's `step.start`: the child workflow it is about to
    *  execute, as resolved at THAT moment — name, pinned version if any, and
    *  the content hash of the version that will run. A nested execution is an
@@ -953,12 +958,15 @@ export interface AccessedNode {
    *  ref locally: the projector writes no edge for it, the run flyout shows
    *  it under the peer. `strut/run-workflow` tags what a peer's run touched. */
   peer?: string;
-  /** A Concept whose PAGE was opened (`graph/graph-get`, so `context/concept`
+  /** A Concept whose docs were opened (`graph/graph-get`, so `context/concept`
    *  too): the version that read returned (`graph/concept-version.ts`). It is
    *  what makes the run an observation of that Concept for the claims about
    *  it (`verify.ts`): recorded at the read, never looked up afterwards.
    *  Absent on a write, a traversal, and a node a launched run touched. */
   version?: string;
+  /** Whole-tree version of a Concept's subtree (`readConceptTreeVersion`,
+   *  Contract §2) recorded alongside `version` when the Concept was opened. */
+  treeVersion?: string;
 }
 
 const ACCESSED_NAME_MAX = 200;
@@ -993,6 +1001,7 @@ export function withAccessedNodes<T>(output: T, nodes: Array<AccessedNode | null
       ...(typeof n.name === "string" && n.name.trim() ? { name: n.name.trim().slice(0, ACCESSED_NAME_MAX) } : {}),
       ...(typeof n.peer === "string" && n.peer.trim() ? { peer: n.peer.trim() } : {}),
       ...(typeof n.version === "string" && n.version ? { version: n.version } : {}),
+      ...(typeof n.treeVersion === "string" && n.treeVersion ? { treeVersion: n.treeVersion } : {}),
     });
   }
   if (list.length === 0) return output;
@@ -1004,7 +1013,8 @@ export function withAccessedNodes<T>(output: T, nodes: Array<AccessedNode | null
  *  the latest call's type and name — how a step that launched another run
  *  reports what that run touched (`strut/run-workflow` over a peer's tail,
  *  `meta/run-workflow` over a child's log). `peer` tags a ref that carries no
- *  tag of its own; a ref already tagged keeps it, as it was recorded. */
+ *  tag of its own; a ref already tagged keeps it, as it was recorded.
+ *  For peer nodes, `version` is preserved for read-only remote provenance. */
 export function foldAccessedNodes(into: Map<string, AccessedNode>, event: RunEvent, peer?: string): void {
   if (event.type !== "step.end" || !Array.isArray(event.nodes)) return;
   for (const n of event.nodes) {
@@ -1013,11 +1023,13 @@ export function foldAccessedNodes(into: Map<string, AccessedNode>, event: RunEve
     const node_type = n.node_type ?? prev?.node_type;
     const name = n.name ?? prev?.name;
     const tag = n.peer ?? peer;
+    const version = tag ? (n.version ?? prev?.version) : undefined;
     into.set(n.ref_id, {
       ref_id: n.ref_id,
       ...(node_type ? { node_type } : {}),
       ...(name ? { name } : {}),
       ...(tag ? { peer: tag } : {}),
+      ...(version ? { version } : {}),
     });
   }
 }

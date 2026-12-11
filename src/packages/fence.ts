@@ -66,20 +66,23 @@
  * but what the ask said the code may read is then what it can read.
  */
 import type { AnyStepDef, StepContext } from "../core.js";
-import { gitTokens, keepGitTokens, secretScopesOf, type HttpCapability, type SecretScope, type SecretsCapability, type ShellCapability } from "../capabilities.js";
+import { gitTokens, keepGitTokens, secretScopesOf, type HttpCapability, type NodeClaimsCapability, type SecretScope, type SecretsCapability, type ShellCapability } from "../capabilities.js";
 import type { AuthoringCapability } from "../authoring.js";
+import { nodeOfSubject } from "../graph/claims.js";
 import type { JobsCapability } from "../jobs.js";
 import type { PeersCapability } from "../peers.js";
 import type { PlacesCapability } from "../people.js";
 import type { ProposalsCapability } from "../proposals.js";
 import type { RunsCapability } from "../runs.js";
 import type { Upstream, WorkspaceStore } from "../workspace.js";
+import type { PackageCache } from "./cache.js";
+import { readPackage } from "./format.js";
 import { nodeFilesAs, type NodeFilesCapability } from "../node-files.js";
 import type { PayDoor } from "../payments/package-pay.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { ownedBy } from "../graph/scope.js";
 
-export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "sphinx" | "provides">;
+export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "sphinx" | "provides" | "graphTypes">;
 
 /** What strut hands the fence for a package's steps alone, never the shared
  *  bag: `pay`, for a package that holds the grant. */
@@ -89,15 +92,112 @@ export interface FenceDoors {
 
 /** The fence of every custom step whose ACTIVE version came from a package,
  *  by type — what `buildRegistry` wraps. */
-export async function workspaceFences(workspace: Pick<WorkspaceStore, "listSteps">): Promise<Record<string, Fence>> {
+export async function workspaceFences(
+  workspace: Pick<WorkspaceStore, "listSteps">,
+  graphTypesOf?: (u: Pick<Upstream, "graphTypes" | "digest">) => Promise<string[]>,
+): Promise<Record<string, Fence>> {
   const out: Record<string, Fence> = {};
   for (const s of await workspace.listSteps()) {
     if (s.upstream) {
       const { package: pkg, secrets, git, pay, sphinx, provides } = s.upstream;
-      out[s.type] = { package: pkg, secrets: secrets ?? [], ...(git ? { git } : {}), ...(pay ? { pay } : {}), ...(sphinx ? { sphinx } : {}), ...(provides ? { provides } : {}) };
+      const graphTypes = graphTypesOf ? await graphTypesOf(s.upstream) : s.upstream.graphTypes;
+      out[s.type] = {
+        package: pkg,
+        secrets: secrets ?? [],
+        ...(git ? { git } : {}),
+        ...(pay ? { pay } : {}),
+        ...(sphinx ? { sphinx } : {}),
+        ...(provides ? { provides } : {}),
+        ...(graphTypes?.length ? { graphTypes } : {}),
+      };
     }
   }
   return out;
+}
+
+/** Assert that `node` (`<Type>/<name>`) belongs to a graph type declared in
+ *  `fence.graphTypes` (a package's `graph/*.yaml`). Throws `node_claims_fenced:`
+ *  when the node name is invalid or its type was not declared by the package. */
+export function assertNodeTypeInFence(node: string, caller: string, fence: Pick<Fence, "package" | "graphTypes">): void {
+  const at = nodeOfSubject(node);
+  if (!at) {
+    throw new Error(`node_claims_fenced: a node is named <Type>/<name> of a package's type, not "${node}"`);
+  }
+  const declared = fence.graphTypes ?? [];
+  if (!declared.includes(at.type)) {
+    const list = declared.length ? `declares only ${declared.join(", ")}` : "declares no graph types";
+    throw new Error(`node_claims_fenced: ${caller} came from the package ${fence.package}, which ${list} — it may not author or verify claims on ${at.type}`);
+  }
+}
+
+/** `nodeClaims` bound to `held`, the context of the step that holds it as
+ *  the runner made it: what the step passes is the content alone (node,
+ *  text, checks, version, input), never who asks. */
+function boundNodeClaims(cap: NodeClaimsCapability, held: StepContext<any>, check?: (node: string) => void): NodeClaimsCapability {
+  return Object.freeze<NodeClaimsCapability>({
+    addClaim({ node, text, checks, sealed }) {
+      check?.(node);
+      return cap.addClaim({ node, text, checks, ...(sealed ? { sealed } : {}) }, held);
+    },
+    verify({ node, version, input, claims, explicit }) {
+      check?.(node);
+      return cap.verify({ node, version, input, ...(claims ? { claims } : {}), ...(explicit !== undefined ? { explicit } : {}) }, held);
+    },
+  });
+}
+
+/** `nodeClaims` as a step from `fence.package` holds it: held to the graph
+ *  types its package declares, speaking as the package — unless an agent
+ *  called it as a tool or an AI-written workflow runs it, when it is the
+ *  AI's — and never a sealed caller (no frame, no page), whatever runs it. */
+export function fencedNodeClaims(cap: NodeClaimsCapability, type: string, fence: Fence, ctx: StepContext<any>): NodeClaimsCapability {
+  const held = { ...ctx, frame: undefined, app: undefined, package: fence.package } as StepContext<any>;
+  return boundNodeClaims(cap, held, (node) => assertNodeTypeInFence(node, type, fence));
+}
+
+/** The graph types an installed release declares: its upstream's, else — a
+ *  release installed before they were recorded — read once off the
+ *  release's directory in the package cache, so an older install needs no
+ *  reinstall to claim its nodes. */
+export function graphTypesResolver(cache: Pick<PackageCache, "dirOf">): (u: Pick<Upstream, "graphTypes" | "digest">) => Promise<string[]> {
+  const read = new Map<string, Promise<string[]>>();
+  return (u) => {
+    if (u.graphTypes) return Promise.resolve(u.graphTypes);
+    if (!u.digest) return Promise.resolve([]);
+    let p = read.get(u.digest);
+    if (!p) {
+      p = readPackage(cache.dirOf(u.digest))
+        .then((info) => info.items.filter((i) => i.kind === "type").map((i) => i.name).sort())
+        .catch(() => []);
+      read.set(u.digest, p);
+    }
+    return p;
+  };
+}
+
+/**
+ * A custom step no package shipped, behind what it may not hold: the
+ * trials (an admin's page, or a budgeted job's `knowledge/*` steps, start
+ * them) and the node claims as anyone's own (bound to its context, as a
+ * model's: stamped `ai`, never sealed). Who runs it never widens that.
+ */
+export function holdStep(def: AnyStepDef): AnyStepDef {
+  const out: Record<string, unknown> = { ...def };
+  for (const name of STEP_FUNCTIONS) {
+    const fn = def[name] as ((cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => unknown) | undefined;
+    if (fn) out[name] = (cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => fn.call(def, cfg, heldContext(ctx), ...rest);
+  }
+  return out as unknown as AnyStepDef;
+}
+
+function heldContext(ctx: StepContext<any> | undefined): StepContext<any> {
+  const services = ctx?.services as Record<string, unknown> | undefined;
+  if (!ctx || !services || typeof services !== "object" || (!("trials" in services) && !("nodeClaims" in services))) return ctx as StepContext<any>;
+  const { trials: _trials, nodeClaims, ...rest } = services;
+  const held = { ...ctx, frame: undefined, app: undefined, agentTool: true } as StepContext<any>;
+  const view = { ...rest, ...(nodeClaims ? { nodeClaims: boundNodeClaims(nodeClaims as NodeClaimsCapability, held) } : {}) };
+  UNFENCED.set(view, unfencedServicesOf(services));
+  return { ...ctx, services: view };
 }
 
 /** `secrets` as a step from `fence.package` may read it — and manage what
@@ -230,6 +330,8 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     ...(services["sphinx"] && keepsSphinx(ctx, fence) ? { sphinx: services["sphinx"] } : {}),
     // Its node files are its package's folder (src/node-files.ts).
     ...(services["nodeFiles"] ? { nodeFiles: nodeFilesAs(services["nodeFiles"] as NodeFilesCapability, fence.package) } : {}),
+    // Its node claims are fenced to the graph types its package declares (`graph/*.yaml`).
+    ...(services["nodeClaims"] ? { nodeClaims: fencedNodeClaims(services["nodeClaims"] as NodeClaimsCapability, type, fence, ctx) } : {}),
     // What people earn, recorded as this package's rows (src/payments/package-pay.ts).
     ...(fence.pay && doors.pay
       ? { pay: doors.pay(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.workflow ? { workflow: ctx.workflow } : {}), runId: ctx.runId, path: ctx.path }) }

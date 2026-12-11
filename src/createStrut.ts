@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { AnyStepDef, Flow, McpServer, OnNodeMark, OnWriteMark, PeerOpen, RunAttachment, StepRegistry, RunEvent, RunResult, RunSummary, RunTrial, StepContext } from "./core.js";
+import { accessedNodesOf, type AnyStepDef, type Flow, type McpServer, type OnNodeMark, type OnWriteMark, type PeerOpen, type RunAttachment, type StepRegistry, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepContext } from "./core.js";
 import type { RunStore } from "./store.js";
 import { FileRunStore, MemoryRunStore, countSteps, generateRunId, localRuns, summarizeFromEvents } from "./store.js";
 import { RunArchiveError, archiveFromEnv, checkArchive, errorText, type RunArchive } from "./run-archive.js";
@@ -177,7 +177,7 @@ import { LISTING_MAX_BYTES, baseProblem, hostPatternProblem, perMinute, reposPro
 import { LISTING_ERROR_STATUS, LISTING_REQUESTS_PER_MINUTE, createRequestsDesk, type RequestsDesk } from "./packages/index-requests.js";
 import { LISTINGS_FILE, createPublisherListings } from "./packages/publisher-listings.js";
 import { packageCache } from "./packages/cache.js";
-import { workspaceFences, type FenceDoors } from "./packages/fence.js";
+import { graphTypesResolver, workspaceFences, type FenceDoors } from "./packages/fence.js";
 import { payDoor } from "./payments/package-pay.js";
 import { PACKAGE_DIGEST, PACKAGE_NAME } from "./packages/format.js";
 import { latestFirst, type BeforeEdit, type ItemKind } from "./packages/latest-first.js";
@@ -207,14 +207,15 @@ import { createTrials, SEED_SPEAKER, type TrialsCapability } from "./trials.js";
 import type { PageClaim } from "./claims-schemas.js";
 import { MergeConflict, MergeRefused } from "./branch-merge.js";
 import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSources } from "./concept-sources.js";
-import { graphFor, graphView, mayQueryRaw, readerFor, listFor, type GraphReaders, type PrivateDomains } from "./graph/scope.js";
+import { graphFor, graphView, mayQueryRaw, sealedHeldBy, readerFor, listFor, type GraphReaders, type PrivateDomains } from "./graph/scope.js";
 import { isStrutType } from "./graph/strut-schemas.js";
 import { projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
 import type { ClaimsReader } from "./graph/claims.js";
-import { buildClaimsAuthoring, type ClaimsReconcileOutcome } from "./claims-authoring.js";
+import { buildClaimsAuthoring, nodeClaimsCapability, type ClaimsReconcileOutcome } from "./claims-authoring.js";
+import { withoutSealed } from "./ledger.js";
 import { createStt, type SttService } from "./audio/stt.js";
 import { createTts, type TtsService } from "./audio/tts.js";
 import { audioRoutes, speakRoutes } from "./audio/routes.js";
@@ -2848,10 +2849,13 @@ export async function createStrut<TServices = unknown>(
   const fenceDoors: FenceDoors = { pay: payDoor({ ledger, ledgerIfAny, ...(opts.tasks?.now ? { now: opts.tasks.now } : {}) }) };
   /** The workspace's registry: core, lib and its custom steps, a step a
    *  package installed behind that package's fence (src/packages/fence.ts). */
+  /** The graph types each installed release declares (a release from before
+   *  they were recorded: read off its directory in the package cache). */
+  const graphTypesOf = graphTypesResolver(packageCache(dataDir));
   const workspaceRegistry = async () =>
     buildRegistry(await workspace.materializeCustomSteps(), {
       loadVersion: loadStepVersion,
-      fences: await workspaceFences(workspace),
+      fences: await workspaceFences(workspace, graphTypesOf),
       doors: fenceDoors,
       ...(sandboxedCustomSteps ? { sandboxed: sandboxedCustomSteps } : {}),
     });
@@ -3147,6 +3151,8 @@ export async function createStrut<TServices = unknown>(
   // never on `workspace.graph`.
   const claimsEnabled = opts.claims ?? bootEnv()["STRUT_CLAIMS"] !== "0";
   const claimsGraph = claimsEnabled ? workspace.graph : undefined;
+  // An eval's sealed claims are kept in a reserved namespace: a graph whose own namespace has that name is refused, never hidden.
+  if (claimsGraph) await (await import("./graph/claims.js")).assertSealedNamespaceFree(claimsGraph);
   // The job index (plans/job-claims.md §1–§2): a job subject's node is
   // upserted from its record, its active version is its newest turn.
   const claimsJobs = (services as Record<string, unknown>)["jobs"] as JobsCapability | undefined;
@@ -3217,7 +3223,9 @@ export async function createStrut<TServices = unknown>(
   if (claimsAuthoring && verifier) {
     journeyClaims = {
       reconcile: (apps) => claimsAuthoring.reconcileAppClaims(apps),
-      verify: (app, o) => verifier.verifyApp(app, o),
+      // Whoever asks (`app/verify`, a journey's play) sees an eval's sealed
+      // claims as GET /claims does: not at all.
+      verify: async (app, o) => withoutSealed(await verifier.verifyApp(app, o)),
       ledger: (app) => verifier.appLedger(app),
       // A web play of a node a package keeps (plans/workspace-journey-claims.md):
       // its journeys recorded as its claims, then each play as their
@@ -3272,6 +3280,18 @@ export async function createStrut<TServices = unknown>(
   if (claimsGraph && claimsAuthoring && verifier && !(services as Record<string, unknown>)["knowledge"]) {
     (services as Record<string, unknown>)["knowledge"] = createKnowledge({ graph: claimsGraph, claims: claimsAuthoring, verifier, store, ...(branchesCap ? { branches: branchesCap } : {}) });
   }
+  // Claims and verification on package-owned graph nodes (Contract §5):
+  // backs `node/add-claim` and `node/verify`, fenced per package.
+  if (claimsAuthoring && verifier && !(services as Record<string, unknown>)["nodeClaims"]) {
+    const typeKeepers = async (type: string) => {
+      const out: string[] = [];
+      for (const p of await listInstalledPackages({ workspace, cache: packageStore, ...(graph ? { graph } : {}) }).catch(() => [])) {
+        if ((await graphTypesOf({ ...(p.graphTypes ? { graphTypes: p.graphTypes } : {}), digest: p.digest ?? "" })).includes(type)) out.push(p.package);
+      }
+      return out;
+    };
+    (services as Record<string, unknown>)["nodeClaims"] = nodeClaimsCapability({ claims: claimsAuthoring, verifier, workspace, graphTypesOf, typeKeepers });
+  }
   // Trials and tests (src/trials.ts, plans/claim-trials.md): a claim's
   // cases run as trials, and two wordings of a page run against the same
   // checks. What the Knowledge app's checks are read and run through.
@@ -3286,7 +3306,20 @@ export async function createStrut<TServices = unknown>(
       ...(conceptSources ? { sources: conceptSources } : {}),
       ...(history ? { history } : {}),
       hasWorkflow: async (name) => !!(await workspace.getWorkflow(name).catch(() => null)),
-      run: (workflow, input, o) => run(workflow, input, o),
+      validateParams: async (workflow, params) => {
+        const flow = await workspace.getWorkflow(workflow).catch(() => null);
+        if (!flow) return null;
+        return grantWidenedBy(flow, params, registry);
+      },
+      budget: async (job) => (services as { jobs?: Pick<JobsCapability, "budget"> }).jobs?.budget?.(job),
+      run: async (workflow, input, o) => {
+        if (o.params && Object.keys(o.params).length) {
+          const flow = await workspace.getWorkflow(workflow);
+          const widened = grantWidenedBy(flow, o.params, registry);
+          if (widened) throw new Error(`params may not widen what the workflow "${workflow}" allows — more tools, or fewer approvals: ${widened}`);
+        }
+        return run(workflow, input, o);
+      },
       // A job's case runs as a job of its own, closed as `DELETE /jobs/:id` closes one once it is judged.
       jobs: {
         workflows: JOB_WORKFLOWS,
@@ -3295,6 +3328,9 @@ export async function createStrut<TServices = unknown>(
           await deleteJob(shell, jobRoot(dataDir, id), id, releaseWith(registry, services));
         },
       },
+      ...((services as Record<string, unknown>)["artifacts"]
+        ? { artifacts: (services as Record<string, unknown>)["artifacts"] as { dir(runId: string): Promise<string>; list(runId: string): Promise<string[]> } }
+        : {}),
     });
     (services as Record<string, unknown>)["trials"] = trials;
     // The pages strut ships carry their claims and cases; a test branch a restart left goes.
@@ -4972,7 +5008,7 @@ export async function createStrut<TServices = unknown>(
 
   // The Claims panel's HTTP door (plans/claims.md §2 "UI", §4.2). Before
   // the `/:version` catch-all below: it serves `/workflows/:name/evidence`.
-  claimsRoutes(app, { claims: claimsAuthoring, verifier });
+  claimsRoutes(app, { claims: claimsAuthoring, verifier, isAdmin: async (c) => carriesApiKey(c) && (await scopeOf(c)) === "full" });
 
   app.get("/workflows/:name/:version", async (c) => {
     const { name, version } = c.req.param();
@@ -8687,7 +8723,7 @@ export async function createStrut<TServices = unknown>(
   const graphReaderOf = async (c: Context) => readerFor(graph!, opts.graphReaders, await graphRouteKind(c), privates);
   /** The per-type counts and change feed name what the graph holds: only
    *  for a reader that may read all of it. */
-  const readsWholeGraph = async (c: Context) => mayQueryRaw(listFor(opts.graphReaders, await graphRouteKind(c)), graph!.reader, graph!.namespace);
+  const readsWholeGraph = async (c: Context) => mayQueryRaw(listFor(opts.graphReaders, await graphRouteKind(c)), graph!.reader, graph!.namespace, sealedHeldBy(graph!, graph!.query.bind(graph!)));
   app.get("/graph/nodes/:ref_id", async (c) => {
     if (!graph) return c.json({ error: "this deployment has no graph" }, 501);
     const ref_id = c.req.param("ref_id");
@@ -8713,7 +8749,13 @@ export async function createStrut<TServices = unknown>(
     const cfg = step.input.parse({ ref_id: q("ref_id"), node_type: q("node_type"), name: q("name"), children: q("children") });
     const view = graphView(graph, opts.graphReaders, await graphRouteKind(c), privates);
     const out: unknown = await step.run(cfg, { services: { graph: view } } as never);
-    return c.json(typeof out === "string" ? { message: out } : { node: out });
+    if (typeof out === "string") return c.json({ message: out });
+    const acc = accessedNodesOf(out)?.[0];
+    return c.json({
+      node: out,
+      ...(acc?.version ? { version: acc.version } : {}),
+      ...(acc?.treeVersion ? { treeVersion: acc.treeVersion } : {}),
+    });
   });
 
   // The names of one type's nodes a typed fragment matches — the Run
@@ -11728,7 +11770,22 @@ export async function createStrut<TServices = unknown>(
     if (works !== undefined && !(Number.isInteger(Number(works)) && Number(works) >= 1 && Number(works) <= 50)) return c.json({ error: "works is a whole number from 1 to 50" }, 400);
     const concept = c.req.query("concept");
     const tree = c.req.query("tree");
-    const out = await knowledge.compare({ branch: name, ...(concept ? { concept } : {}), ...(tree ? { tree } : {}), ...(works ? { works: Number(works) } : {}) });
+    const rawScope = c.req.query("scope");
+    if (rawScope !== undefined && rawScope !== "node" && rawScope !== "tree") return c.json({ error: 'scope must be "node" or "tree"' }, 400);
+    const rawSealed = c.req.query("includeSealed");
+    const includeSealed = rawSealed === "true" || rawSealed === "1";
+    if (includeSealed) {
+      if (!carriesApiKey(c)) return unauthorized(c);
+      if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: includeSealed requires admin (full) scope" }, 403);
+    }
+    const out = await knowledge.compare({
+      branch: name,
+      ...(concept ? { concept } : {}),
+      ...(tree ? { tree } : {}),
+      ...(rawScope ? { scope: rawScope } : {}),
+      ...(works ? { works: Number(works) } : {}),
+      ...(includeSealed ? { includeSealed: true } : {}),
+    });
     return "error" in out ? c.json(out, 400) : c.json(out);
   });
 

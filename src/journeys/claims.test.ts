@@ -114,7 +114,10 @@ describe("an app's claims, recorded from its journeys", () => {
     const spec = nodeJourneyCheckSpec("sign-in");
     assert.deepEqual([spec.name, spec.type, spec.config, spec.policy], ["sign-in", undefined, undefined, "manual"]);
     assert.match(spec.description!, /sign-in/);
-    assert.equal(journeyOfCheck({ name: "sign-in" }), "sign-in");
+    assert.equal(journeyOfCheck({ name: "sign-in", description: spec.description }), "sign-in");
+    // An external check another door wrote on the node (node/add-claim) is no journey's.
+    assert.equal(journeyOfCheck({ name: "sign-in" }), undefined);
+    assert.equal(journeyOfCheck({ name: "sign-in", description: "A person signs off on the release" }), undefined);
     assert.equal(nodeVersion({ app: "a1", api: "b2" }), nodeVersion({ api: "b2", app: "a1" }));
     assert.notEqual(nodeVersion({ app: "a1", api: "b2" }), nodeVersion({ app: "a2", api: "b2" }));
     assert.match(nodeVersion(undefined), /^[0-9a-f]{16}$/);

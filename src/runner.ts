@@ -36,6 +36,8 @@ import { appSessionId, hostSessionId, peerSessionId, publicSessionId, type Sessi
 import { bindGraph } from "./graph-writes.js";
 import { bindNodeFiles } from "./node-files.js";
 import { bindBranch, branchOfServices, type BranchesCapability } from "./branches.js";
+import { withEval } from "./graph/scope.js";
+import type { GraphBackend } from "./graph/backend.js";
 import { outputTooBig } from "./output-cap.js";
 import { guardEscapes } from "./escaped-errors.js";
 import { shellCapability } from "./capabilities.js";
@@ -135,7 +137,7 @@ export interface RunOptions<TServices = unknown> {
    *  past the chain's end. strut's dispatch is the one site that sets it. */
   onWrite?: OnWriteMark;
   /** Recorded on a check run's `run.start` (see `RunEvent.verify`). */
-  verify?: { checkId: string; subject: string; sourceRunId: string };
+  verify?: NonNullable<RunEvent["verify"]>;
   /** The run is the AI's whatever its workflow (src/reach.ts): the meta
    *  surface's single-step runs, whose config a model wrote. */
   aiAuthored?: boolean;
@@ -559,17 +561,28 @@ function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "or
 
 
 /** A trial schedules nothing (`RunTrial`, src/trials.ts): an automation's
- *  fires are runs of their own, outside it. The consumer's bag is never
- *  mutated. What else a trial holds (a job, a proposal, a run on another
- *  strut) its steps hold themselves, from `ctx.trial`. */
-function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined): TServices {
-  if (!trial || services == null || typeof services !== "object") return services;
-  const automations = (services as { automations?: { api?: Record<string, unknown> } }).automations;
-  if (!automations?.api) return services;
-  const refuse = async () => {
-    throw new Error(`${TRIAL_HELD} — nothing was scheduled`);
-  };
-  return { ...services, automations: { ...automations, api: { ...automations.api, create: refuse, update: refuse, fire: refuse } } };
+ *  fires are runs of their own, outside it. And a run that is part of an
+ *  eval — a trial's (the solver), or a run of a job that runs trials (the
+ *  trials capability's `isEvalJob`, asked at each query) — reads its graph
+ *  with raw queries off (graph/scope.ts `withEval`). The consumer's bag is
+ *  never mutated. What else a trial holds (a job, a proposal, a run on
+ *  another strut) its steps hold themselves, from `ctx.trial`. */
+function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, job?: string): TServices {
+  if (services == null || typeof services !== "object") return services;
+  const bag = services as { automations?: { api?: Record<string, unknown> }; graph?: GraphBackend; trials?: { isEvalJob?(job: string): boolean } };
+  const trials = bag.trials;
+  const evalRun = trial ? () => true : job && typeof trials?.isEvalJob === "function" ? () => trials.isEvalJob!(job) : undefined;
+  if (!trial && !evalRun) return services;
+  const out: Record<string, unknown> = { ...(services as object) };
+  if (evalRun && bag.graph) out["graph"] = withEval(bag.graph, evalRun);
+  const automations = bag.automations;
+  if (trial && automations?.api) {
+    const refuse = async () => {
+      throw new Error(`${TRIAL_HELD} — nothing was scheduled`);
+    };
+    out["automations"] = { ...automations, api: { ...automations.api, create: refuse, update: refuse, fire: refuse } };
+  }
+  return out as TServices;
 }
 /** `ctx.park` for one run: a `ParkedError` when something here can wake
  *  the run, else an ordinary error that fails the step. */
@@ -751,7 +764,7 @@ async function executeRun<TServices = unknown>(
         opts?.continues,
       ),
       branch,
-    ), opts?.trial), runId),
+    ), opts?.trial, opts?.job), runId),
     {
       runId,
       ...(opts?.job ? { job: opts.job } : {}),

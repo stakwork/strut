@@ -40,6 +40,7 @@
  * supporting it would mean new data shapes there.
  */
 import type { GraphBackend } from "./backend.js";
+import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
 import type { Row } from "./engine.js";
 import { namespaceName } from "./ladybug/namespaces.js";
 import { mergedInto } from "./ladybug/merge.js";
@@ -235,6 +236,7 @@ function scope(asked: string[] | undefined, own: string, reads?: ReaderList): st
   for (const raw of list) {
     const ns = namespaceName(String(raw), own);
     if (ns === null) throw new GraphReadError("INVALID_NAMESPACE", `${String(raw)} is not a namespace name`);
+    if (isSealedNamespace(ns)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     if (reads && !readsNamespace(reads, ns, own)) continue;
     if (!out.includes(ns)) out.push(ns);
   }

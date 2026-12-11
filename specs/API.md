@@ -638,7 +638,7 @@ for any other scope, and a 404 on a strut with no graph workspace.
 | GET    | `/branches`        | — | 200 `{ branches: ConceptBranch[] }`, by name |
 | POST   | `/branches`        | `{ name, from?: "main" \| "empty" }` | 201 `ConceptBranch` |
 | DELETE | `/branches/:name`  | — | 200 `{ name, pages, kept? }` |
-| GET    | `/branches/:name/compare?concept=\|tree=&works=` | — | 200 `KnowledgeCompare` |
+| GET    | `/branches/:name/compare?concept=\|tree=&scope=node\|tree&works=&includeSealed=` | — | 200 `KnowledgeCompare` |
 | POST   | `/branches/:name/merge` | `{ dryRun?: boolean }` | 200 `MergeResult` |
 
 `ConceptBranch` is `{ name, namespace, createdAt, createdBy?, from, pages,
@@ -666,23 +666,31 @@ has) and `knowledge/add-evidence` records a person's word about the run it
 cites, on that run's branch.
 
 `GET /branches/:name/compare` sets main against the branch over the same
-claims: one page (`concept`), a tree (`tree`: its root's name, the root
-and every page under it on main), or, with neither, every page that
-carries claims; `works` (1–50, default 10) is the most works listed on each
-side of a claim. `KnowledgeCompare` is `{ branch, concept?, tree?, claims,
-totals }`. Each of `claims` is `{ concept, id, text, changed, main, branch,
-outcome }`: `changed` when the branch's page reads otherwise than main's
-(their versions differ); `main` and `branch` are each `{ version?, status,
-supports, refutes, works }` — the page's version on that side (absent: no
-page of the name there), the claim's status there, the verdicts on that
-side's CURRENT page (one per check per work), and the works judged there,
-newest first, each `{ workflow, run, version, current, supports, content?,
-by?, at }`; `outcome` is `better | worse | same` by the share of supporting
-verdicts on each side's current page, `unmeasured` while a side has none.
-`totals` is `{ better, worse, same, unmeasured, main: { supports, refutes },
-branch: { supports, refutes } }`. 404 for no such branch, 400 for a tree
-main has no root of, 409 where the claims layer is off. The same read is
-the `knowledge/compare` step.
+claims: one Concept (`concept`), a tree (`tree`: its root's name, the root
+and every Concept under it on main), or, with neither, every Concept that
+carries claims; `scope` (`node | tree`, default `node`) selects each
+Concept's own `version` vs the whole subtree's `treeVersion` — an eval's
+measure, which trial runs record; `works` (1–50, default 10) is the most works
+listed on each side of a claim; `includeSealed=true` (admin auth required)
+includes sealed Claims. `KnowledgeCompare` is `{ branch, concept?, tree?,
+scope, claims, totals, cases, suite }`. Each of `claims` is `{ concept, id,
+text, sealed?, changed, main, branch, outcome, p, shareDelta }`: `changed`
+when the branch's version differs from main's; `main` and `branch` are each
+`{ version?, status, supports, refutes, count: { passed, judged, low },
+works }` (`low` is the one-sided 95% Clopper–Pearson lower bound, `null`
+when `judged === 0`); `outcome` is `better | worse` only when two-sided
+Fisher exact `p < 0.05`, `same` when both sides are measured and `p >= 0.05`,
+`unmeasured` while a side has none. `totals` is `{ better, worse, same,
+unmeasured, main: { supports, refutes }, branch: { supports, refutes } }`.
+`cases` reports per-`TestCase` fractional `pass_rate` (`{ caseId, workflow,
+name?, main: { runs, passed, judged, mean_pass_rate }, branch: { … } }`)
+and `suite` reports `{ main_pass_rate, branch_pass_rate, delta, passed_main,
+judged_main, passed_branch, judged_branch, runs_main, runs_passed_main,
+runs_branch, runs_passed_branch, p }` (unweighted mean across measured cases;
+`p` the two-sided Fisher exact over the case runs, a run passing when every
+verdict on it did). 404 for no such branch,
+400 for an invalid `scope` or a tree main has no root of, 409 where the claims
+layer is off. The same read is the `knowledge/compare` step.
 
 `POST /branches/:name/merge` (`src/branch-merge.ts`, item e) applies what
 the branch changed since its fork onto main — `base..<name>` under
@@ -747,32 +755,62 @@ own app draws them).
 
 ### 5.9 A node's claims (`src/journeys/claims.ts`; `plans/workspace-journey-claims.md`)
 
-A NODE a package keeps (a workspace: the `Workspace` node of the package
-that keeps repositories) is a subject too, `{ kind: "node", name:
-"<Type>/<name>" }` — the live node of that graph type with that `name`;
-strut names no such type and never takes one of its own (`StrutApp`,
-`Concept`, `Claim`, …): `GET /claims` answers 400, and `journeys.web`
-refuses it before anything is played. Its claims are the journeys strut played for
-it: a package's step calls `ctx.services.journeys.web({ …, node: { type,
-name } })`, and the folder's journeys are recorded as its claims (one per
-file, its `claim:` the text, its one check external and named by the
-file, policy `manual`, the speaker `yaml`; exact, as an app's), then each
-result as its evidence. The answer is the run (`{ app, target: "web",
-commits?, results }`) with `node`, `claims` (the rows below) and, when
-they were not recorded, `notRecorded`. No door writes one: `GET
-/claims?kind=node&name=Workspace/stadeum` reads them (`ClaimListing`).
+A NODE a package keeps (e.g., `Workspace/stadeum` or `EnvTask/sample-1`) is a
+subject too, `{ kind: "node", name: "<Type>/<name>" }` — the live node of that
+graph type with that `name`; strut names no such type and never takes one of
+its own (`StrutApp`, `Concept`, `Claim`, …): `GET /claims` and `POST /claims`
+answer 400, and `journeys.web` refuses it before anything is played.
 
-A play is evidence ABOUT the node itself, sourced to the run that played
-it (`StrutRun`), with `source.context: { path: "node:<Type>/<name>/<journey>",
-version, commits?, mode, job? }`: `version` is a hash of `commits`, the
-commit each repository was at. The node's active version is the newest
-any of its evidence recorded, so status is `supported` or `refuted` on
-it, `stale` once a later play saw other commits without the claim, or
-`unknown`. A result that never reached the app (step 0) writes nothing.
+Two doors write and verify a node's claims:
+- **Journeys:** a package's step calls `ctx.services.journeys.web({ …, node: {
+  type, name } })`, recording each journey as a claim (external check named by
+  file, `manual`, `yaml`) and each result as Evidence (`recordNodePlay`).
+- **Executable node claims:** `POST /claims` (`subjects: [{ kind: "node",
+  name }]`), `POST /claims/:id/{attach,detach}`, and the `node/add-claim` step
+  dynamically register `Claim —ABOUT→ <Type>` and `Evidence —ABOUT→ <Type>` on
+  first write. `POST /nodes/:type/:name/verify` (gated; supports slashed names,
+  body `{ version, input, claims?, explicit? }`) and the `node/verify` step run
+  the node's executable Checks and record Evidence `ABOUT` the node with
+  `SourceContext.version = version` and `HAS_SOURCE → StrutRun` of the
+  verifying run. Both `node/add-claim` and `node/verify` are fenced per package
+  (`src/packages/fence.ts`, `upstream.graphTypes`) to graph types declared in
+  the calling package's `graph/*.yaml`.
+
+`GET /claims?kind=node&name=<Type>/<name>` reads them (`ClaimListing`; sealed
+claims require admin auth + `?includeSealed=true`, same on `GET /claims`,
+`GET /workflows/:name/evidence`, and `GET /branches/:name/compare`).
+
+A play or verification is evidence ABOUT the node itself, sourced to the run
+that played or verified it (`StrutRun`), with `source.context: { path, version,
+commits?, mode?, job?, checkVersion?, checkRun? }`. The node's active version
+is the newest any of its evidence recorded, so status is `supported` or
+`refuted` on it, `stale` once a later verification saw another version without
+the claim, or `unknown`. A result that never reached the app (step 0) writes
+nothing.
 
 Read by `journeys/claims { type, name }` → `{ node, journeys: rows }`,
 the rows of §5.8. A deliverable `{ kind: "claims", node: "<Type>/<name>" }`
 hands them over (strut's own app draws them).
+
+### 5.10 Sealed claims (`SEALED_CLAIMS_NAMESPACE = "sealed"`)
+
+An eval's claims. `sealed: true` stores the `Claim`, its `Check`(s), and its
+`Evidence` (plus their edges) in the reserved `"sealed"` namespace (`editClaim` /
+`addCheck` / `editCheck` inherit it; `TestCase` stays in the default namespace).
+Who decides is the caller, never a parameter or a budget: `POST /claims` takes
+`sealed: true` with a full-scope key; `knowledge/add-check` and `node/add-claim`
+take it from strut's admin page or a step of a workflow `sealed: true` (a
+harness), and a `claims:` block only in such a workflow's own YAML — never from
+an agent's tool call, a trial's run, an ordinary workflow, a package's files or
+the meta surface's tools. The same callers read them: `GET /claims`,
+`GET /workflows/:name/evidence`, `GET /branches/:name/compare` and
+`POST /nodes/:type/:name/verify` with `?includeSealed=true` and a full-scope key,
+and `knowledge/{checks,compare,claims}` and `node/verify` for the admin page or a
+sealed harness; every other caller's answer leaves them out (a verify still runs
+them). Ordinary `graph/*` reads leave the `"sealed"` namespace out and refuse it
+named. Raw Cypher (`graph/query`) is refused only in an eval's runs (a trial, a
+job that runs trials on claims sealed ones judge) and to a reader whose
+`graphReaders` list does not name `"sealed"`.
 
 ## 6. Control a run
 
@@ -3873,7 +3911,7 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. Each with `git: true` and `pay: true` when its `strut.yaml` requires them ("Git credentials by host", "A package records pay" below), and `missing: { secrets, binaries?, runtimes?, images?, types? }`: `types` the task types its apps declare that are not turned on here ("An app's task types" below), present when they declare any. Each says its `home` (`PackageHome`): where its newest version is kept and where a change to it goes — `{ here: true }` (this box's own catalog: Commit… releases it here), `{ repository }` (opened here, or followed from a branch; `host/owner/name`), `{ peer }` (a team's, followed from that peer's `main`) or `{ publisher, url? }` (installed by a person, or followed from a catalog at an address). A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }`, and it and one kept here `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
+| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. `graphTypes`: the types its release declares (`graph/*.yaml`), absent for a release from before they were recorded. Each with `git: true` and `pay: true` when its `strut.yaml` requires them ("Git credentials by host", "A package records pay" below), and `missing: { secrets, binaries?, runtimes?, images?, types? }`: `types` the task types its apps declare that are not turned on here ("An app's task types" below), present when they declare any. Each says its `home` (`PackageHome`): where its newest version is kept and where a change to it goes — `{ here: true }` (this box's own catalog: Commit… releases it here), `{ repository }` (opened here, or followed from a branch; `host/owner/name`), `{ peer }` (a team's, followed from that peer's `main`) or `{ publisher, url? }` (installed by a person, or followed from a catalog at an address). A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }`, and it and one kept here `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
 | POST   | `/packages/build` | `BuildRequest` → 201 `{ package, version, digest, files, requires, warnings, leftToInstaller, suggested }` (`src/packages/build.ts`): a package built from this workspace into the cache. With `dryRun: true`, 200 and the same answer with nothing kept: the package page's preview of what comes along. Both pack the package as the archive route would and read it back as a fetching strut does: one past what a strut fetches (10,000 files, 256 MB unpacked, 64 MB as `.tar.gz`) is 400 `package_unarchivable: …`, and nothing is kept. A person's act like install: full scope, one at a time with install and uninstall |
 | POST   | `/packages/export` | A `BuildRequest` (`version` optional, default `export-<date>`). Runs the build DETACHED (a big app's build outlasts one request): 202 `{ export: { id: "exp_…", status: "running", package, version } }`. Poll `GET /packages/export/:id` → `{ export: { id, status: running\|done\|failed, package, version, digest?, warnings?, error? } }` (404 once forgotten: the last 20 are kept, in memory); the file is `GET /packages/:publisher/:name/archive?digest=<digest>&format=zip`. No release, channel or publisher key. 400 for a malformed request; a build's refusal is the record's `error`. Full scope, one at a time with the other package writes |
 | POST   | `/packages/import` | Body: an exported `.zip` (`application/zip`). 200 a PREVIEW `{ package, version, digest, description, items: [{ kind, name }], requires }`, nothing installed; with `?install=true`, 202 `{ install }` — the ordinary install of the same file (`file:` of the cached package) in the background, followed at `GET /packages/installs/:id`. 400 `bad_package: …` for a file that is no zip, a path out of the directory, or no package in it; the install's own refusals as `POST /packages/install`. Full scope |

@@ -6,7 +6,7 @@ import { hashedUrl } from "../strut-resolve-hook.js";
 import type { AnyStepDef, StepRegistry } from "../core.js";
 import { parseStepRef } from "../step-ref.js";
 import { formatStepLint, lintStepSource } from "../step-lint.js";
-import { fenceStep, type Fence, type FenceDoors } from "../packages/fence.js";
+import { fenceStep, holdStep, type Fence, type FenceDoors } from "../packages/fence.js";
 import type { SandboxedSteps } from "../step-runner.js";
 
 /** Where a registered step type came from. */
@@ -88,7 +88,7 @@ export async function resolveStep(registry: StepRegistry, ref: string): Promise<
       await warnPastServices(path, ref);
       // Container mode: a version's code runs in the sandbox, as an active
       // one's; a package's, behind its fence, in this process.
-      const def = upstream ? fenceStep(await importStepDef(path), upstream, pins.doors) : pins.sandboxed ? await sandboxedStep(pins.sandboxed, path) : await importStepDef(path);
+      const def = upstream ? fenceStep(await importStepDef(path), upstream, pins.doors) : pins.sandboxed ? await sandboxedStep(pins.sandboxed, path) : holdStep(await importStepDef(path));
       // Also answer a plain `registry["type@vN"]` from now on (still hidden
       // from `Object.keys`): the sync lookups — validate, the agent's tool
       // building — see a pin that has been resolved once.
@@ -404,6 +404,10 @@ export async function buildRegistry(
     else Object.defineProperty(registry, LOAD_ERRORS, { value: errors, enumerable: false, configurable: true });
     for (const [name, fence] of Object.entries(opts?.fences ?? {})) {
       if (sources[name] === "custom") registry[name] = fenceStep(registry[name]!, fence, opts?.doors);
+    }
+    // Every other custom step: behind what only strut's own steps hold (src/packages/fence.ts `holdStep`).
+    for (const name of Object.keys(registry)) {
+      if (sources[name] === "custom" && !opts?.fences?.[name]) registry[name] = holdStep(registry[name]!);
     }
   }
 

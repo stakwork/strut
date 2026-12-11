@@ -60,6 +60,9 @@ import type { BranchesCapability } from "./branches.js";
 import type { ConceptSources } from "./concept-sources.js";
 import type { ConceptFiles } from "./concept-seed.js";
 import type { NodeFilesCapability } from "./node-files.js";
+import type { CheckSpecInput, ClaimsResult } from "./claims-authoring.js";
+import type { NodeVerifyResult } from "./verify.js";
+import type { StepContext } from "./core.js";
 
 // ── secrets ────────────────────────────────────────────────────────────────
 
@@ -630,6 +633,17 @@ export function shellCapability(start: StartProgram = startLocal): ShellCapabili
 
 // ── standard bag ───────────────────────────────────────────────────────────
 
+/** Claims on package-owned graph nodes (`kind: "node"`): what `node/add-claim`
+ *  and `node/verify` call. WHO asks is the step's context as the runner made
+ *  it, never the input: strut's admin page and a sealed harness may seal a
+ *  claim and read sealed ones (`sealedCaller`, src/sealed.ts); a package's
+ *  workflow or app is held to the graph types its package declares. A custom
+ *  step holds this bound to its own context (src/packages/fence.ts). */
+export interface NodeClaimsCapability {
+  addClaim(input: { node: string; text: string; checks: CheckSpecInput[]; sealed?: boolean }, ctx: StepContext): Promise<ClaimsResult<{ id: string; checks: string[] }>>;
+  verify(input: { node: string; version: string; input: Record<string, unknown>; claims?: readonly string[]; explicit?: boolean }, ctx: StepContext): Promise<NodeVerifyResult>;
+}
+
 /** The standard capability shape adapters rely on. Consumers extend this with
  *  their own typed services (graph store, llm client, …). */
 export interface StrutCapabilities {
@@ -817,6 +831,10 @@ export interface StrutCapabilities {
    *  each write recorded with its run. Set by the standard server under
    *  `<dataDir>/nodes`. */
   nodeFiles?: NodeFilesCapability;
+  /** Claims and verification on package-owned graph nodes (Contract §5):
+   *  `node/add-claim` and `node/verify`, fenced to each package's declared
+   *  `graph/*.yaml` types. Set by the standard server wherever claims are on. */
+  nodeClaims?: NodeClaimsCapability;
   /** The box's GIT HOSTS (src/git-hosts.ts): strut's own entry and each
    *  installed package's `provides.git`, with the forge steps each names —
    *  what `git/repositories` and `git/pull-request` pick by host. Set by the

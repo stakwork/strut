@@ -16,7 +16,7 @@ import type { AppGrants, AppManifest } from "./apps/manifest.js";
 import { appVersionDir, appsRoot, validateAppName } from "./apps/files.js";
 import { evaluateExpr } from "./expr.js";
 import { inputSchema, parseInputBlock, type InputBlock } from "./input-block.js";
-import { claimsArgSchema, type ClaimsBlock } from "./claims-schemas.js";
+import { claimsBlockSchema, type ClaimsBlock } from "./claims-schemas.js";
 import { bootEnv } from "./env.js";
 import { packagePrefixOf } from "./package-lookup.js";
 import { checkRetain } from "./retention.js";
@@ -92,7 +92,7 @@ export function assertValidWorkflowYaml(yamlStr: string): void {
 export function readClaimsBlock(parsed: unknown): ClaimsBlock | undefined {
   const raw = (parsed as { claims?: unknown } | null)?.claims;
   if (raw == null) return undefined;
-  const r = claimsArgSchema.safeParse(raw);
+  const r = claimsBlockSchema.safeParse(raw);
   if (!r.success) {
     const issues = r.error.issues.map((i) => `${["claims", ...i.path].join(".")}: ${i.message}`).join("; ");
     throw new Error(
@@ -296,6 +296,10 @@ export interface Upstream {
    *  it may spend, in dollars, unless an admin set a cap of their own
    *  (`workflowRunCap`, src/run-cap.ts). Workflow versions only. */
   maxRunCostUsd?: number;
+  /** The graph node types declared by the package's `graph/<Type>.yaml` files,
+   *  sorted: what `node/add-claim` and `node/verify` fence its steps and
+   *  workflows to (src/packages/fence.ts). Absent when the package declares none. */
+  graphTypes?: string[];
   /** When a package's door wrote this version or, a known one, stamped it
    *  the release's again (ISO; one time for the whole release): what the
    *  installed fold reads to tell which release is here once a fork is
