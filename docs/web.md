@@ -440,3 +440,7 @@ palette (CSS vars on :root), reset, type
 shell grid, sidebar, flyout, dialog, events, chat, badges
 
 Workflow bundles (`src/workflow-bundle.ts`, tested by workflow-bundle.test.ts): a workflow's flyout footer has **Export** (`GET /workflows/:name/export`: one JSON bundle of its active YAML plus, recursively, every literal `subflow` child — de-duplicated, cycle-safe; templated or absent children are listed in `missing`; a pinned child `version` exports the child's active version) and the sidebar's Workflows header has **Import** (ImportDialog.tsx → `POST /workflows/import { bundle, mode }`: new names are created at v1; for names already here `mode` `skip` leaves them, `version` publishes the next version unless the YAML is identical; one result per workflow).
+
+## Disk guard UI
+
+`GET /disk` answers an admin only (src/disk.ts, docs/server.md), so the UI learns who is an admin by asking it. `components/DiskBanner.tsx`: a fixed, non-dismissible bar at the bottom while `alert` is set (polled every 60 s), with the steps to grow the EC2 volume (`disk.ts` `GROW_VOLUME_STEPS`); it goes when a server check clears the alert. `components/DiskDialog.tsx` (the topbar's **Disk** button, shown to admins; also the banner's button): usage and per-category sizes, threshold (`minFreePct`, `minFreeGB`), mode (alert | sweep+alert), per-category retention, **Preview** (`POST /disk/sweep {dryRun:true}`), **Sweep now** (a 409 `sweep_off:` in alert mode is explained: switch the mode and save), **Save** (`PUT /disk/settings`) and the audit (`GET /disk/audit`).

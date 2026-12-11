@@ -183,16 +183,22 @@ export function createDisk(deps: DiskDeps) {
   const measure = (): Promise<void> =>
     (measuring ??= (async () => {
       const bytes: Partial<Record<Category, number>> = {};
-      const roots = new Map<string, number>();
+      // jobs/ holds both job categories: checkouts are measured by their directories, the rest of jobs/ is job-dirs.
+      let checkouts = 0;
+      for (const name of await names(join(dataDir, "jobs"))) {
+        const root = join(dataDir, "jobs", name);
+        for (const d of Object.keys((await deps.jobInfo?.(root))?.repos ?? {})) if (inside(d, "job-checkouts")) checkouts += await du(d);
+      }
+      const jobsTotal = await du(join(dataDir, "jobs"));
       for (const c of CATEGORIES) {
-        const r = ROOTS[c];
-        if (!roots.has(r)) roots.set(r, await du(join(dataDir, r)));
-        bytes[c] = roots.get(r)!;
+        if (c === "job-checkouts") bytes[c] = checkouts;
+        else if (c === "job-dirs") bytes[c] = Math.max(0, jobsTotal - checkouts);
+        else bytes[c] = await du(join(dataDir, ROOTS[c]));
       }
       sizes = { at: now(), bytes };
     })().finally(() => (measuring = undefined)));
   const SIZES_TTL_MS = 60 * 60_000;
-  /** Cached sizes (the stale value while a refresh runs in the background). A category root shared by two categories (jobs/) reports the root's total. */
+  /** Cached sizes (the stale value while a refresh runs in the background). */
   const categorySizes = () => {
     if (!sizes || now() - sizes.at > SIZES_TTL_MS) void measure();
     return sizes ? { measuredAt: new Date(sizes.at).toISOString(), bytes: sizes.bytes } : { measuredAt: null, bytes: {} };
