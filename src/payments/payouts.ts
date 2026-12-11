@@ -66,7 +66,7 @@ import {
   type PayoutSettingsInput,
 } from "./ledger.js";
 import type { Payer } from "./payer.js";
-import { levelOf, type Level } from "../tasks/levels.js";
+import { levelOf, type Level } from "./levels.js";
 import { KEYSEND_STALE_MS, WithdrawError, type WithdrawAnswer, type Withdrawals } from "./withdrawals.js";
 
 /** How long the solvency check waits for the wallet's balance. */
