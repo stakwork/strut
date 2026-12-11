@@ -7934,6 +7934,74 @@ export async function createStrut<TServices = unknown>(
       return pushError(c, err);
     }
   });
+  // Commit… on a package whose home is a strut server (package-homes §2.2,
+  // §2.5, Decided 22), for a host's own Commit… button: what it would do,
+  // and an admin's Commit…, through the doors `package/commit` reaches by a
+  // proposal. Kept here: a release onto this box's latest. The team's: sent
+  // to the server it is followed from, which decides there. A repository's
+  // Commit… stays `POST /packages/repos/:publisher/:name/commit`.
+  const commitHome = async (pkg: string): Promise<{ here: true } | { peer: string } | { refused: string; status: 409 }> => {
+    const opened = await repos.get(pkg);
+    if (opened) return { refused: `package_commit_repository: ${pkg} is opened from ${opened.url}: its Commit… is POST /packages/repos/${pkg}/commit`, status: 409 };
+    if (await pushSender.homePlan(pkg)) return { here: true };
+    const team = (await subscriptions.team(pkg))?.peer;
+    if (team) return { peer: team };
+    return { refused: `package_commit_no_home: ${pkg} is not kept here or followed from another strut server, so no Commit… here sends it anywhere`, status: 409 };
+  };
+  app.get("/packages/:publisher/:name/commit", async (c) => {
+    const pkg = `${c.req.param("publisher")}/${c.req.param("name")}`;
+    if (!PACKAGE_NAME.test(pkg)) return c.json({ error: "package is publisher/name" }, 400);
+    try {
+      const home = await commitHome(pkg);
+      if ("refused" in home) return c.json({ error: home.refused }, home.status);
+      const message = await repos.pendingMessage(pkg);
+      if ("here" in home) {
+        const plan = (await pushSender.homePlan(pkg))!;
+        return c.json({ package: pkg, home, ...(plan.version ? { version: plan.version } : {}), ...(plan.base ? { base: plan.base } : {}), changes: plan.changes, ...(message ? { message } : {}) });
+      }
+      const actor = await resolveActor(c);
+      const plan = await pushSender.plan(pkg, home.peer, actor);
+      return c.json({
+        package: pkg,
+        home,
+        ...(plan.base ? { base: plan.base } : {}),
+        changes: plan.changes,
+        reachable: plan.reachable,
+        ...(plan.membersPush ? { membersPush: plan.membersPush } : {}),
+        ...(message ? { message } : {}),
+      });
+    } catch (err) {
+      return pushError(c, err);
+    }
+  });
+  app.post("/packages/:publisher/:name/commit", async (c) => {
+    if (registryWasInjected) return c.json({ error: "package_unsupported: committing is disabled when the registry is provided at construction time" }, 409);
+    if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: only an admin commits here; a member's Commit… is package/commit's, through the assistant" }, 403);
+    const pkg = `${c.req.param("publisher")}/${c.req.param("name")}`;
+    if (!PACKAGE_NAME.test(pkg)) return c.json({ error: "package is publisher/name" }, 400);
+    const { message, replace } = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
+    if (typeof message !== "string" || !message.trim()) return c.json({ error: "message is what changed, in the person's words" }, 400);
+    if (replace !== undefined && !(Array.isArray(replace) && replace.every((n) => typeof n === "string"))) return c.json({ error: "replace is the names of the locked edits here to send over the team's change" }, 400);
+    try {
+      const home = await commitHome(pkg);
+      if ("refused" in home) return c.json({ error: home.refused }, home.status);
+      const actor = await resolveActor(c);
+      // An admin's Commit…: kept here it goes straight onto the latest; the
+      // team's goes over the person's own link when they have one, else the box's.
+      const out = await pushSender.send({
+        ...("peer" in home ? { peer: home.peer } : {}),
+        package: pkg,
+        message,
+        ...("peer" in home && replace ? { replace: replace as string[] } : {}),
+        ...(actor ? { actor } : {}),
+      });
+      // Committed: the saved message was for these edits.
+      await oneAtATime(() => repos.setMessage(pkg, "", { kept: true })).catch(() => undefined);
+      return c.json({ ...out, ...("peer" in home ? { to: home.peer } : {}) }, out.state === "waiting" ? 202 : 201);
+    } catch (err) {
+      return pushError(c, err);
+    }
+  });
   // A lock on an edit of a team's package: it stays active when a release
   // changes the item. Local to this strut, so nothing asks.
   app.put("/packages/:publisher/:name/lock", async (c) => {

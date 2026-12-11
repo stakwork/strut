@@ -161,6 +161,11 @@ describe("a repo", () => {
     const view = (await opened.json()) as RepoView;
     assert.equal(view.package, "acme/moon");
     assert.equal(view.branch, "main");
+    // A host's Commit… for a strut home names the repository's own route instead.
+    for (const res of [await req("/packages/acme/moon/commit"), await req("/packages/acme/moon/commit", json({ message: "x" }))]) {
+      assert.equal(res.status, 409);
+      assert.match(((await res.json()) as { error: string }).error, /^package_commit_repository: acme\/moon is opened from .*: its Commit… is POST \/packages\/repos\/acme\/moon\/commit/);
+    }
     const first = git(remote.dir, "rev-parse", "main");
     assert.equal(view.commit, first);
     assert.deepEqual(view.forked, []);
