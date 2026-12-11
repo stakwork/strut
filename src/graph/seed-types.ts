@@ -88,7 +88,7 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     observed_at: "?datetime",
   }),
   // One input to a workflow, shared by the claims it `TESTS` (src/trials.ts):
-  // its id is a hash of the two, its name the line the Knowledge app shows.
+  // its id is a hash of the workflow, input, and optional params; its name the line the Knowledge app shows.
   // Never embedded: a case is found from its claims, never by search.
   { ...seedType(TESTCASE_TYPE, "testcase-id", ["name"], "name", "name", {
     id: "string",
@@ -96,6 +96,8 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     case_workflow: "string",
     /** The workflow's input, as JSON. */
     case_input: "string",
+    /** Optional workflow `params` overrides, as canonical JSON. */
+    case_params: "?string",
   }), embed: false },
   seedType(CONCEPT_TYPE, "concept-name", ["name", "description", "docs"], "name", "description", {
     name: "string",

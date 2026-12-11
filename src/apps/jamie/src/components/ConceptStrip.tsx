@@ -42,7 +42,7 @@ export function ConceptStrip({ concepts, className }: { concepts: readonly RunCo
               ) : (
                 <button
                   type="button"
-                  onClick={() => void host.openLink(conceptLink(c.ref_id))}
+                  onClick={() => void host.openLink(conceptLink(c.ref_id, { open: "tab" }))}
                   title="Open in Knowledge, in a new tab"
                   className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 text-foreground/85 hover:text-foreground hover:underline"
                   data-testid="concept-pill"

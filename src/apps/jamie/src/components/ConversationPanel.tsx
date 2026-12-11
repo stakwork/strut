@@ -3,10 +3,13 @@
 // ones. It opens on an INDEX: the Concepts the conversation read, then what
 // each job made under the job's title, and what Jamie made itself. One open,
 // ← goes back to the index and its title is a dropdown of the others. A
-// Concept opens in its place, and ← goes back to "Concepts read".
+// Concept opens in its place, and ← goes back to "Concepts read". What its
+// card hands to the host (a page, markdown, text, a PDF, an app, a link) a
+// click hands there too, as in the thread, rather than opening here.
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import { ArrowLeft, BookOpen, Bot, ChevronDown, Maximize2, Minimize2, X, type LucideIcon } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { useHost } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { conceptKey, conceptsRead, groupDeliverables, type ConversationConcept, type ConversationDeliverable } from "../lib/trace";
 import { ArtifactCard, artifactLook, type TurnRuns } from "./ArtifactCard";
@@ -45,6 +48,9 @@ interface Entry {
   summary?: string;
   Icon: LucideIcon;
   live?: boolean;
+  /** A click hands it to the host (beside the chat, or a tab) instead. */
+  href?: string;
+  external?: boolean;
 }
 
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`;
@@ -63,6 +69,17 @@ export function ConversationPanel({
   onSelectConcept,
 }: ConversationPanelProps) {
   const [wide, setWide] = useState(false);
+  const host = useHost();
+  /** Open an entry: here, or the host's when its card hands it over (closing
+   *  this panel for host side-pane links so two panels don't stack). */
+  const openEntry = (e: Entry) => {
+    if (e.href) {
+      void host.openLink(e.href);
+      if (!e.external) onClose();
+      return;
+    }
+    onViewChange(e.view);
+  };
 
   const split = useMemo(() => conceptsRead(concepts.values()), [concepts]);
   const groups = useMemo(() => groupDeliverables(deliverables), [deliverables]);
@@ -71,13 +88,14 @@ export function ConversationPanel({
       groups.map((g) => ({
         ...g,
         entries: g.items.map((d): Entry => {
-          const { Icon, word } = artifactLook(d.item.artifact, runs);
+          const { Icon, word, href, external } = artifactLook(d.item.artifact, runs);
           return {
             view: `artifact:${deliverableKey(d)}`,
             title: d.item.artifact.title,
             word,
             ...(d.item.artifact.summary ? { summary: d.item.artifact.summary } : {}),
             Icon,
+            ...(href ? { href, ...(external ? { external } : {}) } : {}),
           };
         }),
       })),
@@ -150,7 +168,7 @@ export function ConversationPanel({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="start" className="w-80 max-w-[calc(100vw-2rem)]">
               {others.map((e) => (
-                <SwitcherItem key={e.view} entry={e} onSelect={() => onViewChange(e.view)} />
+                <SwitcherItem key={e.view} entry={e} onSelect={() => openEntry(e)} />
               ))}
             </DropdownMenuContent>
           </DropdownMenu>
@@ -191,7 +209,7 @@ export function ConversationPanel({
         {made.map((g) => (
           <IndexGroup key={g.key} label={g.label} count={g.entries.length} job={g.key !== "jamie"}>
             {g.entries.map((e) => (
-              <IndexRow key={e.view} entry={e} onOpen={() => onViewChange(e.view)} />
+              <IndexRow key={e.view} entry={e} onOpen={() => openEntry(e)} />
             ))}
           </IndexGroup>
         ))}

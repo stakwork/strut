@@ -371,7 +371,7 @@ function EveryoneRow({ item, active, onOpen }: { item: ConversationListItem; act
 }
 
 /** PR icon (optionally with count) with a hover card listing each PR's
- *  state-colored icon, title, repo#number, and clickable GitHub link. */
+ *  state-colored icon, title, repo#number, and its link. */
 function PrHover({
   prs,
   statuses,
@@ -419,7 +419,7 @@ function PrHover({
                   e.stopPropagation();
                   void host.openLink(p.url);
                 }}
-                title={`Open ${p.repo}#${p.number} on GitHub`}
+                title={`Open ${p.repo}#${p.number}`}
                 className="group/pr flex w-full items-start gap-2 rounded-sm px-2 py-1.5 text-left transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
               >
                 <GitPullRequest className={cn("mt-0.5 size-3.5 shrink-0", prIconColor(p.state))} />

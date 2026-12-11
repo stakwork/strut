@@ -6,6 +6,8 @@
 // job's question (with a password box when it asks for a secret), why it
 // failed, a captcha. So does what the job holds at an address (a pod's
 // app, `urls` in `job/get`): a row that opens it beside the chat, or in a tab.
+// With details on, its run's own details line once it settled: the job's
+// model, time, spend and tool calls, which the turn that started it never counts.
 import { useContext, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Bot, ChevronRight, Circle, CircleCheck, ExternalLink, Loader2, LoaderCircle, Monitor, Square } from "lucide-react";
@@ -21,6 +23,7 @@ import type { ArtifactRef, JobHold, JobView } from "../lib/types";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ClaimsPanel } from "./ClaimsPanel";
 import { Deliverables } from "./Deliverables";
+import { DetailsLine } from "./DetailsLine";
 import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
 import { Pill, errorText } from "./bits";
@@ -52,6 +55,8 @@ interface JobCardProps {
   conversation?: string;
   /** The Concepts this job run read or was given. */
   concepts?: readonly RunConcept[];
+  /** Show the run's details line (the thread's details toggle). */
+  showDetails?: boolean;
 }
 
 /** A turn that names no workflow for its job run (saved before
@@ -62,7 +67,7 @@ export function JobCard(props: JobCardProps) {
   return <JobRunCard {...props} {...(workflow ? { workflow } : {})} />;
 }
 
-function JobRunCard({ job, runId, workflow, conversation, concepts }: JobCardProps) {
+function JobRunCard({ job, runId, workflow, conversation, concepts, showDetails }: JobCardProps) {
   const run = useRun(workflow ?? "", runId, { live: true });
   const status = run.data?.status ?? (run.isError ? "unreadable" : "running");
   const running = inFlight(status);
@@ -129,6 +134,7 @@ function JobRunCard({ job, runId, workflow, conversation, concepts }: JobCardPro
     );
   };
   const actors = view.data?.actors;
+  const details = showDetails ? view.data?.runs.find((r) => r.runId === runId)?.details : undefined;
   const secret = status === "success" && !peer ? askedSecret(out.ask) : null;
   const secretBox =
     secret && (!actors || (!!viewer && actors.includes(viewer))) && !answeredSince(view.data?.runs, runId) ? (
@@ -193,6 +199,7 @@ function JobRunCard({ job, runId, workflow, conversation, concepts }: JobCardPro
           {view.data?.claims && view.data.claims.length > 0 && <ClaimsPanel job={job} claims={view.data.claims} run={claimsRun(view.data.runs, runId, workflow)} />}
         </div>
       )}
+      {details && <DetailsLine details={details} className="border-t px-3 py-1.5" />}
     </div>
   );
 }
@@ -222,7 +229,7 @@ function HoldRow({ hold }: { hold: HoldView }) {
         <span className="shrink-0 capitalize">{hold.kind}</span>
         {name && <span className="shrink-0 text-muted-foreground">·</span>}
         {name && page.data ? (
-          <button type="button" onClick={() => void host.openLink(conceptLink(page.data!))} title="Open its page in Knowledge" className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 hover:underline" data-testid="job-hold-page">
+          <button type="button" onClick={() => void host.openLink(conceptLink(page.data!, { open: "tab" }))} title="Open its page in Knowledge" className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 hover:underline" data-testid="job-hold-page">
             <span className="truncate">{name}</span>
             <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" />
           </button>

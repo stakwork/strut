@@ -43,14 +43,10 @@
  * An earning is held the type's `holdHours` and withdrawable after; staff
  * take one back inside its hold (`takeBack`, the service's alone).
  *
- * WITHDRAW (§8.2, item 5b): the worker's own `withdraw { msat }` pays what
- * passed its hold to the Sphinx address their sign-in gave, through the
- * payer's third door (`deps.payouts`, src/payments/payouts.ts), counted
- * against their calls like every worker call. A sign-in with none (a
- * browser's key, plans/browser-workers.md) withdraws to an invoice its host
- * page sends (`withdraw { invoice }`, `POST /visitors/withdraw`). A worker's status stops new
- * work, never a withdrawal (ruled). `me` says whether withdrawing is open
- * (`payout`).
+ * WITHDRAW (§8.2, item 5b) is not the store's: a person's balance and
+ * withdrawal are their own door to the ledger (`ctx.services.payouts`,
+ * src/payments/payouts.ts), which `task/me` and `task/withdraw` call
+ * beside it. A worker's status stops new work, never a withdrawal (ruled).
  *
  * TESTS (§7, item 4): a task type may mix TESTS — tasks whose answer staff
  * know, in a sealed `tests` table — among its real tasks (`tests` on the
@@ -96,7 +92,7 @@ import type { RunAttachment } from "../core.js";
 import { generateRunId } from "../store.js";
 import { LedgerError, ZERO_BALANCE, type Earning, type Adjustment, type LedgerStore, type PayeeBalance } from "../payments/ledger.js";
 import { ownerProblem, type Account, type AccountEntry } from "../payments/accounts.js";
-import { PayoutError, type PayoutAnswer, type Payouts, type PayoutTo, type PayoutView } from "../payments/payouts.js";
+import type { PayoutView } from "../payments/payouts.js";
 import { answerProblem, answerSchemaProblem, type AnswerSchema } from "./answer-schema.js";
 import {
   DEFAULT_HOLD_HOURS,
@@ -642,8 +638,10 @@ export interface WorkerView {
    *  says ok, msat: not in `balance`, which holds only what was earned.
    *  Absent when nothing waits. */
   pendingMsat?: number;
-  /** Whether they may withdraw now, and how much (§8.2): strut's own
-   *  store's (the `task/me` step says `not_here` for a store without it). */
+  /** Whether they may withdraw now, and how much (§8.2): a host's own
+   *  store's, when it has one. Strut's own store leaves it out: `task/me`
+   *  reads it from the caller's door to the ledger (`ctx.services.payouts`),
+   *  and says `not_here` with neither. */
   payout?: PayoutView;
   /** Their XP and level (plans/worker-progress.md). Absent where there is
    *  no ledger to read it from. */
@@ -1216,13 +1214,10 @@ export interface TasksService {
   close(): Promise<void>;
 }
 
-/** The worker's calls of the capability (§5.1), and their withdrawal
- *  (§8.2): what passed its hold, keysent to `address`, the Sphinx address
- *  their session carries — the door's, never the page's — or paid to the
- *  invoice their host page sent (plans/browser-workers.md). Absent on a host's
- *  own store (`task/withdraw` answers `not_here`). */
+/** The worker's calls of the capability (§5.1). Their balance and
+ *  withdrawal are not here: they are the caller's own door to the ledger
+ *  (`ctx.services.payouts`, src/payments/payouts.ts). */
 export type WorkerTasksCapability = Pick<TasksCapability, "next" | "submit" | "skip" | "file" | "me"> & {
-  withdraw?(actor: string, o: PayoutTo): Promise<PayoutAnswer>;
   /** Strut's own store's; a host's may have none (`task/history` answers no items). */
   history?: TasksCapability["history"];
   /** Strut's own store's; a host's may have none (`task/list` answers no tasks). */
@@ -1377,9 +1372,6 @@ export interface TasksDeps {
   /** Dollars per bitcoin now: a settled task's pay in dollars, for the run's
    *  cost (§8.1). Left out, or failing: the pay has no dollars. */
   usdPerBtc?(): Promise<number>;
-  /** §8.2: the payer's third door, a worker's withdrawal (payouts.ts). Left
-   *  out: nobody withdraws here (`me`'s `payout` says `not_here`). */
-  payouts?: Pick<Payouts, "pay" | "view">;
   /** §7.1: tests' files. `file` reads an instance's (`root: "test"`) from
    *  here, as it reads a real task's from its run, so both come back alike.
    *  Left out: a test may list no files. */
@@ -2967,8 +2959,7 @@ export function createTasks(deps: TasksDeps): TasksService {
         s.tasks.submittedCount(w.actor),
         xpOf(w.actor),
       ]);
-      const payout = deps.payouts ? await deps.payouts.view(w.actor, { balance, ...(o.address ? { address: o.address } : {}) }) : undefined;
-      return { actor: w.actor, status: w.status, completedTasks, types, ...(holding ? { holding } : {}), balance, ...(pendingMsat > 0 ? { pendingMsat } : {}), ...(payout ? { payout } : {}), ...(xp ? { xp } : {}) };
+      return { actor: w.actor, status: w.status, completedTasks, types, ...(holding ? { holding } : {}), balance, ...(pendingMsat > 0 ? { pendingMsat } : {}), ...(xp ? { xp } : {}) };
     },
 
     async openFor(actor, o = {}) {
@@ -4199,13 +4190,6 @@ export function createTasks(deps: TasksDeps): TasksService {
   };
 
   const frozen = Object.freeze(capability);
-  /** §8.2: the worker's withdrawal — any status, a ban included (ruled) —
-   *  counted against their calls; the payer's door decides the rest. */
-  const withdraw = async (actor: string, o: PayoutTo): Promise<PayoutAnswer> => {
-    count(actor);
-    if (!deps.payouts) throw new PayoutError("not_here", "this server's task store pays no worker");
-    return deps.payouts.pay(actor, o);
-  };
   return {
     grantedBy: async (by) => {
       const s = await storesIfAny();
@@ -4220,7 +4204,7 @@ export function createTasks(deps: TasksDeps): TasksService {
     },
     capability: frozen,
     human: Object.freeze({ ensure: frozen.ensure, reply: frozen.reply, groupStatus: frozen.groupStatus, runAdjust: frozen.runAdjust, runLeases: frozen.runLeases }),
-    worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, openFor: frozen.openFor, history: frozen.history, groupSubmit: frozen.groupSubmit, save: frozen.save, withdraw }),
+    worker: Object.freeze({ next: frozen.next, submit: frozen.submit, skip: frozen.skip, file: frozen.file, me: frozen.me, openFor: frozen.openFor, history: frozen.history, groupSubmit: frozen.groupSubmit, save: frozen.save }),
     isActiveWorker: (actor) => active.has(actor),
     onSettle(listener) {
       listeners.add(listener);

@@ -60,9 +60,9 @@
  */
 import yaml from "js-yaml";
 import { closureIncludes, flowClosure } from "./closure.js";
-import { sealedInClosure, sealedStepPatterns } from "./sealed.js";
+import { sealedCaller, sealedInClosure, sealedStepPatterns } from "./sealed.js";
 import { validateWorkflowYaml } from "./validate.js";
-import type { StepRegistry } from "./core.js";
+import { workflowOf, type StepContext, type StepRegistry } from "./core.js";
 import type { GraphBackend } from "./graph/backend.js";
 import {
   CLAIM_EDGES,
@@ -75,8 +75,11 @@ import {
   subjectOf,
   type CheckPolicy,
   type CheckRow,
+  type ClaimCount,
+  type ClaimRow,
   type ClaimStatus,
   type ClaimsReaderDeps,
+  type ConceptVersionScope,
   type EvidenceRow,
   type RunEvidenceRow,
   type RunWhen,
@@ -84,9 +87,13 @@ import {
 } from "./graph/claims.js";
 import { ClaimsError, ClaimsWriter, boundedName, type CheckData } from "./graph/claims-writer.js";
 import { ensureJobNode } from "./graph/projector.js";
-import { claimsBlockOf, type WorkspaceStore } from "./workspace.js";
-import { latestRefs, type EvidenceLocator } from "./ledger.js";
+import { claimsBlockOf, type Upstream, type WorkspaceStore } from "./workspace.js";
+import { PAGE_CALL as RUN_STEP_FLOW } from "./graph/scope.js";
+import { latestRefs, withoutSealed, type EvidenceLocator } from "./ledger.js";
 import { bootEnv } from "./env.js";
+import type { NodeClaimsCapability } from "./capabilities.js";
+import type { Verifier } from "./verify.js";
+import { assertNodeTypeInFence } from "./packages/fence.js";
 
 // ── Inputs (the tool-facing shapes) ─────────────────────────────────────────
 
@@ -117,6 +124,7 @@ export interface CheckSpecInput {
 export interface ClaimSpecInput {
   text: string;
   checks: CheckSpecInput[];
+  sealed?: boolean;
 }
 
 /** Who is writing, and through which door. `scoped` = the meta surface:
@@ -128,6 +136,11 @@ export interface ClaimActor {
   publisher: string;
   scoped: boolean;
   concepts?: boolean;
+  /** Its checks are held as the AI's are (fixed point 2: a closure that
+   *  resolves and reaches no sealed step), whatever its stamp: a door whose
+   *  checks a model may have chosen (`node/add-claim` from anyone but a
+   *  sealed caller, src/sealed.ts `sealedCaller`). */
+  checksAsAi?: boolean;
 }
 
 export type ClaimsResult<T> = ({ ok: true } & T) | { error: string };
@@ -157,8 +170,13 @@ export function toSubjectRef(s: SubjectInput): SubjectRef {
 interface CheckOn {
   job?: boolean;
   concept?: boolean;
+  node?: boolean;
 }
-const onOf = (subjects: readonly SubjectRef[]): CheckOn => ({ job: subjects.some((s) => s.kind === "job"), concept: subjects.some((s) => s.kind === "concept") });
+const onOf = (subjects: readonly SubjectRef[]): CheckOn => ({
+  job: subjects.some((s) => s.kind === "job"),
+  concept: subjects.some((s) => s.kind === "concept"),
+  node: subjects.some((s) => s.kind === "node"),
+});
 
 /**
  * One contract from a workflow's `claims:` block and a publish call's
@@ -228,11 +246,13 @@ export interface AppJourneyClaim {
 }
 
 /** The journey an app claim's check plays (its config's `journey`), or a
- *  node claim's external check (its name); undefined for a check that plays
+ *  node claim's journey check (its name); undefined for a check that plays
  *  none. */
-export function journeyOfCheck(check: Pick<CheckRow, "step_type" | "step_config" | "name">): string | undefined {
-  // A node's journey check is external, named by its journey (`nodeJourneyCheckSpec`).
-  if (!check.step_type) return check.name || undefined;
+export function journeyOfCheck(check: Pick<CheckRow, "step_type" | "step_config" | "name" | "description">): string | undefined {
+  // A node's journey check is external, named by its journey and described
+  // as `nodeJourneyCheckSpec` writes it. Any other external check on a node
+  // (`node/add-claim`, `POST /claims`) is not a journey's.
+  if (!check.step_type) return check.name && check.description === nodeJourneyCheckSpec(check.name).description ? check.name : undefined;
   if (check.step_type !== JOURNEY_CHECK_STEP || !check.step_config) return undefined;
   try {
     const journey = (JSON.parse(check.step_config) as Record<string, unknown>)["journey"];
@@ -276,7 +296,11 @@ export interface ClaimListing {
   id: string;
   text: string;
   speaker?: string;
+  /** True when the Claim lives in `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
+  sealed?: true;
   status: ClaimStatus["status"];
+  /** Current-version verdict count and one-sided 95% Clopper–Pearson lower bound. */
+  count: ClaimCount;
   assertedOnly: boolean;
   unverified: number;
   openSlot: boolean;
@@ -342,14 +366,32 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
    *  `run.start`.) Without an index no job is. */
   const jobOnFile = async (id: string) => !!(await deps.jobs?.runs?.(id));
 
+  /** Register `Claim —ABOUT→ <Type>` and `Evidence —ABOUT→ <Type>` edge rules
+   *  on first write for a package-owned node type (matching `reconcileNodeClaims`). */
+  async function ensureNodeAboutSchemas(type: string): Promise<void> {
+    for (const source of [CLAIM_TYPE, EVIDENCE_TYPE]) {
+      if (!(await deps.graph.schemas.edgeSchema(CLAIM_EDGES.ABOUT, source, type))) {
+        await deps.graph.schemas.createEdgeSchema(source, CLAIM_EDGES.ABOUT, type);
+      }
+    }
+  }
+
   /** A job subject's node must exist before the writer attaches anything to
-   *  it: upsert it from the record (plans/job-claims.md §1). A job not on
-   *  file is refused like a workflow that does not exist. */
+   *  it: upsert it from the record (plans/job-claims.md §1). A package node
+   *  subject's type gets its two ABOUT edge schemas registered on first write. */
   async function ensureSubjectNodes(subjects: readonly SubjectRef[]): Promise<void> {
     for (const s of subjects) {
-      if (s.kind !== "job") continue;
-      if (!(await ensureJobNode(deps.graph, deps.jobs, s.id))) {
-        throw new ClaimsError("NOT_FOUND", `job "${s.id}" is not on file — a job exists once a run was launched under it (POST …/run { job })`);
+      if (s.kind === "job") {
+        if (!(await ensureJobNode(deps.graph, deps.jobs, s.id))) {
+          throw new ClaimsError("NOT_FOUND", `job "${s.id}" is not on file — a job exists once a run was launched under it (POST …/run { job })`);
+        }
+      } else if (s.kind === "node") {
+        const at = nodeOfSubject(s.name);
+        if (!at) throw new ClaimsError("INVALID", `a node is named <Type>/<name> of a package's type, not "${s.name}"`);
+        if (!(await deps.graph.schemas.schema(at.type))) {
+          throw new ClaimsError("NOT_FOUND", `node type "${at.type}" is not in the graph`);
+        }
+        await ensureNodeAboutSchemas(at.type);
       }
     }
   }
@@ -359,8 +401,10 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
    * journey, its text the journey's `claim:` line, its one check `specOf`
    * the journey. A claim about the subject that no journey carries any more
    * — its file gone, its `claim:` or its name changed — is retired (its
-   * evidence stays with it), and the journey's is recorded new. No door
-   * writes a claim about an app or a node, so every one is a journey's. The
+   * evidence stays with it), and the journey's is recorded new. Only a
+   * journey's own claims (a check that plays one, `journeyOfCheck`) are
+   * this reconcile's: a claim another door wrote about a node
+   * (`node/add-claim`, `POST /claims`, an attach) is left as it is. The
    * speaker is the `publisher`, else `yaml`. An outcome, never a throw; the
    * registry is built (`ctx`, shared across subjects) only when one has
    * something to record.
@@ -380,6 +424,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       let retired = 0;
       for (const claim of await reader.claimsFor(ref)) {
         const named = (await reader.checksFor(claim.id)).map(journeyOfCheck).filter((j): j is string => !!j);
+        if (named.length === 0) continue;
         const key = named.length === 1 ? keyOf(named[0]!, claim.claim_text) : undefined;
         if (key && want.has(key)) {
           want.delete(key);
@@ -406,8 +451,12 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     }
   }
 
+  /** Whether an actor may author or mutate sealed Claims (`SEALED_CLAIMS_NAMESPACE`). */
+  const canTouchSealed = (actor: ClaimActor) => !actor.scoped && actor.publisher !== AI_STAMP;
+
   /** The subjects a claim is about — what decides a check's defaults. */
-  const subjectsOfClaim = async (claimId: string): Promise<SubjectRef[]> => (await reader.subjectsOf(claimId)).map((s) => s.subject);
+  const subjectsOfClaim = async (claimId: string, includeSealed = false): Promise<SubjectRef[]> =>
+    (await reader.subjectsOf(claimId, { includeSealed })).map((s) => s.subject);
 
   /** What validating a check needs from the deployment, resolved ONCE per
    *  call (a registry rebuild re-materializes every custom step, so it is
@@ -437,6 +486,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     }
     if (job && when === "publish") throw new ClaimsError("INVALID", `${where}: a job is never published — a check on a job runs when the job is verified (when: run)`);
     if (on.concept && when === "publish") throw new ClaimsError("INVALID", `${where}: a Concept is never published — a check on a Concept runs when a run that opened its page is verified (when: run)`);
+    if (on.node && when === "publish") throw new ClaimsError("INVALID", `${where}: a node is never published — a check on a node runs when the node is verified (when: run)`);
     if (spec.freshnessDays !== undefined && !(Number.isInteger(spec.freshnessDays) && spec.freshnessDays > 0)) {
       throw new ClaimsError("INVALID", `${where}: freshnessDays must be a positive integer`);
     }
@@ -474,7 +524,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     }
 
     const closure = await flowClosure({ steps: [{ id: "check", type: spec.type, config }] }, deps.workspace);
-    if (actor.publisher === AI_STAMP) {
+    if (actor.publisher === AI_STAMP || actor.checksAsAi) {
       if (!closure.resolvable) {
         throw new ClaimsError("REFUSED", `${where}: this check's closure cannot be resolved (a subflow with a templated or missing \`workflow\`/\`version\`, or templated agentTools) — a check must name exactly what it runs`);
       }
@@ -507,8 +557,13 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     };
   }
 
-  async function normalizeClaims(claims: readonly ClaimSpecInput[], actor: ClaimActor, ctx?: NormalizeCtx, on: CheckOn = {}): Promise<Array<{ text: string; checks: CheckData[] }>> {
-    const out: Array<{ text: string; checks: CheckData[] }> = [];
+  async function normalizeClaims(
+    claims: readonly ClaimSpecInput[],
+    actor: ClaimActor,
+    ctx?: NormalizeCtx,
+    on: CheckOn = {},
+  ): Promise<Array<{ text: string; checks: CheckData[]; sealed: boolean }>> {
+    const out: Array<{ text: string; checks: CheckData[]; sealed: boolean }> = [];
     const seen = new Set<string>();
     const resolved = ctx ?? (claims.length > 0 ? await normalizeCtx() : undefined);
     for (const [i, c] of claims.entries()) {
@@ -516,12 +571,16 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       if (!text) throw new ClaimsError("INVALID", `claims[${i}]: text is empty`);
       if (seen.has(text)) throw new ClaimsError("INVALID", `claims[${i}]: the same text appears twice`);
       seen.add(text);
+      const sealed = c.sealed === true;
+      if (sealed && actor.publisher === AI_STAMP) {
+        throw new ClaimsError("REFUSED", `claims[${i}]: sealed claims cannot be authored by an AI publisher`);
+      }
       if (!Array.isArray(c.checks) || c.checks.length === 0) {
         throw new ClaimsError("INVALID", `claims[${i}] ("${boundedName(text).slice(0, 60)}"): every claim needs at least one check — if code cannot check it, give it an external check ({ description })`);
       }
       const checks: CheckData[] = [];
       for (const [j, k] of c.checks.entries()) checks.push(await normalizeCheck(k, actor, `claims[${i}].checks[${j}]`, resolved!, on));
-      out.push({ text, checks });
+      out.push({ text, checks, sealed });
     }
     return out;
   }
@@ -533,6 +592,17 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
    * retires or detaches. `count` is the subject's active claims afterwards;
    * zero is a fine answer (a step that only reads or reshapes data needs none).
    */
+  /** A claims block may seal a claim only in a sealed workflow of this
+   *  server's own (`sealed: true`, which the meta surface never reads): any
+   *  other file — an ordinary workflow's YAML, a package's — is read by the
+   *  AI, so the text it holds is no secret. */
+  async function requireSealedHome(ref: SubjectRef): Promise<void> {
+    const refused = new ClaimsError("REFUSED", "a sealed claim (an eval's) is written only in a sealed workflow's own `claims:` block (`sealed: true`), from strut's admin page, or by a sealed workflow's run — any other file is read by the AI");
+    if (ref.kind !== "workflow") throw refused;
+    const [flow, meta] = await Promise.all([deps.workspace.getWorkflow(ref.name).catch(() => null), deps.workspace.getWorkflowMetadata(ref.name).catch(() => null)]);
+    if (flow?.sealed !== true || meta?.versions?.[meta.active]?.upstream) throw refused;
+  }
+
   async function applyClaimsArg(
     subject: SubjectInput,
     claims: readonly ClaimSpecInput[] | undefined,
@@ -543,20 +613,22 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     let added = 0;
     let existing = 0;
     let error: string | undefined;
+    const includeSealed = canTouchSealed(actor);
     try {
-      const have = new Set((await reader.claimsFor(ref)).map((c) => c.claim_text));
-      for (const c of await normalizeClaims(claims ?? [], actor, ctx)) {
+      if (claims?.some((c) => c.sealed)) await requireSealedHome(ref);
+      const have = new Set((await reader.claimsFor(ref, { includeSealed })).map((c) => c.claim_text));
+      for (const c of await normalizeClaims(claims ?? [], actor, ctx, onOf([ref]))) {
         if (have.has(c.text)) {
           existing++;
           continue;
         }
-        await writer.addClaim({ subjects: [ref], text: c.text, speaker: actor.publisher, checks: c.checks });
+        await writer.addClaim({ subjects: [ref], text: c.text, speaker: actor.publisher, checks: c.checks, ...(c.sealed ? { sealed: true } : {}) });
         added++;
       }
     } catch (e) {
       error = fail(e).error;
     }
-    const count = (await reader.claimsFor(ref).catch(() => [])).length;
+    const count = (await reader.claimsFor(ref, { includeSealed }).catch(() => [])).length;
     return {
       count,
       added,
@@ -612,10 +684,15 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
         ...(retired ? { retired } : {}),
         ...(checks.added || checks.edited || checks.retired ? { checks: { ...checks } } : {}),
       });
+      // A package's files are public: an eval's sealed claim is never shipped
+      // in one (a sealed workflow writes it at run time), so none is written,
+      // and none is matched or retired here.
+      const shipped = claims.filter((c) => !c.sealed);
+      const unsealed = claims.length - shipped.length;
       try {
-        if (claims.length) ctx ??= await normalizeCtx();
+        if (shipped.length) ctx ??= await normalizeCtx();
         const have = await reader.claimsFor(ref);
-        const want = await normalizeClaims(claims, actor, ctx);
+        const want = await normalizeClaims(shipped, actor, ctx);
         for (const c of want) {
           const same = have.filter((h) => h.claim_text === c.text);
           if (!same.length) {
@@ -666,7 +743,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
           await writer.retireClaim(h.id);
           retired++;
         }
-        out.push(outcome());
+        out.push(unsealed ? { ...outcome(), error: `${unsealed} sealed claim(s) not written: a package's files are public, so a sealed (eval) claim is written at run time by a sealed workflow` } : outcome());
       } catch (e) {
         out.push({ ...outcome(), error: fail(e).error });
       }
@@ -710,23 +787,44 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
   /** The same, for a write on an existing claim (read only at a door without `concepts`). */
   async function requireConceptDoorFor(claimIds: readonly string[], actor: ClaimActor): Promise<void> {
     if (actor.concepts) return;
-    for (const id of claimIds) requireConceptDoor(await subjectsOfClaim(id), actor);
+    const includeSealed = canTouchSealed(actor);
+    for (const id of claimIds) requireConceptDoor(await subjectsOfClaim(id, includeSealed), actor);
   }
 
-  async function requireOwnClaim(id: string, actor: ClaimActor, verb: string): Promise<void> {
-    if (!actor.scoped) return;
+  /** For an actor who may not touch sealed claims (the AI, the meta
+   *  surface): the claim, read as that actor sees it — a sealed one is not
+   *  found. A person reads nothing here (null): they see every claim, and
+   *  the writer finds a missing one. */
+  async function requireVisibleClaim(id: string, actor: ClaimActor): Promise<ClaimRow | null> {
+    if (canTouchSealed(actor)) return null;
     const claim = await reader.getClaim(id);
-    if (claim && claim.speaker_name !== actor.publisher) {
-      throw new ClaimsError("REFUSED", `claim "${id}" was written by "${claim.speaker_name ?? "someone else"}" — the meta surface only ${verb} claims it wrote. Add your own claim instead.`);
+    if (!claim) throw new ClaimsError("NOT_FOUND", `claim "${id}" not found`);
+    return claim;
+  }
+
+  function requireOwnedClaim(claim: { id: string; speaker_name?: string } | null, actor: ClaimActor, verb: string): void {
+    if (claim && actor.scoped && claim.speaker_name !== actor.publisher) {
+      throw new ClaimsError("REFUSED", `claim "${claim.id}" was written by "${claim.speaker_name ?? "someone else"}" — the meta surface only ${verb} claims it wrote. Add your own claim instead.`);
     }
   }
 
-  async function requireOwnCheck(id: string, actor: ClaimActor, verb: string): Promise<CheckRow | null> {
-    const check = await reader.getCheck(id);
-    if (actor.scoped && check && check.publisher !== actor.publisher) {
-      throw new ClaimsError("REFUSED", `check "${id}" was written by "${check.publisher ?? "someone else"}" — the meta surface only ${verb} checks it wrote`);
-    }
+  /** Ensure `actor` can see/mutate `id`: AI / scoped actors never see sealed claims. */
+  async function requireAccessibleClaim(id: string, actor: ClaimActor, verb: string): Promise<void> {
+    const claim = await requireVisibleClaim(id, actor);
+    requireOwnedClaim(claim, actor, verb);
+  }
+
+  async function requireVisibleCheck(id: string, actor: ClaimActor): Promise<CheckRow> {
+    const includeSealed = canTouchSealed(actor);
+    const check = await reader.getCheck(id, { includeSealed });
+    if (!check) throw new ClaimsError("NOT_FOUND", `check "${id}" not found`);
     return check;
+  }
+
+  function requireOwnedCheck(check: CheckRow, actor: ClaimActor, verb: string): void {
+    if (actor.scoped && check.publisher !== actor.publisher) {
+      throw new ClaimsError("REFUSED", `check "${check.id}" was written by "${check.publisher ?? "someone else"}" — the meta surface only ${verb} checks it wrote`);
+    }
   }
 
   const runOf = (e: EvidenceRow) => ({
@@ -828,9 +926,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       const at = nodeOfSubject(node);
       if (!at) return { name: node, added: 0, existing: 0, error: `a node is named <Type>/<name> of a package's type, not "${node}"` };
       try {
-        for (const source of [CLAIM_TYPE, EVIDENCE_TYPE]) {
-          if (!(await deps.graph.schemas.edgeSchema(CLAIM_EDGES.ABOUT, source, at.type))) await deps.graph.schemas.createEdgeSchema(source, CLAIM_EDGES.ABOUT, at.type);
-        }
+        await ensureNodeAboutSchemas(at.type);
       } catch (e) {
         return { name: node, added: 0, existing: 0, error: fail(e).error };
       }
@@ -855,14 +951,14 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     /** A package's claims about its steps and workflows, at every install (see `applyPackageClaims` above). */
     applyPackageClaims,
 
-    async addClaim(input: { subjects: SubjectInput[]; text: string; checks: CheckSpecInput[] }, actor: ClaimActor): Promise<ClaimsResult<{ id: string; checks: string[] }>> {
+    async addClaim(input: { subjects: SubjectInput[]; text: string; checks: CheckSpecInput[]; sealed?: boolean }, actor: ClaimActor): Promise<ClaimsResult<{ id: string; checks: string[] }>> {
       try {
         const subjects = (input.subjects ?? []).map(toSubjectRef);
         requireConceptDoor(subjects, actor);
         await requireOwnedSubjects(subjects, actor, "adds claims to");
-        const [claim] = await normalizeClaims([{ text: input.text, checks: input.checks }], actor, undefined, onOf(subjects));
+        const [claim] = await normalizeClaims([{ text: input.text, checks: input.checks, ...(input.sealed ? { sealed: true } : {}) }], actor, undefined, onOf(subjects));
         await ensureSubjectNodes(subjects);
-        return { ok: true, ...(await writer.addClaim({ subjects, text: claim!.text, speaker: actor.publisher, checks: claim!.checks })) };
+        return { ok: true, ...(await writer.addClaim({ subjects, text: claim!.text, speaker: actor.publisher, checks: claim!.checks, ...(claim!.sealed ? { sealed: true } : {}) })) };
       } catch (e) {
         return fail(e);
       }
@@ -870,8 +966,9 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 
     async editClaim(id: string, text: string, actor: ClaimActor): Promise<ClaimsResult<{ id: string; superseded?: string; unchanged?: true }>> {
       try {
+        const claim = await requireVisibleClaim(id, actor);
         await requireConceptDoorFor([id], actor);
-        await requireOwnClaim(id, actor, "edits");
+        requireOwnedClaim(claim, actor, "edits");
         return { ok: true, ...(await writer.editClaim(id, text, actor.publisher)) };
       } catch (e) {
         return fail(e);
@@ -880,8 +977,9 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 
     async retireClaim(id: string, actor: ClaimActor): Promise<ClaimsResult<{ id: string }>> {
       try {
+        const claim = await requireVisibleClaim(id, actor);
         await requireConceptDoorFor([id], actor);
-        await requireOwnClaim(id, actor, "retires");
+        requireOwnedClaim(claim, actor, "retires");
         return { ok: true, ...(await writer.retireClaim(id)) };
       } catch (e) {
         return fail(e);
@@ -892,6 +990,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       try {
         const ref = toSubjectRef(subject);
         requireConceptDoor([ref], actor);
+        await requireVisibleClaim(id, actor);
         await requireConceptDoorFor([id], actor);
         await requireOwnedSubjects([ref], actor, "attaches claims to");
         await ensureSubjectNodes([ref]);
@@ -903,8 +1002,9 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 
     async detachClaim(id: string, subject: SubjectInput, actor: ClaimActor): Promise<ClaimsResult<{ id: string; detached: boolean }>> {
       try {
+        const claim = await requireVisibleClaim(id, actor);
         await requireConceptDoorFor([id], actor);
-        await requireOwnClaim(id, actor, "detaches");
+        requireOwnedClaim(claim, actor, "detaches");
         return { ok: true, ...(await writer.detachClaim(id, toSubjectRef(subject))) };
       } catch (e) {
         return fail(e);
@@ -913,12 +1013,14 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 
     async addCheck(claimId: string, spec: CheckSpecInput, actor: ClaimActor): Promise<ClaimsResult<{ id: string }>> {
       try {
-        const subjects = await subjectsOfClaim(claimId);
+        const includeSealed = canTouchSealed(actor);
+        await requireVisibleClaim(claimId, actor);
+        const subjects = await subjectsOfClaim(claimId, includeSealed);
         requireConceptDoor(subjects, actor);
         const on = onOf(subjects);
         // Fixed point 1's one exception (plans/job-claims.md §1, ruled): on a
         // job the agent may hang its instrument on the person's claim.
-        if (!on.job) await requireOwnClaim(claimId, actor, "adds checks to");
+        if (!on.job) await requireAccessibleClaim(claimId, actor, "adds checks to");
         return { ok: true, ...(await writer.addCheck(claimId, await normalizeCheck(spec, actor, "check", await normalizeCtx(), on))) };
       } catch (e) {
         return fail(e);
@@ -929,9 +1031,11 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
      *  re-validated as a whole and written as a SUCCESSOR. */
     async editCheck(id: string, patch: CheckSpecInput, actor: ClaimActor): Promise<ClaimsResult<{ id: string; superseded?: string; unchanged?: true }>> {
       try {
-        await requireConceptDoorFor((await reader.claimsTestedBy(id)).map((c) => c.id), actor);
-        const old = await requireOwnCheck(id, actor, "edits");
-        if (!old) throw new ClaimsError("NOT_FOUND", `check "${id}" not found`);
+        const includeSealed = canTouchSealed(actor);
+        const old = await requireVisibleCheck(id, actor);
+        const tested = await reader.claimsTestedBy(id, { includeSealed });
+        await requireConceptDoorFor(tested.map((c) => c.id), actor);
+        requireOwnedCheck(old, actor, "edits");
         const current = listingOf(old);
         const merged: CheckSpecInput = {
           type: current.type,
@@ -944,9 +1048,8 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
           sampleRate: current.sampleRate,
           ...Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)),
         };
-        const tested = await reader.claimsTestedBy(id);
         const subjects: SubjectRef[] = [];
-        for (const c of tested) subjects.push(...(await subjectsOfClaim(c.id)));
+        for (const c of tested) subjects.push(...(await subjectsOfClaim(c.id, includeSealed)));
         const next = await normalizeCheck(merged, actor, "check", await normalizeCtx(), onOf(subjects));
         if (sameCheck(next, old)) return { ok: true, id, unchanged: true };
         return { ok: true, ...(await writer.editCheck(id, next)) };
@@ -957,8 +1060,10 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 
     async retireCheck(id: string, actor: ClaimActor): Promise<ClaimsResult<{ id: string }>> {
       try {
-        await requireConceptDoorFor((await reader.claimsTestedBy(id)).map((c) => c.id), actor);
-        await requireOwnCheck(id, actor, "retires");
+        const includeSealed = canTouchSealed(actor);
+        const check = await requireVisibleCheck(id, actor);
+        await requireConceptDoorFor((await reader.claimsTestedBy(id, { includeSealed })).map((c) => c.id), actor);
+        requireOwnedCheck(check, actor, "retires");
         return { ok: true, ...(await writer.retireCheck(id)) };
       } catch (e) {
         return fail(e);
@@ -967,16 +1072,22 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
 
     /** A subject's active claims, each with its checks and computed status.
      *  A Concept's status is read on `branch` when one is named (item d: its
-     *  page there, the works run on it); the claims are main's, shared. */
-    async listClaims(subject: SubjectInput, opts: { branch?: string } = {}): Promise<ClaimsResult<{ subject: SubjectInput; branch?: string; claims: ClaimListing[] }>> {
+     *  page there, the works run on it); the claims are main's, shared.
+     *  Sealed claims are excluded unless `includeSealed: true` is passed. */
+    async listClaims(subject: SubjectInput, opts: { branch?: string; includeSealed?: boolean; scope?: ConceptVersionScope } = {}): Promise<ClaimsResult<{ subject: SubjectInput; branch?: string; claims: ClaimListing[] }>> {
       try {
         const ref = toSubjectRef(subject);
         const branch = ref.kind === "concept" ? opts.branch : undefined;
+        const scope = ref.kind === "concept" ? opts.scope : undefined;
         // A job on file with nothing claimed yet has no node, and an empty contract.
         if (ref.kind === "job") {
           if (!(await jobOnFile(ref.id))) throw new ClaimsError("NOT_FOUND", `job "${ref.id}" is not on file`);
         } else if (!(await reader.subjectRefId(ref))) throw new ClaimsError("NOT_FOUND", `${subject.kind} "${subject.name}" is not ${ref.kind === "concept" || ref.kind === "node" ? "in the graph" : "on this server"}`);
-        const rows = await reader.statusFor(ref, branch ? { branch } : {});
+        const rows = await reader.statusFor(ref, {
+          ...(branch ? { branch } : {}),
+          ...(scope ? { scope } : {}),
+          ...(opts.includeSealed ? { includeSealed: true } : {}),
+        });
         return {
           ok: true,
           subject,
@@ -985,7 +1096,9 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
             id: r.claim.id,
             text: r.claim.claim_text,
             ...(r.claim.speaker_name ? { speaker: r.claim.speaker_name } : {}),
+            ...(r.claim.sealed ? { sealed: true as const } : {}),
             status: r.status.status,
+            count: r.count,
             assertedOnly: r.status.assertedOnly,
             unverified: r.status.unverified,
             openSlot: r.status.openSlot,
@@ -1023,7 +1136,7 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
     /** Everything the checks said about a run-store key's runs — the run
      *  view: newest run first, each run's evidence on the workflow's claims
      *  and on the claims of the steps it executed. */
-    async listRunEvidence(runKey: string, opts: { runId?: string; before?: string; limit?: number } = {}): Promise<RunEvidence[]> {
+    async listRunEvidence(runKey: string, opts: { runId?: string; before?: string; limit?: number; includeSealed?: boolean } = {}): Promise<RunEvidence[]> {
       return (await reader.evidenceForRuns(runKey, opts)).map((e: RunEvidenceRow) => ({
         claim: { id: e.claim_id, text: e.claim_text },
         ...(e.about ? { subject: { kind: e.about.kind, name: e.about.name, version: e.about.content_hash } } : {}),
@@ -1039,4 +1152,101 @@ export function buildClaimsAuthoring(deps: ClaimsAuthoringDeps) {
       }));
     },
   };
+}
+
+/**
+ * Behind `node/add-claim` and `node/verify`: claims on package-owned graph
+ * nodes (`<Type>/<name>`). Who asks is read off the step's context, never
+ * the input: an installed package's workflow or app is held to the graph
+ * types its package declares (`graph/*.yaml`); an agent's call, or an
+ * AI-written workflow's, is the AI's; only `sealedCaller` seals a claim or
+ * reads the sealed ones, and anyone else's verify comes back without them.
+ * Whatever the stamp, only a sealed caller writes a check that reaches a
+ * sealed grader: a step's checks may be what its launcher passed in.
+ */
+export function nodeClaimsCapability(deps: {
+  claims: ClaimsAuthoring;
+  verifier: Pick<Verifier, "verifyNode">;
+  workspace: Pick<WorkspaceStore, "getWorkflowMetadata" | "getApp">;
+  /** The graph types an installed release declares (`graphTypesResolver`). */
+  graphTypesOf?: (upstream: Upstream) => Promise<string[]>;
+  /** The installed packages whose release declares a type. A type is the
+   *  graph's, not a package's: one more than one package declares is none
+   *  of theirs to claim the nodes of. */
+  typeKeepers?: (type: string) => Promise<string[]>;
+}): NodeClaimsCapability {
+  const typesOf = (u: Upstream) => (deps.graphTypesOf ? deps.graphTypesOf(u) : Promise.resolve(u.graphTypes ?? []));
+  async function callerOf(node: string, ctx: StepContext): Promise<{ pkg?: string; isAi: boolean }> {
+    let isAi = !!ctx.agentTool || !!ctx.aiAuthored;
+    let pkg: string | undefined;
+    const frame = ctx.frame?.workflow;
+    if (frame) {
+      const meta = await deps.workspace.getWorkflowMetadata(frame).catch(() => null);
+      const active = meta?.versions?.[meta.active];
+      if (meta?.publisher === AI_STAMP || active?.source === "agent" || active?.source === "builder") isAi = true;
+      if (active?.upstream) {
+        assertNodeTypeInFence(node, frame, { package: active.upstream.package, graphTypes: await typesOf(active.upstream) });
+        pkg = active.upstream.package;
+      }
+    }
+    if (ctx.app) {
+      const app = await deps.workspace.getApp(ctx.app.name).catch(() => null);
+      if (app?.upstream) {
+        assertNodeTypeInFence(node, ctx.app.name, { package: app.upstream.package, graphTypes: await typesOf(app.upstream) });
+        pkg ??= app.upstream.package;
+      }
+    }
+    return { ...(pkg ? { pkg } : {}), isAi };
+  }
+
+  /** A package speaks for a type's nodes only while it is the one installed
+   *  package that declares the type: another that ships the same
+   *  `graph/<Type>.yaml` fits the graph, and would otherwise pass the fence
+   *  for every node of it. Then the claims are a person's (`POST /claims`). */
+  async function soleKeeper(node: string, pkg: string | undefined): Promise<void> {
+    const at = nodeOfSubject(node);
+    if (!pkg || !at || !deps.typeKeepers) return;
+    const others = (await deps.typeKeepers(at.type)).filter((p) => p !== pkg);
+    if (others.length) {
+      throw new Error(`node_claims_fenced: ${at.type} is declared by ${[pkg, ...others].sort().join(" and ")}, so its nodes are no one package's: their claims are a person's to write`);
+    }
+  }
+
+  return Object.freeze<NodeClaimsCapability>({
+    async addClaim(input, ctx) {
+      if (input.sealed && !sealedCaller(ctx)) {
+        return { error: "a sealed claim is written by a person (strut's admin page) or a sealed harness (a workflow `sealed: true`), never here" };
+      }
+      const { pkg, isAi } = await callerOf(input.node, ctx);
+      await soleKeeper(input.node, pkg ?? ctx.package);
+      const publisher = isAi ? AI_STAMP : pkg ?? ctx.package ?? ctx.actor ?? "person";
+      // The checks a step writes may be its launcher's (`checks: "{{ input.checks }}"`),
+      // and a launcher may be a model: only a sealed caller's may reach a sealed grader.
+      return deps.claims.addClaim(
+        { subjects: [{ kind: "node", name: input.node }], text: input.text, checks: input.checks, ...(input.sealed ? { sealed: true } : {}) },
+        { publisher, scoped: false, ...(sealedCaller(ctx) ? {} : { checksAsAi: true }) },
+      );
+    },
+    async verify(input, ctx) {
+      const { pkg } = await callerOf(input.node, ctx);
+      await soleKeeper(input.node, pkg ?? ctx.package);
+      const sealed = sealedCaller(ctx);
+      // The run around the call is the evidence's source; a single step's
+      // (a page's, `meta/run-step`'s) is not on record yet, so the verify
+      // keeps one of its own.
+      const key = workflowOf(ctx);
+      const r = await deps.verifier.verifyNode(input.node, {
+        version: input.version,
+        input: input.input,
+        ...(input.claims ? { claims: input.claims } : {}),
+        ...(input.explicit !== undefined ? { explicit: input.explicit } : {}),
+        ...(key && key !== RUN_STEP_FLOW && ctx.runId ? { key, runId: ctx.runId } : {}),
+        ...(ctx.job ? { job: ctx.job } : {}),
+        ...(ctx.budgetJob ? { budgetJob: ctx.budgetJob } : {}),
+        ...(ctx.principal ? { principal: ctx.principal } : {}),
+        ...(sealed ? { includeSealed: true } : {}),
+      });
+      return sealed ? r : withoutSealed(r);
+    },
+  });
 }

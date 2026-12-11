@@ -1,15 +1,16 @@
 // A deliverable in the thread (plans/jamie-app.md §4, §5): a card that
-// opens in place to what `strut/views` draws — markdown, text, an HTML page
-// from its safe elements, an image, a table, a recording, a Google Sheet, a
-// Requirements card (open, its Go the job's next turn) —
-// and hands the rest to the HOST (`ui/open-link` to `?artifact=` or `?app=`),
-// which opens it beside the app, or in its own page. The whole card is the
-// click: open (or fold) in place, or hand over. An inline served file also
-// opens beside the chat from under it, for a page whose scripts should run.
+// opens in place to what `strut/views` draws better there — an image, a
+// table, a recording, a Google Sheet, a document's rendition, words the entry
+// carries, a Requirements card (open, its Go the job's next turn) — and
+// hands the rest to the HOST (`ui/open-link` to `?artifact=` or `?app=`),
+// which opens it beside the app, or in its own page: a page, markdown or text
+// file opens there on the first click, whole. The whole card is the click:
+// open (or fold) in place, or hand over. A served file drawn in place also
+// opens beside the chat from under it.
 import { useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, ChevronDown, ChevronRight, ExternalLink, FileCode, FileText, Film, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Table2, TriangleAlert, Video, type LucideIcon } from "lucide-react";
-import { useHost, useStrutClient } from "@strut/kit";
+import { artifactKind, useHost, useStrutClient } from "@strut/kit";
 import { ArtifactView, DocumentView, SheetView } from "strut/views";
 import { cn } from "@/lib/utils";
 import { artifactLink, cardWord, placeArtifact, servedFile, type ArtifactPlace, type FileRun } from "../lib/artifacts";
@@ -60,8 +61,9 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
   const inline = place.show === "file" || place.show === "content" || place.show === "sheet" || place.show === "claims";
   const Icon = iconOf(artifact, place);
   const word = wordOf(artifact, place);
-  // A served file drawn inline also opens beside the chat, where its scripts run.
-  const beside = inline && served ? artifactLink(served, artifact.title) : undefined;
+  // A served file drawn in place in the thread also opens beside the chat,
+  // whole; inside the artifacts panel (`bare`) it is already beside the chat.
+  const beside = !bare && inline && served ? artifactLink(served, artifact.title) : undefined;
   const body = (
     <>
       <Inline place={place} url={artifact.url} />
@@ -123,11 +125,17 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
 }
 
 /** How an entry reads in a list (the artifacts panel's index and switcher):
- *  the card's icon and its word on the right. */
-export function artifactLook(artifact: ArtifactRef, runs: TurnRuns): { Icon: LucideIcon; word: string } {
+ *  the card's icon, its word on the right, and `href` when a click hands it
+ *  to the host (beside the chat, or a tab) as its card's does, rather than
+ *  drawing it in the list's place. A pull request keeps its card. */
+export function artifactLook(artifact: ArtifactRef, runs: TurnRuns): { Icon: LucideIcon; word: string; href?: string; external?: boolean } {
   if (prOf(artifact)) return { Icon: GitPullRequest, word: "Pull request" };
   const place = placeArtifact(artifact, runs);
-  return { Icon: iconOf(artifact, place), word: wordOf(artifact, place) };
+  return {
+    Icon: iconOf(artifact, place),
+    word: wordOf(artifact, place),
+    ...(place.show === "link" ? { href: place.href, ...(place.external ? { external: true } : {}) } : {}),
+  };
 }
 
 /** Its word on the right: where a link goes, else the agent's label or the kind's. */
@@ -143,7 +151,8 @@ function iconOf(artifact: ArtifactRef, place: ArtifactPlace): LucideIcon {
   if (place.show === "sheet" || (place.show === "file" && place.kind === "table") || artifact.kind === "table") return Table2;
   if (place.show === "link" && place.external) return Globe;
   // The declared kind says more than how the file draws (a log is drawn as text).
-  const kind = artifact.kind && artifact.kind !== "url" ? artifact.kind : place.show === "file" ? place.kind : "";
+  const servedPath = artifact.url ? servedFile(artifact.url)?.rel : undefined;
+  const kind = artifact.kind && artifact.kind !== "url" ? artifact.kind : place.show === "file" ? place.kind : servedPath ? (artifactKind(servedPath) ?? "") : "";
   switch (kind) {
     case "image":
       return ImageIcon;

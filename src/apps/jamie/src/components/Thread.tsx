@@ -25,16 +25,17 @@ import { Button } from "@/components/ui/button";
 import { useAppState, useHost } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { DEFAULT_EFFORT, NEW_CHAT, cacheCountdown, detailParts, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, toolCalls, turnContext, withoutAsk, type SendRefusal } from "../lib/chat";
+import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { conversationDeliverables, conversationLive, foldConversationConcepts } from "../lib/trace";
-import type { ConversationTurn, RunConcept, TurnDetails, WakeMark } from "../lib/types";
-import { useClock, useConversation, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import type { ConversationTurn, RunConcept, WakeMark } from "../lib/types";
+import { useConversation, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import type { SelectedConcept } from "./ConceptReader";
 import { ConceptStrip } from "./ConceptStrip";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
+import { DetailsLine } from "./DetailsLine";
 import { ThreadCards } from "./PullRequestCard";
 import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
@@ -502,13 +503,16 @@ function Turn({
   const signIn = turn.status === "error" ? signInOf(turn.error) : null;
   const prompt = newest && !turn.wake ? turn.prompt : undefined;
   const files = !!turn.attachments?.length;
+  const ownedByCard = wakeOwnedByCard(turn, carded);
   // A secret the reply asks for (its name checked by strut's `replyOf`): a
   // masked box on the newest turn only, where the viewer can reply here —
   // not someone else's read as an admin, nor a host's (a tribe's), which is
   // continued there and refuses the turn naming it.
-  const secret = onSecretStored && newest && turn.status === "success" ? turn.secret : undefined;
+  const secret = onSecretStored && newest && turn.status === "success" && !ownedByCard ? turn.secret : undefined;
   const runs = useMemo(() => turnRuns(turn), [turn]);
   const silent = silentReply(turn.text);
+  const showReply = !working && !!turn.text && !silent && !ownedByCard;
+  const showAsk = !working && !!turn.ask && !ownedByCard;
   const cards = useContext(ThreadCards);
   // The job a pull request in the reply came from: the one a wake woke on,
   // or the only one the turn started.
@@ -524,7 +528,7 @@ function Turn({
     return <ArtifactCard key={`${job ?? ""}:${artifact.id}`} artifact={artifact} runs={runs} conversation={conversation} defaultOpen={!!open} {...(from ? { job: from } : {})} />;
   };
   return (
-    <div className="flex flex-col gap-2" data-testid="turn" data-run-id={turn.runId} data-status={turn.status}>
+    <div className="flex flex-col gap-2 empty:hidden" data-testid="turn" data-run-id={turn.runId} data-status={turn.status}>
       {turn.wake ? (
         !wakeCarded(turn.wake, carded) && <WakeLine wake={turn.wake} />
       ) : (
@@ -544,16 +548,16 @@ function Turn({
           <span className="text-sm font-medium">{stopping || turn.status === "cancelling" ? "Stopping…" : "Jamie is working on it"}</span>
         </div>
       )}
-      {!working && turn.text && !silent && (
+      {showReply && (
         <div data-chat-bubble="assistant" className="group/reply relative rounded-2xl bg-muted/40 py-2 pl-3 pr-8 shadow-sm">
           {/* The question shows once, in the ask box below. */}
-          <Markdown text={withoutAsk(turn.text, turn.ask)} />
-          <CopyButton text={turn.text} label="Copy reply" className="absolute right-1 top-1 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/reply:opacity-100" />
+          <Markdown text={withoutAsk(turn.text!, turn.ask)} />
+          <CopyButton text={turn.text!} label="Copy reply" className="absolute right-1 top-1 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/reply:opacity-100" />
         </div>
       )}
-      {!working && turn.ask && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2">
-          <Markdown text={turn.ask} />
+      {showAsk && (
+        <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2" data-testid="turn-ask">
+          <Markdown text={turn.ask!} />
         </div>
       )}
       {secret && onSecretStored && <SecretBox name={secret} tell={onSecretStored} />}
@@ -595,6 +599,7 @@ function Turn({
           {...(j.workflow ? { workflow: j.workflow } : {})}
           conversation={conversation}
           {...(conceptsByJob?.get(j.runId) ? { concepts: conceptsByJob.get(j.runId) } : {})}
+          showDetails={!!details}
         />
       ))}
       {/* A card a newer one replaced while it waited is gone: the newer one says it all. */}
@@ -605,57 +610,10 @@ function Turn({
         ))}
       <Deliverables items={own.filter(shownHere)} runs={runs} card={card} />
       {details && turn.details && (
-        <DetailsLine details={turn.details} cacheExpiresAt={working ? undefined : cacheExpiresAt} {...(!working && turn.text && !silent ? { text: turn.text } : {})} />
+        <DetailsLine details={turn.details} cacheExpiresAt={working ? undefined : cacheExpiresAt} {...(showReply ? { text: turn.text } : {})} />
       )}
     </div>
   );
-}
-
-/** A turn's details, one muted line: time · model · effort · duration ·
- *  tokens · cost · tool calls (by tool on hover), given `text` a copy of the
- *  whole reply, and on the right, given `cacheExpiresAt`, what is left of the
- *  conversation's prompt cache. */
-function DetailsLine({ details, text, cacheExpiresAt }: { details: TurnDetails; text?: string; cacheExpiresAt?: string }) {
-  const { timeZone } = useHost();
-  const tools = toolCalls(details.tools);
-  return (
-    <div className="flex items-baseline gap-2 px-1 text-[11px] tabular-nums text-muted-foreground">
-      <p className="min-w-0" data-testid="turn-details" title={details.startedAt}>
-        {detailParts(details, timeZone).join(" · ")}
-        {tools && (
-          <>
-            {" · "}
-            <span title={tools.byTool} className="cursor-help underline decoration-dotted underline-offset-2">
-              {tools.label}
-            </span>
-          </>
-        )}
-      </p>
-      {text && <CopyButton text={text} label="Copy reply" className="-my-1 size-5 self-center [&_svg]:size-3" />}
-      {cacheExpiresAt && <CacheCountdown expiresAt={cacheExpiresAt} />}
-    </div>
-  );
-}
-
-/** What is left of the conversation's prompt cache, counting down to
- *  "Cache expired", from when its effort may be chosen again. */
-function CacheCountdown({ expiresAt }: { expiresAt: string }) {
-  const now = useClock(expiresAt);
-  return (
-    <span
-      className="ml-auto shrink-0 opacity-70"
-      data-testid="cache-countdown"
-      title={`The prompt cache runs out at ${new Date(expiresAt).toLocaleTimeString()}; after that the effort can be changed.`}
-    >
-      {cacheCountdown(expiresAt, now)}
-    </span>
-  );
-}
-
-/** Every job a wake woke on has its card in the thread, whose pill already
- *  says it ended; a decided proposal's card is in the thread, saying so. */
-function wakeCarded(wake: WakeMark | true, carded: ReadonlySet<string>): boolean {
-  return wake !== true && [wake, ...(wake.also ?? [])].every((w) => w.proposal !== undefined || (w.job !== undefined && carded.has(w.job)));
 }
 
 /** A wake on a job the thread has no card for (a host's, another strut's):

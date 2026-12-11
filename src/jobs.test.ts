@@ -1088,6 +1088,43 @@ describe("jobs — over HTTP", () => {
     assert.equal(jobStatus.input.safeParse({ title: "x", items: [{ text: "a", state: "started" }] }).success, false);
     assert.equal(jobStatus.input.safeParse({ title: "x", items: Array.from({ length: 9 }, (_, i) => ({ text: `s${i}`, state: "todo" })) }).success, false);
   });
+
+  it("a coding agent's plan (ACP) is the checklist: its states as the list's, the step in progress as the line, eight entries around where it is", async () => {
+    const { planUpdate } = await import("./steps/lib/job/status.js");
+    const entries = [
+      { content: "Read the repo", priority: "high", status: "completed" },
+      { content: "Write the fix", priority: "high", status: "in_progress" },
+      { content: "Run the tests", priority: "medium", status: "pending" },
+    ];
+    assert.deepEqual(planUpdate(entries, "r"), {
+      kind: "status",
+      id: "r",
+      runId: "r",
+      title: "Write the fix",
+      detail: {
+        items: [
+          { text: "Read the repo", state: "done" },
+          { text: "Write the fix", state: "doing" },
+          { text: "Run the tests", state: "todo" },
+        ],
+      },
+    });
+    // Nothing in progress: the next step is the line; all done, the last.
+    const pending = entries.map((e) => ({ ...e, status: e.status === "in_progress" ? "pending" : e.status }));
+    assert.equal(planUpdate(pending, "r")?.title, "Write the fix");
+    assert.equal(planUpdate(entries.map((e) => ({ ...e, status: "completed" })), "r")?.title, "Run the tests");
+    // Twelve steps, on the tenth: eight from the one before it would run
+    // past the end, so it is the last eight (5–12).
+    const long = Array.from({ length: 12 }, (_, i) => ({ content: `s${i + 1}`, status: i < 9 ? "completed" : i === 9 ? "in_progress" : "pending" }));
+    assert.deepEqual(planUpdate(long, "r")?.detail?.["items"], long.slice(4).map((e, i) => ({ text: e.content, state: i < 5 ? "done" : i === 5 ? "doing" : "todo" })));
+    // On the second of twelve: the first eight.
+    const early = long.map((e, i) => ({ ...e, status: i === 0 ? "completed" : i === 1 ? "in_progress" : "pending" }));
+    assert.deepEqual((planUpdate(early, "r")?.detail?.["items"] as Array<{ text: string }>).map((i) => i.text), ["s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8"]);
+    // An entry with no text or an unknown status is left out; an empty plan is no update.
+    assert.deepEqual(planUpdate([{ content: " ", status: "pending" }, { content: "x", status: "started" }, { content: "y", status: "pending" }], undefined), { kind: "status", title: "y", detail: { items: [{ text: "y", state: "todo" }] } });
+    assert.equal(planUpdate([], "r"), undefined);
+    assert.equal(planUpdate(undefined, "r"), undefined);
+  });
 });
 
 // ── the index (plans/job-index.md) ───────────────────────────────────────
@@ -1294,6 +1331,22 @@ describe("jobs — the index (plans/job-index.md)", () => {
     // A settled run's Concepts are read once: its log is not read again.
     log.splice(log.length - 1, 0, { type: "step.end", path: "turn/more", stepType: "graph/graph-get", ts: "2026-12-08T10:00:01.000Z", nodes: [{ ref_id: "c-2", node_type: "Concept", name: "Pod" }] } as unknown as RunEvent);
     assert.deepEqual((await step()).output.runs[0].concepts, plan);
+  });
+
+  it("GET /jobs/:id: a settled run carries its details off the same log read — the job's own model, spend and calls per tool, which the turn that started it never counts", async () => {
+    const { strut, api, turn } = await boot();
+    const r1 = await turn("j-d", { name: "a.md", text: "a", reply: "ok" });
+    const store = strut.store as MemoryRunStore;
+    // What a job's agent leaves: its model and effort on its start, its calls and spend on the summary.
+    store.events.get(`turn/${r1}`)!.splice(1, 0, { type: "step.start", path: "turn/work", stepType: "agent", ts: "2026-12-08T10:00:00.000Z", input: { model: "anthropic/claude-sonnet-5-5", reasoning: "medium" } } as unknown as RunEvent);
+    const summary = (await store.getRunSummary("turn", r1))!;
+    summary.stepCounts = { ...summary.stepCounts, "tool:bash": { success: 40, error: 2, lastAt: summary.finishedAt }, "tool:read": { success: 5, error: 0, lastAt: summary.finishedAt } };
+    summary.totals = { modelCalls: 12, usage: { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 1_200_000 }, cost: 3.4 };
+    const want = { startedAt: summary.startedAt, finishedAt: summary.finishedAt, durationMs: summary.durationMs, model: "anthropic/claude-sonnet-5-5", reasoning: "medium", modelCalls: 12, tokens: 1_200_000, cost: 3.4, tools: { bash: 42, read: 5 } };
+    assert.deepEqual((await api("/jobs/j-d")).json.runs[0].details, want);
+    assert.equal("details" in (await api("/jobs/j-d?threads=0")).json.runs[0], false, "no log read, no details");
+    // job/get { concepts }, what Jamie's job card reads.
+    assert.deepEqual((await api("/steps/job%2Fget/run", { body: { config: { job: "j-d", concepts: true } } })).json.output.runs[0].details, want);
   });
 
   it("a job's threads are its record's: a commit notes its thread, and the server's sessions are listed once, never per read", async () => {

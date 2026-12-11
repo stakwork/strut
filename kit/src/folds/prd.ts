@@ -77,8 +77,10 @@ export interface Prd {
   questions: PrdQuestion[];
   /** Left out for now. */
   out: string[];
-  /** Only on a card that lives on the canvas: the ref of each part. */
-  canvas?: { initiative: string; refs: Record<string, string> };
+  /** Only on a card that lives on the canvas: the ref of each part, and
+   *  `link`, where "Open on the canvas" goes (an app deep link the host
+   *  follows), when the canvas wrote one. */
+  canvas?: { initiative: string; refs: Record<string, string>; link?: string };
 }
 
 export type PrdParse = { ok: true; prd: Prd } | { ok: false; problems: string[] };
@@ -93,8 +95,8 @@ const said = (v: unknown) => JSON.stringify(v) ?? String(v);
  * two pros and two cons, a `suggested` (and a `chosen`, once there is one)
  * naming one of them; each question with a `default`, `type` number or text
  * (text when absent); at most 5 decisions still open; every id unique;
- * `canvas`, when there, naming its initiative. Every problem is named, with
- * where it is.
+ * `canvas`, when there, naming its initiative (and its `link`, when there,
+ * text). Every problem is named, with where it is.
  */
 export function parsePrd(value: unknown): PrdParse {
   let v = value;
@@ -216,7 +218,8 @@ export function parsePrd(value: unknown): PrdParse {
       const refs: Record<string, string> = {};
       if (c["refs"] !== undefined && !isRecord(c["refs"])) problems.push("canvas.refs: not an object");
       for (const [k, r] of Object.entries(isRecord(c["refs"]) ? c["refs"] : {})) refs[k] = text(r, `canvas.refs.${k}`);
-      canvas = { initiative: text(c["initiative"], "canvas.initiative"), refs };
+      const link = optionalText(c["link"], "canvas.link");
+      canvas = { initiative: text(c["initiative"], "canvas.initiative"), refs, ...(link ? { link } : {}) };
     }
   }
 

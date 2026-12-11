@@ -1,6 +1,7 @@
 import { exportBundle, importBundle, parseBundle } from "./workflow-bundle.js";
 import { Hono, type Context } from "hono";
 import { logger } from "hono/logger";
+import type { DatabaseSync } from "node:sqlite";
 import { compress } from "hono/compress";
 import { bodyLimit } from "hono/body-limit";
 import { streamSSE } from "hono/streaming";
@@ -13,7 +14,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import type { AnyStepDef, Flow, McpServer, OnNodeMark, OnWriteMark, PeerOpen, RunAttachment, StepRegistry, RunEvent, RunResult, RunSummary, RunTrial, StepContext } from "./core.js";
+import { accessedNodesOf, type AnyStepDef, type Flow, type McpServer, type OnNodeMark, type OnWriteMark, type PeerOpen, type RunAttachment, type StepRegistry, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepContext } from "./core.js";
 import type { RunStore } from "./store.js";
 import { FileRunStore, MemoryRunStore, countSteps, generateRunId, localRuns, summarizeFromEvents } from "./store.js";
 import { RunArchiveError, archiveFromEnv, checkArchive, errorText, type RunArchive } from "./run-archive.js";
@@ -65,11 +66,12 @@ import { readEarnings, type EarningsDeps, type EarningsQuery } from "./payments/
 import type { EarningsAdminDoor } from "./steps/lib/earnings/_door.js";
 import { EARNINGS_ROUTES, inProcessDoor, SELLING_ROUTES, STAFF_ROUTES, type AdminDoor } from "./steps/lib/_admin-door.js";
 import { createWithdrawals, WithdrawError, WITHDRAWALS_FILE } from "./payments/withdrawals.js";
-import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceMsat, type PayoutTo } from "./payments/payouts.js";
+import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceMsat, type Payouts, type PayoutTo } from "./payments/payouts.js";
 import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
+import { invitesDoor } from "./payments/package-invites.js";
 import { WORKER_ADDRESS, WORKER_APPS, WORKER_RATE, type WorkerApps } from "./steps/lib/task/_shared.js";
-import { commitBranch, PUSH_REPLACES } from "./steps/lib/package/_shared.js";
+import { commitBranch, followRef, PUSH_REPLACES } from "./steps/lib/package/_shared.js";
 import { createDeposits, DEPOSITS_FILE } from "./payments/deposits.js";
 import { createRemote, ENTITLEMENTS_FILE, REMOTE_CALL_TIMEOUT_MS, type RemoteService } from "./remote.js";
 import { guardedHttp as strangerHttp } from "./guarded-http.js";
@@ -125,11 +127,11 @@ import { createAutomations, type Automations } from "./scheduler.js";
 import { AUTOMATION_CALLBACKS_FILE } from "./automations.js";
 import { createVerifyWaker, type VerifyWaker } from "./ai/verify-waker.js";
 import type { RunEndInfo } from "./runner.js";
-import { FileWaitingIndex, MemoryWaitingIndex, createParking, type ParkSource, type ParkWaker } from "./park.js";
+import { FileWaitingIndex, MemoryWaitingIndex, createParking, type ParkSource, type ParkWaker, type ParkingCapability } from "./park.js";
 import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider, type ActorSecretStore, type SecretRefresh } from "./actor-secrets.js";
 import { packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
-import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, type EventBy, type InstalledTrigger } from "./packages/on.js";
+import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, payoutMatches, payoutPaidInput, type EventBy, type InstalledTrigger, type PaidPayout } from "./packages/on.js";
 import { conceptFiles, findConcept, PERSONAL_CONCEPTS, PERSONAL_ROOT, STRUT_CONCEPTS, seedConcepts } from "./concept-seed.js";
 import { builderSystem } from "./ai/builder-system.js";
 import { ORCHESTRATOR_WORKFLOW, seedOrchestratorWorkflow, type OrchestratorSeedOptions } from "./orchestrator-seed.js";
@@ -162,10 +164,10 @@ import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, unpackZip } from "./
 import { packageTorrent } from "./packages/torrent.js";
 import { buildPackage, type BuildRequest } from "./packages/build.js";
 import { createRepos, type RepoItem, type Repos } from "./packages/repos.js";
-import { originResolver, strutRepository } from "./packages/origin.js";
-import { MEMBERS_PUSH, PUBLISHER_FILE, PUBLISHER_NAME, catalogStore, ensurePublicCatalog, moveChannel, publicCatalogStore, publishRelease, publisherStore, type MembersPush } from "./packages/publisher.js";
-import { PUSH_CHANNEL, PUSHES_FILE, PushRefusal, RELEASE_CHANNEL, createPushSender, createPushes } from "./packages/pushes.js";
-import { SUBSCRIPTIONS_FILE, createSubscriptions, subscriptionProblem, type Subscription, type Subscriptions } from "./packages/subscriptions.js";
+import { originResolver, refRepository, strutRepository } from "./packages/origin.js";
+import { MEMBERS_PUSH, PUBLIC_CHANNEL, PUBLISHER_FILE, PUBLISHER_NAME, catalogStore, ensurePublicCatalog, moveChannel, publicCatalogStore, publishRelease, publisherStore, type MembersPush } from "./packages/publisher.js";
+import { PUSH_CHANNEL, PUSHES_FILE, PushRefusal, RELEASE_CHANNEL, RELEASE_MESSAGE_HEADER, createPushSender, createPushes } from "./packages/pushes.js";
+import { SUBSCRIPTIONS_FILE, createSubscriptions, subscriptionProblem, type Subscription, type SubscriptionInfo, type Subscriptions } from "./packages/subscriptions.js";
 import { TOKEN_SECRET_GONE } from "./packages/git-source.js";
 import { createPackageIndex, indexDir, indexRowProblem, liveRowProblem, withoutConceptDocs, type PackageIndex } from "./packages/index.js";
 import { INSTALL_PINGS_PER_MINUTE, type InstallPing } from "./packages/index-installs.js";
@@ -176,8 +178,10 @@ import { LISTING_MAX_BYTES, baseProblem, hostPatternProblem, perMinute, reposPro
 import { LISTING_ERROR_STATUS, LISTING_REQUESTS_PER_MINUTE, createRequestsDesk, type RequestsDesk } from "./packages/index-requests.js";
 import { LISTINGS_FILE, createPublisherListings } from "./packages/publisher-listings.js";
 import { packageCache } from "./packages/cache.js";
-import { workspaceFences } from "./packages/fence.js";
+import { graphTypesResolver, workspaceFences, type FenceDoors } from "./packages/fence.js";
+import { payDoor } from "./payments/package-pay.js";
 import { PACKAGE_DIGEST, PACKAGE_NAME } from "./packages/format.js";
+import { latestFirst, type BeforeEdit, type ItemKind } from "./packages/latest-first.js";
 import {
   installPackage,
   installPackages,
@@ -189,8 +193,9 @@ import {
   type PackageDoor,
   type UninstallResult,
 } from "./packages/install.js";
-import { holdsItsOwn, imagesOf, listInstalledPackages, withMissing, type InstalledPackage } from "./packages/installed.js";
+import { holdsItsOwn, imagesOf, listInstalledPackages, withMissing, type InstalledPackage, type PackageHome } from "./packages/installed.js";
 import { boxGitHosts, gitSecretOf, STRUT_GIT_HOSTS, type GitHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
+import { boxHumanProvider, humanTargetOf, HUMAN_PARK_PREFIX, type HumanAsks, type HumanProvider } from "./human-provider.js";
 import { createInstallTracker, type InstallTracker } from "./packages/progress.js";
 import { checkBootPackages, installBootPackages, parseBootPackagesEnv, type BootPackage, type BootPackageOutcome } from "./packages/boot.js";
 import { createServe, lucideIconSvg, SERVE_FILE, SERVE_IMAGE_PATH, SERVE_POLL_MINUTES, serveRefOf, servedHtml, type ServeRef, type ServeService } from "./packages/serve.js";
@@ -203,14 +208,15 @@ import { createTrials, SEED_SPEAKER, type TrialsCapability } from "./trials.js";
 import type { PageClaim } from "./claims-schemas.js";
 import { MergeConflict, MergeRefused } from "./branch-merge.js";
 import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSources } from "./concept-sources.js";
-import { graphView, mayQueryRaw, readerFor, listFor, type GraphReaders } from "./graph/scope.js";
+import { graphFor, graphView, mayQueryRaw, sealedHeldBy, readerFor, listFor, type GraphReaders, type PrivateDomains } from "./graph/scope.js";
 import { isStrutType } from "./graph/strut-schemas.js";
 import { projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
 import type { ClaimsReader } from "./graph/claims.js";
-import { buildClaimsAuthoring, type ClaimsReconcileOutcome } from "./claims-authoring.js";
+import { buildClaimsAuthoring, nodeClaimsCapability, type ClaimsReconcileOutcome } from "./claims-authoring.js";
+import { withoutSealed } from "./ledger.js";
 import { createStt, type SttService } from "./audio/stt.js";
 import { createTts, type TtsService } from "./audio/tts.js";
 import { audioRoutes, speakRoutes } from "./audio/routes.js";
@@ -246,6 +252,7 @@ import { sandboxedSteps, type SandboxedSteps } from "./step-runner.js";
 import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
 import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
+import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import { createFollowUps } from "./follow-ups.js";
 import { createJobIndex, holdUrls } from "./job-index.js";
 import { transcriptUrl } from "./job-threads.js";
@@ -1043,6 +1050,12 @@ export interface Strut<TServices = unknown> {
    *  the file; closed by `close()`. What the launch and the charge write. */
   ledger(): Promise<LedgerStore>;
 
+  /** A person's own door to what they are owed here and their withdrawal
+   *  (src/payments/payouts.ts): `of(actor, address?)`, bound to them and the
+   *  Sphinx address their session carries — what a call they make on an
+   *  app door carries as `ctx.services.payouts`. */
+  payouts: Pick<Payouts, "of">;
+
   /** PEOPLE (plans/people-and-hosts.md §1, src/people.ts): a name per
    *  person, which a host's ticket and a visitor's own sign-in write and
    *  `nameOf` / `names` read. Opened on the first name —
@@ -1272,7 +1285,11 @@ export async function createStrut<TServices = unknown>(
   // written through this store, whoever writes it — the apps capability, a
   // seed, a package install.
   const appVersions = appManifests();
-  const workspace: WorkspaceStore = watchAppWrites(history ? history.watch(baseWorkspace) : baseWorkspace, appVersions.forget);
+  /** Before a person's write to an item of a package followed on Released:
+   *  the move to its latest (package-homes Decided 24). Set with the
+   *  subscriptions, below. */
+  let beforeEdit: BeforeEdit | undefined;
+  const workspace: WorkspaceStore = latestFirst(watchAppWrites(history ? history.watch(baseWorkspace) : baseWorkspace, appVersions.forget), () => beforeEdit);
   /** `fn` as one commit under its own cause (an install, an uninstall). */
   const recorded = <T,>(fn: () => Promise<T>, touchOf: (r: T | undefined) => HistoryTouch): Promise<T> => (history ? history.hold(fn, touchOf) : fn());
   const store: RunStore = opts.store ?? (fileBacked ? new FileRunStore(dataDir) : new MemoryRunStore());
@@ -1450,6 +1467,10 @@ export async function createStrut<TServices = unknown>(
    *  the runs a dead process left. `end` reads the end once, shared with
    *  the wake. Never throws. */
   let onJobEnded: ((end: () => Promise<WakeEnd>, by: EventBy & { job: string }) => void) | undefined;
+  /** A worker's payout paid and booked, told to the packages' `on: { event:
+   *  payout.paid }` entries by the withdrawals' `paid` hook: set once the
+   *  entries are read, below. Never throws. */
+  let onPayoutPaid: ((p: PaidPayout) => void) | undefined;
   /** The runs that never spend credit this strut BOUGHT (plans/paid-runs.md
    *  §10, decision 16 — no ask is for this strut's own agents): a stranger's
    *  public run, a run a peer launched with no person's credential, and a
@@ -1725,14 +1746,24 @@ export async function createStrut<TServices = unknown>(
       (await workspace.listApps().catch(() => [])).filter((a) => a.admin).map((a) => a.name),
       (name) => apps.manifestOf(name),
     );
+  /** The Workers app's database, while it holds Support's tables as
+   *  strut's `support/*` steps write them (`db/001-support.sql`) — a package
+   *  whose own steps are Support keeps its own, and hears a payout through
+   *  `on: payout.paid` (src/packages/on.ts) — and the daemon has its message
+   *  token. */
+  const strutSupportDb = async (): Promise<DatabaseSync | null> => {
+    const at = await workersApp();
+    if (!at || !appDb.has(at) || !(await sphinxDaemon())) return null;
+    const db = await appDb.open(at);
+    return db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversations'").get() ? db : null;
+  };
   /** A settled payout's line from Support, the engine's own (§4): to a
    *  worker who is Support's contact, while the Workers app has its tables
    *  and the daemon its message token. */
   const supportPayoutLine = async (p: { key: string; worker: string; msat: number }): Promise<void> => {
     try {
-      const at = await workersApp();
-      if (!at || !appDb.has(at) || !(await sphinxDaemon())) return;
-      await payoutLine(await appDb.open(at), sphinx, p);
+      const db = await strutSupportDb();
+      if (db) await payoutLine(db, sphinx, p);
     } catch (err) {
       console.warn(`[support] the payout's line could not be sent: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1741,9 +1772,8 @@ export async function createStrut<TServices = unknown>(
    *  address (plans/support-chat.md §11), while the Workers app has its
    *  tables and the daemon its message token. */
   const supportWelcome = async (w: { actor: string; address: string }): Promise<void> => {
-    const at = await workersApp();
-    if (!at || !appDb.has(at) || !(await sphinxDaemon())) return;
-    await welcomeWorker(await appDb.open(at), sphinx, w);
+    const db = await strutSupportDb();
+    if (db) await welcomeWorker(db, sphinx, w);
   };
   /** Does a run for this app carry `sphinx` (§4)? The box's Workers app's
    *  (an installed package's, src/apps/workers-app.ts), so its
@@ -1758,10 +1788,21 @@ export async function createStrut<TServices = unknown>(
   // below). What `secrets.git(url)`, strut's git steps and every `git+`
   // read go through.
   let boxGitSecret: GitSecretOf = gitSecretOf(STRUT_GIT_HOSTS);
-  const gitSecret: GitSecretOf = (url) => boxGitSecret(url);
+  const gitSecret: GitSecretOf = Object.assign((url: string) => boxGitSecret(url), { hostOf: (secret: string) => boxGitSecret.hostOf?.(secret) });
   // The box's map itself, with each host's forge steps (plans/package-seams.md
   // §4): what `git/repositories` and `git/pull-request` pick by host.
   let boxHosts: readonly GitHost[] = STRUT_GIT_HOSTS;
+  // The package that answers the `human` step here (src/human-provider.ts),
+  // read with the git hosts after every package write.
+  let humanProvider: HumanProvider | undefined;
+  // The graph domains packages keep to themselves (`private.domains`;
+  // src/graph/scope.ts `PrivateDomains`), read the same way: every graph
+  // door asks this map at each call.
+  let privateDomains: ReadonlyMap<string, string> = new Map();
+  // The worker steps packages name (`provides.worker`): what a signed-in
+  // visitor's page calls with its package's own reach (src/apps/tools.ts).
+  let packageWorkerSteps: ReadonlySet<string> = new Set();
+  const privates: PrivateDomains = { all: () => privateDomains };
   // A person's own machine: with no token, git keeps its own credentials.
   const gitLocal = opts.git?.local ?? bootEnv()["STRUT_GIT_LOCAL"] === "1";
   // One person's own machine: the coding agents installed here are offered.
@@ -1829,9 +1870,23 @@ export async function createStrut<TServices = unknown>(
     dataDir,
     artifacts: async (job) => (await jobIndex.get(job, { threads: false }))?.artifacts ?? [],
     reporter: turnPerson,
-    token: async (principal, url) => {
-      const secrets = (services as { secrets?: SecretsCapability }).secrets;
-      return (principal && secrets?.forPrincipal ? secrets.forPrincipal(principal) : secrets)?.git?.(url);
+    // As that person, through the forge's step for the pull request's host
+    // (`git/pull-request-status`), outside any run: as a follow-up's look.
+    read: async (pr, who) => {
+      const def = registry["git/pull-request-status"];
+      if (!def) throw new Error("the step git/pull-request-status is not in this strut's registry");
+      const input = def.input.parse({ url: pr.url });
+      return (await def.run(input, {
+        runId: "pr-checks",
+        path: "pr-checks/read",
+        scope: {},
+        input,
+        emit: async () => {},
+        services: bindPrincipal(services, who.principal),
+        registry,
+        ...(who.actor ? { actor: who.actor } : {}),
+        ...(who.principal ? { principal: who.principal } : {}),
+      })) as PrStatus;
     },
     busy: jobBusy,
     launch: launchJobTurn,
@@ -1965,7 +2020,9 @@ export async function createStrut<TServices = unknown>(
     // must not close the connection the workspace and claims read through.
     // On a host that set `graphReaders`, a view that holds each `graph/*`
     // step to its caller's list (src/graph/scope.ts).
-    ...(graph ? { graph: graphView({ ...graph, close: async () => undefined }, opts.graphReaders) } : {}),
+    // It carries the box's private domains, which each door holds its own
+    // caller to (`graphFor`).
+    ...(graph ? { graph: graphView({ ...graph, close: async () => undefined }, opts.graphReaders, undefined, privates) } : {}),
     // The pages strut ships, from their files: what a read of a Concept by
     // name answers where no graph holds the page (graph/graph-get), so an
     // agent whose instructions are one (`Job`, `Orchestrator`) has them on
@@ -1975,6 +2032,18 @@ export async function createStrut<TServices = unknown>(
     // The box's git hosts and their forge steps (src/git-hosts.ts), as the
     // last package write left them.
     gitHosts: { hosts: () => boxHosts } satisfies GitHostsCapability,
+    // Who answers the `human` step (src/human-provider.ts): the package
+    // that says it does, never for a run that spends no credit bought here
+    // — a stranger's public run, one a peer launched with no person's
+    // credential, the runs either started. Those ask the task store, which
+    // counts what a paid one owes its people against what it set aside.
+    humanAsks: {
+      provider: () => humanProvider,
+      refusal: (control) =>
+        runLineage(control).some((c) => noRemoteSpend.has(c))
+          ? "a run anyone may start, a run another strut launched without a person's credential, or a run either started does not ask a package's people"
+          : undefined,
+    } satisfies HumanAsks,
     ...(localAgents ? { localAgents } : {}),
     ...(solo ? { solo } : {}),
     // Files on a node: strut's own folder here; a package's step gets its
@@ -2192,9 +2261,6 @@ export async function createStrut<TServices = unknown>(
     ledger,
     ledgerIfAny,
     usdPerBtc: async () => (await payments.rate.read()).usdPerBtc,
-    // Withdraw (plans/human-steps.md §8.2): the payer's third door, built
-    // below beside the withdrawals it sends through.
-    payouts: { pay: (actor, o) => payouts.pay(actor, o), view: (actor, o) => payouts.view(actor, o) },
     newWorker: supportWelcome,
     // Invites (plans/human-steps.md §5.8): the token an invite's link opens
     // the worker app with gives its worker the app's invite-only types,
@@ -2210,43 +2276,10 @@ export async function createStrut<TServices = unknown>(
         const inv = await inviteService?.ofPerson(actor);
         return inv && { ...inv, app: renamedApp(inv.app) };
       },
-      live: async (code) => {
-        // A grant link's code is strut's own: its signed token is the proof,
-        // until staff cancel it (a no-Peel invite's).
-        if (code.startsWith(GRANT_LINK_PREFIX)) return (await inviteService?.linkLive(code)) ?? true;
-        const payer = await payments.payer();
-        if (!payer?.invites) return false;
-        const inv = (await payer.invites()).find((i) => i.code === code);
-        return !!inv && (inv.status === "sending" || inv.status === "ready" || inv.status === "used");
-      },
-      // Invites are for NEW accounts. An account Peel already had ignores the
-      // invite and opens Tasks, so its sats stay at the LSP and the daemon
-      // never says "used": cancel any invite still "ready" at its first
-      // grant. A new account's sign-up redeems it as it registers, but the
-      // daemon says "used" only once that account adds the server's, which
-      // can come after Tasks' first ask: that cancel finds nothing at the LSP
-      // and ends `cancel_unconfirmed`, harmless. The daemon (stakwork/sphinx
-      // wasm/daemon/src/wallet.ts, cancelInvite → cancelReady) cancels only a
-      // `ready` invite (sending/failed/used: 409 not_cancellable). It asks the
-      // LSP for the invite's sats back and marks it `cancelled` only once the
-      // account balance rises by at most the invite's sats; if no rise comes
-      // in time it stays `ready` with a reason starting `cancel_unconfirmed`
-      // (it may have been used, or the sats may still arrive). Cancelling
-      // revokes no grant: `live` is only asked before a grant, and the
-      // one-worker check runs first.
-      spent: async (code) => {
-        if (code.startsWith(GRANT_LINK_PREFIX)) return;
-        const payer = await payments.payer();
-        if (!payer?.invites || !payer.cancelInvite) return;
-        const inv = (await payer.invites()).find((i) => i.code === code);
-        if (inv?.status !== "ready") return;
-        try {
-          await payer.cancelInvite({ code });
-        } catch (err) {
-          // A 409 not_cancellable (used meanwhile) or cancel_unconfirmed is fine: the grant stands.
-          console.warn(`invite ${code}: cancel not done:`, err instanceof Error ? err.message : err);
-        }
-      },
+      // Whether the daemon still has it, and its sats back once it made a
+      // grant (an account Peel already had): the invites' own (payments/invites.ts).
+      live: async (code) => (inviteService ? inviteService.live(code) : false),
+      spent: async (code) => inviteService?.spent(code),
     },
     // Standing types (plans/human-steps.md §5.7): a pick-up is read off the
     // type's workflow — on, with someone to bill, its first step the type's
@@ -2302,15 +2335,26 @@ export async function createStrut<TServices = unknown>(
           ...(typeof hostTasks.groupSubmit === "function" ? { groupSubmit: hostTasks.groupSubmit.bind(hostTasks) } : {}),
         })
       : undefined;
-  /** A worker step's own bag on an app door (§5.2): the worker's calls, and
-   *  the Sphinx address the viewer's session carries — what `task/withdraw`
-   *  pays (§8.2), handed by the door, never sent by the page. */
+  /** A worker step's own bag on an app door (§5.2): the worker's calls, the
+   *  Sphinx address the viewer's session carries (§8.2), and the viewer's
+   *  own door to the ledger (`payouts`, src/payments/payouts.ts): their
+   *  balance, and a withdrawal to that address — bound to them by the door,
+   *  never named by the page. None with a host's own task store, which pays
+   *  no worker. */
   /** `apps`: the apps whose task types a list across apps may name (`task/me
    *  { all }`) — the public view's for a visitor; left out on a member's
    *  door, which opens every app. */
-  const workerServicesOf = (address: string | undefined, apps?: WorkerApps) =>
+  const workerServicesOf = (actor: string | undefined, address: string | undefined, apps?: WorkerApps) =>
     workerTasks
-      ? { workerServices: { tasks: workerTasks, [WORKER_RATE]: () => payments.rate.read(), ...(address ? { [WORKER_ADDRESS]: address } : {}), ...(apps ? { [WORKER_APPS]: apps } : {}) } }
+      ? {
+          workerServices: {
+            tasks: workerTasks,
+            [WORKER_RATE]: () => payments.rate.read(),
+            ...(address ? { [WORKER_ADDRESS]: address } : {}),
+            ...(apps ? { [WORKER_APPS]: apps } : {}),
+            ...(actor && !hostTasks ? { payouts: payouts.of(actor, address) } : {}),
+          },
+        }
       : {};
   /** The Sphinx address a visitor's session carries (plans/human-steps.md
    *  §8.2): kept by `POST /visitors/session` in the session's signed claims
@@ -2377,15 +2421,20 @@ export async function createStrut<TServices = unknown>(
     balance: () => walletBalanceMsat(payments.lightning(), 5_000),
     sweep: () => payouts.sweep(),
     // A line from Support to the worker (plans/people-and-hosts.md §4), on
-    // its own: the payout is booked whatever becomes of it.
-    paid: (p) => void supportPayoutLine(p),
+    // its own: the payout is booked whatever becomes of it. And the
+    // packages' `on: { event: payout.paid }` entries (src/packages/on.ts).
+    paid: (p) => {
+      void supportPayoutLine(p);
+      onPayoutPaid?.(p);
+    },
   });
   // A worker's withdrawal (plans/human-steps.md §8.2, src/payments/payouts.ts):
   // the payer's THIRD door — a keysend to the Sphinx address the worker's
   // sign-in gave, with nobody's yes per payment, inside the payout settings
   // (off until an admin turns them on), the solvency check and the ledger's
-  // reserve. Handed to the task service (`withdraw`, `me`'s `payout`) and the
-  // staff's `/tasks/payouts` routes; never on a bag.
+  // reserve. Held for the staff's `/tasks/payouts` routes and `POST
+  // /visitors/withdraw`; a bag carries only one person's own door to it
+  // (`payouts.of`, `workerServicesOf`).
   const payouts = createPayouts({
     ledger,
     ledgerIfAny,
@@ -2470,7 +2519,7 @@ export async function createStrut<TServices = unknown>(
   // parked (kept, and its sources asked at once) or really ended.
   {
     const bag = services as Record<string, unknown>;
-    if (!bag["parking"]) bag["parking"] = Object.freeze({ accepts: (on: string) => parking.accepts(on) });
+    if (!bag["parking"]) bag["parking"] = Object.freeze({ accepts: (on: string) => parking.accepts(on), wake: (workflow: string, runId: string) => parking.wake(workflow, runId) } satisfies ParkingCapability);
     const prior = (bag["onRunEnd"] as ((id: string, info?: RunEndInfo) => unknown) | undefined)?.bind(bag);
     bag["onRunEnd"] = async (runId: string, info?: RunEndInfo) => {
       try {
@@ -2762,12 +2811,27 @@ export async function createStrut<TServices = unknown>(
 
   // What the AI may publish, when the host says (src/reach.ts).
   const reach = opts.builder ? opts.builder.reach : undefined;
+  /** The pay door (src/payments/package-pay.ts): what people earn, booked
+   *  by a package that holds `requires.pay`. Handed to the fence for those
+   *  packages' steps alone, never put on the shared bag. */
+  /** The invite door (src/payments/package-invites.ts): a package's own
+   *  invites, over the invites the staff's routes keep (made with the task
+   *  routes below), their links on where the last request reached this
+   *  server. Handed to the fence the same way. */
+  const fenceDoors: FenceDoors = {
+    pay: payDoor({ ledger, ledgerIfAny, ...(opts.tasks?.now ? { now: opts.tasks.now } : {}) }),
+    invites: invitesDoor({ invites: () => inviteService, base: () => lastBase ?? (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined) }),
+  };
   /** The workspace's registry: core, lib and its custom steps, a step a
    *  package installed behind that package's fence (src/packages/fence.ts). */
+  /** The graph types each installed release declares (a release from before
+   *  they were recorded: read off its directory in the package cache). */
+  const graphTypesOf = graphTypesResolver(packageCache(dataDir));
   const workspaceRegistry = async () =>
     buildRegistry(await workspace.materializeCustomSteps(), {
       loadVersion: loadStepVersion,
-      fences: await workspaceFences(workspace),
+      fences: await workspaceFences(workspace, graphTypesOf),
+      doors: fenceDoors,
       ...(sandboxedCustomSteps ? { sandboxed: sandboxedCustomSteps } : {}),
     });
   async function rebuildRegistry(): Promise<void> {
@@ -2823,6 +2887,9 @@ export async function createStrut<TServices = unknown>(
       const packages = (await listInstalledPackages({ workspace, cache: packageStore, ...(graph ? { graph } : {}) })).filter(holdsItsOwn);
       boxHosts = boxGitHosts(packages);
       boxGitSecret = gitSecretOf(boxHosts);
+      humanProvider = boxHumanProvider(packages);
+      packageWorkerSteps = new Set(packages.flatMap((p) => p.provides?.worker ?? []));
+      privateDomains = new Map([...packages].sort((a, b) => b.package.localeCompare(a.package)).flatMap((p) => (p.privateDomains ?? []).map((d) => [d, p.package] as const)));
     } catch (err) {
       console.warn(`[git] could not read the installed packages' git hosts:`, err instanceof Error ? err.message : err);
     }
@@ -3059,6 +3126,8 @@ export async function createStrut<TServices = unknown>(
   // never on `workspace.graph`.
   const claimsEnabled = opts.claims ?? bootEnv()["STRUT_CLAIMS"] !== "0";
   const claimsGraph = claimsEnabled ? workspace.graph : undefined;
+  // An eval's sealed claims are kept in a reserved namespace: a graph whose own namespace has that name is refused, never hidden.
+  if (claimsGraph) await (await import("./graph/claims.js")).assertSealedNamespaceFree(claimsGraph);
   // The job index (plans/job-claims.md §1–§2): a job subject's node is
   // upserted from its record, its active version is its newest turn.
   const claimsJobs = (services as Record<string, unknown>)["jobs"] as JobsCapability | undefined;
@@ -3129,7 +3198,9 @@ export async function createStrut<TServices = unknown>(
   if (claimsAuthoring && verifier) {
     journeyClaims = {
       reconcile: (apps) => claimsAuthoring.reconcileAppClaims(apps),
-      verify: (app, o) => verifier.verifyApp(app, o),
+      // Whoever asks (`app/verify`, a journey's play) sees an eval's sealed
+      // claims as GET /claims does: not at all.
+      verify: async (app, o) => withoutSealed(await verifier.verifyApp(app, o)),
       ledger: (app) => verifier.appLedger(app),
       // A web play of a node a package keeps (plans/workspace-journey-claims.md):
       // its journeys recorded as its claims, then each play as their
@@ -3184,6 +3255,18 @@ export async function createStrut<TServices = unknown>(
   if (claimsGraph && claimsAuthoring && verifier && !(services as Record<string, unknown>)["knowledge"]) {
     (services as Record<string, unknown>)["knowledge"] = createKnowledge({ graph: claimsGraph, claims: claimsAuthoring, verifier, store, ...(branchesCap ? { branches: branchesCap } : {}) });
   }
+  // Claims and verification on package-owned graph nodes (Contract §5):
+  // backs `node/add-claim` and `node/verify`, fenced per package.
+  if (claimsAuthoring && verifier && !(services as Record<string, unknown>)["nodeClaims"]) {
+    const typeKeepers = async (type: string) => {
+      const out: string[] = [];
+      for (const p of await listInstalledPackages({ workspace, cache: packageStore, ...(graph ? { graph } : {}) }).catch(() => [])) {
+        if ((await graphTypesOf({ ...(p.graphTypes ? { graphTypes: p.graphTypes } : {}), digest: p.digest ?? "" })).includes(type)) out.push(p.package);
+      }
+      return out;
+    };
+    (services as Record<string, unknown>)["nodeClaims"] = nodeClaimsCapability({ claims: claimsAuthoring, verifier, workspace, graphTypesOf, typeKeepers });
+  }
   // Trials and tests (src/trials.ts, plans/claim-trials.md): a claim's
   // cases run as trials, and two wordings of a page run against the same
   // checks. What the Knowledge app's checks are read and run through.
@@ -3198,7 +3281,20 @@ export async function createStrut<TServices = unknown>(
       ...(conceptSources ? { sources: conceptSources } : {}),
       ...(history ? { history } : {}),
       hasWorkflow: async (name) => !!(await workspace.getWorkflow(name).catch(() => null)),
-      run: (workflow, input, o) => run(workflow, input, o),
+      validateParams: async (workflow, params) => {
+        const flow = await workspace.getWorkflow(workflow).catch(() => null);
+        if (!flow) return null;
+        return grantWidenedBy(flow, params, registry);
+      },
+      budget: async (job) => (services as { jobs?: Pick<JobsCapability, "budget"> }).jobs?.budget?.(job),
+      run: async (workflow, input, o) => {
+        if (o.params && Object.keys(o.params).length) {
+          const flow = await workspace.getWorkflow(workflow);
+          const widened = grantWidenedBy(flow, o.params, registry);
+          if (widened) throw new Error(`params may not widen what the workflow "${workflow}" allows — more tools, or fewer approvals: ${widened}`);
+        }
+        return run(workflow, input, o);
+      },
       // A job's case runs as a job of its own, closed as `DELETE /jobs/:id` closes one once it is judged.
       jobs: {
         workflows: JOB_WORKFLOWS,
@@ -3207,6 +3303,9 @@ export async function createStrut<TServices = unknown>(
           await deleteJob(shell, jobRoot(dataDir, id), id, releaseWith(registry, services));
         },
       },
+      ...((services as Record<string, unknown>)["artifacts"]
+        ? { artifacts: (services as Record<string, unknown>)["artifacts"] as { dir(runId: string): Promise<string>; list(runId: string): Promise<string[]> } }
+        : {}),
     });
     (services as Record<string, unknown>)["trials"] = trials;
     // The pages strut ships carry their claims and cases; a test branch a restart left goes.
@@ -3217,9 +3316,8 @@ export async function createStrut<TServices = unknown>(
   // `GET /jobs/:id` and `job/get` carry the same `claims`.
   if (verifier && claimsJobs) {
     claimsJobs.claims = (job) => verifier.jobLedger(job);
-    // A person's two doors onto a job's claims, as steps (`job/verify`,
-    // `job/evidence`: strut's own app): what `POST /jobs/:id/verify` and
-    // `POST /claims/:id/evidence { job }` do.
+    // A person's verify of a job's claims, as a step (`job/verify`:
+    // strut's own app): what `POST /jobs/:id/verify` does.
     claimsJobs.verify = async (job, o = {}) => {
       const opts = o.claims ? { claims: o.claims } : {};
       if (o.detach) {
@@ -3230,7 +3328,6 @@ export async function createStrut<TServices = unknown>(
       const result = await verifier.verifyJob(job, opts);
       return result.skipped === "unknown-job" ? null : result;
     };
-    claimsJobs.evidence = ({ slot, ...input }) => verifier.addEvidence({ ...input, ...(slot ? { slot } : {}), by: "person", mode: "asserted" });
   }
   //
   // The same hook PROJECTS the run into the graph (graph/projector.ts: its
@@ -4886,7 +4983,7 @@ export async function createStrut<TServices = unknown>(
 
   // The Claims panel's HTTP door (plans/claims.md §2 "UI", §4.2). Before
   // the `/:version` catch-all below: it serves `/workflows/:name/evidence`.
-  claimsRoutes(app, { claims: claimsAuthoring, verifier });
+  claimsRoutes(app, { claims: claimsAuthoring, verifier, isAdmin: async (c) => carriesApiKey(c) && (await scopeOf(c)) === "full" });
 
   app.get("/workflows/:name/:version", async (c) => {
     const { name, version } = c.req.param();
@@ -5155,7 +5252,8 @@ export async function createStrut<TServices = unknown>(
   // `graphReaders`) and an http that reaches no private address — never
   // kept as a run, and charged by the rule.
   const toolHttp = guardedHttp();
-  const toolGraph = graph ? graphView(graph, opts.graphReaders, "jobs") : null;
+  // Made at each call: without the private domains as they are now.
+  const toolGraph = () => (graph ? graphFor(graphView(graph, opts.graphReaders, "jobs", privates), undefined) : null);
   const publicTools = createPublicTools({
     ledger,
     surface: publicSurface,
@@ -5163,7 +5261,7 @@ export async function createStrut<TServices = unknown>(
     services: () => {
       const bag = services as Record<string, unknown>;
       return publicToolServices(bag, {
-        graph: toolGraph,
+        graph: toolGraph(),
         http: toolHttp,
         // The runs as a visitor reads them, held to the public view; no
         // launcher, so a tool launches nothing.
@@ -6007,8 +6105,10 @@ export async function createStrut<TServices = unknown>(
   // session says who; the signature says the holder of their key asked for
   // this destination, so a stolen token moves no money. A no-Peel invite's
   // link is its person's key: a browser that signed in by it signs for them
-  // too, until the invite is revoked (`inviteService.holdsKey`). Then the task
-  // service's own `withdraw`, as the step's: counted, checked, reserved, sent.
+  // too, until the invite is revoked (`inviteService.holdsKey`). Then the
+  // payer's third door (`payouts.pay`), as `task/withdraw`'s: checked,
+  // reserved, sent. No task store is asked: a person only a package paid
+  // withdraws here alike.
   const payoutHttp: HttpCapability = opts.payments?.http ?? strangerHttp({ timeoutMs: LIGHTNING_ADDRESS_TIMEOUT_MS });
   app.post(VISITOR_WITHDRAW_PATH, async (c) => {
     const over = overVisitorBudget(c);
@@ -6050,15 +6150,15 @@ export async function createStrut<TServices = unknown>(
       return refuse("the signature is not your sign-in key's over this challenge and destination");
     }
     if (!redeemVisitorChallenge(challenge)) return refuse("this challenge was already used");
-    if (!workerTasks?.withdraw) return refused(new PayoutError("not_here", "this server's task store is its host's own, which pays no worker"));
+    if (hostTasks) return refused(new PayoutError("not_here", "this server's task store is its host's own, which pays no worker"));
     try {
       let to: PayoutTo;
       if (invoice !== undefined) to = { invoice };
       else {
         // Before a stranger's server is asked: withdrawing is open to this
         // worker, and the amount is one they may ask now.
-        const payout = (await workerTasks.me(actor, {})).payout;
-        if (!payout?.on) return refused(new PayoutError(payout?.why === "off" ? "payouts_off" : "no_pay_credential", payout?.why === "off" ? "withdrawing is turned off on this server" : "this server cannot pay out now"));
+        const { payout } = await payouts.of(actor).view();
+        if (!payout.on) return refused(new PayoutError(payout.why === "off" ? "payouts_off" : "no_pay_credential", payout.why === "off" ? "withdrawing is turned off on this server" : "this server cannot pay out now"));
         if ((msat as number) < payout.minMsat) return refused(new PayoutError("below_minimum", `the least one withdrawal may ask is ${payout.minMsat / 1000} sats`, { maxMsat: payout.maxMsat }));
         if ((msat as number) > payout.maxMsat) {
           return refused(payout.out ? new PayoutError("payout_out", "your last withdrawal is still on its way: one at a time", { out: payout.out }) : new PayoutError("over_balance", `that is more than you may withdraw now (at most ${payout.maxMsat / 1000} sats)`, { maxMsat: payout.maxMsat }));
@@ -6066,11 +6166,10 @@ export async function createStrut<TServices = unknown>(
         const got = await invoiceFromLightningAddress(payoutHttp, address!, msat as number);
         to = { invoice: got.invoice, to: got.address };
       }
-      return c.json(await workerTasks.withdraw(actor, to));
+      return c.json(await payouts.pay(actor, to));
     } catch (err) {
       if (err instanceof PayoutError) return refused(err);
       if (err instanceof LightningAddressError) return c.json({ error: `bad_address: ${err.message}`, code: "bad_address" }, 400);
-      if (err instanceof TaskError) return c.json({ error: err.message, code: err.code }, 409);
       throw err;
     }
   });
@@ -6547,12 +6646,21 @@ export async function createStrut<TServices = unknown>(
     const get = secrets && ((name: string) => secrets.get(name));
     const listed = await listInstalledPackages(packageDeps);
     const installed = light ? listed : await withMissing(listed, { get, cache: packageDeps.cache, path: packageDeps.path, imagesMissing: packageDeps.imagesMissing, typesMissing: packageDeps.typesMissing });
-    // A team's package (one followed from a peer's `main`) with what is
-    // edited, new, set aside and locked here (src/packages/pushes.ts).
+    // A team's package (one followed from a peer's `main`, or kept here and
+    // run from this box's own latest) with what is edited, new, set aside
+    // and locked here (src/packages/pushes.ts); and every package's home.
     const packagesOut: InstalledPackage[] = [];
+    // Only a subscription's package needs the subscriptions read.
+    const subs = installed.some((p) => p.source?.ref.startsWith("subscription:")) ? await subscriptions.list(listed) : [];
     for (const p of installed) {
       const team = p.source?.ref.startsWith("subscription:") ? await subscriptions.team(p.package) : undefined;
-      packagesOut.push(team ? { ...p, team: { peer: team.peer, subscription: team.id }, ...(light ? {} : { changes: (await pushSender.changes(p.package)).items }) } : p);
+      const home = homeOf(p, subs);
+      packagesOut.push({
+        ...p,
+        ...(home ? { home } : {}),
+        ...(team?.peer ? { team: { peer: team.peer, subscription: team.id } } : {}),
+        ...(team && !light ? { changes: (await pushSender.changes(p.package)).items } : {}),
+      });
     }
     return c.json({ packages: packagesOut });
   });
@@ -6974,7 +7082,8 @@ export async function createStrut<TServices = unknown>(
       ...(p.version ? { version: p.version } : {}),
       ...(p.source ? { source: p.source.ref } : {}),
       ...(follows ? { follows } : {}),
-      ...(team ? { team: team.peer } : {}),
+      ...(team?.peer ? { team: team.peer } : {}),
+      ...(team?.here ? { here: true as const } : {}),
       edited: p.items.filter((i) => i.modified).map((i) => ({ kind: i.kind, name: i.name })),
       ...(message ? { message } : {}),
     };
@@ -6997,7 +7106,8 @@ export async function createStrut<TServices = unknown>(
         ...(p.door ? { door: p.door } : {}),
         ...(p.source ? { source: p.source.ref } : {}),
         ...(followed.get(p.package)?.ref ? { follows: followed.get(p.package)!.ref } : {}),
-        ...(team ? { team: team.peer } : {}),
+        ...(team?.peer ? { team: team.peer } : {}),
+        ...(team?.here ? { here: true as const } : {}),
         edited: p.items.filter((i) => i.modified).map((i) => ({ kind: i.kind, name: i.name })),
         ...(aside.length ? { setAside: aside.map((i) => ({ kind: i.kind, name: i.name })) } : {}),
         ...(opened.get(p.package) ? { repo: opened.get(p.package) } : {}),
@@ -7005,10 +7115,25 @@ export async function createStrut<TServices = unknown>(
     }
     return rows;
   };
+  // graph/create-schema's card: the packages whose release carries a type.
+  // A repo's record is read too: a package of graph types alone leaves no
+  // workflow, step, app or page for the installed fold to find it by.
+  packagesBag["typePackages"] ??= async (type: string) => {
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(type)) return [];
+    const digests = new Map<string, string>();
+    for (const r of await repos.records().catch(() => [])) digests.set(r.package, r.digest);
+    for (const p of await listInstalledPackages(packageDeps).catch(() => [])) if (p.digest && !digests.has(p.package)) digests.set(p.package, p.digest);
+    return [...digests].filter(([, digest]) => existsSync(join(packageStore.dirOf(digest), "graph", `${type}.yaml`))).map(([pkg]) => pkg).sort();
+  };
   // `package/commit-message`'s door: a note on the repo's record (or, for a
   // package not opened, beside it until it is moved to one) that the
   // person's Commit starts from — nothing leaves the server, so no ask.
-  packagesBag["saveMessage"] ??= (pkg: string, message: string) => oneAtATime(() => repos.setMessage(pkg, message));
+  packagesBag["saveMessage"] ??= async (pkg: string, message: string) => {
+    // Kept here, or the team's: the message waits for the Commit… that
+    // releases it here or sends it to the server it is followed from.
+    const kept = !(await repos.get(pkg)) && (!!(await pushSender.homePlan(pkg)) || !!(await subscriptions.team(pkg))?.peer);
+    return oneAtATime(() => repos.setMessage(pkg, message, { kept }));
+  };
   // `package/move-to-repo`'s door: a move only as the apply of an ACCEPTED
   // proposal of that step for this very package and repository.
   packagesBag["moveToRepo"] ??= async (pkg: string, o: { proposal: string; url: string; ref?: string; path?: string; actor?: string }) => {
@@ -7050,9 +7175,42 @@ export async function createStrut<TServices = unknown>(
       );
     }
     if (registryWasInjected) throw new Error("package_unsupported: committing is disabled when the registry is provided at construction time");
+    const opened = await repos.get(pkg);
+    // Kept here (package-homes §2.2): a release onto this box's own latest.
+    // Whose yes it was decides what the box's "Members can push" does with
+    // it: an admin's goes on; anyone else's is refused while it is off and
+    // waits for an admin's review on Review first.
+    if (!opened && (await pushSender.homePlan(pkg))) {
+      const member = rec.decision?.admin !== true;
+      const mode = (await publisher.get())?.membersPush ?? "off";
+      if (member && mode === "off") {
+        throw new PushRefusal("release_push_off", 'this strut server takes no changes from its members: an admin commits it, or turns "Members can push packages" on (PUT /publisher { membersPush })', undefined, 403);
+      }
+      const out = await pushSender.send({ package: pkg, message: o.message, waiting: member && mode === "review", ...(o.actor ? { actor: o.actor } : {}) });
+      // Committed: the saved message was for these edits.
+      await oneAtATime(() => repos.setMessage(pkg, "", { kept: true })).catch(() => undefined);
+      return out;
+    }
+    // The team's (package-homes §2.5, Decided 22): sent to the server it is
+    // followed from, as package/push sends it; that server's "Members can
+    // push" decides there. A yes that was the person's own goes out over
+    // their own link alone: the box's token is an admin's (`approver`).
+    const team = opened ? undefined : (await subscriptions.team(pkg))?.peer;
+    if (team) {
+      if (rec.approver !== "admin" && !(o.actor && (await peerRecords.hasPerson(team, o.actor)))) {
+        throw new Error(`package_commit_needs_person: ${pkg} goes to ${team} over the person's own link, and ${o.actor ?? "the person"} has none to it now: an admin commits it`);
+      }
+      // What the card said it replaces is what the person accepted (`PUSH_REPLACES`).
+      const replace = rec.card?.fields.find((f) => f.label === PUSH_REPLACES)?.value.split(", ");
+      const out = await pushSender.send({ peer: team, package: pkg, message: o.message, ...(replace ? { replace } : {}), ...(o.actor ? { actor: o.actor } : {}) });
+      await oneAtATime(() => repos.setMessage(pkg, "", { kept: true })).catch(() => undefined);
+      return { ...out, to: team };
+    }
+    // A repository's commit may push with the deployment's token: only an
+    // admin's yes opens it, as the record says (`approver`, kept per call).
+    if (rec.approver !== "admin") throw new Error(`package_commit_needs_person: committing ${pkg} to its repository runs only as the apply of a proposal an admin accepted (proposal ${rec.id} is not an admin's)`);
     // No branch named: straight to the followed one, as the card said
     // (`commitBranch`) — the HTTP door's own default stays a new branch.
-    const opened = await repos.get(pkg);
     const branch = opened ? commitBranch(o, opened) : o.branch;
     return oneAtATime(() =>
       repos.commit(pkg, { message: o.message, ...(branch ? { branch } : {}), ...(o.pr !== undefined ? { pr: o.pr } : {}), ...(o.actor ? { actor: o.actor } : {}) }),
@@ -7214,6 +7372,7 @@ export async function createStrut<TServices = unknown>(
       });
       pingSubscribers(catalog.card.key);
       void pingPublic(publicBefore);
+      if (channel === PUSH_CHANNEL) followHere(built.manifest.package);
       return c.json({ ...builtBody(built), ...(channel ? { channel } : {}), catalog: { key: catalog.card.key, seq: catalog.card.seq, digest: catalog.digest } }, 201);
     } catch (err) {
       return catalogError(c, err);
@@ -7357,9 +7516,11 @@ export async function createStrut<TServices = unknown>(
     };
     const latest = at(PUSH_CHANNEL);
     const released = at(RELEASE_CHANNEL);
+    const store = at(PUBLIC_CHANNEL);
     return {
       ...(latest ? { latest } : {}),
       ...(released ? { released } : {}),
+      ...(store ? { store } : {}),
       releases: entry.releases.map((r) => ({ version: r.version, digest: r.digest, ...(r.yanked ? { yanked: r.yanked } : {}) })),
       waiting: (await pushes.list()).filter((p) => p.package === pkg && p.state === "waiting").map((p) => ({ version: p.version, digest: p.digest, ...(p.actor ? { actor: p.actor } : {}), at: p.at })),
     };
@@ -7378,7 +7539,9 @@ export async function createStrut<TServices = unknown>(
     });
     pingSubscribers(out.file.card.key);
     void pingPublic(publicBefore);
-    return { package: pkg, version: out.version, digest: out.digest, channel: RELEASE_CHANNEL };
+    // A package on the store moved there with it (package-homes Decided 28).
+    const store = out.file.card.channels?.[PUBLIC_CHANNEL]?.[pkg] === out.digest;
+    return { package: pkg, version: out.version, digest: out.digest, channel: RELEASE_CHANNEL, ...(store ? { store: true as const } : {}) };
   };
   packagesBag["pushed"] ??= async (digest: string) => {
     const rec = (await pushes.list()).find((p) => p.digest === digest);
@@ -7389,6 +7552,7 @@ export async function createStrut<TServices = unknown>(
   packagesBag["merge"] ??= async (digest: string, o: { proposal: string; actor?: string }) => {
     await acceptedFor("package/merge", o?.proposal, (a) => a["digest"] === digest, `merging the push ${digest}`);
     const out = await pushes.merge(digest, { ...(o.actor ? { actor: o.actor } : {}) });
+    followHere(out.record.package);
     return { ...out.record, catalog: out.catalog };
   };
   /** A push refusal → its status; anything else as a catalog's. */
@@ -7415,13 +7579,22 @@ export async function createStrut<TServices = unknown>(
       waiting = mode === "review";
     } else if (scope !== "full") return c.json({ error: "forbidden: a push is a person's, through their own link, or an admin's" }, 403);
     const base = c.req.query("base");
+    // A Commit…'s message (package-homes Decided 21), URI-encoded: a header
+    // carries no line break. Kept on this box's record, never the catalog.
+    let message: string | undefined;
+    try {
+      message = decodeURIComponent(c.req.header(RELEASE_MESSAGE_HEADER) ?? "").slice(0, 4000) || undefined;
+    } catch {
+      return c.json({ error: `release_invalid: ${RELEASE_MESSAGE_HEADER} is the message, URI-encoded` }, 400);
+    }
     const tar = Buffer.from(await c.req.arrayBuffer());
     if (!tar.length) return c.json({ error: "release_invalid: the body is the package's plain tar (GET /packages/:publisher/:name/archive?format=tar)" }, 400);
     if (tar.length > MAX_UNPACKED_BYTES) return c.json({ error: `release_invalid: the tar is ${tar.length} bytes, more than ${MAX_UNPACKED_BYTES}` }, 413);
     try {
       const actor = await resolveActor(c);
-      const out = await pushes.push(tar, { ...(base !== undefined ? { base } : {}), ...(actor ? { actor } : {}), waiting });
+      const out = await pushes.push(tar, { ...(base !== undefined ? { base } : {}), ...(actor ? { actor } : {}), ...(message ? { message } : {}), waiting });
       const r = out.record;
+      if (r.state === "main") followHere(r.package);
       return c.json({ package: r.package, version: r.version, digest: r.digest, state: r.state, ...(waiting ? { waiting: true } : {}), catalog: out.catalog }, waiting ? 202 : 201);
     } catch (err) {
       return pushError(c, err);
@@ -7442,6 +7615,7 @@ export async function createStrut<TServices = unknown>(
       try {
         const actor = await resolveActor(c);
         const out = await pushes[decision](c.req.param("digest"), { ...(actor ? { actor } : {}) });
+        if (out.record.state === "merged") followHere(out.record.package);
         return c.json({ ...out.record, catalog: out.catalog });
       } catch (err) {
         return pushError(c, err);
@@ -7461,6 +7635,11 @@ export async function createStrut<TServices = unknown>(
     secrets: subscriptionSecrets,
     dir: join(dataDir, "packages", "subscriptions"),
     cache: packageStore,
+    // A `here` subscription's: this box's own catalog, as it serves it.
+    here: async () => {
+      const [file, info] = await Promise.all([catalogDeps.catalogs.current(), publisher.get()]);
+      return file && info ? { bytes: file.bytes, key: info.key } : undefined;
+    },
     install: (refs, o) => {
       if (registryWasInjected) return Promise.reject(new Error("package_unsupported: installing is disabled when the registry is provided at construction time"));
       return installs.start({ ref: refs.map((x) => x.ref).join(", "), door: o.door ?? "distro", ...(o.actor ? { actor: o.actor } : {}) }, (progress) =>
@@ -7574,10 +7753,51 @@ export async function createStrut<TServices = unknown>(
   app.get("/packages/search", async (c) => {
     const limit = Number(c.req.query("limit"));
     const peers = c.req.query("peers") !== "0" && !isPeerScope(await scopeOf(c));
-    return c.json(await indexes.search(c.req.query("q") ?? "", { ...(Number.isFinite(limit) && limit > 0 ? { limit } : {}), peers }));
+    // The linked struts as the person reaches them: their own link, else the box's.
+    const actor = peers ? await resolveActor(c) : undefined;
+    return c.json(await indexes.search(c.req.query("q") ?? "", { ...(Number.isFinite(limit) && limit > 0 ? { limit } : {}), peers, ...(actor ? { actor } : {}) }));
   });
 
   app.get("/packages/subscriptions", async (c) => c.json({ subscriptions: await subscriptions.list() }));
+  /** Subscription reads started detached (a new subscription's first, the
+   *  home following its own latest, the poll). `close` waits for them, so
+   *  none is still installing into the data dir once it returns. */
+  const syncing = new Set<Promise<unknown>>();
+  const detachedSync = (p: Promise<unknown>): void => {
+    const tracked: Promise<unknown> = p.catch(() => undefined).finally(() => syncing.delete(tracked));
+    syncing.add(tracked);
+  };
+  /** The home runs its own latest (package-homes §2.3): a release that
+   *  went onto this box's `main` — a push it took, a push an admin merged —
+   *  is taken now by the box's own subscription to that package, when it
+   *  has one (its own Commit… made it, or an admin said yes), not at the
+   *  next poll. Detached: the answer does not wait for the install. */
+  const followHere = (pkg: string) => {
+    detachedSync(
+      (async () => {
+        const id = await subscriptions.hereOf(pkg);
+        if (id) await subscriptions.sync(id);
+      })(),
+    );
+  };
+  /** Where an installed package is kept (package-homes §1), from the door
+   *  that wrote it and the subscription that holds it. */
+  const homeOf = (p: InstalledPackage, subs: SubscriptionInfo[]): PackageHome | undefined => {
+    const ref = p.source?.ref;
+    if (!ref) return undefined;
+    if (p.door === "repo") return { repository: refRepository(ref) };
+    if (ref.startsWith("subscription:")) {
+      const id = ref.slice("subscription:".length);
+      const sub = subs.flatMap((s) => [s, ...(s.parts ?? [])]).find((s) => s.id === id);
+      if (!sub) return undefined;
+      if (sub.here) return { here: true };
+      if (sub.peer) return { peer: sub.peer };
+      if (sub.ref) return { repository: refRepository(sub.ref) };
+      return { publisher: p.package.split("/")[0]!, ...(sub.url ? { url: sub.url } : {}) };
+    }
+    if (ref.startsWith("git+")) return { repository: refRepository(ref) };
+    return { publisher: p.package.split("/")[0]! };
+  };
   app.put("/packages/subscriptions/:id", async (c) => {
     const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
     // Its person is whoever makes the PUT (stadeum plans/software.md §5,
@@ -7598,7 +7818,7 @@ export async function createStrut<TServices = unknown>(
       return c.json({ error: message }, status);
     }
     // The first read now; its outcome is on GET /packages/subscriptions.
-    void subscriptions.sync(sub.id);
+    detachedSync(subscriptions.sync(sub.id));
     return c.json(info);
   });
   app.delete("/packages/subscriptions/:id", async (c) => {
@@ -7632,6 +7852,32 @@ export async function createStrut<TServices = unknown>(
     return c.json(out, out.error?.startsWith("subscription_unknown:") ? 404 : 200);
   });
 
+  // A follower on Released moves to Latest before its first edit (package-
+  // homes Decided 24, src/packages/latest-first.ts): one move per package at
+  // a time, and a write refused when the item it writes changed in the move.
+  const moving = new Map<string, ReturnType<Subscriptions["toLatest"]>>();
+  const activeOf = async (kind: ItemKind, name: string) =>
+    kind === "workflow" ? (await baseWorkspace.getWorkflowMetadata(name))?.active : kind === "step" ? (await baseWorkspace.getStepMetadata(name))?.active : (await baseWorkspace.getApp(name))?.active;
+  beforeEdit = async (kind, name) => {
+    const pkg = name.split("/").slice(0, 2).join("/");
+    if (!PACKAGE_NAME.test(pkg)) return;
+    const was = await activeOf(kind, name).catch(() => undefined);
+    let move = moving.get(pkg);
+    if (!move) {
+      move = subscriptions.toLatest(pkg).finally(() => moving.delete(pkg));
+      moving.set(pkg, move);
+    }
+    const moved = await move;
+    if (!moved) return;
+    if (moved.sync.status === "error") console.warn(`[packages] ${pkg} moved to its latest before an edit, and its first read failed: ${moved.sync.error ?? "unknown"}`);
+    if (was !== undefined && (await activeOf(kind, name).catch(() => undefined)) !== was) {
+      throw new Error(
+        `package_moved_to_latest: ${pkg} was followed on its released version, so before this first edit it moved to the team's latest, where ${name} changed. ` +
+          `Read ${name} again and make the change on it.`,
+      );
+    }
+  };
+
   // ── Pushing to a peer (plans/private-registry.md §2.6, §3) ──────────────
   // This strut as the person's own: a package built as this workspace has
   // it, sent to a box's `POST /packages/releases` through the peer, as the
@@ -7652,7 +7898,17 @@ export async function createStrut<TServices = unknown>(
     cache: packageStore,
     subscriptions,
     peers: (actor) => (actor && peersCap.forPrincipal ? peersCap.forPrincipal(actor) : peersCap),
+    box: pushes,
+    publisherName: async () => (await publisher.get())?.name,
   });
+  packagesBag["publisherName"] ??= async () => (await publisher.get())?.name;
+  // Commit…'s card for a package kept here (package-homes §2.2).
+  packagesBag["homePlan"] ??= async (pkg: string) => {
+    const plan = await pushSender.homePlan(pkg);
+    if (!plan) return undefined;
+    const message = await repos.pendingMessage(pkg);
+    return { ...plan, ...(message ? { message } : {}), membersPush: (await publisher.get())?.membersPush ?? "off" };
+  };
   app.post("/packages/push", async (c) => {
     if (registryWasInjected) return c.json({ error: "package_unsupported: pushing is disabled when the registry is provided at construction time" }, 409);
     const { peer, package: pkg, version, replace, ...rest } = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
@@ -7700,6 +7956,50 @@ export async function createStrut<TServices = unknown>(
     return pushSender.send({ peer: o.peer, package: pkg, ...(o.version ? { version: o.version } : {}), ...(replace ? { replace } : {}), ...(o.actor ? { actor: o.actor } : {}) });
   };
   packagesBag["lock"] ??= (pkg: string, item: { kind?: string; name: string }, locked: boolean) => pushSender.lock(pkg, item, locked);
+  // A follower's Commit… is the person's own yes when their own link carries it (package/commit's `approver`).
+  packagesBag["ownLink"] ??= (peer: string, actor: string) => peerRecords.hasPerson(peer, actor);
+  // `package/follow`'s door (package-homes §2.4, Decided 26): the
+  // subscription strut already has, written and read once, on an admin's
+  // accepted yes. A linked strut's package follows its latest (Decided 23):
+  // the team's, whose changes go back by Commit….
+  packagesBag["follow"] ??= async (target: { from: string; package?: string }, o: { proposal: string; actor?: string }) => {
+    const rec = await acceptedFor("package/follow", o?.proposal, (a) => a["from"] === target.from && a["package"] === target.package, `following ${target.package ?? target.from}`);
+    const ref = followRef(target.from);
+    const subs = await subscriptions.list();
+    const taken = new Set(subs.map((s) => s.id));
+    const fresh = (base: string) => {
+      let id = base.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 56) || "follow";
+      while (taken.has(id)) id = `${id.slice(0, 56)}-${randomBytes(3).toString("hex")}`;
+      return id;
+    };
+    let sub: Subscription;
+    if (ref) {
+      const id = subs.find((s) => s.ref === ref)?.id ?? fresh(`${ref.split("/").pop()?.split(/[@#]/)[0] ?? "repo"}-${createHash("sha256").update(ref).digest("hex").slice(0, 8)}`);
+      sub = { id, ref };
+    } else {
+      if (!target.package) throw new Error("package_follow_invalid: from a linked strut server, name the package (publisher/name) to follow");
+      // The person who asked: the link Find read it through reads it here too.
+      const person = rec.by.principal ?? rec.by.actor ?? o.actor;
+      const id = subs.find((s) => s.peer === target.from && s.package === target.package)?.id ?? fresh(`${target.from}.${target.package.replace("/", ".")}`);
+      sub = { id, peer: target.from, package: target.package, channel: PUSH_CHANNEL, ...(person ? { actor: person } : {}) };
+    }
+    const problem = subscriptionProblem(sub);
+    if (problem) throw new Error(`package_follow_invalid: ${problem}`);
+    await subscriptions.set(sub);
+    const out = await subscriptions.sync(sub.id);
+    const pkg = target.package ?? out.result?.package;
+    const report = out.result?.packages.find((p) => p.package === pkg);
+    return {
+      ...(pkg ? { package: pkg } : {}),
+      from: target.from,
+      subscription: sub.id,
+      status: out.status,
+      ...(report ? { version: report.version } : {}),
+      ...(out.error ? { error: out.error } : {}),
+      ...(out.waiting ? { waiting: out.waiting } : {}),
+      ...(out.held ? { held: out.held } : {}),
+    };
+  };
 
   // ── The package INDEX (plans/marketplace.md §7, step 7) ─────────────────
   // This strut as the phone book and the crawler behind it (src/packages/
@@ -8019,7 +8319,7 @@ export async function createStrut<TServices = unknown>(
   const servesGit = !!served && served.ref.ref.startsWith("git+");
   if (pollMinutes !== false) {
     const tick = () => {
-      void subscriptions.syncAll();
+      detachedSync(subscriptions.syncAll());
       if (!servesGit) void served?.sync();
       if (index) void index.crawl().catch(() => undefined);
     };
@@ -8309,7 +8609,7 @@ export async function createStrut<TServices = unknown>(
 
   app.post("/proposals/:id/decide", async (c) => {
     const id = c.req.param("id");
-    let body: { action?: unknown; input?: unknown; reason?: unknown };
+    let body: { action?: unknown; input?: unknown; edits?: unknown; reason?: unknown };
     try {
       body = (await c.req.json()) as typeof body;
     } catch {
@@ -8318,6 +8618,9 @@ export async function createStrut<TServices = unknown>(
     if (body.action !== "accept" && body.action !== "reject") return c.json({ error: "action must be 'accept' or 'reject'" }, 400);
     if (body.input !== undefined && (typeof body.input !== "object" || body.input === null || Array.isArray(body.input))) {
       return c.json({ error: "input must be an object: the edits merged onto the proposal's input" }, 400);
+    }
+    if (body.edits !== undefined && (typeof body.edits !== "object" || body.edits === null || Array.isArray(body.edits) || Object.values(body.edits).some((v) => typeof v !== "string"))) {
+      return c.json({ error: "edits must be a string map: inline card field values" }, 400);
     }
     if (body.reason !== undefined && typeof body.reason !== "string") return c.json({ error: "reason must be a string" }, 400);
     // A host decides as the person it names, and only a proposal made in one
@@ -8334,6 +8637,7 @@ export async function createStrut<TServices = unknown>(
     const outcome = await decide(id, {
       action: body.action,
       ...(body.input ? { input: body.input as Record<string, unknown> } : {}),
+      ...(body.edits ? { edits: body.edits as Record<string, string> } : {}),
       ...(body.reason ? { reason: body.reason } : {}),
       ...(actor ? { by: actor } : {}),
       scope: await scopeOf(c),
@@ -8399,10 +8703,10 @@ export async function createStrut<TServices = unknown>(
   // token — (`ui`), when the host set `graphReaders`; a node outside it
   // reads as missing.
   const graphRouteKind = async (c: Context): Promise<"peers" | "ui"> => ((await scopeOf(c)) === "peer" ? "peers" : "ui");
-  const graphReaderOf = async (c: Context) => readerFor(graph!, opts.graphReaders, await graphRouteKind(c));
+  const graphReaderOf = async (c: Context) => readerFor(graph!, opts.graphReaders, await graphRouteKind(c), privates);
   /** The per-type counts and change feed name what the graph holds: only
    *  for a reader that may read all of it. */
-  const readsWholeGraph = async (c: Context) => mayQueryRaw(listFor(opts.graphReaders, await graphRouteKind(c)), graph!.reader, graph!.namespace);
+  const readsWholeGraph = async (c: Context) => mayQueryRaw(listFor(opts.graphReaders, await graphRouteKind(c)), graph!.reader, graph!.namespace, sealedHeldBy(graph!, graph!.query.bind(graph!)));
   app.get("/graph/nodes/:ref_id", async (c) => {
     if (!graph) return c.json({ error: "this deployment has no graph" }, 501);
     const ref_id = c.req.param("ref_id");
@@ -8426,9 +8730,15 @@ export async function createStrut<TServices = unknown>(
     if (!graph || !step) return c.json({ error: "this deployment has no graph" }, 501);
     const q = (k: string) => c.req.query(k)?.trim() || undefined;
     const cfg = step.input.parse({ ref_id: q("ref_id"), node_type: q("node_type"), name: q("name"), children: q("children") });
-    const view = graphView(graph, opts.graphReaders, await graphRouteKind(c));
+    const view = graphView(graph, opts.graphReaders, await graphRouteKind(c), privates);
     const out: unknown = await step.run(cfg, { services: { graph: view } } as never);
-    return c.json(typeof out === "string" ? { message: out } : { node: out });
+    if (typeof out === "string") return c.json({ message: out });
+    const acc = accessedNodesOf(out)?.[0];
+    return c.json({
+      node: out,
+      ...(acc?.version ? { version: acc.version } : {}),
+      ...(acc?.treeVersion ? { treeVersion: acc.treeVersion } : {}),
+    });
   });
 
   // The names of one type's nodes a typed fragment matches — the Run
@@ -8445,8 +8755,10 @@ export async function createStrut<TServices = unknown>(
     if (!graph) return c.json({ error: "this deployment has no graph" }, 501);
     const { schemas } = await (await graphReaderOf(c)).listSchemas();
     const str = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+    // A package's private domain is its own: a person's typeahead names none of its types.
+    const kept = (s: Record<string, unknown>) => typeof s["domain"] === "string" && privateDomains.has(s["domain"].toLowerCase());
     const types = schemas
-      .filter((s) => s.type !== "*" && s.type !== "Thing" && s.type !== "Schema" && !isStrutType(s.type))
+      .filter((s) => s.type !== "*" && s.type !== "Thing" && s.type !== "Schema" && !isStrutType(s.type) && !kept(s))
       .map((s) => ({
         type: s.type,
         ...(str(s["parent"]) ? { parent: str(s["parent"]) } : {}),
@@ -11123,6 +11435,35 @@ export async function createStrut<TServices = unknown>(
       console.warn(`[on] job.ended ${by.job} (run ${by.runId}):`, err instanceof Error ? err.message : err);
     }
   };
+  // A WORKER'S PAYOUT PAID (src/packages/on.ts): the withdrawals' `paid`
+  // hook tells it here; each `on: { event: payout.paid }` entry is launched
+  // detached, as the workflow's owner (a payout is the box's own act, as a
+  // schedule's fire is), with the payout as the hook has it — and, when the
+  // box's Workers app is the entry's package's, for that app, as a run it
+  // launched: its database, and Support's `sphinx` (`sendsAsSupport`).
+  onPayoutPaid = (p) => {
+    try {
+      const launches = payoutMatches(packageTriggers, p);
+      if (!launches.length) return;
+      void (async () => {
+        const at = await workersApp().catch(() => null);
+        const live = at ? await apps.manifestOf(at).catch(() => null) : null;
+        for (const { trigger, mark } of launches) {
+          try {
+            await assertWorkflowEnabled(workspace, trigger.workflow);
+            const flow = await workspace.getWorkflow(trigger.workflow);
+            const app: AppRef | undefined = at && live?.package === trigger.package ? { name: at, version: live.version } : undefined;
+            const runId = launchDetached(flow, { input: payoutPaidInput(p) }, { onWrite: mark, ...(app ? { origin: "app" as const, app } : {}) });
+            console.log(`[on] payout.paid ${p.key} started ${trigger.workflow} run ${runId}${app ? ` for ${app.name}` : ""}`);
+          } catch (err) {
+            console.warn(`[on] payout.paid ${p.key} did not start ${trigger.workflow}:`, err instanceof Error ? err.message : err);
+          }
+        }
+      })();
+    } catch (err) {
+      console.warn(`[on] payout.paid ${p.key}:`, err instanceof Error ? err.message : err);
+    }
+  };
   const onWrites: OnWrites = {
     fire(writes, by) {
       if (!packageTriggers.length) return;
@@ -11412,7 +11753,22 @@ export async function createStrut<TServices = unknown>(
     if (works !== undefined && !(Number.isInteger(Number(works)) && Number(works) >= 1 && Number(works) <= 50)) return c.json({ error: "works is a whole number from 1 to 50" }, 400);
     const concept = c.req.query("concept");
     const tree = c.req.query("tree");
-    const out = await knowledge.compare({ branch: name, ...(concept ? { concept } : {}), ...(tree ? { tree } : {}), ...(works ? { works: Number(works) } : {}) });
+    const rawScope = c.req.query("scope");
+    if (rawScope !== undefined && rawScope !== "node" && rawScope !== "tree") return c.json({ error: 'scope must be "node" or "tree"' }, 400);
+    const rawSealed = c.req.query("includeSealed");
+    const includeSealed = rawSealed === "true" || rawSealed === "1";
+    if (includeSealed) {
+      if (!carriesApiKey(c)) return unauthorized(c);
+      if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: includeSealed requires admin (full) scope" }, 403);
+    }
+    const out = await knowledge.compare({
+      branch: name,
+      ...(concept ? { concept } : {}),
+      ...(tree ? { tree } : {}),
+      ...(rawScope ? { scope: rawScope } : {}),
+      ...(works ? { works: Number(works) } : {}),
+      ...(includeSealed ? { includeSealed: true } : {}),
+    });
     return "error" in out ? c.json(out, 400) : c.json(out);
   });
 
@@ -12714,7 +13070,7 @@ export async function createStrut<TServices = unknown>(
         // A worker's step (plans/human-steps.md §5.2, §9.2): the worker's
         // calls of the task store on that call's bag alone. A member's
         // session carries no Sphinx address: nothing to withdraw to (§8.2).
-        ...workerServicesOf(undefined),
+        ...workerServicesOf(actor, undefined),
         runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),
@@ -12840,7 +13196,10 @@ export async function createStrut<TServices = unknown>(
         // A worker's step (plans/human-steps.md §5.2): a signed-in visitor's
         // alone (the refusal below), the worker's calls on that call's bag,
         // with the address their session carries (§8.2).
-        ...workerServicesOf(sessionAddress(session), async () => (await publicSurface.get()).apps.map((a) => a.name)),
+        ...workerServicesOf(signedIn, sessionAddress(session), async () => (await publicSurface.get()).apps.map((a) => a.name)),
+        // A package's own worker step runs on the server's services, behind
+        // its package's fence, where a visitor's call has a visitor's few.
+        packageWorker: { has: (type: string) => packageWorkerSteps.has(type), services: bag },
         runStepDeps: { store, workspace },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),
@@ -13353,6 +13712,10 @@ export async function createStrut<TServices = unknown>(
     await remote.stop();
     await bootScan;
     await packages.booted;
+    // No poll starts now, and a subscription read still installing finishes
+    // before the stores go.
+    for (const t of subscriptionTimers) clearTimeout(t);
+    while (syncing.size) await Promise.allSettled([...syncing]);
     await imagesBooted;
     packageImages.close();
     // What the history still has waiting is committed before the stores go.
@@ -13363,7 +13726,6 @@ export async function createStrut<TServices = unknown>(
     graphChanges?.close();
     proposalChanges.close();
     wakeJobFeeds(dataDir);
-    for (const t of subscriptionTimers) clearTimeout(t);
     requestsDesk?.close();
     // A ping still on its way to an index, and the index's installs file.
     await installPings?.settle();
@@ -13556,6 +13918,30 @@ export async function createStrut<TServices = unknown>(
       for (const t of settled) taskWaker.wake(t.workflow, t.runId);
     });
   }
+  // A package that answers the `human` step is the `human` SOURCE
+  // (src/human-provider.ts): a run parks on `human:<package>:<id>`, and the
+  // package's own step wakes it (`ctx.services.parking.wake`). Its `settled`
+  // step is asked after each park and for every run waiting at boot, so a
+  // wake a restart lost happens now; its `cancel` step hears a waiting
+  // run's cancel. Each is one step run of the server's own: no person, not
+  // kept. A package that is gone answers nothing, and its runs wait.
+  {
+    const providerStep = async (on: string, pick: (p: HumanProvider) => string | undefined, config: (id: string) => Record<string, unknown>): Promise<unknown> => {
+      const target = humanTargetOf(on);
+      const provider = humanProvider;
+      const type = target && provider?.package === target.package ? pick(provider) : undefined;
+      if (!target || !type) return undefined;
+      const r = await runSingleStep(type, registry, services, { config: config(target.id), literalConfig: true, package: target.package });
+      if (r.status !== "success") throw new Error(`${type}: ${r.error?.message ?? r.status}`);
+      return r.output;
+    };
+    parking.register(HUMAN_PARK_PREFIX, {
+      settled: async (on) => (((await providerStep(on, (p) => p.settled, (id) => ({ id }))) as { settled?: unknown } | undefined)?.settled === true),
+      cancelled: async (on, run) => {
+        await providerStep(on, (p) => p.cancel, (id) => ({ id, workflow: run.workflow, runId: run.runId }));
+      },
+    });
+  }
   // The proposals are the `proposal` SOURCE: a gated step of a workflow
   // parks on `proposal:<id>` while the person decides (proposals.ts
   // `requireApproval`); once it is applied, rejected or failed, its run
@@ -13652,6 +14038,7 @@ export async function createStrut<TServices = unknown>(
     payments,
     remote,
     ledger,
+    payouts: { of: (actor, address) => payouts.of(actor, address) },
     people,
     tasks,
     claims,

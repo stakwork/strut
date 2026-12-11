@@ -100,12 +100,15 @@ function mergeLastVerify(all: LastVerify[]): LastVerify | undefined {
 export async function buildLedger(
   reader: Pick<ClaimsReader, "statusFor">,
   subjects: readonly SubjectRef[],
-  opts: { result?: Pick<VerifyResult, "checks">; pending?: boolean; branch?: string } = {},
+  opts: { result?: Pick<VerifyResult, "checks">; pending?: boolean; branch?: string; includeSealed?: boolean } = {},
 ): Promise<Ledger> {
   const ledger: Ledger = {};
   const names = new Set<string>();
   for (const subject of subjects) {
-    const rows = await reader.statusFor(subject, opts.branch ? { branch: opts.branch } : {});
+    const rows = await reader.statusFor(subject, {
+      ...(opts.branch ? { branch: opts.branch } : {}),
+      ...(opts.includeSealed ? { includeSealed: true } : {}),
+    });
     if (rows.length === 0) continue;
     let key = subjectName(subject);
     if (names.has(key)) key = `${subject.kind}:${key}`;
@@ -195,4 +198,17 @@ export function formatVerifyNotification(info: { workflow: string; runId: string
 /** The ledger lines appended to a `[run-notification]` whose pass already settled. */
 export function formatLedgerLines(ledger: Ledger): string {
   return [`Verified against its claims — ${summarize(ledger)}.`, `claims: ${JSON.stringify(ledger)}`].join("\n");
+}
+
+/** A pass's result as a caller who may not read sealed claims sees it: the
+ *  sealed claims' checks left out and the counts lowered to match. */
+export function withoutSealed<T extends Pick<VerifyResult, "checks" | "evidence" | "slots">>(r: T): T {
+  if (!r.checks.some((c) => c.sealed)) return r;
+  const hidden = r.checks.filter((c) => c.sealed);
+  return {
+    ...r,
+    checks: r.checks.filter((c) => !c.sealed),
+    evidence: Math.max(0, r.evidence - hidden.filter((c) => "ran" in c.lastVerify).length),
+    slots: Math.max(0, r.slots - hidden.filter((c) => "planned" in c.lastVerify).length),
+  };
 }

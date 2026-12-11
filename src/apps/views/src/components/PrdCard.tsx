@@ -3,11 +3,13 @@
 // ✕ drops it), the decisions as option tiles (the suggestion picked), each
 // value a box already holding its default, what is left out for now — and
 // one Go, which hands `onGo` the card as it stands as one message
-// (`prdAnswers`). Closed, its title and a line of the answers. Nothing else
-// is drawn: no counts, badges or help, the filled-in values say it all.
-import { useState, type ReactNode } from "react";
+// (`prdAnswers`), and "Open on the canvas" when the card names where
+// (`canvas.link`, opened through the host). Closed, its title and a line of
+// the answers. Nothing else is drawn: no counts, badges or help, the
+// filled-in values say it all.
+import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ListChecks, Loader2, Plus, X } from "lucide-react";
-import { parsePrd, prdAnswers, prdStanding, type PrdPicks, type PrdStanding } from "@strut/kit";
+import { parsePrd, prdAnswers, prdStanding, useHost, type PrdPicks, type PrdStanding } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { errorText } from "../lib/format";
 
@@ -19,7 +21,10 @@ export interface PrdCardProps {
   /** Go: hands on the message the card sends. Resolves once sent; a throw
    *  is said under the button and Go is offered again. No Go without it. */
   onGo?: (message: string) => Promise<unknown> | unknown;
-  /** Open at first (default true). */
+  /** Already answered (e.g. the job has taken a turn since delivering this
+   *  card): starts closed, and Go is disabled as "Sent". */
+  answered?: boolean;
+  /** Open at first (default true, unless `answered` is true). */
   defaultOpen?: boolean;
   className?: string;
 }
@@ -62,9 +67,13 @@ function Requirement({ text, keep, onKeep }: { text: string; keep: boolean; onKe
   );
 }
 
-export function PrdCard({ prd: value, version = 1, onGo, defaultOpen = true, className }: PrdCardProps) {
+export function PrdCard({ prd: value, version = 1, onGo, answered = false, defaultOpen = true, className }: PrdCardProps) {
+  const host = useHost();
   const read = parsePrd(value);
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(defaultOpen && !answered);
+  useEffect(() => {
+    if (answered) setOpen(false);
+  }, [answered]);
   const [picks, setPicks] = useState<PrdPicks>({});
   const [adding, setAdding] = useState("");
   const [sent, setSent] = useState<{ state: "idle" | "busy" | "sent" } | { state: "failed"; error: string }>({ state: "idle" });
@@ -91,7 +100,8 @@ export function PrdCard({ prd: value, version = 1, onGo, defaultOpen = true, cla
     set((p) => ({ ...p, added: [...(p.added ?? []), { text: adding.trim(), keep: true }] }));
     setAdding("");
   };
-  const done = sent.state === "sent";
+  const done = answered || sent.state === "sent";
+  const link = prd.canvas?.link;
   const go = async () => {
     if (!onGo) return;
     setSent({ state: "busy" });
@@ -238,18 +248,25 @@ export function PrdCard({ prd: value, version = 1, onGo, defaultOpen = true, cla
             )}
           </div>
 
-          {onGo && (
+          {(onGo || link) && (
             <div className="flex items-center justify-end gap-3 border-t px-3 py-2.5">
+              {link && (
+                <button type="button" onClick={() => void host.openLink(link)} className="mr-auto shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline" data-testid="prd-canvas">
+                  Open on the canvas
+                </button>
+              )}
               {sent.state === "failed" && <span className="min-w-0 flex-1 text-xs text-destructive">{sent.error}</span>}
-              <button
-                type="button"
-                disabled={sent.state === "busy" || done}
-                onClick={() => void go()}
-                className="inline-flex items-center gap-1.5 rounded-md border border-primary bg-primary px-5 py-1.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-55"
-              >
-                {sent.state === "busy" && <Loader2 className="size-3.5 animate-spin" />}
-                {done ? "Sent" : "Go"}
-              </button>
+              {onGo && (
+                <button
+                  type="button"
+                  disabled={sent.state === "busy" || done}
+                  onClick={() => void go()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-primary bg-primary px-5 py-1.5 text-sm font-semibold text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-55"
+                >
+                  {sent.state === "busy" && <Loader2 className="size-3.5 animate-spin" />}
+                  {done ? "Sent" : "Go"}
+                </button>
+              )}
             </div>
           )}
         </>

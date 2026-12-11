@@ -5,8 +5,9 @@
  * touched, and the data is the same for every run.
  *
  * - The APPS it opens, each as its files are published there (the version
- *   under test, or a directory not yet published). strut's own (`strut/…`)
- *   are the copy's own seeds, as on every server.
+ *   under test, or a directory not yet published), and the apps they import
+ *   (§3.4), each published before its importer. strut's own (`strut/…`) are
+ *   the copy's own seeds, as on every server.
  * - Their CLOSURE: every workflow their versions grant and the subflows
  *   those reach, at the versions the server runs (the release lock,
  *   ../apps/releases.ts `takeLock`), and the server's steps as they are now.
@@ -24,6 +25,7 @@ import { cp, mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AppsCapability } from "../apps/apps.js";
+import { readBuildInfo } from "../apps/build.js";
 import { takeLock } from "../apps/releases.js";
 import { updateAppState } from "../apps/state.js";
 import type { KitLocation } from "../apps/kit.js";
@@ -242,15 +244,29 @@ async function closureOf(source: JourneySource, apps: CopiedApp[], journey: Jour
     for (const [name, at] of Object.entries(lock.workflows)) if (!out.workflows.has(name)) out.workflows.set(name, at.version);
     for (const type of Object.keys(lock.steps)) out.steps.add(type);
   };
-  for (const app of apps) {
-    if (app.name.startsWith("strut/") && !app.dir) continue; // the copy's own seed
+  // Each app after the apps it imports (§3.4): the copy builds an app against
+  // the apps installed THERE, so what it compiles in is published first.
+  const asked = new Map(apps.map((a) => [a.name, a]));
+  const added = new Set<string>();
+  const add = async (app: CopiedApp): Promise<void> => {
+    if (app.name.startsWith("strut/") && !app.dir) return; // the copy's own seed
+    if (added.has(app.name)) return;
+    added.add(app.name);
     const from = app.dir ?? (await source.apps.versionDir(app.name, app.version))?.path;
     if (!from) throw new Error(`journey copy: no app "${app.name}"${app.version ? ` at ${app.version}` : ""} on this server`);
-    const manifest = app.dir ? (await source.apps.getDir(app.dir)).manifest : (await source.apps.manifestOf(app.name, app.version))?.manifest;
+    const dir = app.dir ? await source.apps.getDir(app.dir) : undefined;
+    const manifest = dir ? dir.manifest : (await source.apps.manifestOf(app.name, app.version))?.manifest;
     const upstream = (await source.workspace.getApp(app.name, app.version))?.upstream;
     await lockOf([...(manifest?.grants?.workflows ?? [])], app.name);
+    // What it compiles in, every level down: as built when it was published,
+    // or, for a directory behind its sources, built first as app/build would.
+    const built = dir?.stale ? await source.apps.build(dir.dir, { name: app.name }) : null;
+    for (const imp of built?.ok ? built.imports : ((await readBuildInfo(from))?.imports ?? [])) {
+      await add(asked.get(imp.name) ?? { name: imp.name, ...(imp.pinned ? { version: imp.version } : {}) });
+    }
     out.apps.push({ name: app.name, from, ...(upstream ? { upstream } : {}) });
-  }
+  };
+  for (const app of apps) await add(app);
   const wanted = journey.seed?.task_types ?? [];
   let types: Array<Record<string, unknown>> | undefined;
   for (const want of wanted) {

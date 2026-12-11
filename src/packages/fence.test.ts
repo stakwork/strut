@@ -19,7 +19,10 @@ import { proposeCall, type ProposalsCapability } from "../proposals.js";
 import { MemorySecretStore } from "../secret-store.js";
 import { buildRegistry } from "../steps/registry.js";
 import { ensureEsmScope } from "../workspace.js";
-import { STEP_FUNCTIONS, fenceStep, type Fence } from "./fence.js";
+import { STEP_FUNCTIONS, fenceRefused, fenceStep, fencedNodeClaims, keepsSphinx, type Fence } from "./fence.js";
+import type { NodeClaimsCapability } from "../capabilities.js";
+import { supportOnWorkers } from "../apps/tools.js";
+import type { AppManifest } from "../apps/manifest.js";
 
 const PKG = "acme/mail";
 const TYPE = "acme/mail/send";
@@ -36,6 +39,10 @@ const step = defineStep({
   async describe(cfg, ctx) {
     return { title: `Send with ${await read(cfg, ctx)}` };
   },
+  async applyEdits(cfg, ctx) {
+    await read(cfg, ctx);
+    return cfg;
+  },
   answerGated: read,
   async onReplay(cfg, ctx) {
     await read(cfg, ctx);
@@ -50,6 +57,7 @@ const ctxOf = (secrets: SecretsCapability, extra: Partial<StepContext<any>> = {}
 const CALLS: Record<string, (def: AnyStepDef, cfg: { name: string }, ctx: StepContext<any>) => Promise<unknown>> = {
   run: (def, cfg, ctx) => def.run(cfg, ctx),
   describe: async (def, cfg, ctx) => (await def.describe!(cfg, ctx))?.title,
+  applyEdits: async (def, cfg, ctx) => def.applyEdits!(cfg, ctx, {}),
   answerGated: (def, cfg, ctx) => def.answerGated!(cfg, ctx),
   onReplay: (def, cfg, ctx) => def.onReplay!(cfg, ctx, undefined),
 };
@@ -119,6 +127,39 @@ describe("a package's step runs every function behind its fence", () => {
     await proposeCall(TYPE, fenced, { name: "MAIL_TOKEN" }, undefined, ctx);
     assert.equal((proposed[0] as { title: string }).title, "Send with box-mail");
   });
+
+  it("fencedNodeClaims allows only graph types declared in the package's graph/*.yaml", async () => {
+    const calls: string[] = [];
+    const raw: NodeClaimsCapability = {
+      async addClaim(input, ctx) {
+        calls.push(`add:${input.node}:${ctx.package ?? ""}:${ctx.frame ? "frame" : "no-frame"}`);
+        return { ok: true, id: "c1", checks: ["k1"] };
+      },
+      async verify(input, ctx) {
+        calls.push(`verify:${input.node}:${ctx.package ?? ""}`);
+        return { key: "k", runId: "r", node: input.node, version: input.version, subjects: [], checks: [], evidence: 0, slots: 0, costUsd: 0, claims: [] };
+      },
+    };
+    // The step's context as the runner made it: inside a sealed harness's frame, which the package's step never speaks as.
+    const runnerCtx = { runId: "r", path: "grader/helper", frame: { workflow: "grader", sealed: true }, package: "acme/rl-env" } as unknown as StepContext<any>;
+    const wrapped = fencedNodeClaims(raw, "acme/rl-env/helper", { package: "acme/rl-env", secrets: [], graphTypes: ["EnvTask"] }, runnerCtx);
+    // What the step passes as who it is is never read: only the content goes through.
+    const forged = { frame: { workflow: "x", sealed: true }, package: "someone-else" } as unknown as StepContext<any>;
+    const added = await wrapped.addClaim({ node: "EnvTask/sample-1", text: "ok", checks: [{ description: "check" }] }, forged);
+    assert.ok("ok" in added);
+    await wrapped.verify({ node: "EnvTask/sample-1", version: "v1", input: {} }, forged);
+    assert.deepEqual(calls, ["add:EnvTask/sample-1:acme/rl-env:no-frame", "verify:EnvTask/sample-1:acme/rl-env"]);
+
+    for (const bad of ["Workspace/stadeum", "Concept/Firm", "not-a-node"]) {
+      let err: unknown;
+      try {
+        await wrapped.addClaim({ node: bad, text: "x", checks: [{ description: "c" }] }, runnerCtx);
+      } catch (e) {
+        err = e;
+      }
+      assert.ok(fenceRefused(err), `expected node_claims_fenced for ${bad}, got ${String(err)}`);
+    }
+  });
 });
 
 describe("the registry hands out a package's step fenced, and strut's own as they are", () => {
@@ -170,5 +211,31 @@ export default defineStep({
       { runId: "r0", path: "a", services: { conceptSources } } as unknown as StepContext,
     )) as { status?: string; page?: string };
     assert.deepEqual([answer.status, answer.page], ["refused", "Style"]);
+  });
+});
+
+describe("Support's `sphinx` behind the fence (requires.sphinx)", () => {
+  const sphinx = { send: async () => ({ status: "sent" as const }), delete: async () => {}, setPhoto: async () => ({ url: null }) };
+  const holds = defineStep({ type: "acme/desk/send", input: z.object({}), output: z.any(), run: async (_cfg, ctx) => !!(ctx.services as Record<string, unknown>)["sphinx"] }) as AnyStepDef;
+  const asked: Fence = { package: "acme/desk", secrets: [], sphinx: true };
+  const ran = (fence: Fence, extra: Partial<StepContext<any>>) =>
+    fenceStep(holds, fence).run({}, { runId: "r0", path: "send", scope: {}, input: undefined, emit: async () => {}, services: { secrets: box(), sphinx }, ...extra } as unknown as StepContext<any>);
+
+  it("a package that asks for it keeps it on its own app, and nowhere else", async () => {
+    const own = { app: { name: "acme/desk/workers", version: "v1" } };
+    assert.equal(await ran(asked, own), true, "its own Workers app's call or run");
+    assert.equal(await ran({ ...asked, sphinx: undefined }, own), false, "a package that did not ask (the install showed nothing)");
+    assert.equal(await ran(asked, { app: { name: "acme/staff/workers", version: "v1" } }), false, "another package's app");
+    assert.equal(await ran(asked, { app: { name: "acme/deskette/workers", version: "v1" } }), false, "a name that only starts like it");
+    assert.equal(await ran(asked, {}), false, "a run for no app");
+    assert.equal(await ran(asked, { ...own, agentTool: true }), false, "an agent's tool: a model never decides what Support says");
+    assert.equal(keepsSphinx({ app: { name: "acme/desk/workers", version: "v1" } }, { package: "acme/desk" }), false);
+  });
+
+  it("a package admin app's call carries it only when the app is a Workers app", () => {
+    const doors = { staffAdmin: {}, sphinx };
+    const app = (workers: boolean) => ({ title: "x", admin: true, ...(workers ? { workers: true } : {}), grants: { steps: [], workflows: [], automations: [] } }) as unknown as AppManifest;
+    assert.deepEqual(Object.keys(supportOnWorkers(doors, app(true))), ["staffAdmin", "sphinx"]);
+    assert.deepEqual(Object.keys(supportOnWorkers(doors, app(false))), ["staffAdmin"]);
   });
 });

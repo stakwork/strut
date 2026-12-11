@@ -62,14 +62,43 @@ import type { JobIndex } from "../job-index.js";
 import type { GraphBackend } from "./backend.js";
 import type { Dialect } from "./engine.js";
 import { isStrutType, THING_TYPE, typeValue } from "./strut-schemas.js";
-import { readConceptVersion } from "./concept-version.js";
+import { readConceptTreeVersion, readConceptVersion } from "./concept-version.js";
+import { claimCountOf, type ClaimCount } from "./claim-stats.js";
 import type { WorkSubject } from "../work.js";
+
+export { COMPARE_ALPHA, claimCountOf, clopperPearsonLow, compareClaimStats, fisherExactTwoSided, type ClaimCount, type CompareOutcome } from "./claim-stats.js";
+
+/** Which version of a Concept to match Evidence against (Contract §2):
+ *  - `"node"` (default): single-Concept version (`readConceptVersion`, `SourceContext.version`).
+ *  - `"tree"`: whole-subtree version (`readConceptTreeVersion`, `SourceContext.treeVersion`). */
+export type ConceptVersionScope = "node" | "tree";
 
 // ── Vocabulary ──────────────────────────────────────────────────────────────
 
 /** A Concept branch's namespace is this and its name (`BRANCH_NAMESPACE_PREFIX`,
  *  search.ts — not imported: that module loads neo4j-driver). */
 const BRANCH_NAMESPACE_PREFIX = "branch-";
+
+/** Reserved namespace holding sealed `Claim`, `Check`, and `Evidence` nodes
+ *  (and their edges). Excluded from every ordinary `graph/*` read and from
+ *  `meta/list-claims`; read only with explicit `includeSealed: true`. */
+export const SEALED_CLAIMS_NAMESPACE = "sealed";
+export const isSealedNamespace = (ns: unknown): boolean => typeof ns === "string" && ns.trim().toLowerCase() === SEALED_CLAIMS_NAMESPACE;
+
+/** Boot: the reserved namespace must be free of anything but an eval's
+ *  claims. A graph that already holds a namespace of that name (a person's,
+ *  registered before it was reserved) would have its nodes hidden from every
+ *  read: refused, saying so, rather than hidden. Neo4j: the registered
+ *  names (one record); a Ladybug file: one node of another type. */
+export async function assertSealedNamespaceFree(graph: Pick<GraphBackend, "kind" | "query">): Promise<void> {
+  const taken =
+    graph.kind === "ladybug"
+      ? (await graph.query(`MATCH (n:Node) WHERE n.namespace = $ns AND NOT n.node_type IN $types RETURN n.node_type AS type LIMIT 1`, { ns: SEALED_CLAIMS_NAMESPACE, types: [CLAIM_TYPE, CHECK_TYPE, EVIDENCE_TYPE] })).length > 0
+      : (await graph.query(`MATCH (n:NameSpace) RETURN n.data AS data`)).some((r) => JSON.stringify(r["data"] ?? "").toLowerCase().includes(`"${SEALED_CLAIMS_NAMESPACE}"`));
+  if (taken) {
+    throw new Error(`the graph holds a namespace named "${SEALED_CLAIMS_NAMESPACE}" of its own: strut keeps an eval's sealed claims there, and every read would hide what it holds. Move its nodes to another namespace (graph/set-namespace), or start strut with STRUT_CLAIMS=0.`);
+  }
+}
 
 export const CLAIM_TYPE = "Claim";
 export const CHECK_TYPE = "Check";
@@ -151,11 +180,24 @@ function canonical(v: unknown): string {
   return JSON.stringify(v) ?? "null";
 }
 
-/** `TestCase.id`: a hash of the workflow and its input, keys in any order.
+/** Canonical JSON for optional `TestCase.params`, or undefined when absent/empty
+ *  so `{}` and `undefined` produce the exact same `testCaseId`. */
+export function canonicalParams(params?: Record<string, unknown>): string | undefined {
+  if (!params || typeof params !== "object" || Array.isArray(params)) return undefined;
+  const keys = Object.keys(params).filter((k) => params[k] !== undefined);
+  if (keys.length === 0) return undefined;
+  return canonical(params);
+}
+
+/** `TestCase.id`: a hash of the workflow, its input, and optional `params`
+ *  (keys in any order). Backward-compatible: when `params` is absent or empty,
+ *  the hash matches `testCaseId(workflow, input)` identically.
  *  The same case is ONE node however many claims it tests, and writing it
  *  again writes nothing. Lowercase hex, as a node key needs. */
-export function testCaseId(workflow: string, input: unknown): string {
-  return createHash("sha256").update(`${workflow}\n${canonical(input)}`, "utf8").digest("hex").slice(0, 24);
+export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>): string {
+  const p = canonicalParams(params);
+  const payload = p !== undefined ? `${workflow}\n${canonical(input)}\n${p}` : `${workflow}\n${canonical(input)}`;
+  return createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 24);
 }
 
 // ── Subjects ────────────────────────────────────────────────────────────────
@@ -380,6 +422,13 @@ export interface SourceContext {
    *  so this is where a reader finds it. A node subject's: the version the
    *  play recorded (a hash of `commits`). */
   version?: string;
+  /** A Concept subject's whole-tree version (`readConceptTreeVersion`, Contract §2):
+   *  hashed over the Concept and all live `PARENT_OF` descendants. Matched when
+   *  `scope === "tree"` so grandchild edits invalidate prior verdicts. */
+  treeVersion?: string;
+  /** Read-only provenance of remote peer Concepts accessed during the work
+   *  (Contract §2, Q3 ruling): `"<peer>:<name>" -> "<version>"`. */
+  remoteConcepts?: Record<string, string>;
   /** A node subject's evidence (plans/workspace-journey-claims.md): the
    *  commit each repository was at when it was played. */
   commits?: Record<string, string>;
@@ -429,17 +478,22 @@ export interface ClaimRow {
   belief_valid_from?: number;
   /** Set = retired or superseded. ACTIVE = unset. */
   belief_valid_to?: number;
+  /** True when the Claim lives in `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
+  sealed?: true;
 }
 
-/** A `TestCase` as read: its workflow, that workflow's input, and when it
- *  was first written (epoch ms), which is the order a claim lists them in. */
+/** A `TestCase` as read: its workflow, that workflow's input, optional `params`
+ *  overrides, and when it was first written (epoch ms), which is the order a
+ *  claim lists them in. */
 export interface TestCaseRow {
   ref_id: string;
   /** The `TESTS` edge to the claim it was read for. */
   edge_ref_id: string;
   id: string;
+  name?: string;
   workflow: string;
   input: Record<string, unknown>;
+  params?: Record<string, unknown>;
   created_at: number;
 }
 
@@ -463,6 +517,8 @@ export interface CheckRow {
   created_at: number;
   /** Set = retired or superseded. ACTIVE = unset. */
   retired_at?: number;
+  /** True when the Check lives in `SEALED_CLAIMS_NAMESPACE` (`"sealed"`). */
+  sealed?: true;
 }
 
 export function isExternalCheck(check: Pick<CheckRow, "step_type">): boolean {
@@ -548,6 +604,9 @@ export interface ClaimStatusInput {
    *  started before (run ids are ms start times) is an earlier branch's of
    *  the same name, made and dropped, and does not count. */
   since?: number;
+  /** For a Concept subject: `"node"` (default) matches `SourceContext.version`,
+   *  `"tree"` matches `SourceContext.treeVersion` (Contract §2). */
+  scope?: ConceptVersionScope;
 }
 
 const NO_CHECK = "";
@@ -646,7 +705,11 @@ export function claimStatus(input: ClaimStatusInput): ClaimStatus {
     latest.push(...(run && subject.kind !== "job" ? stream.filter((e) => e.source?.run_id === run) : [stream[0]!]));
   }
 
-  const onActive = (e: EvidenceRow) => activeVersion !== null && e.about?.content_hash === activeVersion;
+  const versionOf = (e: EvidenceRow) =>
+    subject.kind === "concept" && input.scope === "tree"
+      ? e.source?.context?.treeVersion
+      : e.about?.content_hash;
+  const onActive = (e: EvidenceRow) => activeVersion !== null && versionOf(e) === activeVersion;
   const current = latest.filter(onActive);
   const refuting = current.filter((e) => e.strength! < 0);
   const supporting = current.filter((e) => e.strength! > 0);
@@ -682,19 +745,32 @@ function measured(input: ClaimStatusInput): { active: Set<string>; mine: Evidenc
   return { active, mine, counted };
 }
 
+/** One verdict of a `TestCase` run on a side's active version (used for
+ *  pure read-side per-case and suite `pass_rate` rollups in `compare`). */
+export interface CaseRunVerdict {
+  caseId: string;
+  runId: string;
+  workflow?: string;
+  supports: boolean;
+}
+
 /** One side of a COMPARE (plans/concept-evals.md item d): a claim's status
  *  where it is read — main, or a branch — and what the works judged there
  *  said. `supports` / `refutes` count the verdicts on that side's CURRENT
- *  page (one per check per work: what the status rests on, every measurement
- *  rather than the newest), counted by the database; `works` is the newest
- *  verdicts there, any version, newest first (`ClaimsReader.compareFor`). */
+ *  Concept (or subtree when `scope: "tree"`), counted by the database; `count`
+ *  carries `{ passed, judged, low }` (one-sided 95% Clopper–Pearson lower bound);
+ *  `works` is the newest verdicts there, any version, newest first (`ClaimsReader.compareFor`). */
 export interface ClaimSide {
-  /** The page's version on that side; null: no page of that name there. */
+  /** The Concept's (or subtree's, for `scope: "tree"`) version on that side; null: absent. */
   version: string | null;
   status: ClaimStatus;
   supports: number;
   refutes: number;
+  count: ClaimCount;
   works: EvidenceRow[];
+  /** All collected current-version verdicts on this side that name a `TestCase`,
+   *  unbounded by the `works` display cap, for per-case & suite `pass_rate` rollups. */
+  caseVerdicts: CaseRunVerdict[];
 }
 
 /** Where a Concept's status is read (`ClaimsReader.scopeOf`): main (no
@@ -706,12 +782,12 @@ export interface ClaimScope {
 
 // ── Reads ───────────────────────────────────────────────────────────────────
 
-const CLAIM_FIELDS = ["ref_id", "id", "name", "claim_text", "speaker_name", "belief_valid_from", "belief_valid_to"] as const;
+const CLAIM_FIELDS = ["ref_id", "id", "name", "claim_text", "speaker_name", "belief_valid_from", "belief_valid_to", "namespace"] as const;
 const CHECK_FIELDS = [
   "ref_id", "id", "name", "description", "step_type", "step_config", "run_when", "policy", "freshness_days",
-  "sample_rate", "publisher", "created_at", "retired_at",
+  "sample_rate", "publisher", "created_at", "retired_at", "namespace",
 ] as const;
-const TESTCASE_FIELDS = ["ref_id", "id", "case_workflow", "case_input", "created_at"] as const;
+const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "created_at"] as const;
 const EVIDENCE_FIELDS = [
   "ref_id", "id", "name", "description", "content", "evidence_mode", "evidence_status", "observed_at", "created_at",
 ] as const;
@@ -722,9 +798,23 @@ function compact<T>(row: Record<string, unknown>): T {
   return out as T;
 }
 
-/** A Check as read: its core `created_at` (ms) in the seconds a check reports. */
+/** A Claim as read: derives `sealed: true` when it lives in `SEALED_CLAIMS_NAMESPACE`. */
+function claimRow(row: Record<string, unknown>): ClaimRow {
+  const raw = compact<Record<string, unknown>>(row);
+  const ns = raw["namespace"];
+  delete raw["namespace"];
+  if (ns === SEALED_CLAIMS_NAMESPACE) raw["sealed"] = true;
+  return raw as unknown as ClaimRow;
+}
+
+/** A Check as read: its core `created_at` (ms) in the seconds a check reports,
+ *  and `sealed: true` when it lives in `SEALED_CLAIMS_NAMESPACE`. */
 function checkRow(row: Record<string, unknown>): CheckRow {
-  const out = compact<CheckRow>(row);
+  const raw = compact<Record<string, unknown>>(row);
+  const ns = raw["namespace"];
+  delete raw["namespace"];
+  if (ns === SEALED_CLAIMS_NAMESPACE) raw["sealed"] = true;
+  const out = raw as unknown as CheckRow;
   if (typeof out.created_at === "number") out.created_at = Math.floor(out.created_at / 1000);
   return out;
 }
@@ -744,6 +834,9 @@ export interface SubjectLedgerRow {
   claim: ClaimRow;
   checks: CheckRow[];
   status: ClaimStatus;
+  /** Count of collected verdicts on the subject's active version with one-sided
+   *  95% Clopper–Pearson lower bound (`plans/claim-trials.md` §2; Contract §3). */
+  count: ClaimCount;
   /** Everything the status was computed from (slots included), newest first. */
   evidence: EvidenceRow[];
 }
@@ -766,6 +859,13 @@ export class ClaimsReader {
     return this.graph.dialect;
   }
 
+  /** Namespaces where Claims, Checks, and Evidence are read from: this
+   *  backend's own namespace, plus `SEALED_CLAIMS_NAMESPACE` only when
+   *  explicitly requested via `includeSealed: true`. */
+  private claimNamespaces(includeSealed?: boolean): string[] {
+    return includeSealed && this.ns !== SEALED_CLAIMS_NAMESPACE ? [this.ns, SEALED_CLAIMS_NAMESPACE] : [this.ns];
+  }
+
   /** Content hash of the subject's active version; null when the subject
    *  does not exist or has none. For a job: its active TURN, from the job
    *  index (`activeTurnOf`) — null without an index, or with no record. For
@@ -775,16 +875,17 @@ export class ClaimsReader {
    *  (`newestNodeVersion`) — strut cannot read the version of what the
    *  package runs, so a claim reads `stale` once a later play saw another
    *  one without it. */
-  async activeVersion(subject: SubjectRef, branch?: string): Promise<string | null> {
+  async activeVersion(subject: SubjectRef, branch?: string, opts: { includeSealed?: boolean; scope?: ConceptVersionScope } = {}): Promise<string | null> {
     if (subject.kind === "job") {
       const runs = await this.deps.jobs?.runs?.(subject.id);
       return runs ? activeTurnOf(runs) : null;
     }
     if (subject.kind === "concept") {
       const ref = branch ? await this.pageOn(subject.name, branch) : await this.subjectRefId(subject);
-      return ref ? readConceptVersion(this.graph, ref) : null;
+      if (!ref) return null;
+      return opts.scope === "tree" ? readConceptTreeVersion(this.graph, ref) : readConceptVersion(this.graph, ref);
     }
-    if (subject.kind === "node") return this.newestNodeVersion(subject);
+    if (subject.kind === "node") return this.newestNodeVersion(subject, opts);
     const n = SUBJECT_NODE[subject.kind];
     const d = this.d;
     const rows = await this.graph.query(
@@ -797,15 +898,18 @@ export class ClaimsReader {
   }
 
   /** The version the newest collected evidence about a node recorded on its
-   *  source (`SourceContext.version`), or null before the first. */
-  private async newestNodeVersion(subject: Extract<SubjectRef, { kind: "node" }>): Promise<string | null> {
+   *  source (`SourceContext.version`), or null before the first. Ties within
+   *  the same second break by `created_at` (ms) then `src.run_id`. */
+  private async newestNodeVersion(subject: Extract<SubjectRef, { kind: "node" }>, opts: { includeSealed?: boolean } = {}): Promise<string | null> {
     const n = nodeOf(subject.kind, subject.name);
     const d = this.d;
+    const created = d.kind === "neo4j" ? "e.date_added_to_graph" : "e.created_at";
     const rows = await this.graph.query(
       `MATCH ${d.node("e", EVIDENCE_TYPE)}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label, { namespace: "$ns", [n.key]: "$name" })}, (e)-[hs:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(src)
-       WHERE ${d.live("e")} AND ${d.edgeLive("ab")} AND ${d.live("s")} AND ${d.edgeLive("hs")} AND e.evidence_status = 'collected' AND hs.context CONTAINS '"version":'
-       RETURN hs.context AS context, coalesce(e.observed_at, 0) AS t ORDER BY t DESC LIMIT 1`,
-      { ns: this.ns, name: n.value },
+       WHERE e.namespace IN $claimNs AND ${d.live("e")} AND ${d.edgeLive("ab")} AND ${d.live("s")} AND ${d.edgeLive("hs")} AND e.evidence_status = 'collected' AND hs.context CONTAINS '"version":'
+       RETURN hs.context AS context, coalesce(e.observed_at, 0) AS t, coalesce(${created}, 0) AS c_at, coalesce(src.run_id, '') AS rid
+       ORDER BY t DESC, c_at DESC, rid DESC LIMIT 1`,
+      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed), name: n.value },
     );
     const v = rows[0] ? parseContext(rows[0]["context"])?.version : undefined;
     return typeof v === "string" && v ? v : null;
@@ -859,21 +963,21 @@ export class ClaimsReader {
   }
 
   /** One claim by id (active or not), or null. */
-  async getClaim(id: string): Promise<ClaimRow | null> {
+  async getClaim(id: string, opts: { includeSealed?: boolean } = {}): Promise<ClaimRow | null> {
     const d = this.d;
     const rows = await this.graph.query(
-      `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns", id: "$id" })} WHERE ${d.live("c")} RETURN ${d.project("c", CLAIM_FIELDS)} AS claim LIMIT 1`,
-      { ns: this.ns, id },
+      `MATCH ${d.node("c", CLAIM_TYPE, { id: "$id" })} WHERE c.namespace IN $claimNs AND ${d.live("c")} RETURN ${d.project("c", CLAIM_FIELDS)} AS claim LIMIT 1`,
+      { claimNs: this.claimNamespaces(opts.includeSealed), id },
     );
-    return rows.length ? compact<ClaimRow>(rows[0]!["claim"] as Record<string, unknown>) : null;
+    return rows.length ? claimRow(rows[0]!["claim"] as Record<string, unknown>) : null;
   }
 
   /** One check by id (active or not), or null. */
-  async getCheck(id: string): Promise<CheckRow | null> {
+  async getCheck(id: string, opts: { includeSealed?: boolean } = {}): Promise<CheckRow | null> {
     const d = this.d;
     const rows = await this.graph.query(
-      `MATCH ${d.node("k", CHECK_TYPE, { namespace: "$ns", id: "$id" })} WHERE ${d.live("k")} RETURN ${d.project("k", CHECK_FIELDS)} AS chk LIMIT 1`,
-      { ns: this.ns, id },
+      `MATCH ${d.node("k", CHECK_TYPE, { id: "$id" })} WHERE k.namespace IN $claimNs AND ${d.live("k")} RETURN ${d.project("k", CHECK_FIELDS)} AS chk LIMIT 1`,
+      { claimNs: this.claimNamespaces(opts.includeSealed), id },
     );
     return rows.length ? checkRow(rows[0]!["chk"] as Record<string, unknown>) : null;
   }
@@ -881,16 +985,17 @@ export class ClaimsReader {
   /** The subjects a claim is attached to (live `ABOUT` edges), with the
    *  edge's ref_id — what `detach` mutes. Steps first, then workflows, then
    *  jobs, then Concepts, then apps, then a package's nodes, each by name. */
-  async subjectsOf(claimId: string): Promise<Array<{ subject: SubjectRef; ref_id: string; edge_ref_id: string }>> {
+  async subjectsOf(claimId: string, opts: { includeSealed?: boolean } = {}): Promise<Array<{ subject: SubjectRef; ref_id: string; edge_ref_id: string }>> {
     const d = this.d;
+    const claimNs = this.claimNamespaces(opts.includeSealed);
     const out: Array<{ subject: SubjectRef; ref_id: string; edge_ref_id: string }> = [];
     for (const kind of TYPED_KINDS) {
       const n = SUBJECT_NODE[kind];
       const rows = await this.graph.query(
-        `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns", id: "$id" })}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label)}
-         WHERE ${d.edgeLive("a")} AND ${d.live("s")}
+        `MATCH ${d.node("c", CLAIM_TYPE, { id: "$id" })}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label)}
+         WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("s")}
          RETURN s.\`${n.key}\` AS name, s.ref_id AS ref_id, a.ref_id AS edge_ref_id`,
-        { ns: this.ns, id: claimId },
+        { claimNs, id: claimId },
       );
       out.push(
         ...rows
@@ -900,10 +1005,10 @@ export class ClaimsReader {
     }
     // A package's nodes: ABOUT a type that is none of strut's own.
     const rows = await this.graph.query(
-      `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns", id: "$id" })}-[a:\`${CLAIM_EDGES.ABOUT}\`]->(s)
-       WHERE ${d.edgeLive("a")} AND ${d.live("s")}
+      `MATCH ${d.node("c", CLAIM_TYPE, { id: "$id" })}-[a:\`${CLAIM_EDGES.ABOUT}\`]->(s)
+       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("s")}
        RETURN ${d.typeOf("s")} AS type, s.name AS name, s.ref_id AS ref_id, a.ref_id AS edge_ref_id`,
-      { ns: this.ns, id: claimId },
+      { claimNs, id: claimId },
     );
     out.push(
       ...rows
@@ -919,91 +1024,108 @@ export class ClaimsReader {
 
   /** The ACTIVE claims a check `TESTS` — exactly one, by the writer's
    *  invariant; more only transiently. */
-  async claimsTestedBy(checkId: string): Promise<ClaimRow[]> {
+  async claimsTestedBy(checkId: string, opts: { includeSealed?: boolean } = {}): Promise<ClaimRow[]> {
     const d = this.d;
+    const claimNs = this.claimNamespaces(opts.includeSealed);
     const rows = await this.graph.query(
-      `MATCH ${d.node("k", CHECK_TYPE, { namespace: "$ns", id: "$id" })}-[t:\`${CLAIM_EDGES.TESTS}\`]->${d.node("c", CLAIM_TYPE)}
-       WHERE ${d.edgeLive("t")} AND ${d.live("c")} AND c.belief_valid_to IS NULL
+      `MATCH ${d.node("k", CHECK_TYPE, { id: "$id" })}-[t:\`${CLAIM_EDGES.TESTS}\`]->${d.node("c", CLAIM_TYPE)}
+       WHERE k.namespace IN $claimNs AND c.namespace IN $claimNs AND ${d.edgeLive("t")} AND ${d.live("c")} AND c.belief_valid_to IS NULL
        RETURN ${d.project("c", CLAIM_FIELDS)} AS claim`,
-      { ns: this.ns, id: checkId },
+      { claimNs, id: checkId },
     );
-    return rows.map((r) => compact<ClaimRow>(r["claim"] as Record<string, unknown>)).sort(byBelief);
+    return rows.map((r) => claimRow(r["claim"] as Record<string, unknown>)).sort(byBelief);
   }
 
   /** The names of every subject of `kind` with an active claim about it, in
    *  one read (the history's snapshot, src/history.ts: one query for the
    *  whole workspace, then `claimsFor` only where there are some). */
-  async claimedSubjects(kind: Exclude<SubjectRef["kind"], "node">): Promise<string[]> {
+  async claimedSubjects(kind: Exclude<SubjectRef["kind"], "node">, opts: { includeSealed?: boolean } = {}): Promise<string[]> {
     const n = SUBJECT_NODE[kind];
     const d = this.d;
     const rows = await this.graph.query(
-      `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns" })}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label, { namespace: "$ns" })}
-       WHERE ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")} AND c.belief_valid_to IS NULL
+      `MATCH ${d.node("c", CLAIM_TYPE)}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label, { namespace: "$ns" })}
+       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")} AND c.belief_valid_to IS NULL
        RETURN DISTINCT s.${n.key} AS name`,
-      { ns: this.ns },
+      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed) },
     );
     return rows.map((r) => r["name"]).filter((v): v is string => typeof v === "string" && !!v).sort();
   }
 
   /** Claims `ABOUT` a subject — active ones unless `includeRetired`. */
-  async claimsFor(subject: SubjectRef, opts: { includeRetired?: boolean } = {}): Promise<ClaimRow[]> {
+  async claimsFor(subject: SubjectRef, opts: { includeRetired?: boolean; includeSealed?: boolean } = {}): Promise<ClaimRow[]> {
     const n = nodeOf(subject.kind, subjectName(subject));
     const d = this.d;
     const rows = await this.graph.query(
-      `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns" })}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label, { namespace: "$ns", [n.key]: "$name" })}
-       WHERE ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")}${opts.includeRetired ? "" : " AND c.belief_valid_to IS NULL"}
+      `MATCH ${d.node("c", CLAIM_TYPE)}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label, { namespace: "$ns", [n.key]: "$name" })}
+       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")}${opts.includeRetired ? "" : " AND c.belief_valid_to IS NULL"}
        RETURN ${d.project("c", CLAIM_FIELDS)} AS claim`,
-      { ns: this.ns, name: n.value },
+      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed), name: n.value },
     );
-    return rows.map((r) => compact<ClaimRow>(r["claim"] as Record<string, unknown>)).sort(byBelief);
+    return rows.map((r) => claimRow(r["claim"] as Record<string, unknown>)).sort(byBelief);
   }
 
   /** Checks that `TEST` a claim — active ones unless `includeRetired`. */
-  async checksFor(claimId: string, opts: { includeRetired?: boolean } = {}): Promise<CheckRow[]> {
+  async checksFor(claimId: string, opts: { includeRetired?: boolean; includeSealed?: boolean } = {}): Promise<CheckRow[]> {
     const d = this.d;
+    const claimNs = this.claimNamespaces(opts.includeSealed);
     const rows = await this.graph.query(
-      `MATCH ${d.node("k", CHECK_TYPE)}-[t:\`${CLAIM_EDGES.TESTS}\`]->${d.node("c", CLAIM_TYPE, { namespace: "$ns", id: "$id" })}
-       WHERE ${d.edgeLive("t")} AND ${d.live("k")}${opts.includeRetired ? "" : " AND k.retired_at IS NULL"}
+      `MATCH ${d.node("k", CHECK_TYPE)}-[t:\`${CLAIM_EDGES.TESTS}\`]->${d.node("c", CLAIM_TYPE, { id: "$id" })}
+       WHERE k.namespace IN $claimNs AND c.namespace IN $claimNs AND ${d.edgeLive("t")} AND ${d.live("k")}${opts.includeRetired ? "" : " AND k.retired_at IS NULL"}
        RETURN ${d.project("k", CHECK_FIELDS)} AS chk`,
-      { ns: this.ns, id: claimId },
+      { claimNs, id: claimId },
     );
     return rows
       .map((r) => checkRow(r["chk"] as Record<string, unknown>))
       .sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
   }
 
-  /** The `TestCase`s that `TEST` a claim, first written first (src/trials.ts). */
-  async testCasesFor(claimId: string): Promise<TestCaseRow[]> {
+  /** The `TestCase`s that `TEST` a claim, first written first (src/trials.ts).
+   *  `TestCase` nodes always live in the default namespace (`this.ns`). */
+  async testCasesFor(claimId: string, opts: { includeSealed?: boolean } = {}): Promise<TestCaseRow[]> {
     const d = this.d;
     const rows = await this.graph.query(
-      `MATCH ${d.node("t", TESTCASE_TYPE)}-[r:\`${CLAIM_EDGES.TESTS}\`]->${d.node("c", CLAIM_TYPE, { namespace: "$ns", id: "$id" })}
-       WHERE ${d.edgeLive("r")} AND ${d.live("t")}
+      `MATCH ${d.node("t", TESTCASE_TYPE, { namespace: "$ns" })}-[r:\`${CLAIM_EDGES.TESTS}\`]->${d.node("c", CLAIM_TYPE, { id: "$id" })}
+       WHERE c.namespace IN $claimNs AND ${d.edgeLive("r")} AND ${d.live("t")}
        RETURN ${d.project("t", TESTCASE_FIELDS)} AS tc, r.ref_id AS edge`,
-      { ns: this.ns, id: claimId },
+      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed), id: claimId },
     );
     const out: TestCaseRow[] = [];
     for (const r of rows) {
       const t = compact<Record<string, unknown>>(r["tc"] as Record<string, unknown>);
-      let input: unknown;
-      try {
-        input = JSON.parse(String(t["case_input"] ?? ""));
-      } catch {
-        continue;
-      }
-      if (typeof t["case_workflow"] !== "string" || !input || typeof input !== "object" || Array.isArray(input)) continue;
-      out.push({ ref_id: String(t["ref_id"]), edge_ref_id: String(r["edge"]), id: String(t["id"]), workflow: t["case_workflow"], input: input as Record<string, unknown>, created_at: typeof t["created_at"] === "number" ? t["created_at"] : 0 });
+      const parsed = parseTestCaseFields(t);
+      if (!parsed) continue;
+      out.push({ ...parsed, edge_ref_id: String(r["edge"]) });
     }
     return out.sort((a, b) => a.created_at - b.created_at || a.id.localeCompare(b.id));
   }
 
+  /** Look up `TestCase` nodes in this graph's namespace by id (for compare rollups). */
+  async testCasesByIds(ids: readonly string[]): Promise<Map<string, Omit<TestCaseRow, "edge_ref_id">>> {
+    const out = new Map<string, Omit<TestCaseRow, "edge_ref_id">>();
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (!unique.length) return out;
+    const d = this.d;
+    const rows = await this.graph.query(
+      `MATCH ${d.node("t", TESTCASE_TYPE, { namespace: "$ns" })}
+       WHERE t.id IN $ids AND ${d.live("t")}
+       RETURN ${d.project("t", TESTCASE_FIELDS)} AS tc`,
+      { ns: this.ns, ids: unique },
+    );
+    for (const r of rows) {
+      const parsed = parseTestCaseFields(compact<Record<string, unknown>>(r["tc"] as Record<string, unknown>));
+      if (parsed) out.set(parsed.id, parsed);
+    }
+    return out;
+  }
+
   /** The ACTIVE claims a `TestCase` tests, by id: what one replay of it is judged by. */
-  async claimsOfTestCase(caseId: string): Promise<string[]> {
+  async claimsOfTestCase(caseId: string, opts: { includeSealed?: boolean } = {}): Promise<string[]> {
     const d = this.d;
     const rows = await this.graph.query(
       `MATCH ${d.node("t", TESTCASE_TYPE, { namespace: "$ns", id: "$id" })}-[r:\`${CLAIM_EDGES.TESTS}\`]->${d.node("c", CLAIM_TYPE)}
-       WHERE ${d.edgeLive("r")} AND ${d.live("c")} AND c.belief_valid_to IS NULL
+       WHERE c.namespace IN $claimNs AND ${d.edgeLive("r")} AND ${d.live("c")} AND c.belief_valid_to IS NULL
        RETURN DISTINCT c.id AS id`,
-      { ns: this.ns, id: caseId },
+      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed), id: caseId },
     );
     return rows.map((r) => r["id"]).filter((v): v is string => typeof v === "string" && !!v).sort();
   }
@@ -1015,14 +1137,14 @@ export class ClaimsReader {
    * versions (asked of the database). Newest first. All of its history:
    * a status and a verify pass read `statusEvidence` instead.
    */
-  async evidenceFor(claimId: string, subject?: SubjectRef): Promise<EvidenceRow[]> {
+  async evidenceFor(claimId: string, subject?: SubjectRef, opts: { includeSealed?: boolean } = {}): Promise<EvidenceRow[]> {
     const d = this.d;
     const { match, params } = subject
-      ? this.scoped(claimId, subject)
+      ? this.scoped(claimId, subject, { includeSealed: opts.includeSealed })
       : {
-          match: `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns", id: "$id" })}-[eb:\`${CLAIM_EDGES.EVIDENCED_BY}\`]->${d.node("e", EVIDENCE_TYPE)}
-       WHERE ${d.edgeLive("eb")} AND ${d.live("e")}`,
-          params: { ns: this.ns, id: claimId },
+          match: `MATCH ${d.node("c", CLAIM_TYPE, { id: "$id" })}-[eb:\`${CLAIM_EDGES.EVIDENCED_BY}\`]->${d.node("e", EVIDENCE_TYPE)}
+       WHERE c.namespace IN $claimNs AND e.namespace IN $claimNs AND ${d.edgeLive("eb")} AND ${d.live("e")}`,
+          params: { claimNs: this.claimNamespaces(opts.includeSealed), id: claimId },
         };
     const out = (await this.evidenceRows(match, params)).map(withoutText).sort(newestFirst);
     return subject ? out.filter((e) => isVersionOf(e.about, subject)) : out;
@@ -1041,12 +1163,12 @@ export class ClaimsReader {
    * the version it recorded; it has no branch.
    * Every parameter is set, never null (Ladybug types a null as a boolean).
    */
-  private scoped(claimId: string, subject: SubjectRef, opts: { checks?: readonly string[]; side?: ClaimScope } = {}): { match: string; params: Record<string, unknown> } {
+  private scoped(claimId: string, subject: SubjectRef, opts: { checks?: readonly string[]; side?: ClaimScope; includeSealed?: boolean } = {}): { match: string; params: Record<string, unknown> } {
     const d = this.d;
     const n = nodeOf(subject.kind, subjectName(subject));
-    const params: Record<string, unknown> = { ns: this.ns, id: claimId, name: n.value };
-    let match = `MATCH ${d.node("c", CLAIM_TYPE, { namespace: "$ns", id: "$id" })}-[eb:\`${CLAIM_EDGES.EVIDENCED_BY}\`]->${d.node("e", EVIDENCE_TYPE)}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("v", n.version, { [n.versionKey]: "$name" })}`;
-    const where = [d.edgeLive("eb"), d.live("e"), d.edgeLive("ab")];
+    const params: Record<string, unknown> = { claimNs: this.claimNamespaces(opts.includeSealed), id: claimId, name: n.value };
+    let match = `MATCH ${d.node("c", CLAIM_TYPE, { id: "$id" })}-[eb:\`${CLAIM_EDGES.EVIDENCED_BY}\`]->${d.node("e", EVIDENCE_TYPE)}-[ab:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("v", n.version, { [n.versionKey]: "$name" })}`;
+    const where = ["c.namespace IN $claimNs", "e.namespace IN $claimNs", d.edgeLive("eb"), d.live("e"), d.edgeLive("ab")];
     if (opts.checks) {
       where.push(`NOT EXISTS { MATCH ${this.produced} WHERE ${d.edgeLive("pb")}${opts.checks.length ? " AND NOT (k.id IN $checks)" : ""} }`);
       if (opts.checks.length) params["checks"] = [...opts.checks];
@@ -1075,10 +1197,13 @@ export class ClaimsReader {
   }
 
   /** A scoped evidence is about `$active`: the version node's hash, or for a
-   *  Concept or a node the version its source recorded. */
-  private onVersion(subject: SubjectRef, version: string): { cond: string; active: string } {
+   *  Concept or a node the version its source recorded (`treeVersion` when
+   *  `scope === "tree"` on a Concept). */
+  private onVersion(subject: SubjectRef, version: string, scope: ConceptVersionScope = "node"): { cond: string; active: string } {
     const n = nodeOf(subject.kind, subjectName(subject));
-    return n.versionHash ? { cond: `v.\`${n.versionHash}\` = $active`, active: version } : { cond: "hs.context CONTAINS $active", active: `"version":${JSON.stringify(version)}` };
+    if (n.versionHash) return { cond: `v.\`${n.versionHash}\` = $active`, active: version };
+    const key = subject.kind === "concept" && scope === "tree" ? "treeVersion" : "version";
+    return { cond: "hs.context CONTAINS $active", active: `${JSON.stringify(key)}:${JSON.stringify(version)}` };
   }
 
   /**
@@ -1092,11 +1217,11 @@ export class ClaimsReader {
    * second; only the evidence of those seconds and of their sources is read.
    * Newest first.
    */
-  async statusEvidence(claimId: string, subject: SubjectRef, opts: { checks: readonly string[]; activeVersion: string | null; side?: ClaimScope }): Promise<EvidenceRow[]> {
+  async statusEvidence(claimId: string, subject: SubjectRef, opts: { checks: readonly string[]; activeVersion: string | null; side?: ClaimScope; scope?: ConceptVersionScope; includeSealed?: boolean }): Promise<EvidenceRow[]> {
     const d = this.d;
-    const { match, params } = this.scoped(claimId, subject, { checks: opts.checks, side: opts.side ?? {} });
+    const { match, params } = this.scoped(claimId, subject, { checks: opts.checks, side: opts.side ?? {}, includeSealed: opts.includeSealed });
     const counted = `${match} AND e.evidence_status = 'collected' AND eb.strength <> 0`;
-    const current = opts.activeVersion === null ? null : this.onVersion(subject, opts.activeVersion);
+    const current = opts.activeVersion === null ? null : this.onVersion(subject, opts.activeVersion, opts.scope);
     const newest = `max(e.observed_at) AS t${current ? `, max(CASE WHEN ${current.cond} THEN e.observed_at END) AS ta` : ""}`;
     const heads = { ...params, ...(current ? { active: current.active } : {}) };
     const [checked, unchecked] = await Promise.all([
@@ -1122,12 +1247,30 @@ export class ClaimsReader {
     return rows.map(withoutText).sort(newestFirst);
   }
 
+  /** One-row DB tally of supporting vs refuting collected verdicts on `activeVersion`. */
+  private async tallyOnVersion(
+    claimId: string,
+    subject: SubjectRef,
+    opts: { checks: readonly string[]; activeVersion: string | null; side?: ClaimScope; scope?: ConceptVersionScope; includeSealed?: boolean },
+  ): Promise<{ supports: number; refutes: number }> {
+    if (opts.activeVersion === null) return { supports: 0, refutes: 0 };
+    const { match, params } = this.scoped(claimId, subject, { checks: opts.checks, side: opts.side ?? {}, includeSealed: opts.includeSealed });
+    const counted = `${match} AND e.evidence_status = 'collected' AND eb.strength <> 0`;
+    const current = this.onVersion(subject, opts.activeVersion, opts.scope);
+    const rows = await this.graph.query(
+      `${counted} AND ${current.cond}
+       RETURN count(CASE WHEN eb.strength > 0 THEN 1 END) AS supports, count(CASE WHEN eb.strength < 0 THEN 1 END) AS refutes`,
+      { ...params, active: current.active },
+    );
+    return { supports: Number(rows[0]?.["supports"] ?? 0), refutes: Number(rows[0]?.["refutes"] ?? 0) };
+  }
+
   /** The `evidence_status` of the claim's Evidence about the subject with
    *  this id, or null when there is none: a verify pass's idempotence
    *  (`evidenceId` names what one check observed at one path of one run).
    *  One statement. */
-  async evidenceStatus(claimId: string, subject: SubjectRef, id: string): Promise<string | null> {
-    const { match, params } = this.scoped(claimId, subject);
+  async evidenceStatus(claimId: string, subject: SubjectRef, id: string, opts: { includeSealed?: boolean } = {}): Promise<string | null> {
+    const { match, params } = this.scoped(claimId, subject, { includeSealed: opts.includeSealed });
     const rows = await this.graph.query(`${match} AND e.id = $evidence RETURN e.evidence_status AS s LIMIT 1`, { ...params, evidence: id });
     return rows.length ? String(rows[0]!["s"] ?? "") : null;
   }
@@ -1135,10 +1278,10 @@ export class ClaimsReader {
   /** How many Evidence one check has written about one version of the
    *  subject, slots included: the number of an explicit re-verify of a
    *  job's turn (`job:<id>#<n>`). One statement. */
-  async evidenceCount(claimId: string, subject: SubjectRef, opts: { check: string; version: string; side?: ClaimScope }): Promise<number> {
+  async evidenceCount(claimId: string, subject: SubjectRef, opts: { check: string; version: string; side?: ClaimScope; scope?: ConceptVersionScope; includeSealed?: boolean }): Promise<number> {
     const d = this.d;
-    const { match, params } = this.scoped(claimId, subject, { side: opts.side ?? {} });
-    const on = this.onVersion(subject, opts.version);
+    const { match, params } = this.scoped(claimId, subject, { side: opts.side ?? {}, includeSealed: opts.includeSealed });
+    const on = this.onVersion(subject, opts.version, opts.scope);
     const rows = await this.graph.query(
       `${match} AND ${on.cond} MATCH ${this.produced} WHERE ${d.edgeLive("pb")} AND k.id = $check RETURN count(DISTINCT e.ref_id) AS n`,
       { ...params, active: on.active, check: opts.check },
@@ -1149,9 +1292,9 @@ export class ClaimsReader {
   /** An open slot of the claim's about the subject (a `planned` Evidence):
    *  the one with this id, or the newest opened on run `runId` — what a
    *  person's word fills (`verifier.addEvidence`). Null: none is open. */
-  async openSlotOf(claimId: string, subject: SubjectRef, at: { id: string } | { runId: string }): Promise<EvidenceRow | null> {
+  async openSlotOf(claimId: string, subject: SubjectRef, at: { id: string } | { runId: string }, opts: { includeSealed?: boolean } = {}): Promise<EvidenceRow | null> {
     const d = this.d;
-    const { match, params } = this.scoped(claimId, subject);
+    const { match, params } = this.scoped(claimId, subject, { includeSealed: opts.includeSealed });
     const which = "id" in at ? "e.id = $slot" : `EXISTS { MATCH (e)-[hr:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(r) WHERE ${d.edgeLive("hr")} AND r.run_id = $slot }`;
     const rows = await this.evidenceRows(`${match} AND e.evidence_status = 'planned' AND ${which}`, { ...params, slot: "id" in at ? at.id : at.runId });
     return rows.map(withoutText).sort(newestFirst)[0] ?? null;
@@ -1167,9 +1310,10 @@ export class ClaimsReader {
    * `before` pages past a run id, `runId` narrows to one run. Newest run
    * first; within a run, by path.
    */
-  async evidenceForRuns(runKey: string, opts: { runId?: string; before?: string; limit?: number } = {}): Promise<RunEvidenceRow[]> {
+  async evidenceForRuns(runKey: string, opts: { runId?: string; before?: string; limit?: number; includeSealed?: boolean } = {}): Promise<RunEvidenceRow[]> {
     const d = this.d;
     const limit = Math.max(1, Math.trunc(opts.limit ?? 50));
+    const claimNs = this.claimNamespaces(opts.includeSealed);
     // Each filter only when asked: a null parameter in a comparison is typed
     // as a boolean by Ladybug and the comparison then fails on the string.
     const narrow = [opts.runId ? "AND r.run_id = $runId" : "", opts.before ? "AND r.run_id < $before" : ""].join(" ");
@@ -1178,12 +1322,12 @@ export class ClaimsReader {
        WHERE true ${narrow}
          AND EXISTS {
            MATCH ${d.node("c0", CLAIM_TYPE)}-[eb0:\`${CLAIM_EDGES.EVIDENCED_BY}\`]->${d.node("e0", EVIDENCE_TYPE)}-[hs0:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(r)
-           WHERE ${d.edgeLive("eb0")} AND ${d.edgeLive("hs0")} AND ${d.live("e0")}
+           WHERE c0.namespace IN $claimNs AND e0.namespace IN $claimNs AND ${d.edgeLive("eb0")} AND ${d.edgeLive("hs0")} AND ${d.live("e0")}
          }
        WITH r ORDER BY r.run_id DESC LIMIT ${limit}
        MATCH ${d.node("c", CLAIM_TYPE)}-[eb:\`${CLAIM_EDGES.EVIDENCED_BY}\`]->${d.node("e", EVIDENCE_TYPE)}-[hr:\`${CLAIM_EDGES.HAS_SOURCE}\`]->(r)
-       WHERE ${d.edgeLive("eb")} AND ${d.edgeLive("hr")} AND ${d.live("e")}`,
-      { ns: this.ns, key: runKey, ...(opts.runId ? { runId: opts.runId } : {}), ...(opts.before ? { before: opts.before } : {}) },
+       WHERE c.namespace IN $claimNs AND e.namespace IN $claimNs AND ${d.edgeLive("eb")} AND ${d.edgeLive("hr")} AND ${d.live("e")}`,
+      { ns: this.ns, claimNs, key: runKey, ...(opts.runId ? { runId: opts.runId } : {}), ...(opts.before ? { before: opts.before } : {}) },
     );
     const runMs = (e: RunEvidenceRow) => Number(e.source?.run_id) || 0;
     const path = (e: RunEvidenceRow) => e.source?.context?.path ?? "";
@@ -1294,42 +1438,86 @@ export class ClaimsReader {
     return out;
   }
 
-  /** Every active claim on a subject with its active checks and computed
-   *  status — the rows the ledger is built from. A Concept's is read on
-   *  main, or on `branch`: its page there, the evidence of works run on it
-   *  since it was made (`claimStatus`). `evidence` is what the status was
-   *  read from (`statusEvidence`), slots included. */
-  async statusFor(subject: SubjectRef, opts: { branch?: string } = {}): Promise<SubjectLedgerRow[]> {
+  /** Every active claim on a subject with its active checks, computed status,
+   *  and current-version verdict count (`{ passed, judged, low }`) — the rows
+   *  the ledger is built from. A Concept's is read on main, or on `branch`:
+   *  its Concept there (or subtree when `scope === "tree"`), the evidence of
+   *  works run on it since it was made (`claimStatus`). `evidence` is what the
+   *  status was read from (`statusEvidence`), slots included. */
+  async statusFor(subject: SubjectRef, opts: { branch?: string; includeSealed?: boolean; scope?: ConceptVersionScope } = {}): Promise<SubjectLedgerRow[]> {
     const branch = subject.kind === "concept" ? opts.branch : undefined;
-    const [claims, activeVersion, where] = await Promise.all([this.claimsFor(subject), this.activeVersion(subject, branch), this.scopeOf(branch)]);
+    const scope: ConceptVersionScope = subject.kind === "concept" && opts.scope === "tree" ? "tree" : "node";
+    const sealed = opts.includeSealed ? { includeSealed: true } : {};
+    const [claims, activeVersion, where] = await Promise.all([
+      this.claimsFor(subject, sealed),
+      this.activeVersion(subject, branch, { ...sealed, scope }),
+      this.scopeOf(branch),
+    ]);
     return mapLimit(claims, STATUS_CONCURRENCY, async (claim) => {
-      const checks = await this.checksFor(claim.id);
-      const evidence = await this.statusEvidence(claim.id, subject, { checks: checks.map((k) => k.id), activeVersion, side: where });
-      return { claim, checks, status: claimStatus({ claim, checks, subject, evidence, activeVersion, ...where }), evidence };
+      const checks = await this.checksFor(claim.id, sealed);
+      const ids = checks.map((k) => k.id);
+      const [evidence, tally] = await Promise.all([
+        this.statusEvidence(claim.id, subject, { checks: ids, activeVersion, side: where, scope, ...sealed }),
+        this.tallyOnVersion(claim.id, subject, { checks: ids, activeVersion, side: where, scope, ...sealed }),
+      ]);
+      return {
+        claim,
+        checks,
+        status: claimStatus({ claim, checks, subject, evidence, activeVersion, scope, ...where }),
+        count: claimCountOf(tally.supports, tally.supports + tally.refutes),
+        evidence,
+      };
     });
   }
 
   /** Every active claim on a Concept read on main and on `branch` side by
-   *  side (item d's compare): each side's page version, status, verdicts on
-   *  its page, and its newest `works` verdicts. */
-  async compareFor(subject: Extract<SubjectRef, { kind: "concept" }>, branch: string, works: number): Promise<Array<{ claim: ClaimRow; main: ClaimSide; branch: ClaimSide }>> {
-    const [claims, onMain, onBranch, where] = await Promise.all([this.claimsFor(subject), this.activeVersion(subject), this.activeVersion(subject, branch), this.scopeOf(branch)]);
+   *  side (item d's compare): each side's version (or subtree version when
+   *  `scope === "tree"`), status, verdicts on its current version, Clopper–Pearson
+   *  count, its newest `works` verdicts, and all current-version `TestCase` verdicts. */
+  async compareFor(
+    subject: Extract<SubjectRef, { kind: "concept" }>,
+    branch: string,
+    works: number,
+    opts: { includeSealed?: boolean; scope?: ConceptVersionScope } = {},
+  ): Promise<Array<{ claim: ClaimRow; main: ClaimSide; branch: ClaimSide }>> {
+    const sealed = opts.includeSealed ? { includeSealed: true } : {};
+    const scope: ConceptVersionScope = opts.scope === "tree" ? "tree" : "node";
+    const [claims, onMain, onBranch, where] = await Promise.all([
+      this.claimsFor(subject, sealed),
+      this.activeVersion(subject, undefined, { ...sealed, scope }),
+      this.activeVersion(subject, branch, { ...sealed, scope }),
+      this.scopeOf(branch),
+    ]);
     return mapLimit(claims, STATUS_CONCURRENCY, async (claim) => {
-      const checks = await this.checksFor(claim.id);
-      const [main, onIt] = await Promise.all([this.sideOf(claim, checks, subject, {}, onMain, works), this.sideOf(claim, checks, subject, where, onBranch, works)]);
+      const checks = await this.checksFor(claim.id, sealed);
+      const [main, onIt] = await Promise.all([
+        this.sideOf(claim, checks, subject, {}, onMain, works, opts.includeSealed, scope),
+        this.sideOf(claim, checks, subject, where, onBranch, works, opts.includeSealed, scope),
+      ]);
       return { claim, main, branch: onIt };
     });
   }
 
   /** A claim read on one side of a compare: its status, the verdicts on the
-   *  side's page counted by the database, its newest `works` verdicts. */
-  private async sideOf(claim: ClaimRow, checks: CheckRow[], subject: SubjectRef, side: ClaimScope, activeVersion: string | null, works: number): Promise<ClaimSide> {
+   *  side's current Concept (or subtree) counted by the database, Clopper–Pearson
+   *  count, its newest `works` verdicts, and its current-version case verdicts. */
+  private async sideOf(
+    claim: ClaimRow,
+    checks: CheckRow[],
+    subject: SubjectRef,
+    side: ClaimScope,
+    activeVersion: string | null,
+    works: number,
+    includeSealed?: boolean,
+    scope: ConceptVersionScope = "node",
+  ): Promise<ClaimSide> {
     const ids = checks.map((k) => k.id);
-    const { match, params } = this.scoped(claim.id, subject, { checks: ids, side });
+    const sealed = includeSealed ? { includeSealed: true } : {};
+    const { match, params } = this.scoped(claim.id, subject, { checks: ids, side, ...sealed });
     const counted = `${match} AND e.evidence_status = 'collected' AND eb.strength <> 0`;
-    const current = activeVersion === null ? null : this.onVersion(subject, activeVersion);
-    const [evidence, tally, newest] = await Promise.all([
-      this.statusEvidence(claim.id, subject, { checks: ids, activeVersion, side }),
+    const current = activeVersion === null ? null : this.onVersion(subject, activeVersion, scope);
+    const [evidence, tally, newest, rawCaseVerdicts] = await Promise.all([
+      this.statusEvidence(claim.id, subject, { checks: ids, activeVersion, side, scope, ...sealed }),
       current
         ? this.graph.query(
             `${counted} AND ${current.cond}
@@ -1338,15 +1526,67 @@ export class ClaimsReader {
           )
         : [],
       this.evidenceRows(`${counted} WITH c, eb, e ORDER BY coalesce(e.observed_at, 0) DESC LIMIT ${Math.max(1, Math.trunc(works))}`, params),
+      current
+        ? this.graph.query(
+            `${counted} AND ${current.cond} AND hs.context CONTAINS '"case":'
+             RETURN src.run_id AS run_id, src.workflow_name AS workflow, hs.context AS context, eb.strength AS strength`,
+            { ...params, active: current.active },
+          )
+        : [],
     ]);
+    const supports = Number(tally[0]?.["supports"] ?? 0);
+    const refutes = Number(tally[0]?.["refutes"] ?? 0);
+    const caseVerdicts: CaseRunVerdict[] = [];
+    for (const r of rawCaseVerdicts) {
+      const ctx = parseContext(r["context"]);
+      const caseId = typeof ctx?.case === "string" && ctx.case ? ctx.case : undefined;
+      const runId = typeof r["run_id"] === "string" && r["run_id"] ? (r["run_id"] as string) : undefined;
+      const strength = typeof r["strength"] === "number" ? (r["strength"] as number) : 0;
+      if (!caseId || !runId || strength === 0) continue;
+      const wf = typeof r["workflow"] === "string" && r["workflow"] ? (r["workflow"] as string) : undefined;
+      caseVerdicts.push({ caseId, runId, ...(wf ? { workflow: wf } : {}), supports: strength > 0 });
+    }
     return {
       version: activeVersion,
-      status: claimStatus({ claim, checks, subject, evidence, activeVersion, ...side }),
-      supports: Number(tally[0]?.["supports"] ?? 0),
-      refutes: Number(tally[0]?.["refutes"] ?? 0),
+      status: claimStatus({ claim, checks, subject, evidence, activeVersion, scope, ...side }),
+      supports,
+      refutes,
+      count: claimCountOf(supports, supports + refutes),
       works: newest.map(withoutText).sort(newestFirst),
+      caseVerdicts,
     };
   }
+}
+
+function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edge_ref_id"> | null {
+  let input: unknown;
+  try {
+    input = JSON.parse(String(t["case_input"] ?? ""));
+  } catch {
+    return null;
+  }
+  if (typeof t["case_workflow"] !== "string" || !input || typeof input !== "object" || Array.isArray(input)) return null;
+  let params: Record<string, unknown> | undefined;
+  if (typeof t["case_params"] === "string" && t["case_params"]) {
+    try {
+      const parsed: unknown = JSON.parse(t["case_params"]);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+        params = parsed as Record<string, unknown>;
+      }
+    } catch {
+      // Ignore malformed legacy params.
+    }
+  }
+  const name = typeof t["name"] === "string" && t["name"].trim() ? (t["name"] as string) : undefined;
+  return {
+    ref_id: String(t["ref_id"]),
+    id: String(t["id"]),
+    ...(name ? { name } : {}),
+    workflow: t["case_workflow"],
+    input: input as Record<string, unknown>,
+    ...(params ? { params } : {}),
+    created_at: typeof t["created_at"] === "number" ? (t["created_at"] as number) : 0,
+  };
 }
 
 /** Claims `statusFor` and `compareFor` read at once: each is about a dozen statements, and a
@@ -1356,7 +1596,7 @@ const STATUS_CONCURRENCY = 4;
 const withoutText = ({ claim_text: _, ...e }: RunEvidenceRow): EvidenceRow => e;
 
 /** `Promise.all(items.map(fn))` with at most `limit` in flight, in order. */
-async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+export async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
   let next = 0;
   const worker = async () => {

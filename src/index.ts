@@ -531,7 +531,19 @@ export {
   CHECK_TYPE,
   EVIDENCE_TYPE,
   CLAIM_EDGES,
+  SEALED_CLAIMS_NAMESPACE,
+  isSealedNamespace,
   DEFAULT_FRESHNESS_DAYS,
+  COMPARE_ALPHA,
+  claimCountOf,
+  clopperPearsonLow,
+  compareClaimStats,
+  fisherExactTwoSided,
+  canonicalParams,
+  testCaseId,
+  type ClaimCount,
+  type CompareOutcome,
+  type ConceptVersionScope,
   type SubjectRef,
   type VersionRef,
   type ClaimsReaderDeps,
@@ -551,10 +563,18 @@ export {
   type EvidenceMode,
   type EvidenceStatus,
 } from "./graph/claims.js";
-export { conceptVersionOf, readConceptVersion } from "./graph/concept-version.js";
+export {
+  conceptVersionOf,
+  conceptTreeVersionOf,
+  readConceptVersion,
+  readConceptTreeVersion,
+  type ConceptPageForVersion,
+  type ConceptTreeNodeForVersion,
+} from "./graph/concept-version.js";
 export { ClaimsWriter, ClaimsError, boundedName, type CheckData, type ClaimsErrorCode } from "./graph/claims-writer.js";
 export {
   buildClaimsAuthoring,
+  nodeClaimsCapability,
   toSubjectRef,
   type ClaimsAuthoring,
   type ClaimsAuthoringDeps,
@@ -609,6 +629,9 @@ export {
   type VerifierDeps,
   type VerifyResult,
   type JobVerifyResult,
+  type NodeCheckSubject,
+  type NodeVerifyOptions,
+  type NodeVerifyResult,
   type VerifiedCheck,
   type LastVerify,
   type SkipReason,
@@ -804,6 +827,15 @@ export {
   type RateSource,
 } from "./payments/rate.js";
 export { createPayments, receiveProvider, type Payments } from "./payments/wallet.js";
+// The pay door (src/payments/package-pay.ts): what a package with
+// `requires.pay` holds as `ctx.services.pay`.
+export type { PayCapability, PackageEarning, PackageAdjustment, PayBookInput, PayAdjustInput, PayTakeBackResult, PayRestoreResult } from "./payments/package-pay.js";
+// A package invites people to its own pages (`ctx.services.invites`, `requires.invites`).
+export type { InvitesCapability, PackageInvite, PackageInviteInput, TakenInvite } from "./payments/package-invites.js";
+export type { PayeeBalance } from "./payments/ledger.js";
+// A person's own door to their balance and withdrawal (`ctx.services.payouts`
+// on a call they make on an app door), for a package's step that types it.
+export type { PayoutAnswer, PayoutsCapability, PayoutView } from "./payments/payouts.js";
 // The credit token (plans/paid-runs.md §4): L402 macaroons as strut mints and
 // reads them — for a host or a client that holds one, narrows one before
 // handing it on, or reads what it was sold.

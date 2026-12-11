@@ -55,7 +55,7 @@ import { createImageLoader } from "./host-images";
 import { ACCOUNT_CAPABILITY, ACCOUNT_PLACEMENT_METHOD, VISITOR_CAPABILITY, VISITOR_PASS_THROUGH, VISITOR_SIGN_IN_METHOD, VISITOR_SIGN_OUT_METHOD } from "@strut/kit/visitor";
 import { API_BASE, apiHeaders, channelSocketUrl, channelTicket, claimPublicCredit, liveCredit, watchedFetch, type BrandStyles } from "./api";
 import { signedInWithKey, signOutVisitor, visitorAuth, visitorChannelTicket, visitorInfo, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "./visitor-signin";
-import { strutLink, tabAddress } from "./app-links";
+import { strutLink, tabOpen } from "./app-links";
 import { mcpPermissions, strangerMcpPermissions } from "./frame-permissions";
 import {
   callPaying, createClaimKeeper, loadPurse, payInTurn, savePurse, visitorHeaders,
@@ -565,16 +565,8 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   const here = from ? remoteHere(from) : opts.here ?? { origin: location.origin, pathname: location.pathname };
   bridge.onopenlink = async ({ url }) => {
     const params = strutLink(url, here);
-    // An app asked for alone in a new tab (`open=tab`): this strut's own, never a remote page's.
-    const tab = params && !from ? tabAddress(params, here) : null;
-    if (tab) {
-      // This strut's own page, so with its opener: a new tab gets a copy of this one's
-      // sessionStorage, the key and person a host handed over (./api), and opens signed in.
-      const w = window.open(tab, "_blank");
-      if (w) w.opener = null;
-      return {};
-    }
-    if (params && opts.handlers.onNavigate && opts.handlers.onNavigate(params) !== false) return {};
+    const inTab = !!params && tabOpen(params);
+    if (params && !inTab && opts.handlers.onNavigate && opts.handlers.onNavigate(params) !== false) return {};
     // Another app on a remote page's server: hosted HERE too, never by that
     // server's own UI (./remote-app `remoteAppLink`).
     const hosted = from && params ? remoteAppLink(params, from, new URL(`${API_BASE}/`, location.href).href) : null;
@@ -584,6 +576,18 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
     } catch {
       return {};
     }
+    if (inTab && params?.["app"] && !hosted) {
+      // Another app ALONE in a new tab, the whole window its own (`solo=1`, ./components/SoloApp).
+      // This strut's own page, so opened with this one as its opener — the tab starts with a copy
+      // of its sessionStorage, the key and person a host handed over (./api), and opens signed in —
+      // then cut loose.
+      href.searchParams.delete("open");
+      href.searchParams.set("solo", "1");
+      const w = window.open(href.href, "_blank");
+      if (w) w.opener = null;
+      return {};
+    }
+    if (inTab) href.searchParams.delete("open");
     if (OPENABLE.test(href.protocol)) window.open(href.href, "_blank", "noopener");
     else if (APP_SCHEME.test(href.protocol)) window.location.assign(href.href);
     return {};

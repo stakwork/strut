@@ -8,9 +8,11 @@ import { workerCall } from "./_shared.js";
  * worker's sign-in gave, through the payer's third door, with nobody's yes
  * per payment, inside the server's switch, its solvency check, the minimum,
  * the day's caps and one payout on its way at a time. The page chooses only
- * the amount: where it goes is the session's (`workerCall`'s `address`), so
- * the input takes `msat` and nothing else. The worker pays the routing fee,
- * at most its cap.
+ * the amount: where it goes is the session's, bound into the caller's own
+ * door (`ctx.services.payouts`, src/payments/payouts.ts), so the input takes
+ * `msat` and nothing else. The door is the ledger's, not the task store's: a
+ * person only a package paid withdraws the same way. The worker pays the
+ * routing fee, at most its cap.
  *
  * A sign-in with a browser's own key carries no address
  * (plans/browser-workers.md): this step answers it `no_address`, and the
@@ -41,8 +43,8 @@ export default defineStep({
     error: z.string().optional(),
   }),
   async run(cfg, ctx?: StepContext) {
-    const { tasks, actor, address } = workerCall("task/withdraw", ctx);
-    if (!tasks.withdraw) throw new Error("not_here: this server's task store is its host's own, which pays no worker (plans/human-steps.md §8.2)");
-    return tasks.withdraw(actor, { msat: cfg.msat, ...(address ? { address } : {}) });
+    const { payouts } = workerCall("task/withdraw", ctx);
+    if (!payouts) throw new Error("not_here: this server's task store is its host's own, which pays no worker (plans/human-steps.md §8.2)");
+    return payouts.withdraw({ msat: cfg.msat });
   },
 });

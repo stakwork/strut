@@ -3,38 +3,42 @@ import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import editNode from "../graph/edit-node.js";
 import { graphCtx } from "../graph/_shared.js";
-import { proposerOf, requireAdminPage, requireTree, requireTrials } from "./_shared.js";
+import { isAdminPage, proposerOf, requireAdminPage, requireTree, requireTrials } from "./_shared.js";
 
 /**
- * A wording put on a page by a person, from strut's own page shown to an
- * admin. Either a test's other wording (plans/claim-trials.md §5), what a
- * person does when the change did better — the test stays, and reads from
- * the page's new wording from then on — or the page's text as the person
- * wrote it in place (`ref_id` with `docs` and/or `description`), which is
- * `graph/edit-node`'s change, so its rules hold. Either way an ordinary
- * page is written at once, and the history keeps it. A page whose text
- * comes from git is never changed in the graph (src/concept-sources.ts):
- * where strut can write its file the change becomes a proposal, and
- * elsewhere it is refused (or, for a person's text, skipped), saying why.
+ * A wording put on main by a person. Either a test's other side
+ * (plans/claim-trials.md §5; Contract §2), what a person does when the change
+ * did better — for a multi-Concept test, the graph's Concepts change in one
+ * transaction (all or none), and a Concept from git becomes a proposal into
+ * its checkout (the call refused before any write when one has no writable
+ * checkout) — or a Concept's text as an admin wrote it in place in the
+ * Knowledge app (`ref_id` with `docs` and/or `description`), which is
+ * `graph/edit-node`'s change, so its rules hold: the docs replaced through
+ * `edits`, the history keeping it, a page from git a proposal into its file
+ * (or skipped, saying why). Restricted to an admin's Knowledge screen or an
+ * accepted admin proposal (`ctx.proposal`); never called directly by a job
+ * or inside a trial.
  */
 export default defineStep({
   type: "knowledge/use",
   effect: "write",
+  approver: "admin",
   description:
-    "Put a wording on a page. `test`: a test's other wording (knowledge/test made the test): { ok, landed } or, for a page from git, { ok, proposed }. " +
-    "`ref_id` with `docs` and/or `description`: the page's text as a person wrote it, whole, in place — graph/edit-node's change and answer (a page from git becomes a proposal, or is skipped, and the answer's note says so). " +
-    "Only strut's own page shown to an admin may call it.",
+    "Put a wording on main. `test`: apply a test's other wording (or all multi-Concept changes) (knowledge/test made the test). Ordinary Concepts land at once: { ok, landed }. Concepts whose text comes from git become proposals into their writable checkouts ({ ok, proposed }), or the whole call is refused before any write where any git-sourced Concept lacks one. " +
+    "`ref_id` with `docs` and/or `description`: a Concept's text as a person wrote it, whole, in place — graph/edit-node's change and answer (a page from git becomes a proposal, or is skipped, and the answer's note says so). " +
+    "Only strut's own admin page or an accepted admin proposal may call it.",
   input: z.object({
     test: z.string().optional().describe("The test, by id."),
-    ref_id: z.string().optional().describe("Instead of a test: the page to write, by ref_id."),
-    docs: z.string().optional().describe("With ref_id: the page's whole text as it is to read."),
+    ref_id: z.string().optional().describe("Instead of a test: the Concept to write, by ref_id."),
+    docs: z.string().optional().describe("With ref_id: the Concept's whole text as it is to read."),
     description: z.string().optional().describe("With ref_id: its one line."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
-    requireAdminPage(ctx, "knowledge/use");
+    if (ctx?.trial) throw new Error("knowledge/use is refused inside a trial");
+    if (!isAdminPage(ctx) && !ctx?.proposal) requireAdminPage(ctx, "knowledge/use");
     if (cfg.ref_id) return writePage({ ref_id: cfg.ref_id, docs: cfg.docs, description: cfg.description }, ctx as StepContext<StrutCapabilities>);
-    if (!cfg.test) throw new Error("knowledge/use: name a `test`, or a page's `ref_id` with its `docs` or `description`");
+    if (!cfg.test) throw new Error("knowledge/use: name a `test`, or a Concept's `ref_id` with its `docs` or `description`");
     const r = await requireTrials(ctx, "knowledge/use").use({ test: cfg.test, ...(ctx.actor ? { by: ctx.actor } : {}), proposer: proposerOf(ctx) });
     if (!("ok" in r)) throw new Error(r.error);
     return r;

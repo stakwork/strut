@@ -25,11 +25,11 @@ export default defineStep({
     `\`claims\` (where claims are kept here): what the job must deliver, each claim with its status — supported | refuted | stale (verified on an earlier turn) | unknown (never verified) — its latest evidence (content, \`about\` = the turn, \`locator\` = a screenshot's url) and its checks; refuted or unknown means the work is not done. ` +
     `A run of a sealed workflow shows its status and nothing more. ` +
     `With \`threads: true\`, also \`threads\`: the job's agent threads — every agent execution grouped by session, each turn with its run, tool-call count, tokens and cost, and what it spawned (sub-agents, child runs, peer runs) — the job's execution as a tree. ` +
-    `With \`concepts: true\` (or the threads), each run's \`concepts\`: the Concepts it read or was given — { ref_id, name, peer?, uses, at }, in the order first read.`,
+    `With \`concepts: true\` (or the threads), each run's \`concepts\`: the Concepts it read or was given — { ref_id, name, peer?, uses, at }, in the order first read — and, once it settled, \`details\`: its model, effort, time, tokens, cost and calls per tool.`,
   input: z.object({
     job: z.string().describe("The job id, from job/list."),
     threads: z.boolean().default(false).describe("Also fold the job's agent threads (turns with tokens and cost, what each spawned). Off by default: the runs and deliverables are usually enough."),
-    concepts: z.boolean().default(false).describe("Also list each run's Concepts: what it read or was given, read off its log. Off by default."),
+    concepts: z.boolean().default(false).describe("Also list each run's Concepts (what it read or was given) and a settled run's details, read off its log. Off by default."),
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
