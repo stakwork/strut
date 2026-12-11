@@ -69,6 +69,7 @@ import { createWithdrawals, WithdrawError, WITHDRAWALS_FILE } from "./payments/w
 import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceMsat, type Payouts, type PayoutTo } from "./payments/payouts.js";
 import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
+import { invitesDoor } from "./payments/package-invites.js";
 import { WORKER_ADDRESS, WORKER_APPS, WORKER_RATE, type WorkerApps } from "./steps/lib/task/_shared.js";
 import { commitBranch, followRef, PUSH_REPLACES } from "./steps/lib/package/_shared.js";
 import { createDeposits, DEPOSITS_FILE } from "./payments/deposits.js";
@@ -2275,43 +2276,10 @@ export async function createStrut<TServices = unknown>(
         const inv = await inviteService?.ofPerson(actor);
         return inv && { ...inv, app: renamedApp(inv.app) };
       },
-      live: async (code) => {
-        // A grant link's code is strut's own: its signed token is the proof,
-        // until staff cancel it (a no-Peel invite's).
-        if (code.startsWith(GRANT_LINK_PREFIX)) return (await inviteService?.linkLive(code)) ?? true;
-        const payer = await payments.payer();
-        if (!payer?.invites) return false;
-        const inv = (await payer.invites()).find((i) => i.code === code);
-        return !!inv && (inv.status === "sending" || inv.status === "ready" || inv.status === "used");
-      },
-      // Invites are for NEW accounts. An account Peel already had ignores the
-      // invite and opens Tasks, so its sats stay at the LSP and the daemon
-      // never says "used": cancel any invite still "ready" at its first
-      // grant. A new account's sign-up redeems it as it registers, but the
-      // daemon says "used" only once that account adds the server's, which
-      // can come after Tasks' first ask: that cancel finds nothing at the LSP
-      // and ends `cancel_unconfirmed`, harmless. The daemon (stakwork/sphinx
-      // wasm/daemon/src/wallet.ts, cancelInvite → cancelReady) cancels only a
-      // `ready` invite (sending/failed/used: 409 not_cancellable). It asks the
-      // LSP for the invite's sats back and marks it `cancelled` only once the
-      // account balance rises by at most the invite's sats; if no rise comes
-      // in time it stays `ready` with a reason starting `cancel_unconfirmed`
-      // (it may have been used, or the sats may still arrive). Cancelling
-      // revokes no grant: `live` is only asked before a grant, and the
-      // one-worker check runs first.
-      spent: async (code) => {
-        if (code.startsWith(GRANT_LINK_PREFIX)) return;
-        const payer = await payments.payer();
-        if (!payer?.invites || !payer.cancelInvite) return;
-        const inv = (await payer.invites()).find((i) => i.code === code);
-        if (inv?.status !== "ready") return;
-        try {
-          await payer.cancelInvite({ code });
-        } catch (err) {
-          // A 409 not_cancellable (used meanwhile) or cancel_unconfirmed is fine: the grant stands.
-          console.warn(`invite ${code}: cancel not done:`, err instanceof Error ? err.message : err);
-        }
-      },
+      // Whether the daemon still has it, and its sats back once it made a
+      // grant (an account Peel already had): the invites' own (payments/invites.ts).
+      live: async (code) => (inviteService ? inviteService.live(code) : false),
+      spent: async (code) => inviteService?.spent(code),
     },
     // Standing types (plans/human-steps.md §5.7): a pick-up is read off the
     // type's workflow — on, with someone to bill, its first step the type's
@@ -2846,7 +2814,14 @@ export async function createStrut<TServices = unknown>(
   /** The pay door (src/payments/package-pay.ts): what people earn, booked
    *  by a package that holds `requires.pay`. Handed to the fence for those
    *  packages' steps alone, never put on the shared bag. */
-  const fenceDoors: FenceDoors = { pay: payDoor({ ledger, ledgerIfAny, ...(opts.tasks?.now ? { now: opts.tasks.now } : {}) }) };
+  /** The invite door (src/payments/package-invites.ts): a package's own
+   *  invites, over the invites the staff's routes keep (made with the task
+   *  routes below), their links on where the last request reached this
+   *  server. Handed to the fence the same way. */
+  const fenceDoors: FenceDoors = {
+    pay: payDoor({ ledger, ledgerIfAny, ...(opts.tasks?.now ? { now: opts.tasks.now } : {}) }),
+    invites: invitesDoor({ invites: () => inviteService, base: () => lastBase ?? (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined) }),
+  };
   /** The workspace's registry: core, lib and its custom steps, a step a
    *  package installed behind that package's fence (src/packages/fence.ts). */
   /** The graph types each installed release declares (a release from before

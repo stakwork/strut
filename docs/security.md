@@ -696,7 +696,12 @@ instead of baked into env at deploy time.
   `requires.pay: true`, which the install card shows as **Pays people:
   yes**, handed to the fence by the registry and never on the shared bag;
   it records what a person is owed as the package's own rows and sends
-  nothing. And an
+  nothing. The invite door (src/payments/package-invites.ts, docs/payments.md
+  "The invite door") is granted the same way, by `requires.invites: true`
+  (**Invites people: yes**): a Sphinx invite spends the wallet's starting
+  sats, so it is made only on an admin's call from one of the package's own
+  pages (`ctx.app.admin`, the app under the package's name), never an
+  agent's tool, and a package lists, cancels and takes only its own. And an
   admin's app (`admin: true`, strut's or a package's) answers an admin
   alone: a page's call of one without `AppRef.admin` — a member holding
   its token — is refused before its grants (`is an admin's app`,
@@ -737,7 +742,7 @@ instead of baked into env at deploy time.
   and wakes no run. A `worker: true` step that its package LISTS is the
   exception: it runs on the server's own services, which its fence then
   holds to its package (its private graph domains, a run's files, the wake
-  of a parked run, the pay door when granted), with the person's own doors
+  of a parked run, the pay and invite doors when granted), with the person's own doors
   beside them (their payouts, the address their session carries) and
   never strut's own task store's worker calls, which take any actor. The
   step is the gate: it decides from `ctx.actor`, as strut's `task/*` do.

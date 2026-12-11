@@ -275,6 +275,9 @@ export interface Upstream {
   /** The manifest's `requires.pay`: the package's steps record what people
    *  earn here (`ctx.services.pay`, src/payments/package-pay.ts). */
   pay?: true;
+  /** The manifest's `requires.invites`: the package's steps invite people
+   *  to its own pages (`ctx.services.invites`, src/payments/package-invites.ts). */
+  invites?: true;
   /** The manifest's `requires.sphinx`: the package's steps send as Support
    *  on its own Workers app's calls and runs (`ctx.services.sphinx`,
    *  src/packages/fence.ts). */

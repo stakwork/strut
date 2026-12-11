@@ -732,6 +732,11 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   strut notes only each one's work (`InviteNotes`,
   `<dataDir>/tasks/invites.json`, memory beside a memory run store), so a
   listing rebuilds the link that was sent; the task store keeps the grants.
+  A PACKAGE invites through its own door (`requires.invites`, docs/payments.md
+  `package-invites.ts`): the same invites, opening its app, with no kind of
+  work, so the task store gives nothing by them (`t: []`, and `ofPerson`
+  skips them); `live` and `spent` are invites.ts's, which `enterInvite`
+  reaches through createStrut.
   Open work lets anyone in on their first `task/next` (ruling 9). `a=` lives
   only in the link; the mixer keeps code → starting sats and the core
   ignores a section it does not know.

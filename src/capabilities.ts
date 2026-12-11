@@ -49,6 +49,7 @@ import type { SphinxCapability } from "./payments/sphinx-dm.js";
 import type { PlacesCapability } from "./people.js";
 import type { EarningsQuery, EarningsView } from "./payments/earnings.js";
 import type { PayCapability } from "./payments/package-pay.js";
+import type { InvitesCapability } from "./payments/package-invites.js";
 import type { HumanTasksCapability } from "./tasks/tasks.js";
 import type { HumanAsks } from "./human-provider.js";
 import type { TaskTypesCapability } from "./tasks/set-type.js";
@@ -789,6 +790,13 @@ export interface StrutCapabilities {
    *  bag. Nothing on it sends money: a person withdraws through strut's own
    *  door. */
   pay?: PayCapability;
+  /** THE INVITE DOOR (src/payments/package-invites.ts): a package invites
+   *  people to its own pages and learns who came in by which invite. Only
+   *  on the steps of a package whose `strut.yaml` says `requires.invites:
+   *  true`, put there by its fence (src/packages/fence.ts); never on the
+   *  shared bag. Making, listing and cancelling are an admin's call on the
+   *  package's own page; taking is a person's. */
+  invites?: InvitesCapability;
   /** Another strut's public door (plans/paid-runs.md §10, src/remote.ts):
    *  what it sells, a run or a tool call there with the credit this strut
    *  holds — injected, never handed out — and the door an ACCEPTED

@@ -325,6 +325,11 @@ const manifestSchema = z
         // src/payments/package-pay.ts), which they withdraw from this
         // server's wallet. Shown at install; without it no step holds `pay`.
         pay: z.literal(true, { message: "requires.pay is true or left out" }).optional(),
+        // Its steps invite people to its own pages, a Sphinx invite with
+        // starting sats from this server's wallet (`ctx.services.invites`,
+        // src/payments/package-invites.ts). Shown at install; without it no
+        // step holds `invites`.
+        invites: z.literal(true, { message: "requires.invites is true or left out" }).optional(),
         // Its steps send as Support (`ctx.services.sphinx`) on its own
         // Workers app's calls and runs (src/packages/fence.ts). Shown at
         // install; without it a step never holds it.
