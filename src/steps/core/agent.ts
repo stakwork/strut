@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { ArtifactsCapability, SecretsCapability } from "../../capabilities.js";
-import { attachmentParts, listedFileSchema, loadListedFiles, loadRunAttachments, type ListedFile } from "../../ai/attachments.js";
+import { listedFileSchema, loadListedFiles, messageParts, type ListedFile } from "../../ai/attachments.js";
 import { loadAieo, resolveModel, createWebTools, modelProvider, stepAuth, type ResolvedModel } from "../../llm.js";
 import { idProblem, threadAttachments, type OpenSession, type SessionsCapability } from "../../session-store.js";
 import { defineStep, type RunAttachment, type StepContext, withMessages, withUsage, workflowOf } from "../../core.js";
@@ -925,12 +925,23 @@ export function restartNote(cut: TurnCall[]): string {
 }
 
 /** The run's attachments (`ctx.attachments`) as user-message parts, read
- *  back from the run's artifacts. */
+ *  back from the run's artifacts — only the ones shown (`messageParts`). */
 async function attachedParts(ctx: StepContext): Promise<unknown[]> {
   const artifacts = (ctx.services as { artifacts?: ArtifactsCapability } | undefined)?.artifacts;
   if (!artifacts) throw new Error("agent: this run has attachments but no artifacts capability to read them from");
-  const loaded = await loadRunAttachments(artifacts, ctx.runId, ctx.attachments ?? []);
-  return (await Promise.all(loaded.map((a) => attachmentParts(a, a.savedAt)))).flat();
+  const files = await Promise.all(
+    (ctx.attachments ?? []).map(async (r) => {
+      const runId = r.runId ?? ctx.runId;
+      return {
+        name: r.name,
+        mediaType: r.mediaType,
+        size: r.size,
+        savedAt: join(await artifacts.dir(runId), r.path),
+        bytes: async () => Buffer.from(await artifacts.read(runId, r.path)),
+      };
+    }),
+  );
+  return messageParts(files);
 }
 
 /** The files the step lists (`attachments: [...]`, plans/human-steps.md
@@ -948,7 +959,7 @@ export async function listedParts(ctx: StepContext | undefined, list: ListedFile
   }
   return {
     files: loaded.map((a) => ({ name: a.name, mediaType: a.mediaType, size: a.bytes.length, path: a.path })),
-    parts: (await Promise.all(loaded.map((a) => attachmentParts(a, a.savedAt)))).flat(),
+    parts: await messageParts(loaded.map((a) => ({ name: a.name, mediaType: a.mediaType, size: a.bytes.length, savedAt: a.savedAt, bytes: async () => a.bytes }))),
   };
 }
 

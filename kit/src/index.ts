@@ -30,7 +30,7 @@ export { useImages, useHostImage, type UseImages, type UseHostImage } from "./im
 export * from "./image/index.js";
 export { useLiveVideo, LiveVideo, type UseLiveVideo, type LiveVideoProps, type LiveVideoFit, type LiveVideoFacing, type LiveVideoState, type LiveVideoStatus } from "./live-video-hooks.js";
 export {
-  RUN_STEPS, JOB_STEPS, LIVE_INTERVAL_MS, RUN_WAIT_MS, RUN_EVENTS_MAX, runKeys, isInFlight, anyInFlight, eventsSettled, fileData,
+  RUN_STEPS, JOB_STEPS, LIVE_INTERVAL_MS, RUN_WAIT_MS, RUN_EVENTS_MAX, runKeys, isInFlight, anyInFlight, eventsSettled, fileData, filesData, FILE_PART_BYTES, APP_UPLOAD_STEP,
   useRuns, useRun, useRunEvents, useWorkProducts, useTranscript, useTranscripts, useRunFile, useRunFileUrl, runFileBlob, useLaunch, useUpload, useCancel, useWorkflow, useStep, useToolInput, useAppLink, useShareLink, useHost, useApp, useLocale, useSetLocale, useWords, useFormats,
   useNames, PEOPLE_NAMES_STEP,
   useSql, useSqlMutation, SQL_STEPS, type SqlRows, type SqlStatement, type UseSqlOptions, type UseSqlMutation,
@@ -41,7 +41,7 @@ export {
   useAppState, APP_STATE_STEP, APP_STATE_WRITE_MS, reloadAppState,
   type JobUpdate, type GraphChange, type UseJobUpdates, type UseJobUpdatesOptions, type UseGraphChanges, type UseGraphChangesOptions,
   type AssistantMessage, type AssistantJob, type UseAssistant, type UseAssistantOptions,
-  type RunSummary, type RunEvent, type RunTranscript, type RunFile, type UseRunFileOptions, type UseRunFileUrl, type WorkflowInfo, type LaunchResult, type UploadResult,
+  type RunSummary, type RunEvent, type RunTranscript, type RunFile, type UseRunFileOptions, type UseRunFileUrl, type WorkflowInfo, type LaunchResult, type UploadResult, type FileData,
   type UseRunsOptions, type UseRunOptions, type UseRunEventsOptions, type UseWorkProducts, type UseTranscriptOptions, type UseLaunch, type UseLaunchOptions, type UseUpload, type UseCancel, type UseStep, type UseHost,
 } from "./hooks.js";
 export {

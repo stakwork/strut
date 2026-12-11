@@ -238,7 +238,7 @@ import { lintStepSource } from "./step-lint.js";
 // SDK (which stays lazy-loaded inside launchChatTurn).
 import { createChatNotifier, formatRestartNotification, formatRunNotification } from "./ai/notifier.js";
 import { createTurnCallbacks, finalAssistantText } from "./ai/turn-callback.js";
-import { attachmentParts, parseAttachments, saveAttachments, saveRunAttachments, type Attachment } from "./ai/attachments.js";
+import { messageParts, parseAttachments, saveAttachments, saveRunAttachments, type Attachment } from "./ai/attachments.js";
 import { callbackOrigin, parseCallback, parseLaunchCallback, postCallback, roomActorOf, roomTarget } from "./callback.js";
 import { createEventsSink, parseSinkUrl, type EventsSink } from "./events-sink.js";
 import { listServerTools, parseMcpServers } from "./mcp-servers.js";
@@ -283,8 +283,9 @@ const LLMS_TXT_CACHE_MS = 30_000;
  *  key, a member's or a person's token on `POST /mcp`, a signed-in
  *  visitor's session on `POST /public/mcp` — so a page's files fit, a
  *  worker's photos with an answer among them (plans/human-steps.md §5.6.7):
- *  what a public launch with files may be. An anonymous request stays at
- *  the SDK's 4 MB (`MCP_BODY_MAX_BYTES`). */
+ *  what a public launch with files may be. A larger file comes in parts
+ *  (`app/upload`, 10 MB each), never in one request. An anonymous request
+ *  stays at the SDK's 4 MB (`MCP_BODY_MAX_BYTES`). */
 const APP_DOOR_BODY_MAX_BYTES = PUBLIC_RUN_FILES_BODY_MAX_BYTES;
 /** The most a HOST's call on `POST /mcp` may be (plans/people-and-hosts.md
  *  §3): a 25 MiB file as base64 (about 33.4 MiB), with room for the rest of
@@ -12967,8 +12968,8 @@ export async function createStrut<TServices = unknown>(
         content: async (id) => {
           if (!attachments.length) return message;
           const paths = await saveAttachments(dataDir, id, attachments);
-          const parts = await Promise.all(attachments.map((a, i) => attachmentParts(a, paths[i]!)));
-          return [...(message ? [{ type: "text", text: message }] : []), ...parts.flat()];
+          const parts = await messageParts(attachments.map((a, i) => ({ name: a.name, mediaType: a.mediaType, size: a.bytes.length, savedAt: paths[i]!, bytes: async () => a.bytes })));
+          return [...(message ? [{ type: "text", text: message }] : []), ...parts];
         },
         ...(pickedModel ? { model: pickedModel } : {}),
         ...(callback !== undefined ? { callback } : {}),

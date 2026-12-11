@@ -22,13 +22,14 @@ export default defineStep({
   description:
     `Save ONE file into a job's ${JOB_UPLOADS_DIR}/ folder: <dataDir>/jobs/<job>/${JOB_UPLOADS_DIR}/<name>, made with the job when there is none. ` +
     `Every run launched under the job (POST …/run { job }, run/launch { job }) sees it at the returned \`path\`, relative to the folder job/dir returns. ` +
-    `A name already there is numbered (photo-2.jpg), never overwritten. At most ${formatBytes(MAX_ATTACHMENT_BYTES)}. ` +
+    `A name already there is numbered (photo-2.jpg), never overwritten. At most ${formatBytes(MAX_ATTACHMENT_BYTES)}; a file over 10 MB is sent in parts first (app/upload) and named by its \`upload\` instead of \`data\`. ` +
     `Output: { job, path, name, mediaType, size }. job/delete-upload removes one.`,
   input: z.object({
     job: z.string().describe("The job id."),
     name: z.string().describe("The file's name (made safe; a taken one is numbered)."),
     mediaType: z.string().optional().describe("Its media type; from a data URL or the extension when omitted."),
-    data: z.string().describe("The bytes: base64, or a data URL."),
+    data: z.string().optional().describe("The bytes: base64, or a data URL."),
+    upload: z.string().optional().describe("Instead of data: a file sent in parts first (app/upload's `upload`)."),
   }),
   output: z.object({
     job: z.string(),

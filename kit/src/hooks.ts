@@ -454,7 +454,7 @@ export function useLaunch(workflow: string, opts: UseLaunchOptions = {}): UseLau
   const { job, title } = opts;
   const m = useMutation({
     mutationFn: async (v: { input?: unknown; params?: Record<string, unknown>; key?: string; files?: readonly File[] }) => {
-      const attachments = v.files?.length ? await Promise.all(v.files.map(fileData)) : undefined;
+      const attachments = v.files?.length ? await filesData(v.files, client) : undefined;
       const result = await client.run<LaunchResult>(
         RUN_STEPS.launch,
         compact({ workflow, input: v.input, params: v.params, key: v.key, job, title: job ? title : undefined, attachments }),
@@ -624,7 +624,7 @@ export function useAssistant(opts: UseAssistantOptions = {}): UseAssistant {
   const events = useRunEvents(workflow, latest?.runId, { live: true, enabled: !!latest });
   const m = useMutation({
     mutationFn: async (v: { text: string; files?: readonly File[] }) => {
-      const attachments = v.files?.length ? await Promise.all(v.files.map(fileData)) : undefined;
+      const attachments = v.files?.length ? await filesData(v.files, client) : undefined;
       return client.run<LaunchResult>(RUN_STEPS.launch, compact({ workflow, input: { prompt: v.text, session: thread }, attachments }));
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: runKeys.lists(workflow) }),
@@ -1419,7 +1419,7 @@ export function useTask(type?: string, opts: UseTaskOptions = {}): UseTask {
   );
   const submit = useCallback(
     async (answer: unknown, files?: readonly File[]): Promise<SubmitTaskResult> => {
-      const attachments = files?.length ? await Promise.all(files.map(fileData)) : undefined;
+      const attachments = files?.length ? await filesData(files, client) : undefined;
       const result = await send<SubmitTaskResult | undefined>(steps().submit, compact({ answer, attachments }));
       return result && typeof result === "object" && "ok" in result ? result : { ok: true };
     },
@@ -1571,7 +1571,10 @@ export function useKept(type: string, opts: { enabled?: boolean; refetchInterval
   const save = useCallback(
     async (lease: string, change: KeptChange): Promise<KeptSaved> => {
       const add = change.add?.length
-        ? await Promise.all(change.add.map(async (x) => ("file" in x ? { ...(await fileData(x.file)), ...(x.at === undefined ? {} : { at: x.at }) } : fileData(x))))
+        ? (await filesData(change.add.map((x) => ("file" in x ? x.file : x)), client)).map((d, i) => {
+            const x = change.add![i]!;
+            return "file" in x && x.at !== undefined ? { ...d, at: x.at } : d;
+          })
         : undefined;
       const r = await client.run<{ ok: true } & KeptSaved>(
         steps().save,
@@ -1726,14 +1729,57 @@ export function useTaskFileUrl(task: Pick<WorkerTask, "lease"> | null | undefine
   return useBlobUrl(q.data, q.isLoading, q.error as Error | null, () => void q.refetch());
 }
 
+/** The most a file sent INLINE in a call may be, and the most one call
+ *  carries inline: a larger file goes to strut first, in parts of this size
+ *  (`app/upload`), and the call names it by its `upload`. */
+export const FILE_PART_BYTES = 10 * 1024 * 1024;
+/** The step a large file's parts go to (always granted to an app). */
+export const APP_UPLOAD_STEP = "app/upload";
+
 /** A browser file as a step takes one: `{ name, mediaType, data }`, the
- *  bytes base64 — so a page never writes `FileReader` code. */
-export async function fileData(file: File): Promise<{ name: string; mediaType?: string; data: string }> {
-  const bytes = new Uint8Array(await file.arrayBuffer());
+ *  bytes base64, or `{ name, mediaType, upload }`, a file sent in parts. */
+export type FileData = { name: string; mediaType?: string } & ({ data: string } | { upload: string });
+
+/** A browser file as a step takes one — so a page never writes `FileReader`
+ *  code. With the page's `client`, a file over `FILE_PART_BYTES` is sent
+ *  in parts first and named by its `upload`: up to 200 MB, never one string
+ *  in the page or one request. */
+export async function fileData(file: File, client?: StrutClient): Promise<FileData> {
+  return client && file.size > FILE_PART_BYTES ? inParts(file, client) : inline(file);
+}
+
+/** The files of ONE call: inline while together they stay within
+ *  `FILE_PART_BYTES`, the rest sent in parts first. */
+export async function filesData(files: readonly File[], client: StrutClient): Promise<FileData[]> {
+  const out: FileData[] = [];
+  let carried = 0;
+  for (const file of files) {
+    const fits = carried + file.size <= FILE_PART_BYTES;
+    if (fits) carried += file.size;
+    out.push(fits ? await inline(file) : await inParts(file, client));
+  }
+  return out;
+}
+
+async function inline(file: File): Promise<FileData> {
+  return { name: file.name, ...(file.type ? { mediaType: file.type } : {}), data: await base64Of(file) };
+}
+
+async function inParts(file: File, client: StrutClient): Promise<FileData> {
+  let upload: string | undefined;
+  for (let at = 0; at < file.size; at += FILE_PART_BYTES) {
+    const data = await base64Of(file.slice(at, at + FILE_PART_BYTES));
+    ({ upload } = await client.run<{ upload: string; size: number }>(APP_UPLOAD_STEP, compact({ upload, at, data })));
+  }
+  return { name: file.name, ...(file.type ? { mediaType: file.type } : {}), upload: upload! };
+}
+
+async function base64Of(blob: Blob): Promise<string> {
+  const bytes = new Uint8Array(await blob.arrayBuffer());
   let binary = "";
   // In slices: one String.fromCharCode over megabytes overflows the stack.
   for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return { name: file.name, ...(file.type ? { mediaType: file.type } : {}), data: btoa(binary) };
+  return btoa(binary);
 }
 
 /** What `job/upload` returns: `path` is relative to the job's folder —
@@ -1766,7 +1812,7 @@ export interface UseUpload {
 export function useUpload(job: string): UseUpload {
   const client = useStrutClient();
   const up = useMutation({
-    mutationFn: async (file: File) => client.run<UploadResult>(JOB_STEPS.upload, { job, ...(await fileData(file)) }),
+    mutationFn: async (file: File) => client.run<UploadResult>(JOB_STEPS.upload, { job, ...(await fileData(file, client)) }),
   });
   const del = useMutation({
     mutationFn: (path: string) => client.run<{ job: string; path: string; removed: boolean }>(JOB_STEPS.deleteUpload, { job, path }),

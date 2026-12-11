@@ -1,4 +1,7 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { readFileSync, rmSync } from "node:fs";
+import { appendFile, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { z } from "zod";
 import { handToSandbox } from "../agent-launcher/runs.js";
@@ -23,9 +26,16 @@ import type { RunAttachment } from "../core.js";
  * `[attachment] <name> (<media type>, <size>) — saved at <path>`; text and
  * Word content follow it in the same part, an image or a PDF comes as the
  * next part. The UI folds those parts into chips (`kit/src/folds/transcript.ts`).
- * The bytes ride in the history the chat replays every turn, so the caps
- * below keep a message well under a provider's request limit (Anthropic:
- * 32 MB); the web UI downscales a large image before it sends it.
+ * The bytes ride in the history the chat replays every turn, so a message
+ * SHOWS a model at most `MAX_INLINE_BYTES` of images and PDFs together —
+ * well under a provider's request limit (Anthropic: 32 MB) — and announces
+ * the rest by their path (`messageParts`); the web UI downscales a large
+ * image before it sends it.
+ *
+ * A file comes inline, base64 in the request (`data`), or — over 10 MB,
+ * the kit's `fileData` — in PARTS first (`app/upload`, `appendUploadPart`),
+ * the request naming it by its `upload` id: a 200 MB file is never one
+ * JSON string on the server or in the page.
  *
  * A RUN takes the same files (`POST …/run { attachments }` — a host's
  * message to the orchestrator): validated with the same caps, saved under
@@ -36,22 +46,35 @@ import type { RunAttachment } from "../core.js";
 
 export const ATTACHMENT_PREFIX = "[attachment]";
 export const MAX_ATTACHMENTS = 10;
-/** One file, decoded. */
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+/** One file, decoded: a whole scanned book or dissertation as one PDF. */
+export const MAX_ATTACHMENT_BYTES = 200 * 1024 * 1024;
 /** One image — Anthropic refuses a larger one. */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 /** Every file of one message together. */
-export const MAX_ATTACHMENTS_TOTAL_BYTES = 15 * 1024 * 1024;
+export const MAX_ATTACHMENTS_TOTAL_BYTES = 200 * 1024 * 1024;
+/** The images and PDFs one message shows a model, together (`messageParts`):
+ *  the rest are saved and named, not sent. */
+export const MAX_INLINE_BYTES = 15 * 1024 * 1024;
 /** Text inlined per file; the rest is in the saved file. */
 export const ATTACHMENT_TEXT_MAX_CHARS = 200_000;
 
 /** One attachment as `POST /chat` takes it. `data` is base64, or a data URL
- *  (its media type is used when `mediaType` is absent). */
+ *  (its media type is used when `mediaType` is absent); or `upload`, a file
+ *  sent in parts first (`appendUploadPart`). */
 export interface AttachmentInput {
   name: string;
   mediaType?: string;
-  data: string;
+  data?: string;
+  upload?: string;
 }
+
+/** `AttachmentInput` as a step's config takes it. */
+export const attachmentInputSchema = z.object({
+  name: z.string().min(1),
+  mediaType: z.string().optional(),
+  data: z.string().optional().describe("The bytes: base64, or a data URL."),
+  upload: z.string().optional().describe("Instead of data: a file sent in parts first (app/upload's `upload`)."),
+});
 
 /** A validated attachment, decoded. */
 export interface Attachment {
@@ -118,13 +141,17 @@ export function checkAttachmentCaps<T extends Attachment>(list: T[]): T[] {
 }
 
 /** One `{ name, mediaType?, data }` decoded — base64 or a data URL, the
- *  media type from the data URL or the extension when not given. No size
- *  cap: the caller's. `label` names it in an error. */
+ *  media type from the data URL or the extension when not given — or one
+ *  `{ name, mediaType?, upload }` read from where its parts were put. No
+ *  size cap: the caller's. `label` names it in an error. */
 export function decodeAttachment(item: unknown, label: string): Attachment {
   const a = item as Partial<AttachmentInput> | null;
   if (!a || typeof a.name !== "string" || !a.name.trim()) throw new Error(`${label}.name (string) is required`);
-  if (typeof a.data !== "string") throw new Error(`${label}.data (base64 string) is required`);
   const name = a.name.trim();
+  if (typeof a.upload === "string" && a.data === undefined) {
+    return { name, mediaType: normalizeType(a.mediaType, name), bytes: readUpload(a.upload, `${label} (${name})`) };
+  }
+  if (typeof a.data !== "string") throw new Error(`${label}.data (base64 string) or ${label}.upload is required`);
   let data = a.data;
   let fromUrl: string | undefined;
   const m = /^data:([^;,]*)(?:;[^,]*)?;base64,/.exec(data);
@@ -288,9 +315,43 @@ export async function loadListedFiles(
   return checkAttachmentCaps(loaded);
 }
 
+/** A saved file as `messageParts` takes it: its bytes read only when it is
+ *  shown. */
+export interface SavedFile {
+  name: string;
+  mediaType: string;
+  size: number;
+  savedAt: string;
+  bytes(): Promise<Buffer>;
+}
+
+/** The user-message parts for one message's saved files, in order: each
+ *  shown as `attachmentParts` says while the images and PDFs shown stay
+ *  within `MAX_INLINE_BYTES` together (text is cut to its own cap); a file
+ *  past that, or larger than it, is announced by its path and never read. */
+export async function messageParts(files: SavedFile[]): Promise<unknown[]> {
+  const parts: unknown[] = [];
+  let shown = 0;
+  for (const f of files) {
+    const sendsBytes = IMAGE_TYPES.has(f.mediaType) || f.mediaType === "application/pdf";
+    const fits = f.size <= MAX_INLINE_BYTES && (!sendsBytes || shown + f.size <= MAX_INLINE_BYTES);
+    if (!fits) {
+      parts.push({ type: "text", text: `${headerOf(f.name, f.mediaType, f.size, f.savedAt)}\n\nNot shown inline (over the ${formatBytes(MAX_INLINE_BYTES)} a message shows); inspect the file with bash.` });
+      continue;
+    }
+    if (sendsBytes) shown += f.size;
+    parts.push(...(await attachmentParts({ name: f.name, mediaType: f.mediaType, bytes: await f.bytes() }, f.savedAt)));
+  }
+  return parts;
+}
+
+function headerOf(name: string, mediaType: string, size: number, savedAt: string): string {
+  return `${ATTACHMENT_PREFIX} ${name} (${mediaType}, ${formatBytes(size)}) — saved at ${savedAt}`;
+}
+
 /** The user-message parts for one saved attachment (see the module doc). */
 export async function attachmentParts(a: Attachment, savedAt: string): Promise<unknown[]> {
-  const header = `${ATTACHMENT_PREFIX} ${a.name} (${a.mediaType}, ${formatBytes(a.bytes.length)}) — saved at ${savedAt}`;
+  const header = headerOf(a.name, a.mediaType, a.bytes.length, savedAt);
   const kind = kindOf(a);
   if (kind === "image" || kind === "pdf") {
     return [
@@ -324,6 +385,63 @@ async function wordText(bytes: Buffer): Promise<string> {
 function capText(text: string): string {
   if (text.length <= ATTACHMENT_TEXT_MAX_CHARS) return text;
   return `${text.slice(0, ATTACHMENT_TEXT_MAX_CHARS)}\n\n[… cut at ${ATTACHMENT_TEXT_MAX_CHARS.toLocaleString("en")} of ${text.length.toLocaleString("en")} chars; the whole file is at the path above]`;
+}
+
+/** Where files sent in parts wait to be named by a request: the OS's temp
+ *  folder, so `decodeAttachment` reads one wherever it is called. */
+export const UPLOADS_DIR = join(tmpdir(), "strut-uploads");
+/** How long a file sent in parts waits to be named by a call — which takes
+ *  it, once; one never named is removed when an upload starts after that. */
+export const UPLOAD_KEEP_MS = 60 * 60 * 1000;
+const UPLOAD_ID = /^[A-Za-z0-9_-]{24}$/;
+
+/** One PART of a file sent in parts: `bytes` written at `at`, which must be
+ *  the size sent so far (0 to start one, with no `upload`), so a part sent
+ *  twice or out of order is refused rather than kept. Returns the upload's
+ *  id and its size now. Refused past `MAX_ATTACHMENT_BYTES`. */
+export async function appendUploadPart(upload: string | undefined, at: number, bytes: Buffer): Promise<{ upload: string; size: number }> {
+  const dir = UPLOADS_DIR;
+  await mkdir(dir, { recursive: true });
+  let size = 0;
+  if (upload === undefined) {
+    if (at !== 0) throw new Error(`a new upload starts at 0, not ${at}`);
+    await sweepUploads(dir);
+    upload = randomBytes(18).toString("base64url");
+  } else {
+    if (!UPLOAD_ID.test(upload)) throw new Error(`no upload ${JSON.stringify(upload)}`);
+    size = (await stat(join(dir, upload)).catch(() => null))?.size ?? -1;
+    if (size < 0) throw new Error(`no upload ${upload} — one is named by one call, within ${UPLOAD_KEEP_MS / 60_000} minutes; send the file again`);
+    if (at !== size) throw new Error(`upload ${upload} has ${size} bytes, and this part is for ${at}`);
+  }
+  if (size + bytes.length > MAX_ATTACHMENT_BYTES) {
+    await rm(join(dir, upload), { force: true });
+    throw new Error(`the file is over ${formatBytes(MAX_ATTACHMENT_BYTES)}, the most one file may be`);
+  }
+  await appendFile(join(dir, upload), bytes, { flag: size === 0 ? "wx" : "a" });
+  return { upload, size: size + bytes.length };
+}
+
+/** A file sent in parts, read whole and taken: one call names it once, so a
+ *  200 MB file is not left on the disk beside where it was saved. */
+function readUpload(upload: string, label: string): Buffer {
+  if (!UPLOAD_ID.test(upload)) throw new Error(`${label}: no upload ${JSON.stringify(upload)}`);
+  const path = join(UPLOADS_DIR, upload);
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(path);
+  } catch {
+    throw new Error(`${label}: no upload ${upload} — one is named by one call, within ${UPLOAD_KEEP_MS / 60_000} minutes; send the file again`);
+  }
+  rmSync(path, { force: true });
+  return bytes;
+}
+
+async function sweepUploads(dir: string): Promise<void> {
+  const old = Date.now() - UPLOAD_KEEP_MS;
+  for (const name of await readdir(dir).catch(() => [] as string[])) {
+    const at = (await stat(join(dir, name)).catch(() => null))?.mtimeMs;
+    if (at !== undefined && at < old) await rm(join(dir, name), { force: true });
+  }
 }
 
 export function formatBytes(n: number): string {

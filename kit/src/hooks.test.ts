@@ -9,7 +9,7 @@ import { BridgeHost, HOST_WALLET_CONTEXT, createStaticHost, type BridgeApp, type
 import { LOCALE_CAPABILITY, LOCALE_SET_METHOD } from "./folds/words.js";
 import { StrutProvider } from "./provider.js";
 import {
-  JOB_STEPS, RUN_EVENTS_MAX, RUN_STEPS, RUN_WAIT_MS, anyInFlight, eventsSettled, fileData, isInFlight,
+  JOB_STEPS, RUN_EVENTS_MAX, RUN_STEPS, RUN_WAIT_MS, anyInFlight, eventsSettled, fileData, filesData, FILE_PART_BYTES, APP_UPLOAD_STEP, isInFlight,
   useAppLink, useShareLink, useCancel, useHost, useLocale, useSetLocale, useLaunch, useRun, useRunEvents, useRuns, useStep, useToolInput, useTranscript, useTranscripts, useUpload, useWorkflow,
   useNames, PEOPLE_NAMES_STEP,
   useSql, useSqlMutation, SQL_STEPS,
@@ -408,7 +408,32 @@ describe("the mutations", () => {
     const bytes = new Uint8Array(100_000).map((_, i) => i % 251);
     const out = await fileData(new File([bytes], "blob.bin"));
     assert.deepEqual([out.name, out.mediaType], ["blob.bin", undefined]);
-    assert.deepEqual(new Uint8Array(Buffer.from(out.data, "base64")), bytes);
+    assert.deepEqual(new Uint8Array(Buffer.from((out as { data: string }).data, "base64")), bytes);
+  });
+
+  it("fileData sends a file over FILE_PART_BYTES in parts (app/upload) and names it by its upload; filesData carries one call's first files inline", async () => {
+    const sent: Buffer[] = [];
+    const { client, calls } = fakeClient({
+      [APP_UPLOAD_STEP]: (c) => {
+        assert.equal(c.config?.at, sent.reduce((n, b) => n + b.length, 0), "each part at the size sent so far");
+        assert.equal(c.config?.upload, sent.length ? "u1" : undefined);
+        sent.push(Buffer.from(String(c.config?.data), "base64"));
+        return { upload: "u1", size: (c.config?.at as number) + sent.at(-1)!.length };
+      },
+    });
+    const big = new Uint8Array(FILE_PART_BYTES * 2 + 5).map((_, i) => i % 253);
+    const out = await fileData(new File([big], "thesis.pdf", { type: "application/pdf" }), client);
+    assert.deepEqual(out, { name: "thesis.pdf", mediaType: "application/pdf", upload: "u1" });
+    assert.deepEqual(calls.map((c) => c.type), [APP_UPLOAD_STEP, APP_UPLOAD_STEP, APP_UPLOAD_STEP]);
+    assert.deepEqual(new Uint8Array(Buffer.concat(sent)), big, "the parts are the file");
+    assert.ok("data" in (await fileData(new File([big], "thesis.pdf"))), "with no client, inline as before");
+
+    sent.length = 0;
+    calls.length = 0;
+    const six = new File([new Uint8Array(6 * 1024 * 1024)], "a.png", { type: "image/png" });
+    const list = await filesData([six, six, new File(["hi"], "n.txt")], client);
+    assert.deepEqual(list.map((f) => ("data" in f ? "inline" : "parts")), ["inline", "parts", "inline"], "inline while the call's files stay within FILE_PART_BYTES");
+    assert.equal(calls.length, 1);
   });
 
   it("useUpload(job) sends nothing until upload(); then job/upload with the file, job/delete-upload by path", async () => {

@@ -7,11 +7,16 @@ import { join } from "node:path";
 import {
   ATTACHMENT_TEXT_MAX_CHARS,
   MAX_ATTACHMENTS,
+  MAX_INLINE_BYTES,
+  appendUploadPart,
   attachmentParts,
+  checkAttachmentCaps,
   loadRunAttachments,
+  messageParts,
   parseAttachments,
   saveAttachments,
   saveRunAttachments,
+  type Attachment,
 } from "./attachments.js";
 import { fileArtifactsCapability } from "../capabilities.js";
 
@@ -28,10 +33,32 @@ describe("chat attachments", () => {
     assert.equal(one({ name: "blob", data: b64("x") }).mediaType, "application/octet-stream");
     assert.throws(() => parseAttachments(Array.from({ length: MAX_ATTACHMENTS + 1 }, () => ({ name: "a", data: "" }))), /at most 10/);
     assert.throws(() => parseAttachments([{ name: " ", data: "" }]), /name \(string\) is required/);
-    assert.throws(
-      () => parseAttachments(Array.from({ length: 2 }, (_, i) => ({ name: `${i}.bin`, data: b64(Buffer.alloc(8 * 1024 * 1024)) }))),
-      /total more than 15\.0 MB/,
-    );
+  });
+
+  it("caps: 200 MB a file and together, 5 MB an image", () => {
+    const MB = 1024 * 1024;
+    // The caps read the size alone: no 200 MB buffer is made to test them.
+    const sized = (name: string, mediaType: string, mb: number) => ({ name, mediaType, bytes: { length: mb * MB } as Buffer }) satisfies Attachment;
+    assert.equal(checkAttachmentCaps([sized("thesis.pdf", "application/pdf", 200)]).length, 1);
+    assert.throws(() => checkAttachmentCaps([sized("thesis.pdf", "application/pdf", 201)]), /thesis\.pdf is 201\.0 MB; the limit is 200\.0 MB/);
+    assert.throws(() => checkAttachmentCaps([sized("a.pdf", "application/pdf", 150), sized("b.pdf", "application/pdf", 60)]), /total more than 200\.0 MB/);
+    assert.throws(() => checkAttachmentCaps([sized("a.png", "image/png", 6)]), /a\.png is 6\.0 MB; the limit is 5\.0 MB/);
+  });
+
+  it("a file sent in parts: each part at the size so far, then named by its upload wherever data goes", async () => {
+    const first = await appendUploadPart(undefined, 0, Buffer.from("hello "));
+    assert.match(first.upload, /^[A-Za-z0-9_-]{24}$/);
+    assert.equal(first.size, 6);
+    await assert.rejects(appendUploadPart(first.upload, 0, Buffer.from("again")), /has 6 bytes, and this part is for 0/);
+    assert.deepEqual(await appendUploadPart(first.upload, 6, Buffer.from("world")), { upload: first.upload, size: 11 });
+    await assert.rejects(appendUploadPart(undefined, 6, Buffer.from("x")), /starts at 0/);
+    await assert.rejects(appendUploadPart("nope", 0, Buffer.from("x")), /no upload "nope"/);
+
+    const [file] = parseAttachments([{ name: "notes.txt", upload: first.upload }]);
+    assert.deepEqual([file!.name, file!.mediaType, file!.bytes.toString()], ["notes.txt", "text/plain", "hello world"]);
+    assert.throws(() => parseAttachments([{ name: "notes.txt", upload: first.upload }]), /send the file again/, "one call takes it");
+    assert.throws(() => parseAttachments([{ name: "x.pdf", upload: "AAAAAAAAAAAAAAAAAAAAAAAA" }]), /no upload AAAA.*send the file again/);
+    assert.throws(() => parseAttachments([{ name: "x.pdf" }]), /data \(base64 string\) or attachments\[0\]\.upload is required/);
   });
 
   it("save: under uploads/<chat>/, never outside it, never over an earlier file of the same name", async () => {
@@ -95,6 +122,23 @@ describe("chat attachments", () => {
 
     const [bin] = (await attachmentParts(one({ name: "x.xlsx", data: b64(Buffer.from([0x50, 0x4b, 0, 0xff])) }), "/u/x.xlsx")) as any[];
     assert.match(bin.text, /^\[attachment\] x\.xlsx \(application\/octet-stream, 4 B\) — saved at \/u\/x\.xlsx\n\nNot shown inline/);
+  });
+
+  it("a message shows a model at most MAX_INLINE_BYTES of images and PDFs; the rest are named by their path, never read", async () => {
+    const pdf = (name: string, size: number, bytes?: Buffer) => ({
+      name,
+      mediaType: "application/pdf",
+      size,
+      savedAt: `/u/${name}`,
+      bytes: async () => bytes ?? assert.fail(`${name} was read`),
+    });
+    const ten = Buffer.alloc(10 * 1024 * 1024, 1);
+    const parts = (await messageParts([pdf("a.pdf", ten.length, ten), pdf("thesis.pdf", 200 * 1024 * 1024), pdf("b.pdf", ten.length)])) as any[];
+    assert.deepEqual(parts.map((p) => p.type), ["text", "file", "text", "text"]);
+    assert.equal(parts[1].filename, "a.pdf");
+    assert.match(parts[2].text, /^\[attachment\] thesis\.pdf \(application\/pdf, 200\.0 MB\) — saved at \/u\/thesis\.pdf\n\nNot shown inline \(over the 15\.0 MB a message shows\)/);
+    assert.match(parts[3].text, /^\[attachment\] b\.pdf .*\n\nNot shown inline/, "past the message's budget");
+    assert.equal(MAX_INLINE_BYTES, 15 * 1024 * 1024);
   });
 
   it("parts: a .docx and a .doc become their text; a broken one says so", async () => {

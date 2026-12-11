@@ -10,7 +10,7 @@
 // (plans/jamie-app.md §2.3) is the same list, read and fork with `everyone`.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { APP_STATE_STEP, fileData, useAppState, useStrutClient, type StrutClient } from "@strut/kit";
+import { APP_STATE_STEP, filesData, useAppState, useStrutClient, type StrutClient } from "@strut/kit";
 import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
 import { conversationJobIds } from "./lib/trace";
 import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
@@ -295,7 +295,7 @@ export function useSend() {
   const client = useStrutClient();
   return useMutation({
     mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; agentModel?: string; effort?: string; files?: readonly File[] }) => {
-      const attachments = v.files?.length ? await Promise.all(v.files.map(fileData)) : undefined;
+      const attachments = v.files?.length ? await filesData(v.files, client) : undefined;
       return client.run<{ runId: string }>("run/launch", {
         workflow: ASSISTANT,
         // A coding agent's model is the turn's `input.model`; strut's own is `params.model`.

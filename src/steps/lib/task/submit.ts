@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import { workerCall } from "./_shared.js";
+import { attachmentInputSchema } from "../../../ai/attachments.js";
 
 /**
  * A worker answers the task they lease (plans/human-steps.md §5.1, §4.3
@@ -22,9 +23,9 @@ export default defineStep({
     lease: z.string().min(1).describe("The lease task/next handed out."),
     answer: z.unknown().optional().describe("The answer, in the task type's answer schema. A kept task's (a type saved keep) may be left out: the answer saved with task/save is the one handed in, with the files saved to it."),
     attachments: z
-      .array(z.object({ name: z.string().min(1), mediaType: z.string().optional(), data: z.string() }))
+      .array(attachmentInputSchema)
       .optional()
-      .describe("Files sent with the answer, where the task type takes them: `[{ name, mediaType?, data }]`, `data` base64 or a data URL (the kit's useTask().submit(answer, files) sends them)."),
+      .describe("Files sent with the answer, where the task type takes them: `[{ name, mediaType?, data }]`, `data` base64 or a data URL, or `upload` for one sent in parts (app/upload) — the kit's useTask().submit(answer, files) sends them."),
   }),
   output: z.object({
     ok: z.literal(true),

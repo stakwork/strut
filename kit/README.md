@@ -92,7 +92,9 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   of the app's jobs, `files` the run's attachments — `useUpload(job)` →
   `{ upload(file), remove(path) }` (`job/upload`, `job/delete-upload`: files
   into the app's job, §12; `fileData` turns a `File` into what a step
-  takes), `useCancel`, `useWorkflow` (`run/workflow`), `useStep(type)` →
+  takes — given the client, a file over `FILE_PART_BYTES` (10 MB) is sent
+  in parts first, `app/upload`, and named by its `upload`; `filesData` for
+  one call's files), `useCancel`, `useWorkflow` (`run/workflow`), `useStep(type)` →
   `run(config, input)`, `useToolInput`, `useAppLink`, `useShareLink` (the
   address to paste: the host's page, `strut/page` in its context, with
   `?input=`; undefined with none), `useHost` (theme,

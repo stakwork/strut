@@ -183,8 +183,9 @@ index. A change in this area updates this file, not AGENTS.md.
 
 - **Attachments — files on a builder message** (`src/ai/attachments.ts`).
   `POST /chat { attachments: [{ name, mediaType?, data }] }` (`data` base64
-  or a data URL; the message may then be empty) — at most 10, 10 MB each, 5
-  MB an image, 15 MB together, refused with a 400 before anything is
+  or a data URL; the message may then be empty; or `upload`, a file an
+  app's page sent in parts first, `app/upload`) — at most 10, 200 MB each
+  and together, 5 MB an image, refused with a 400 before anything is
   persisted. Each file is written to `<dataDir>/uploads/<chatId>/` (never
   over an earlier one of the same name) and becomes parts of the user
   message after the typed text: an `[attachment] <name> (<type>, <size>) —
@@ -193,7 +194,16 @@ index. A change in this area updates this file, not AGENTS.md.
   inline — anything UTF-8, or a .docx / .doc's extracted text, cut at 200k
   chars — or nothing more (the builder reads it with bash). The bytes stay in
   `messages.jsonl` like any content, so they are replayed every turn until a
-  compaction: hence the caps (Anthropic refuses a request over 32 MB). The
+  compaction: hence a message SHOWS at most 15 MB of images and PDFs
+  (`messageParts`, `MAX_INLINE_BYTES`; Anthropic refuses a request over 32
+  MB), and a file past that, or larger, is announced by its path alone and
+  never read. A file over 10 MB from an app's page comes in PARTS
+  (`app/upload`, always granted: each part at the size sent so far, staged
+  in the OS temp folder's `strut-uploads/`, taken by the one request that
+  names it, else removed after an hour) and the request names it `{ name,
+  mediaType?, upload }` — no 200 MB file is one JSON string in
+  the page or on the server (a 200 MB base64 config cost the server ~1.2 GB
+  and crashed Node 26 in `JSON.stringify`, 2026-12-11). The
   flyout attaches by the paperclip, a drop on the flyout or a pasted
   screenshot, and shows the files as chips (`transcript.ts` `userContent`).
   **A run takes them too** — `POST …/run { attachments }`, the same shape

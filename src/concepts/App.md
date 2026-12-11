@@ -947,7 +947,8 @@ cancelable, verified.
 ## Files a person brings
 
 A page can open no connection, so a file reaches the strut server through the same
-tool, as base64 (a third larger; at most 10 MB a file). Hand the browser's
+tool, as base64 (a third larger; one over 10 MB the kit sends in parts first;
+at most 200 MB a file, 5 MB an image). Hand the browser's
 `File` objects to a hook — a plain `<input type="file">` or a drop zone —
 and never read them yourself.
 

@@ -195,7 +195,7 @@ by the gate.
 | `title`          | the job's name (`plans/job-index.md`), recorded on the JOB, never on the run: the host's label for it, kept until a later launch carries another. 400 without `job` |
 | `jobCallback`    | `{ url }` (http/https) — the JOB's live updates (`job.update`: a hold taken or let go, a check's evidence, a verify ended, a step's screenshot or walkthrough frame) are POSTed there as they happen, from every run under the job; see `CALLBACKS.md` §5. Kept on the job, never returned; the latest launch that carries one wins, `null` clears it, absent keeps it. With or without `job`, the jobs THIS run starts (`job/start`, `job/continue`) inherit it — an orchestrator turn's host hears every job it starts at one URL, each event naming its `job` and `runId`. 400 for another scheme. `{ room: true }` as for `callback` |
 | `mcp`            | `[{ name, url, token?, headers?, toolFilter? }]` (`McpServer`, `src/core.ts`; at most 10) — YOUR MCP servers, the way back into you for this run's agents: every `agent` step gets their tools as `<name>_<tool>` unless it says `mcp: false`, and so do the jobs a turn starts (`job/start`, `job/continue`) and the runs it launches (`meta/run-workflow`) — never a peer. `url` is a Streamable HTTP endpoint (http/https); `token` is sent as `Authorization: Bearer <token>`, `headers` for any other scheme; `toolFilter` keeps those tools only (names or globs). `name`: letters, digits, `_`, `-`, unique. A bad entry is a 400 and nothing launches. The log records `mcp: [{ name, origin }]` only; the entries are kept beside it for a resume and returned by nothing. A server that cannot be reached when an agent starts is skipped, the agent going on without its tools |
-| `attachments`    | `[{ name, mediaType?, data }]` (`src/ai/attachments.ts`) — files for the run's agents, the person's message's: `data` is base64 or a data URL, `mediaType` defaults from the data URL, else the extension. At most 10, 10 MB each, 5 MB an image, 15 MB together; a bad one is a 400 and nothing launches. Saved under the run's artifacts as `attachments/<name>` (`GET /artifacts/:runId` lists them) and put on every `agent` step's prompt after its text — an image or a PDF as a file the model sees, text and Word inline, anything else announced by its path — unless the step says `attachments: false`, or lists the run's files it wants instead (`attachments: "{{ photo.attachments }}"`: a worker's photo, §22 "Files from a worker"); a sub-agent never gets them. `run.start` records `attachments: [{ name, mediaType, size, path }]`, never the bytes (the agent's transcript keeps what the model saw). An orchestrator turn hands a job the ones it needs by name (`job/start` / `job/continue` `attachments`; a name retyped with plain spaces where the file's has a no-break one, as a macOS screenshot's, still matches) — this message's, or one an earlier turn of its session carried (the turn log records them, `/sessions?id=`); not to a builder job on a peer |
+| `attachments`    | `[{ name, mediaType?, data }]` (`src/ai/attachments.ts`) — files for the run's agents, the person's message's: `data` is base64 or a data URL, `mediaType` defaults from the data URL, else the extension. At most 10, 200 MB each and together, 5 MB an image (one over 10 MB from an app's page is `{ name, mediaType?, upload }`, sent in parts first with `app/upload`); a bad one is a 400 and nothing launches. Saved under the run's artifacts as `attachments/<name>` (`GET /artifacts/:runId` lists them) and put on every `agent` step's prompt after its text — an image or a PDF as a file the model sees (at most 15 MB of them a message), text and Word inline, anything else — or past that — announced by its path — unless the step says `attachments: false`, or lists the run's files it wants instead (`attachments: "{{ photo.attachments }}"`: a worker's photo, §22 "Files from a worker"); a sub-agent never gets them. `run.start` records `attachments: [{ name, mediaType, size, path }]`, never the bytes (the agent's transcript keeps what the model saw). An orchestrator turn hands a job the ones it needs by name (`job/start` / `job/continue` `attachments`; a name retyped with plain spaces where the file's has a no-break one, as a macOS screenshot's, still matches) — this message's, or one an earlier turn of its session carried (the turn log records them, `/sessions?id=`); not to a builder job on a peer |
 | `conversation`   | a session id (§9; a bad one is a 400) — the conversation this run belongs to, for a job turn you launch yourself: when it ends, strut WAKES that conversation as it does for a job a turn started (`CALLBACKS.md` §9, `src/wake.ts`). Recorded on `run.start`; read wherever `startedBy.session` is (a proposal's conversation). The deployment's only: a peer's launch carrying it is a 403 |
 | `branch`         | a Concept BRANCH's name (§5.7) — the run's Concepts are that branch's, the rest of the graph is live. A launch-level field like `job`, never in `input`: recorded on `run.start` and the summary, handed to steps as `ctx.branch`, kept by a durable resume, and every run this run starts is on it (`job/start`, `job/continue`, `meta/run-workflow`, `meta/run-step`, `run/launch`, the wake turn reporting on its job) and can name no other. A conversation stays on the branch its first turn ran on: an `agent` step's session whose first turn ran on another branch (or on main) fails the turn `session_branch:`. The deployment's only: 403 for any other scope, and a peer's launch carrying it is a 403 (a branch does not cross to another strut); a malformed name is a 400, a branch that does not exist a 404, and nothing launches. A run that names one dropped since (a resume, a wake) ends at once `no_branch:` |
 | `wake`           | `true`: ASK strut to wake this run's conversation when a job ends — on a person's turn (`input.session`), the jobs it starts; on a job turn you launch naming a `conversation`, that job (`CALLBACKS.md` §9, `src/wake.ts`). Opt-in: a launch that does not ask is never woken, so a host that wakes on its own never gets two. `true` or `false` (else a 400); recorded on `run.start` as `wakeAsked`. A peer's is dropped (its turns are relays) |
@@ -2446,6 +2446,7 @@ the call against that app's manifest, in every host:
 | `automation/*` | "not available in this strut yet" (work item 7) |
 | `graph/create-schema`, `graph/register-namespace`, `graph/project`, `app/init`, `app/checkout`, `app/build`, `app/publish`, `app/pin`, `app/grant`, `job/dir`, `job/start`, `job/continue` | not a thing a page does (a page runs a workflow in its own job with `run/launch { job }`) |
 | `app/report-error { message, stack?, componentStack? }` | always granted |
+| `app/upload { upload?, at, data }` | always granted (a signed-in visitor's page too, never an anonymous one's): one PART of a file over 10 MB, `data` base64 written at `at` (the size sent so far) → `{ upload, size }`; the call that uses the file names it `{ name, mediaType?, upload }` where it would carry `data` (`run/launch`'s attachments, `job/upload`, `task/submit`, `task/save`). At most 200 MB; the call that names it takes it, one never named is removed after an hour (the kit's `fileData`) |
 
 A refused call, a missing or foreign token (a run's or a job's file token,
 a forged or unsigned one on a strut that signs, another app's) and a
@@ -2493,7 +2494,7 @@ for an agent's thread, goes into one of the app's jobs (above: the page's
 
 | Step | Config | Result |
 | ---- | ------ | ------ |
-| `job/upload` | `{ job, name, mediaType?, data }` — `data` base64 or a data URL, at most 10 MB | `{ job, path, name, mediaType, size }`: saved at `<job's directory>/uploads/<name>`, a taken name numbered (`notes-2.txt`), never overwritten; the job is made when there is none. Takes no hold and is never kept as a run (its input is the bytes) |
+| `job/upload` | `{ job, name, mediaType?, data \| upload }` — `data` base64 or a data URL, or `upload` a file sent in parts (`app/upload`), at most 200 MB | `{ job, path, name, mediaType, size }`: saved at `<job's directory>/uploads/<name>`, a taken name numbered (`notes-2.txt`), never overwritten; the job is made when there is none. Takes no hold and is never kept as a run (its input is the bytes) |
 | `job/delete-upload` | `{ job, path }` | `{ job, path, removed }` — only a file under `uploads/`; `removed: false` when there was none |
 
 A run launched under the same job (`run/launch { job: "library", input:
@@ -5692,7 +5693,7 @@ anyone without its definition or its runs being shown. One pricing rule,
 | `capUsd` | the most one run may spend, above 0; required with a markup. Left out on an item with a daily cap, a run may spend a tenth of the daily cap, so ten run at once |
 | `dailyCapUsd` | the spend the owner carries per UTC day, above 0 |
 | `results` | a workflow's: what its launcher reads, `output` (the default) or the whole `run` |
-| `attachments` | a workflow's: `true` lets a launch carry files — `attachments: [{ name, mediaType?, data }]` (base64 or a data URL), the chat's caps (10 files, 10 MB each, 5 MB an image, 15 MB together) — saved under the run's artifacts as `attachments/<name>` and put on each agent step's prompt. Off when absent: a stranger's files are kept only where the owner said so |
+| `attachments` | a workflow's: `true` lets a launch carry files — `attachments: [{ name, mediaType?, data }]` (base64 or a data URL), the chat's caps (10 files, 5 MB an image), within the 15 MB of files a stranger's launch body carries (`PUBLIC_RUN_FILES_MAX_BYTES`) — saved under the run's artifacts as `attachments/<name>` and put on each agent step's prompt. Off when absent: a stranger's files are kept only where the owner said so |
 | `budget` | a workflow's: the field of its `input:` block that is the LAUNCHER's budget, a number in dollars. That launch's cap is the number sent, above 0 and at most `capUsd` (required with it), so the reserve set aside and the invoice follow the launch: `base + markup × budget` (`plans/visitor-tasks.md` §3). Nothing new is sent: the field rides in `input` |
 
 Base and markup both 0 is free. The RESERVE a run needs is derived, never
@@ -7311,8 +7312,8 @@ call alone: no other step, workflow, agent tool or proposal finds them on
   several workers, once every answer is in and the type's rule decides
   ("Copies" below). `attachments` are the files the type takes with an
   answer, `[{ name, mediaType?, data }]` as `POST …/run` takes them (`data`
-  base64 or a data URL; at most 10, 5 MB an image, 10 MB another file, 15
-  MB together), then held to the type's rule: a type with none refuses any;
+  base64 or a data URL, or `upload` for one sent in parts; at most 10, 5
+  MB an image, 200 MB another file and together), then held to the type's rule: a type with none refuses any;
   too few, too many or a type it does not take is `bad_answer`, and the task
   stays the worker's. They are saved in the task's run before it settles
   ("Files from a worker" below). An answer under a paid
@@ -7687,7 +7688,7 @@ goes, and handed in once.
   in one guarded write, and answers the task as it now stands, `{ ok,
   answer?, files }`. `add` is files in `task/submit`'s shape with an
   optional `at` — `[{ name, mediaType?, data, at? }]`, at most 10 a call,
-  5 MB an image, 15 MB together, of the types the type's `attachments`
+  5 MB an image, 200 MB together, of the types the type's `attachments`
   rule takes — each put at `at` (0 first) or at the end; `remove` takes
   files off by `path` and deletes them; `answer` replaces the saved answer
   (any JSON object of at most 256 KB: the answer schema is held to at the
@@ -8128,7 +8129,7 @@ opts in with `attachments` (an admin's, as its answer and pay are):
 
 - **Sent** with `task/submit { lease, answer, attachments }` (the kit's
   `useTask().submit(answer, files)`), in `POST …/run`'s shape and caps (10
-  files, 5 MB an image, 10 MB another file, 15 MB together), then held to
+  files, 5 MB an image, 200 MB another file and together), then held to
   the type's rule; everything is checked before anything is written.
   `task/next` hands the rule out as `attachments`.
 - **Saved** in the task's RUN's artifacts as `tasks/<task id>/<name>` (a
