@@ -27,7 +27,7 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, conceptTab, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
@@ -708,9 +708,7 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(rows[2]!.page, "web workspace");
     assert.deepEqual(holdRows("j", [{ id: "b1", kind: "browser", note: "login" }], {})[0]!.page, undefined, "only a pod's note names a workspace page");
     assert.equal(conceptLink("abc 1"), "?app=strut%2Fknowledge&input=node%3Dabc%201");
-    // A Concept to debug: Knowledge's graph round it, in a new tab (@strut/kit appLink's open: "tab").
-    assert.equal(conceptTab({ ref_id: "abc 1" }), "?app=strut%2Fknowledge&input=node%3Dabc%2B1&open=tab");
-    assert.equal(conceptTab({ ref_id: "c1", peer: "acme" }), "?app=%40acme%2Fstrut%2Fknowledge&input=node%3Dc1&open=tab");
+    assert.equal(conceptLink("abc 1", { open: "tab" }), "?app=strut%2Fknowledge&input=node%3Dabc%201&open=tab");
     const now = new Date(2026, 10, 4, 18, 0);
     assert.match(sinceWords(new Date(2026, 10, 4, 14, 2).toISOString(), now)!, /14:02|2:02/);
     assert.match(sinceWords(new Date(2026, 10, 2, 9, 5).toISOString(), now)!, /2.*(09:05|9:05)/, "another day: the day too");

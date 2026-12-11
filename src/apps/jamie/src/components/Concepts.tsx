@@ -2,13 +2,13 @@
 // read them before any plan ("Concepts: Orchestrator", "Concepts: Job"), and
 // a job's plan with the Concepts read under each step, which fold open and
 // shut. Each name opens the Knowledge app's graph round that Concept, in a
-// new tab (lib/jobs.ts `conceptTab`). What each run read is strut's, folded
+// new tab (lib/jobs.ts `conceptLink` with `open: "tab"`). What each run read is strut's, folded
 // off its log (`concepts` on a turn and on each run of `job/get`).
 import { Fragment, useState, type ReactNode } from "react";
 import { BookOpen, ChevronRight, Circle, CircleCheck, LoaderCircle } from "lucide-react";
 import { useHost } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { conceptTab, type LiveItem } from "../lib/jobs";
+import { conceptLink, type LiveItem } from "../lib/jobs";
 import type { PlanStep } from "../lib/trace";
 import type { RunConcept } from "../lib/types";
 
@@ -24,7 +24,7 @@ export function ConceptNames({ concepts, className }: { concepts: readonly RunCo
           {i > 0 && ", "}
           <button
             type="button"
-            onClick={() => void host.openLink(conceptTab(c))}
+            onClick={() => void host.openLink(conceptLink(c.ref_id, { open: "tab" }))}
             title={`Open ${c.name} in Knowledge, in a new tab`}
             data-testid="concept-pill"
             className="cursor-pointer underline-offset-2 transition-colors hover:text-foreground hover:underline"

@@ -34,21 +34,6 @@ export function strutLink(url: string, here: { origin: string; pathname: string 
   return Object.keys(params).length ? params : null;
 }
 
-/** A strut link that asks for a new tab (`open=tab`, @strut/kit `appLink`'s
- *  option): the address that tab opens — the link resolved against `here`,
- *  without `open` — else null. */
-export function tabAddress(url: string, here: { origin: string; pathname: string }): string | null {
-  let u: URL;
-  try {
-    u = new URL(url, `${here.origin}${here.pathname}`);
-  } catch {
-    return null;
-  }
-  if (u.searchParams.get("open") !== "tab") return null;
-  u.searchParams.delete("open");
-  return u.href;
-}
-
 /** What `?input=` opens an app with (plans/apps.md §7.1): the app's own
  *  query string inside the one param, read back as flat strings —
  *  `view=%2Fruns&run=123` is `{ view: "/runs", run: "123" }` — which the
@@ -111,6 +96,7 @@ export type PanelTarget = { artifact: string; title?: string } | { app: string; 
  *  strut does not serve. `params` as `strutLink` reads them, a peer's
  *  page's mapped first (`peerAppLink`, which keeps no job). */
 export function panelTarget(params: Record<string, string>, onScreen: { name: string; version: string; peer?: string }[]): PanelTarget | null {
+  if (tabOpen(params)) return null;
   const artifact = params["artifact"];
   if (artifact && isServedFilePath(artifact)) return { artifact, ...(params["title"] ? { title: params["title"] } : {}) };
   const job = params["job"];
@@ -221,6 +207,12 @@ export function pageOpen(params: Record<string, string>): { app: string; input?:
   const app = params["app"];
   if (params["open"] !== "page" || !app || !parseAppKey(app)) return null;
   return { app, ...(params["input"] ? { input: params["input"] } : {}) };
+}
+
+/** A link that asks to open in a NEW browser tab (`open=tab`, @strut/kit
+ *  `appLink(name, input, { open: "tab" })`). */
+export function tabOpen(params: Record<string, string>): boolean {
+  return params["open"] === "tab";
 }
 
 /** Where the page alone (./components/SoloApp) goes for app `to` as the
