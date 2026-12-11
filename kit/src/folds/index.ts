@@ -28,3 +28,4 @@ export * from "./withdraw.js";
 export * from "./worker-steps.js";
 export * from "./selling.js";
 export * from "./prd.js";
+export * from "./friendly-error.js";

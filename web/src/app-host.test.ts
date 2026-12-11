@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink } from "./app-links";
+import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen } from "./app-links";
 import { workerSteps } from "../../kit/src/folds/worker-steps";
 import { appLink } from "../../kit/src/links";
 
@@ -115,6 +115,17 @@ describe("the app host", () => {
     assert.deepEqual(panelTarget({ artifact: "/artifacts/1/a.png", open: "page" }, [bench]), { artifact: "/artifacts/1/a.png" });
     // A peer's page asks the same of its apps.
     assert.deepEqual(peerAppLink({ app: "bench", open: "page" }, "acme"), { app: "@acme/bench", open: "page" });
+  });
+
+  it("an app link with open=tab opens in a new tab, never the panel or in place", () => {
+    const bench = { name: "bench", version: "v3" };
+    const params = strutLink(appLink("strut/knowledge", { node: "ref-1" }, { open: "tab" }), here)!;
+    assert.deepEqual(params, { app: "strut/knowledge", input: "node=ref-1", open: "tab" });
+    assert.equal(tabOpen(params), true);
+    assert.equal(panelTarget(params, [bench]), null);
+    assert.equal(pageOpen(params), null);
+    assert.equal(tabOpen({ app: "strut/knowledge" }), false);
+    assert.equal(tabOpen({ app: "strut/knowledge", open: "page" }), false);
   });
 
   it("alone with no host to ask, the page goes to that app's page itself", () => {

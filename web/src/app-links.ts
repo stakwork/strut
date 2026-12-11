@@ -96,6 +96,7 @@ export type PanelTarget = { artifact: string; title?: string } | { app: string; 
  *  strut does not serve. `params` as `strutLink` reads them, a peer's
  *  page's mapped first (`peerAppLink`, which keeps no job). */
 export function panelTarget(params: Record<string, string>, onScreen: { name: string; version: string; peer?: string }[]): PanelTarget | null {
+  if (tabOpen(params)) return null;
   const artifact = params["artifact"];
   if (artifact && isServedFilePath(artifact)) return { artifact, ...(params["title"] ? { title: params["title"] } : {}) };
   const job = params["job"];
@@ -206,6 +207,12 @@ export function pageOpen(params: Record<string, string>): { app: string; input?:
   const app = params["app"];
   if (params["open"] !== "page" || !app || !parseAppKey(app)) return null;
   return { app, ...(params["input"] ? { input: params["input"] } : {}) };
+}
+
+/** A link that asks to open in a NEW browser tab (`open=tab`, @strut/kit
+ *  `appLink(name, input, { open: "tab" })`). */
+export function tabOpen(params: Record<string, string>): boolean {
+  return params["open"] === "tab";
 }
 
 /** Where the page alone (./components/SoloApp) goes for app `to` as the
