@@ -54,7 +54,7 @@ describe("packages an index lists from git", () => {
     index = createPackageIndex({ secrets: new MemorySecretStore(), dir: join(root, "index"), cache: new PackageCache(join(root, "cache")), dataDir: root });
   });
   afterEach(async () => {
-    index.close();
+    await index.close();
     await rm(root, { recursive: true, force: true });
   });
 
@@ -146,7 +146,7 @@ describe("the requests desk with packages kept in git", () => {
     indexKey = (await index.setRow("seed", { key: keyFromSeed(Buffer.alloc(32, 1)).key, urls: ["https://elsewhere.example/packages/catalog?public=1"] }, { crawl: false })).key;
   });
   afterEach(async () => {
-    index.close();
+    await index.close();
     await rm(root, { recursive: true, force: true });
   });
 
