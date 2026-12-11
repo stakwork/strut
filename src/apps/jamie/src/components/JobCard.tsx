@@ -55,11 +55,8 @@ interface JobCardProps {
   /** The workflow the run is, as the turn recorded it. */
   workflow?: string;
   conversation?: string;
-  /** New Concepts first touched by this job run. */
+  /** The Concepts this job run read or was given. */
   concepts?: readonly RunConcept[];
-  onSelectConcept?: (refId: string, name: string, peer?: string) => void;
-  /** Every Concept the conversation read, in the artifacts panel. */
-  onOpenConcepts?: () => void;
   /** Show the run's details line (the thread's details toggle). */
   showDetails?: boolean;
 }
@@ -72,7 +69,7 @@ export function JobCard(props: JobCardProps) {
   return <JobRunCard {...props} {...(workflow ? { workflow } : {})} />;
 }
 
-function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConcept, onOpenConcepts, showDetails }: JobCardProps) {
+function JobRunCard({ job, runId, workflow, conversation, concepts, showDetails }: JobCardProps) {
   const run = useRun(workflow ?? "", runId, { live: true });
   const status = run.data?.status ?? (run.isError ? "unreadable" : "running");
   const running = inFlight(status);
@@ -174,9 +171,7 @@ function JobRunCard({ job, runId, workflow, conversation, concepts, onSelectConc
       {stopError && <p className="border-t px-3 py-1.5 text-xs text-rose-700 dark:text-rose-300" data-testid="job-stop-error">{stopError}</p>}
       {running && <LiveStrip job={job} runId={runId} {...(workflow ? { workflow } : {})} {...(view.data?.holds ? { holds: view.data.holds } : {})} />}
       {holds.map((h) => <HoldRow key={`${h.kind}:${h.id}`} hold={h} />)}
-      {concepts && concepts.length > 0 && onSelectConcept && (
-        <ConceptStrip concepts={concepts} onSelect={onSelectConcept} {...(onOpenConcepts ? { onShowAll: onOpenConcepts } : {})} className="border-t px-3 py-1.5" />
-      )}
+      {concepts && concepts.length > 0 && <ConceptStrip concepts={concepts} className="border-t px-3 py-1.5" />}
       {!open && ask && (
         <div className="border-t px-3 py-2">
           <Markdown text={askMarkdown(ask)} />
@@ -245,7 +240,7 @@ function HoldRow({ hold }: { hold: HoldView }) {
         <span className="shrink-0 capitalize">{hold.kind}</span>
         {name && <span className="shrink-0 text-muted-foreground">·</span>}
         {name && page.data ? (
-          <button type="button" onClick={() => void host.openLink(conceptLink(page.data!))} title="Open its page in Knowledge" className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 hover:underline" data-testid="job-hold-page">
+          <button type="button" onClick={() => void host.openLink(conceptLink(page.data!, { open: "tab" }))} title="Open its page in Knowledge" className="inline-flex min-w-0 cursor-pointer items-center gap-0.5 hover:underline" data-testid="job-hold-page">
             <span className="truncate">{name}</span>
             <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" />
           </button>

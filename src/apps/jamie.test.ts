@@ -61,7 +61,7 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(toolCalls({}), undefined);
   });
 
-  it("foldConversationConcepts: a turn's or job's line names what it was first to READ; every use is kept for Concepts read and each page", () => {
+  it("foldConversationConcepts: each turn's and job run's list is every Concept it read or was given; every use is kept for Concepts read and each page", () => {
     const c = (ref_id: string, name: string, uses: string[], at: string) => ({ ref_id, name, uses, at });
     const t1 = {
       turn: 1,
@@ -93,11 +93,14 @@ describe("strut/jamie — the pure parts", () => {
       }],
     ]);
     const res = foldConversationConcepts([t1, t2] as never, jobsById as never, new Map([["j1", "Fix login bug"]]));
-    // A turn's line names what it READ, never what every run is handed (given)…
-    assert.deepEqual(res.byTurn.get("r-t1")?.map((x) => x.name), ["Code Change"]);
-    // …which does not count as seen: the job that opens it is the first to name it.
-    assert.deepEqual(res.byJob.get("r-j1")?.map((x) => x.name), ["Pod", "Job"]);
-    assert.deepEqual(res.byTurn.get("r-t2")?.map((x) => x.name), ["Architecture Principles"], "Pod was read before");
+    // A turn lists what it read and what it was given, with how; a search hit it never opened is left out.
+    assert.deepEqual(res.byTurn.get("r-t1")?.map((x) => [x.name, x.uses]), [["Job", ["injected"]], ["Code Change", ["opened", "searched"]]]);
+    // Each run's own list, whatever an earlier run of the conversation read.
+    assert.deepEqual(res.byJob.get("r-j1")?.map((x) => x.name), ["Code Change", "Pod", "Job"]);
+    assert.deepEqual(res.byTurn.get("r-t2")?.map((x) => x.name), ["Pod", "Architecture Principles"], "Pod too, though a job read it before");
+    // Only searched: not on the turn.
+    const searched = foldConversationConcepts([{ ...t2, runId: "r-s", concepts: [c("c-x", "X", ["searched"], "10:03:00")] }] as never);
+    assert.equal(searched.byTurn.get("r-s"), undefined);
     assert.deepEqual(res.all.get("c-job")?.uses, ["opened", "injected"], "every use kept");
     assert.deepEqual(res.all.get("c-pod")?.runs.map((r) => [r.actor, r.turn, r.uses]), [["Fix login bug", 2, ["opened"]], ["Orchestrator", 3, ["proposed"]]]);
     assert.deepEqual(res.all.get("c-pod")?.uses, ["proposed", "opened"]);
@@ -143,6 +146,10 @@ describe("strut/jamie — the pure parts", () => {
     const res = foldConversationConcepts(turns as never, jobsById as never, new Map([["j1", "First"], ["j2", "Second"]]));
 
     assert.deepEqual(res.all.get("c-orch")?.runs.map((r) => [r.turn, r.uses]), [[1, ["injected"]], [3, ["opened"]]]);
+    // Given once per thread: the second turn's list leaves the page off, the third has it as opened.
+    assert.deepEqual(res.byTurn.get("r-t0")?.map((x) => x.uses), [["injected"]]);
+    assert.equal(res.byTurn.get("r-t1"), undefined);
+    assert.deepEqual(res.byTurn.get("r-t2")?.map((x) => x.uses), [["opened"]]);
     assert.deepEqual(res.all.get("c-orch")?.uses, ["opened", "injected"], "every use still kept");
     // Each job is its own thread: given once to each.
     assert.deepEqual(res.all.get("c-job")?.runs.map((r) => [r.actor, r.turn]), [["First", 1], ["Second", 2]]);

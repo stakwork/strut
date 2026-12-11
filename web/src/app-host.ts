@@ -583,6 +583,17 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
     } catch {
       return {};
     }
+    if (inTab && params?.["app"] && !hosted) {
+      // Another app ALONE in a new tab, the whole window its own (`solo=1`, ./components/SoloApp).
+      // This strut's own page, so opened with this one as its opener — the tab starts with a copy
+      // of its sessionStorage, the key and person a host handed over (./api), and opens signed in —
+      // then cut loose.
+      href.searchParams.delete("open");
+      href.searchParams.set("solo", "1");
+      const w = window.open(href.href, "_blank");
+      if (w) w.opener = null;
+      return {};
+    }
     if (inTab) href.searchParams.delete("open");
     if (OPENABLE.test(href.protocol)) window.open(href.href, "_blank", "noopener");
     else if (APP_SCHEME.test(href.protocol)) window.location.assign(href.href);
