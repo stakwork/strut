@@ -16,6 +16,7 @@ import { canonicalJson, keyFromSeed, sealCard, type UnsignedCatalog } from "./ca
 import { createPackageIndex, type PackageIndex } from "./index.js";
 import { createRequestsDesk, type ListingAnswer, type RequestsDesk } from "./index-requests.js";
 import { catalogUrlOf, sealListing, type UnsignedListing } from "./listing.js";
+import { keptCatalogUrl } from "./index-kept.js";
 
 const DIGEST = `sha256:${"ab".repeat(32)}`;
 type Signer = ReturnType<typeof keyFromSeed>;
@@ -63,6 +64,7 @@ describe("the index's requests desk", () => {
       cache: new PackageCache(join(root, "cache")),
       autoHosts: opts.autoHosts ?? ["*.sphinx.chat:3355"],
       reserved: ["acme-corp"],
+      keptUrls: (key) => [keptCatalogUrl("https://store.example", key)],
       ...(opts.network ? { allowHttp: true } : { fetch: stubFetch }),
       now: () => clock,
     });
@@ -458,6 +460,39 @@ describe("the index's requests desk", () => {
     // A request waits at most 30 days.
     clock += 31 * 86_400_000;
     assert.deepEqual((await desk.list()).pending, []);
+  });
+
+  it("keeps a name with no base (plans/store-keeps-the-file.md): listed at once when free, reading nothing; a held name, a second name and a move wait; its key does not take it off", async () => {
+    await mint();
+    const ana = newSigner();
+    const listed = await submit(ana, { prefix: "ana", keep: true, description: "Ana's tools" });
+    assert.deepEqual(listed, { status: "listed", prefix: "ana", row: { key: ana.key, urls: [keptCatalogUrl("https://store.example", ana.key)], description: "Ana's tools" } });
+    assert.deepEqual(fetched, [], "nothing of the publisher's is read: it has no address");
+    // Its own key edits its kept row at once; another key asking for the name waits.
+    assert.equal((await submit(ana, { prefix: "ana", keep: true, description: "Ana's" })).status, "listed");
+    assert.equal((await rows())["ana"]!.description, "Ana's");
+    const ben = newSigner();
+    assert.deepEqual([((await submit(ben, { prefix: "ana", keep: true })) as { reason: string }).reason], ["takeover"]);
+    // A second name for the key waits.
+    assert.equal(((await submit(ana, { prefix: "ana2", keep: true })) as { reason: string }).reason, "second name");
+    // A row served elsewhere moving onto the store is a move.
+    const acme = newSigner();
+    serve(acme, "https://acme1.sphinx.chat:3355/lab", ["acme/linear"]);
+    assert.equal((await submit(acme, { prefix: "acme", base: "https://acme1.sphinx.chat:3355/lab" })).status, "listed");
+    assert.equal(((await submit(acme, { prefix: "acme", keep: true })) as { reason: string }).reason, "move");
+    const waiting = (await desk.list()).pending;
+    assert.deepEqual(waiting.map((p) => [p.prefix, p.reason, p.keep, p.base, p.catalog]).sort(), [
+      ["acme", "move", true, undefined, undefined],
+      ["ana", "takeover", true, undefined, undefined],
+      ["ana2", "second name", true, undefined, undefined],
+    ]);
+    // Approved, the takeover's row names the store's copy of the new key.
+    const approved = await desk.approve(waiting.find((p) => p.prefix === "ana")!.id, "operator");
+    assert.deepEqual((await rows())["ana"], { key: ben.key, urls: [keptCatalogUrl("https://store.example", ben.key)] });
+    assert.equal(approved.status, "listed");
+    // Put on the store is not undone by the key; a base beside keep is no request.
+    await assert.rejects(submit(ben, { prefix: "ana", remove: true }), /^Error: listing_kept:/);
+    await assert.rejects(submit(ben, { prefix: "ana", keep: true, base: "https://ana.example" }), /^Error: listing_invalid: keep and base never both/);
   });
 
   it("reads a pinged publisher at most once a minute", async () => {
