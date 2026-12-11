@@ -8,7 +8,7 @@
 // every pick is reported back so the host's address bar follows it. Narrow
 // (a phone, a side panel), the sidebar and the graph take the page in turn.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ArrowLeft, ChevronRight, History, Loader2, Moon, PanelLeftClose, PanelLeftOpen, Search } from "lucide-react";
+import { AlertCircle, ArrowLeft, ChevronRight, History, Loader2, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search } from "lucide-react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
 import { MermaidDiagrams, NodeGraph } from "strut/views";
 import { Input } from "@/components/ui/input";
@@ -21,6 +21,7 @@ import { Tree } from "./components/Tree";
 import { TypeList } from "./components/TypeList";
 import { TypesMenu } from "./components/TypesMenu";
 import { NodeDetail } from "./components/NodeDetail";
+import { CreateNodePanel } from "./components/NodeForm";
 import { Changes } from "./components/Changes";
 import { CyclesView } from "./components/Cycles";
 import { WaitingMenu } from "./components/WaitingMenu";
@@ -93,7 +94,8 @@ function Knowledge() {
   const q = useConceptTree();
   const tree = q.data?.tree;
   const ontology = useOntology();
-  const types = ontology.data ?? [];
+  const types = ontology.data?.types ?? [];
+  const schemas = ontology.data?.schemas ?? [];
   // The learning loop: the dream's changes waiting on a person, and the claims not held.
   const proposed = useChanges();
   const claimed = useClaimed();
@@ -133,6 +135,8 @@ function Knowledge() {
   const [changes, setChanges] = useState(false);
   /** What the dream learned in place of the graph: its recent cycles, each with its lessons and its diff. */
   const [dreams, setDreams] = useState(false);
+  /** Creating a new node in the overlay panel. */
+  const [creating, setCreating] = useState(false);
   /** The type open in the sidebar. */
   const [openType, setOpenType] = useState<string | null>(TREE_TYPE);
   /** The open tree rows, remembered per viewer; null until the viewer first folds or opens one. */
@@ -158,6 +162,7 @@ function Knowledge() {
       setSel(n);
       setChanges(false);
       setDreams(false);
+      setCreating(false);
       if (!opts.quiet) setCard(true);
       if (opts.from !== "graph") setCentre(n.ref_id);
       setTrail((t) => (t[t.length - 1]?.ref_id === n.ref_id ? t : [...t.filter((x) => x.ref_id !== n.ref_id), n].slice(-TRAIL)));
@@ -206,6 +211,23 @@ function Knowledge() {
         {total > 0 && <span className="text-xs tabular-nums text-muted-foreground">{total.toLocaleString()} nodes</span>}
         <span className="flex-1" />
         {(q.isFetching || ontology.isFetching) && tree && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+        {schemas.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setChanges(false);
+              setDreams(false);
+              setCreating(true);
+              if (narrow) setRailOpen(false);
+            }}
+            className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs font-medium text-foreground hover:bg-muted"
+            title="Create a new node"
+            data-testid="new-node"
+          >
+            <Plus className="size-3.5" />
+            New
+          </button>
+        )}
         <button type="button" aria-label="Hide the sidebar" onClick={() => setRailOpen(false)} className="rounded p-1 text-muted-foreground hover:text-foreground">
           <PanelLeftClose className="size-4" />
         </button>
@@ -391,7 +413,27 @@ function Knowledge() {
               </div>
             )}
 
-            {!changes && !dreams && sel && card && (
+            {!changes && !dreams && creating && schemas.length > 0 && (
+              <section
+                className={cn(
+                  "absolute z-40 flex flex-col overflow-hidden bg-background",
+                  narrow ? "inset-0" : "inset-3 rounded-lg border shadow-lg",
+                )}
+                data-testid="create-pane"
+              >
+                <CreateNodePanel
+                  schemas={schemas}
+                  defaultType={openType ?? undefined}
+                  onCreated={(n) => {
+                    setCreating(false);
+                    pick(n);
+                  }}
+                  onClose={() => setCreating(false)}
+                />
+              </section>
+            )}
+
+            {!changes && !dreams && !creating && sel && card && (
               <section
                 className={cn(
                   "absolute z-30 flex flex-col overflow-hidden bg-background",
@@ -406,12 +448,31 @@ function Knowledge() {
                     key={sel.ref_id}
                     id={sel.ref_id}
                     tree={tree}
+                    schemas={schemas}
                     path={selPath ?? undefined}
                     wide={wide || narrow}
                     onWide={setWide}
                     narrow={narrow}
                     onSelect={(n) => pick(n)}
                     onClose={() => setCard(false)}
+                    onUpdated={(u) => {
+                      setSel(u);
+                      setTrail((t) => t.map((x) => (x.ref_id === u.ref_id ? u : x)));
+                    }}
+                    onDeleted={(refId) => {
+                      setCard(false);
+                      setWide(false);
+                      const next = trail.filter((x) => x.ref_id !== refId);
+                      const prev = next[next.length - 1] ?? null;
+                      setTrail(next);
+                      setSel(prev);
+                      setCentre(prev?.ref_id ?? null);
+                      try {
+                        void host.openLink(link(prev ? { node: prev.ref_id } : {}));
+                      } catch {
+                        // No identity: nothing to report to.
+                      }
+                    }}
                     changes={proposedFor.get(sel.ref_id)}
                     // Only an admin's page reads the dream's cycles: what says the viewer is one.
                     admin={!!cycles.data}

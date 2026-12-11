@@ -17,6 +17,9 @@ icon: network
 grants:
   workflows: []
   steps:
+    - graph/create-node
+    - graph/delete-node
+    - graph/edit-node
     - graph/find
     - graph/get-ontology
     - graph/graph-edges

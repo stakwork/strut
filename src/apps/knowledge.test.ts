@@ -14,6 +14,7 @@ import { treeHash } from "../version.js";
 import { createRegistry } from "../steps/registry.js";
 import type { StepRegistry } from "../core.js";
 import type { GraphBackend } from "../graph/backend.js";
+import { createNodeSchema } from "../graph/schema-crud.js";
 import { testBackends } from "../graph/test-util.js";
 import type { KitLocation } from "./kit.js";
 import { STEP_RUN_TOOL, buildAppTools } from "./tools.js";
@@ -21,6 +22,9 @@ import { KNOWLEDGE_APP, KNOWLEDGE_DIR, seedKnowledgeApp } from "./knowledge-seed
 import { VIEWS_APP } from "./views-seed.js";
 import { buildTree, conceptOf, hasDocs, opening, parentsByName, pathToRoot, reach, rowKey, visibleRows, type Concept } from "./knowledge/src/lib/tree.js";
 import { groupLinks, isSystemType, linkLabel, orderTypes, textOf, typeDescription, typePlural } from "./knowledge/src/lib/ontology.js";
+import {
+  attrLabel, buildCreateData, buildEditPayload, displayAttributes, editableFields, formatAttrValue, initialDraft, isSystemAttribute, parseAttrValue,
+} from "./knowledge/src/lib/attributes.js";
 import { momentOf } from "./knowledge/src/lib/moments.js";
 import {
   byStatus, changesByConcept, claimsUnavailable, conceptOfChange, evidenceLine, waitingAcross, waitingWords, DREAM, type PageClaim, type PendingChange,
@@ -140,6 +144,112 @@ describe("strut/knowledge: the ontology and a node's links", () => {
     assert.deepEqual(textOf({ summary: "Short", body: "# Long" }), { description: "Short", docs: "# Long" });
     assert.deepEqual(textOf({ description: " ", docs: "" }), { description: null, docs: null });
     assert.deepEqual(textOf(undefined), { description: null, docs: null });
+  });
+});
+
+describe("strut/knowledge: editable attributes and CRUD payloads", () => {
+  const conceptSchema = {
+    type: "Concept",
+    description: "A concept page",
+    attributes: {
+      name: "string",
+      description: "?string",
+      docs: "?string",
+      id: "?string",
+      unique_source_id: "?string",
+      repo: "?string",
+      alt_names: "?list",
+    },
+  };
+  const repoSchema = {
+    type: "Repository",
+    description: "A git repository",
+    attributes: {
+      url: "string",
+      name: "string",
+      description: "?string",
+      branch: "?string",
+      stars: "?int",
+      private: "?boolean",
+    },
+  };
+
+  it("excludes system attributes and IDs from editing, while keeping required IDs on create", () => {
+    for (const k of ["ref_id", "key", "node_key", "created_at", "updated_at", "unique_source_id", "text_embeddings", "entity_ref_id", "is_owner"]) {
+      assert.equal(isSystemAttribute(k, { mode: "edit" }), true, k);
+      assert.equal(isSystemAttribute(k, { mode: "create", required: true }), true, k);
+    }
+    assert.equal(isSystemAttribute("id", { mode: "edit", required: true }), true, "id is never editable");
+    assert.equal(isSystemAttribute("id", { mode: "create", required: false }), true, "optional id excluded on create");
+    assert.equal(isSystemAttribute("id", { mode: "create", required: true }), false, "required id allowed on create");
+    assert.equal(isSystemAttribute("description", { mode: "edit" }), false);
+    assert.equal(isSystemAttribute("url", { mode: "edit" }), false);
+  });
+
+  it("orders editable fields primary-first, then required, then populated, then optional; displays non-system attributes", () => {
+    const fields = editableFields(conceptSchema, { name: "Apps", repo: "stakwork/strut" }, "edit");
+    assert.deepEqual(fields.map((f) => f.name), ["name", "description", "docs", "repo", "alt_names"]);
+    assert.equal(fields.find((f) => f.name === "docs")?.multiline, "long");
+    assert.equal(fields.find((f) => f.name === "description")?.multiline, "short");
+
+    const shown = displayAttributes({
+      ref_id: "r1",
+      id: "sys-1",
+      name: "Apps",
+      description: "Desc",
+      docs: "# Docs",
+      repo: "stakwork/strut",
+      alt_names: ["A", "B"],
+      created_at: 1700000000,
+    }, conceptSchema);
+    assert.deepEqual(shown, [
+      { name: "alt_names", value: "A, B" },
+      { name: "repo", value: "stakwork/strut" },
+    ]);
+    assert.equal(attrLabel("alt_names"), "Alt names");
+
+    // When get-ontology flattens `description: "?string"` onto the schema's `description` field,
+    // editableFields still surfaces `description` (and edit mode surfaces existing non-system props).
+    const flatFields = editableFields({ attributes: { url: "string", name: "string" }, rawDescription: "?string" } as never, {}, "create");
+    assert.deepEqual(flatFields.map((f) => f.name), ["name", "description", "url"]);
+  });
+
+  it("parses typed values and validates create payloads", () => {
+    assert.deepEqual(parseAttrValue("42", "int"), { value: 42 });
+    assert.ok("error" in parseAttrValue("3.5", "int"));
+    assert.deepEqual(parseAttrValue("true", "boolean"), { value: true });
+    assert.deepEqual(parseAttrValue("foo, bar\nbaz", "list"), { value: ["foo", "bar", "baz"] });
+    assert.equal(formatAttrValue(["a", "b"], "list"), "a, b");
+
+    const fields = editableFields(repoSchema, {}, "create");
+    const missing = buildCreateData(fields, { name: "strut" });
+    assert.ok("error" in missing && /url is required/.test(missing.error));
+
+    const built = buildCreateData(fields, { url: "https://github.com/stakwork/strut", name: "strut", description: "Workflow engine", stars: "10", private: "false" });
+    assert.deepEqual(built, {
+      node_data: { url: "https://github.com/stakwork/strut", name: "strut", description: "Workflow engine", stars: 10, private: false },
+    });
+  });
+
+  it("builds minimal edit payloads: uses edits for existing Concept docs, properties_to_be_deleted when cleared", () => {
+    const fields = editableFields(conceptSchema, { name: "Apps", description: "Old", docs: "# Old docs", repo: "stakwork/strut" }, "edit");
+    const current = { name: "Apps", description: "Old", docs: "# Old docs", repo: "stakwork/strut" };
+    const draft = initialDraft(fields, current);
+    assert.deepEqual(buildEditPayload("Concept", fields, current, draft), { payload: {}, changed: false });
+
+    const edited = buildEditPayload("Concept", fields, current, { ...draft, description: "New", docs: "# New docs", repo: "" });
+    assert.deepEqual(edited, {
+      changed: true,
+      payload: {
+        node_data: { description: "New" },
+        edits: [{ property: "docs", old: "# Old docs", new: "# New docs" }],
+        properties_to_be_deleted: ["repo"],
+      },
+    });
+
+    // When Concept has no docs yet, node_data.docs is used.
+    const emptyDocs = buildEditPayload("Concept", fields, { name: "Apps" }, { ...initialDraft(fields, { name: "Apps" }), docs: "# First" });
+    assert.deepEqual(emptyDocs, { changed: true, payload: { node_data: { docs: "# First" } } });
   });
 });
 
@@ -418,6 +528,7 @@ describe("strut/knowledge — seeded at boot beside strut/views", () => {
     assert.equal(app.manifest.title, "Knowledge");
     assert.deepEqual(app.manifest.grants.workflows, []);
     assert.deepEqual(app.manifest.grants.steps, [
+      "graph/create-node", "graph/delete-node", "graph/edit-node",
       "graph/find", "graph/get-ontology", "graph/graph-edges", "graph/graph-get-batched", "graph/graph-neighbors", "graph/graph-search", "history/read",
       // The learning loop: the Concepts that carry claims; a Concept's checks and the tests of its page, which an
       // admin runs, adds to and uses; what the dream learned (an admin's), and its changes a person decides here.
@@ -548,13 +659,66 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     const all = await call("graph/graph-neighbors", { ref_id: st });
     assert.deepEqual(groupLinks(all.result).map((g) => g.label).sort(), ["Children", "Parents"]);
 
+    // CRUD on domain nodes (including Concept and custom domain types like Repository) works for a signed-in person.
+    await createNodeSchema(b, b.schemas, {
+      type: "Repository",
+      attributes: { url: "string", name: "string", description: "?string" },
+      key_spec: "url",
+      index: ["name", "description"],
+    });
+    const createdRepo = await call("graph/create-node", {
+      node_type: "Repository",
+      node_data: { url: "https://github.com/stakwork/strut", name: "strut", description: "Initial" },
+    });
+    assert.equal(createdRepo.error, undefined, createdRepo.error);
+    assert.ok(createdRepo.result.ref_id);
+
+    const editedRepo = await call("graph/edit-node", {
+      ref_id: createdRepo.result.ref_id,
+      node_data: { description: "Workflow engine" },
+    });
+    assert.equal(editedRepo.error, undefined, editedRepo.error);
+    assert.equal((await b.reader.getNode(createdRepo.result.ref_id))?.properties["description"], "Workflow engine");
+
+    const createdConcept = await call("graph/create-node", {
+      node_type: "Concept",
+      node_data: { name: "TempNote", description: "Draft", docs: "# Draft" },
+    });
+    assert.equal(createdConcept.error, undefined, createdConcept.error);
+    const editedConcept = await call("graph/edit-node", {
+      ref_id: createdConcept.result.ref_id,
+      node_data: { description: "Updated" },
+      edits: [{ property: "docs", old: "# Draft", new: "# Updated" }],
+    });
+    assert.equal(editedConcept.error, undefined, editedConcept.error);
+    const updatedConcept = await b.reader.getNode(createdConcept.result.ref_id);
+    assert.equal(updatedConcept?.properties["description"], "Updated");
+    assert.equal(updatedConcept?.properties["docs"], "# Updated");
+
+    const deletedConcept = await call("graph/delete-node", { ref_id: createdConcept.result.ref_id });
+    assert.equal(deletedConcept.error, undefined, deletedConcept.error);
+    assert.equal(await b.reader.getNode(createdConcept.result.ref_id), null);
+
+    const deletedRepo = await call("graph/delete-node", { ref_id: createdRepo.result.ref_id });
+    assert.equal(deletedRepo.error, undefined, deletedRepo.error);
+    assert.equal(await b.reader.getNode(createdRepo.result.ref_id), null);
+
+    // System/reserved types remain refused even from strut/knowledge; non-granted writes remain refused.
     for (const [type, config] of [
-      ["graph/edit-node", { ref_id: ap, node_data: { docs: "x" } }],
-      ["graph/delete-node", { ref_id: ap }],
-      ["graph/create-node", { node_type: "Concept", node_data: { name: "New" } }],
+      ["graph/create-node", { node_type: "StrutRun", node_data: { name: "x" } }],
+      ["graph/create-node", { node_type: "Claim", node_data: { id: "c1", claim_text: "x" } }],
+      ["graph/create-node", { node_type: "Thing", node_data: { name: "x" } }],
       ["graph/create-triplet", { source_ref_id: lo, edge_type: "PARENT_OF", target_ref_id: ap }],
-    ] as const) assert.match((await call(type, config)).error!, /not granted|refused/i, `read-only: ${type}`);
+    ] as const) assert.match((await call(type, config)).error!, /not granted|refused/i, `refused: ${type}`);
     assert.match((await call("run/list", { workflow: "job" })).error!, /grant/i);
+
+    // A non-signed-in caller (no actor, not admin) cannot write through strut/knowledge.
+    const anonTools = buildAppTools({ apps: strut.apps, registry, services: strut.services, runStepDeps: { store, workspace: strut.workspace } });
+    const anonRes = (await (anonTools[STEP_RUN_TOOL] as any).execute(
+      { type: "graph/create-node", config: { node_type: "Concept", node_data: { name: "Anon" } }, app: appIdentity(KNOWLEDGE_APP, "v1") },
+      { toolCallId: "t-anon", messages: [] },
+    )) as { error?: string };
+    assert.match(anonRes.error!, /refused/i, "unauthenticated write refused");
   });
 
   it("reads a Concept's history and the tree between two moments through history/read (plans/concept-history.md §8 item 4)", async () => {

@@ -311,20 +311,29 @@ export async function graphWriteTypes(
   return problem ?? types;
 }
 
-/** The reason a graph write is refused on this app's declared types, or null. */
+/** The reason a graph write is refused on this app's declared types, or null.
+ *  First-party `strut/knowledge` (shown to a signed-in person or admin, never
+ *  a visitor or host) edits any domain type in the ontology, `Concept`
+ *  included — still never strut's own bookkeeping, ontology roots or the
+ *  claims layer. */
 export async function graphWriteRefusal(
   type: string,
   config: Record<string, unknown>,
   manifest: AppManifest,
   reader: Pick<GraphReader, "getNode"> | undefined,
+  app?: AppRef,
 ): Promise<string | null> {
+  const knowledge = app?.name === "strut/knowledge" && (app.firstParty === true || app.admin === true);
   const declared = Object.keys(manifest.data?.graph?.types ?? {});
   const touched = await graphWriteTypes(type, config, reader);
   if (typeof touched === "string") return touched;
   for (const t of touched) {
     // Whatever an older manifest declares (./graph-types.ts).
     const reserved = reservedAppType(t);
-    if (reserved) return `a graph write on "${t}" is refused: ${t} ${reserved} (plans/apps.md §4.3)`;
+    if (reserved && !(knowledge && t.toLowerCase() === "concept")) {
+      return `a graph write on "${t}" is refused: ${t} ${reserved} (plans/apps.md §4.3)`;
+    }
+    if (knowledge) continue;
     // Case-blind, as the graph resolves a type: a node read back carries its live casing.
     if (!declared.some((d) => d.toLowerCase() === t.toLowerCase())) {
       return `a graph write on "${t}" is refused: this app declares ${declared.length ? declared.join(", ") : "no graph types"} (app.yaml data.graph.types) — an app writes only the types it declares (plans/apps.md §4.3)`;
@@ -547,8 +556,12 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     const bag = worker && deps.workerServices && !deps.host ? { ...(shared as Record<string, unknown>), ...deps.workerServices } : shared;
     if (GRAPH_WRITES.has(base)) {
       // A per-call bag's own reader: what this caller may see of the graph.
-      const own = deps.visitor?.services ? (bag as { graph?: GraphBackend } | undefined)?.graph?.reader : undefined;
-      const bad = await graphWriteRefusal(base, cfg, manifest, own ?? reader);
+      const own = deps.visitor?.services
+        ? (bag as { graph?: GraphBackend } | undefined)?.graph?.reader
+        : app.firstParty
+          ? (deps.reader ?? (pinnedTo(wired, "ui") ?? wired)?.reader)
+          : undefined;
+      const bad = await graphWriteRefusal(base, cfg, manifest, own ?? reader, app);
       if (bad) return refuse(`step_run refused: ${bad}`);
     }
     const resolved = await resolveStep(deps.registry, type).catch(() => null);

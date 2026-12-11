@@ -8,27 +8,42 @@
 // here, and the changes tested against the page (./Checks) — and the changes
 // to it waiting on a person, decided here (./Learning); and, for an admin,
 // what the dream learned about it, cycle by cycle (./Cycles).
-import { useState } from "react";
-import { ArrowLeft, History, Maximize2, Minimize2, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AlertCircle, ArrowLeft, History, Loader2, Maximize2, Minimize2, Pencil, Trash2, X } from "lucide-react";
 import { ConceptDiff, DocumentView, useNode } from "strut/views";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
-import { useLinks } from "../lib/read";
+import { useDeleteNode, useEditNode, useLinks } from "../lib/read";
 import { textOf } from "../lib/ontology";
 import { TREE_TYPE, type ConceptTree } from "../lib/tree";
+import {
+  attrLabel,
+  buildEditPayload,
+  displayAttributes,
+  editableFields,
+  initialDraft,
+  type TypeSchema,
+} from "../lib/attributes";
 import type { PendingChange } from "../lib/learning";
 import { Chip, Dot, SectionLabel, type Picked } from "./bits";
 import { ChangesSection } from "./Learning";
 import { ChecksSection } from "./Checks";
 import { ConceptCycles } from "./Cycles";
+import { AttributeInputs } from "./NodeForm";
 
 export interface NodeDetailProps {
   id: string;
   tree?: ConceptTree;
+  /** Schema map from the ontology, so edit and attribute display know every type's fields. */
+  schemas?: readonly TypeSchema[];
   /** For a Concept: the path the outline shows it on, root first. */
   path?: string[];
   onSelect: (n: Picked) => void;
   onClose: () => void;
+  /** Called after an edit changes the node's name, so the selection and trail stay current. */
+  onUpdated?: (n: Picked) => void;
+  /** Called after the node is deleted. */
+  onDeleted?: (refId: string) => void;
   /** Wide: the docs and where it came from too. */
   wide: boolean;
   onWide: (wide: boolean) => void;
@@ -40,17 +55,87 @@ export interface NodeDetailProps {
   admin?: boolean;
 }
 
-export function NodeDetail({ id, tree, path, onSelect, onClose, wide, onWide, narrow, changes = [], admin = false }: NodeDetailProps) {
+export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, onUpdated, onDeleted, wide, onWide, narrow, changes = [], admin = false }: NodeDetailProps) {
   const q = useNode(id);
   const links = useLinks(id);
+  const editNode = useEditNode();
+  const deleteNode = useDeleteNode();
   const [history, setHistory] = useState(false);
-  if (q.isLoading) return <Skeleton className="m-4 h-32" />;
-  if (!q.data) return <p className="p-4 text-sm text-muted-foreground">That node isn't in the graph any more.</p>;
+  const [editing, setEditing] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [draft, setDraft] = useState<Record<string, string>>({});
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setHistory(false);
+    setEditing(false);
+    setConfirmDelete(false);
+    setError(null);
+    setNotice(null);
+  }, [id]);
+
   const n = q.data;
+  const schema = useMemo(() => (n ? schemas.find((s) => s.type === n.node_type) : undefined), [schemas, n]);
+  const fields = useMemo(() => (n ? editableFields(schema, n.properties, "edit") : []), [schema, n]);
+  const attrs = useMemo(() => (n ? displayAttributes(n.properties, schema) : []), [n, schema]);
+
+  if (q.isLoading) return <Skeleton className="m-4 h-32" />;
+  if (!n) return <p className="p-4 text-sm text-muted-foreground">That node isn't in the graph any more.</p>;
   const t = textOf(n.properties);
   const above = path && path.length > 1 ? path.slice(0, -1).map((p) => tree?.nodes[p]?.name ?? p).join(" › ") : null;
-  const repo = typeof n.properties["repo"] === "string" ? (n.properties["repo"] as string) : null;
-  const file = typeof n.properties["file"] === "string" ? (n.properties["file"] as string) : null;
+
+  const startEdit = () => {
+    setDraft(initialDraft(fields, n.properties));
+    setError(null);
+    setNotice(null);
+    setHistory(false);
+    setConfirmDelete(false);
+    setEditing(true);
+    onWide(true);
+  };
+
+  const saveEdit = async () => {
+    setError(null);
+    setNotice(null);
+    const built = buildEditPayload(n.node_type, fields, n.properties, draft);
+    if ("error" in built) {
+      setError(built.error);
+      return;
+    }
+    if (!built.changed) {
+      setEditing(false);
+      return;
+    }
+    try {
+      const res = await editNode.mutateAsync({ ref_id: id, ...built.payload });
+      if (res.note && res.status !== "Success") {
+        setNotice(res.note);
+        setEditing(false);
+        return;
+      }
+      const nextName =
+        typeof built.payload.node_data?.["name"] === "string" && built.payload.node_data["name"].trim()
+          ? built.payload.node_data["name"].trim()
+          : n.name;
+      onUpdated?.({ ref_id: id, node_type: n.node_type, name: nextName });
+      setEditing(false);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const runDelete = async () => {
+    setError(null);
+    try {
+      await deleteNode.mutateAsync({ ref_id: id });
+      setConfirmDelete(false);
+      onDeleted?.(id);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   return (
     <article className="flex flex-col" data-testid="node-detail">
       <div className="flex items-center gap-1 border-b px-2 py-1">
@@ -64,92 +149,215 @@ export function NodeDetail({ id, tree, path, onSelect, onClose, wide, onWide, na
           {n.node_type}
         </span>
         <span className="flex-1" />
+        <button
+          type="button"
+          onClick={() => (editing ? setEditing(false) : startEdit())}
+          className={cn("flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground", editing && "bg-muted text-foreground")}
+          aria-pressed={editing}
+          aria-label="Edit node"
+          title="Edit node"
+          data-testid="edit-node"
+        >
+          <Pencil className="size-3.5" />
+          {wide && "Edit"}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setConfirmDelete(!confirmDelete);
+            setEditing(false);
+            setError(null);
+          }}
+          className={cn("flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-xs text-muted-foreground hover:text-destructive", confirmDelete && "bg-destructive/10 text-destructive")}
+          aria-label="Delete node"
+          title="Delete node"
+          data-testid="delete-node"
+        >
+          <Trash2 className="size-3.5" />
+          {wide && "Delete"}
+        </button>
         {n.node_type === TREE_TYPE && n.name && (
           <button
             type="button"
             onClick={() => {
-              setHistory(!history);
-              if (!history) onWide(true);
+              const next = !history;
+              setHistory(next);
+              if (next) {
+                setEditing(false);
+                setConfirmDelete(false);
+                onWide(true);
+              }
             }}
-            className={cn("flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground", history && "bg-muted text-foreground")}
+            className={cn("flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground", history && "bg-muted text-foreground")}
             aria-pressed={history}
+            aria-label="History"
+            title="History"
             data-testid="concept-history-toggle"
           >
             <History className="size-3.5" />
-            History
+            {wide && "History"}
           </button>
         )}
         {!narrow && (
           <>
-            <button type="button" onClick={() => onWide(!wide)} className="flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground">
+            <button
+              type="button"
+              onClick={() => onWide(!wide)}
+              aria-label={wide ? "Less" : "Docs and more"}
+              title={wide ? "Less" : "Docs and more"}
+              className="flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground"
+            >
               {wide ? <Minimize2 className="size-3.5" /> : <Maximize2 className="size-3.5" />}
-              {wide ? "Less" : "Docs and more"}
+              {wide ? "Less" : "More"}
             </button>
-            <button type="button" onClick={onClose} aria-label="Close" className="rounded p-1 text-muted-foreground hover:text-foreground">
+            <button type="button" onClick={onClose} aria-label="Close" title="Close" className="rounded p-1 text-muted-foreground hover:text-foreground">
               <X className="size-4" />
             </button>
           </>
         )}
       </div>
       <div className={cn("flex flex-col gap-4 p-4", wide && "mx-auto w-full max-w-4xl gap-6 px-5")}>
-        <header className="space-y-1">
-          {above && <p className="truncate text-xs text-muted-foreground">{above}</p>}
-          <h1 className={cn("break-words font-semibold tracking-tight", wide ? "text-xl" : "text-base")}>{n.name}</h1>
-          {t.description && !history && <p className="text-sm leading-relaxed text-muted-foreground">{t.description}</p>}
-        </header>
-
-        {history && <ConceptDiff page={{ name: n.name }} />}
-
-        {!history && <ChangesSection changes={changes} wide={wide} onWide={onWide} />}
-
-        {!history && n.node_type === TREE_TYPE && n.name && <ChecksSection id={id} name={n.name} admin={admin} wide={wide} onWide={onWide} />}
-
-        {!history && n.node_type === TREE_TYPE && n.name && <ConceptCycles name={n.name} tree={tree} />}
-
-        {wide && !history && (
-          <section className="space-y-2">
-            <SectionLabel>Docs</SectionLabel>
-            {t.docs ? (
-              // The card scrolls, so the docs are not a box of their own.
-              <DocumentView text={t.docs} kind="markdown" className="[&>div]:max-h-none [&>div]:overflow-visible [&>div]:border-0 [&>div]:p-0" />
-            ) : (
-              <p className="text-sm text-muted-foreground">Nothing written on this yet.</p>
-            )}
-          </section>
+        {confirmDelete && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs" data-testid="delete-confirm-bar">
+            <span className="flex-1 text-foreground">
+              Delete <strong>{n.name}</strong> ({n.node_type})? Its links will be removed.
+            </span>
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(false)}
+              disabled={deleteNode.isPending}
+              className="rounded border bg-background px-2.5 py-1 font-medium text-muted-foreground hover:text-foreground disabled:opacity-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void runDelete()}
+              disabled={deleteNode.isPending}
+              className="inline-flex items-center gap-1 rounded bg-destructive px-2.5 py-1 font-medium text-destructive-foreground hover:bg-destructive/90 disabled:opacity-50"
+              data-testid="confirm-delete"
+            >
+              {deleteNode.isPending && <Loader2 className="size-3 animate-spin" />}
+              Delete
+            </button>
+          </div>
         )}
 
-        <section className={cn("space-y-3", history && "hidden")}>
-          {links.isLoading && <Skeleton className="h-16" />}
-          {links.data?.length === 0 && <p className="text-xs text-muted-foreground">Not linked to anything yet.</p>}
-          {links.data?.map((g) => (
-            <div key={g.key} className="space-y-1.5">
-              <SectionLabel>
-                {g.label} <span className="tabular-nums">{g.nodes.length}</span>
-              </SectionLabel>
-              <div className="flex flex-wrap gap-1.5">
-                {g.nodes.map((m) => (
-                  <Chip key={m.ref_id} node={m} onSelect={onSelect} />
-                ))}
-              </div>
-            </div>
-          ))}
-        </section>
+        {notice && (
+          <p className="flex items-start gap-1.5 rounded-md border bg-muted/50 px-3 py-2 text-xs text-muted-foreground" data-testid="node-notice">
+            <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+            <span>{notice}</span>
+          </p>
+        )}
 
-        {wide && !history && (repo || file) && (
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-xs">
-            {repo && (
-              <>
-                <dt className="text-muted-foreground">Repository</dt>
-                <dd className="break-all font-mono">{repo}</dd>
-              </>
+        {error && !editing && (
+          <p className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive" data-testid="node-error">
+            <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+            <span>{error}</span>
+          </p>
+        )}
+
+        {editing ? (
+          <div className="space-y-4" data-testid="edit-node-form">
+            <header className="space-y-1">
+              {above && <p className="truncate text-xs text-muted-foreground">{above}</p>}
+              <h2 className="text-base font-semibold">Edit {n.node_type}</h2>
+            </header>
+            <AttributeInputs
+              fields={fields}
+              draft={draft}
+              disabled={editNode.isPending}
+              onChange={(name, value) => setDraft((prev) => ({ ...prev, [name]: value }))}
+            />
+            {error && (
+              <p className="flex items-start gap-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive" data-testid="edit-node-error">
+                <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+                <span>{error}</span>
+              </p>
             )}
-            {file && (
-              <>
-                <dt className="text-muted-foreground">File</dt>
-                <dd className="break-all font-mono">{file}</dd>
-              </>
+            <div className="flex items-center justify-end gap-2 border-t pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(false);
+                  setError(null);
+                }}
+                disabled={editNode.isPending}
+                className="rounded-md border px-3 py-1.5 text-xs font-medium text-muted-foreground hover:text-foreground disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveEdit()}
+                disabled={editNode.isPending}
+                className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+                data-testid="save-node"
+              >
+                {editNode.isPending && <Loader2 className="size-3.5 animate-spin" />}
+                Save
+              </button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <header className="space-y-1">
+              {above && <p className="truncate text-xs text-muted-foreground">{above}</p>}
+              <h1 className={cn("break-words font-semibold tracking-tight", wide ? "text-xl" : "text-base")}>{n.name}</h1>
+              {t.description && !history && <p className="text-sm leading-relaxed text-muted-foreground">{t.description}</p>}
+            </header>
+
+            {history && <ConceptDiff page={{ name: n.name }} />}
+
+            {!history && <ChangesSection changes={changes} wide={wide} onWide={onWide} />}
+
+            {!history && n.node_type === TREE_TYPE && n.name && <ChecksSection id={id} name={n.name} admin={admin} wide={wide} onWide={onWide} />}
+
+            {!history && n.node_type === TREE_TYPE && n.name && <ConceptCycles name={n.name} tree={tree} />}
+
+            {wide && !history && (t.docs || n.node_type === TREE_TYPE) && (
+              <section className="space-y-2">
+                <SectionLabel>Docs</SectionLabel>
+                {t.docs ? (
+                  // The card scrolls, so the docs are not a box of their own.
+                  <DocumentView text={t.docs} kind="markdown" className="[&>div]:max-h-none [&>div]:overflow-visible [&>div]:border-0 [&>div]:p-0" />
+                ) : (
+                  <p className="text-sm text-muted-foreground">Nothing written on this yet.</p>
+                )}
+              </section>
             )}
-          </dl>
+
+            <section className={cn("space-y-3", history && "hidden")}>
+              {links.isLoading && <Skeleton className="h-16" />}
+              {links.data?.length === 0 && <p className="text-xs text-muted-foreground">Not linked to anything yet.</p>}
+              {links.data?.map((g) => (
+                <div key={g.key} className="space-y-1.5">
+                  <SectionLabel>
+                    {g.label} <span className="tabular-nums">{g.nodes.length}</span>
+                  </SectionLabel>
+                  <div className="flex flex-wrap gap-1.5">
+                    {g.nodes.map((m) => (
+                      <Chip key={m.ref_id} node={m} onSelect={onSelect} />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </section>
+
+            {wide && !history && attrs.length > 0 && (
+              <section className="space-y-2" data-testid="node-attributes">
+                <SectionLabel>Attributes</SectionLabel>
+                <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+                  {attrs.map((a) => (
+                    <div key={a.name} className="contents">
+                      <dt className="text-muted-foreground">{attrLabel(a.name)}</dt>
+                      <dd className="break-all font-mono">{a.value}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            )}
+          </>
         )}
       </div>
     </article>
