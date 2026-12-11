@@ -16,8 +16,10 @@ import {
   useAssistant, assistantJobs, useJobUpdates, useGraphChanges, FEED_WAIT_MS,
   useAppState, APP_STATE_STEP, APP_STATE_WRITE_MS,
   useRunFile, useRunFileUrl, runFileBlob, type RunFile,
-  useTask, useWorker, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, taskErrorCode, TASK_STEPS, TASK_WAIT_S,
+  useTask, useWorker, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, taskErrorCode, TASK_STEPS, TASK_WAIT_S, useWorkerSteps,
 } from "./hooks.js";
+import { WORKER_META, workerSteps } from "./folds/worker-steps.js";
+import { workerPackage } from "./client.js";
 import { PAGE_CONTEXT, appLink, shareLink } from "./links.js";
 
 useActEnvironment();
@@ -559,6 +561,7 @@ describe("the host hooks", () => {
     assert.deepEqual([...q.keys()], ["app", "input"], "the input stays inside its one param");
     assert.equal(appLink("strut/jamie", { session: "ann/abc" }, { open: "page" }), "?app=strut%2Fjamie&input=session%3Dann%252Fabc&open=page", "as the page, not beside it");
     assert.equal(appLink("strut/jamie", undefined, { open: "page" }), "?app=strut%2Fjamie&open=page");
+    assert.equal(appLink("strut/knowledge", { node: "c1" }, { open: "tab" }), "?app=strut%2Fknowledge&input=node%3Dc1&open=tab", "in a new tab");
     assert.equal(appLink("strut/jamie", { session: "x" }, {}), appLink("strut/jamie", { session: "x" }), "no option: as before");
 
     const { client } = fakeClient();
@@ -1031,6 +1034,34 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     assert.deepEqual(calls.map((c) => c.type).sort(), ["task/file", "task/me"]);
     assert.deepEqual(calls.find((c) => c.type === "task/file")!.config, { lease: "l1", path: "found.jpg" });
     await h.unmount();
+  });
+
+  it("a page whose app.yaml names a package (`worker:`, its document's meta) calls that package's worker steps, every hook alike; without one, strut's own task/*", async () => {
+    assert.deepEqual(workerSteps(), TASK_STEPS);
+    assert.deepEqual([workerSteps("acme/work").next, workerSteps(" acme/work ").withdraw, workerSteps("").me], ["acme/work/next", "acme/work/withdraw", "task/me"]);
+    const meta = document.createElement("meta");
+    meta.setAttribute("name", WORKER_META);
+    meta.setAttribute("content", "acme/work");
+    document.head.appendChild(meta);
+    try {
+      assert.equal(workerPackage(), "acme/work");
+      const { client, calls } = fakeClient({
+        "acme/work/me": () => ({ actor: "p256:ab", status: "active", types: [], balance: { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 } }),
+        "acme/work/next": () => TASK,
+        "acme/work/file": () => ({ path: "found.jpg", mediaType: "text/plain", bytes: 2, text: "hi" }),
+        "acme/work/history": () => ({ items: [] }),
+        "acme/work/submit": () => ({ ok: true }),
+      });
+      const h = await renderHook(() => ({ steps: useWorkerSteps(), me: useWorker(), work: useTask(), file: useTaskFile(TASK, "found.jpg"), history: useTaskHistory() }), { client });
+      await until(() => !!h.result().work.task && h.result().me.data !== undefined && h.result().file.data !== undefined && h.result().history.data !== undefined, "all four");
+      assert.equal(h.result().steps.skip, "acme/work/skip");
+      await h.result().work.submit({ guess: "dog" });
+      assert.deepEqual([...new Set(calls.map((c) => c.type))].sort(), ["acme/work/file", "acme/work/history", "acme/work/me", "acme/work/next", "acme/work/submit"]);
+      await h.unmount();
+    } finally {
+      meta.remove();
+    }
+    assert.equal(workerPackage(), undefined);
   });
 
   it("useTaskHistory is task/history; a skip reads it and useWorker again, as an answer does", async () => {

@@ -197,6 +197,14 @@ export function signInOf(error: string | undefined): { agent: string; command?: 
   return { agent: m[1]!, ...(command ? { command } : {}) };
 }
 
+/** Each job's newest card in a thread (turns oldest first): the job's run
+ *  that card shows, by job. */
+export function newestJobCards(turns: ReadonlyArray<Pick<ConversationTurn, "jobs">>): Map<string, string> {
+  const cards = new Map<string, string>();
+  for (const t of turns) for (const j of t.jobs) cards.set(j.job, j.runId);
+  return cards;
+}
+
 /** A turn still going: no settled status yet. */
 export function inFlight(status: string | undefined): boolean {
   return status === "running" || status === "paused" || status === "pending" || status === "cancelling";

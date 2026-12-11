@@ -216,7 +216,7 @@ function TreeBranch({
           title={state?.state === "failed" ? state.error : `Open the ${call.child.workflow} run${where}`}
           data-testid="run-graph-open-child"
           className={`mr-1 shrink-0 rounded p-0.5 hover:text-foreground ${
-            state?.state === "failed" ? "text-destructive" : "text-muted-foreground"
+            state?.state === "failed" ? "text-warning" : "text-muted-foreground"
           }`}
         >
           {state?.state === "loading" ? <Loader2 className="h-3 w-3 animate-spin" /> : <ListTree className="h-3 w-3" />}
@@ -999,7 +999,7 @@ export function RunGraph({
 
   if (error && !trace) {
     return (
-      <p className="p-4 text-sm text-destructive" data-testid="run-graph-error">
+      <p className="p-4 text-sm text-warning" data-testid="run-graph-error">
         {error}
       </p>
     );

@@ -80,66 +80,58 @@ describe("app/make-public: the merge and the card", () => {
     assert.deepEqual(again.apps, [{ name: "workers", reads: ["acme/y", "demo/read"] }]);
   });
 
-  it("the card, for a person who is not technical: who can open it and what else they can see, plainly; the app, its hold, each cascade line and the sign-in under Details; the version pinned", () => {
+  it("the card, for a person who is not technical: a line on who can open it and how much else it shows; in place only what anyone could read whole; who can use it, the app, its hold and each cascade line under Details; the version pinned", () => {
     const card = makePublicCard({ name: "workers" }, { needs: NEEDS, version: "v2", live: { version: "v2", held: false }, listed: false, visitors: { signIn: ["sphinx"], set: false } });
     assert.equal(card.title, 'Put "Workers" online');
+    assert.equal(card.summary, "Anyone with the link can open it. It also shows 1 workflow, 1 thing the page reads and 1 step on this server.");
     assert.deepEqual(card.actions, { accept: "Put it online", reject: "Don't" });
     assert.deepEqual(card.input, { name: "workers", version: "v2" }, "the version live when asked, kept on the record");
     const f = (label: string) => card.fields!.find((x) => x.label === label);
     assert.deepEqual(
-      card.fields!.filter((x) => !x.detail).map((x) => x.label),
-      ["Who can open it", "What else they can see", "Workflows"],
-      "shown: the two plain ones, and the danger (runs read whole), never folded",
+      card.fields!.filter((x) => x.danger),
+      [{ label: "Anyone with the link reads", value: "every run of pets, in full", danger: true }],
+      "in place: the runs a stranger reads whole, said once",
     );
-    assert.deepEqual(f("Who can open it"), { label: "Who can open it", value: "Anyone with the link. To use it, they sign in with their Sphinx account, in the Peel app; anyone else sees it signed out." });
+    assert.deepEqual(
+      card.fields!.map((x) => x.label),
+      ["Anyone with the link reads", "Who can use it", "App", "Held at", "Workflows", "Reads the page may call", "Steps", "Concept trees", "Decided per run, not added"],
+    );
+    assert.deepEqual(f("Who can use it"), {
+      label: "Who can use it",
+      value: "Whoever signs in with their Sphinx account, in the Peel app (the root key, so a visitor is one person on every app here); anyone else sees it signed out. The default; a person changes it in Publish → Public view.",
+    });
     assert.equal(f("Account button"), undefined, "nothing to say of an app strut draws its widget over");
-    assert.doesNotMatch(card.summary!, /account button/);
-    // A version that declares no account widget (`account: { style: none }`): said, never folded.
+    // A version that declares no account widget (`account: { style: none }`): said.
     const own = makePublicCard({ name: "workers" }, { needs: { ...NEEDS, app: { ...NEEDS.app!, noAccount: true } }, version: "v2", live: { version: "v2", held: false }, listed: false, visitors: { signIn: ["sphinx"], set: false } });
     assert.deepEqual(own.fields!.find((x) => x.label === "Account button"), { label: "Account button", value: "Hidden. People sign out and withdraw in the app's own page." });
-    assert.match(own.summary!, /It hides the account button: people sign out and withdraw in the app's own page\./);
-    assert.deepEqual(f("What else they can see"), { label: "What else they can see", value: "1 workflow, 1 thing the page reads and 1 step on this server, each listed under Details." });
-    assert.deepEqual(f("App"), { label: "App", value: "Workers — workers v2", detail: true });
-    assert.deepEqual(f("Held at"), { label: "Held at", value: "v2: a later publish is a draft until someone makes it live", detail: true });
-    assert.deepEqual(f("Workflows"), {
-      label: "Workflows",
-      value: "pets — its definition and versions, and every run, whole\ngone — not added: not a workflow on this strut server",
-      danger: true,
-    });
+    assert.deepEqual(f("App"), { label: "App", value: "workers v2" }, "its title is the card's");
+    assert.deepEqual(f("Held at"), { label: "Held at", value: "v2: a later publish is a draft until someone makes it live" });
+    assert.deepEqual(f("Workflows"), { label: "Workflows", value: "pets — its definition and versions, and every run, whole\ngone — not added: not a workflow on this strut server" });
     assert.equal(f("Reads the page may call")!.value, "demo/read — a read of this server\ndemo/write — not added: a read of this server");
-    assert.equal(f("Reads the page may call")!.danger, undefined, "no outside service");
     assert.equal(f("Steps")!.value, "demo/score — its schema, its source and the helpers it imports");
     assert.equal(f("Concept trees")!.value, "Law — not added: no Concept of that name in this server's graph (read by pets)");
     assert.equal(f("Decided per run, not added")!.value, "pets: a Concept named per run ({{ input.kind }})");
-    assert.match(f("Who can sign in")!.value, /^their Sphinx account, through the wallet that holds it \(Peel\), with the root key, so a visitor is one person on every app here\. The default/);
-    assert.equal(f("Who can sign in")!.detail, true);
-    assert.equal(
-      card.summary,
-      'Anyone with the link can open "Workers". To use it, people sign in with their Sphinx account, in the Peel app. It also lets them see 1 workflow, 1 thing the page reads and 1 step on this server. Anyone with the link can read every run of pets, in full. Later changes to it wait until someone makes them live. Nothing already online is changed or taken down.',
-    );
-    assert.doesNotMatch(card.summary!, /fails/);
   });
 
-  it("the card's dangers: an outside read, a live version that moves, no sign-in, a served box, no app; a seed is not held and is no danger", () => {
+  it("the card's dangers are what goes wrong or what a stranger reaches: the yes failing, no sign-in, an outside read; a version that moves is said under Details; a seed is not held", () => {
     const needs: PublicViewNeeds = { ...NEEDS, workflows: [], reads: [{ name: "sheets/get-values", checked: true, note: "calls Google Sheets with this server's credentials: anything that account can open, by id, a visitor's page can read" }] };
     const card = makePublicCard({ name: "workers", version: "v1" }, { needs, version: "v1", live: { version: "v2", held: true }, listed: true, visitors: { signIn: [], set: true }, served: "acme/x" });
     const f = (label: string) => card.fields!.find((x) => x.label === label);
-    assert.equal(f("Reads the page may call")!.danger, true);
-    assert.equal(f("Reads the page may call")!.detail, undefined, "a danger is never folded");
-    assert.match(card.summary!, /The page can call sheets\/get-values, an outside service, with this server's own credentials\./);
-    assert.match(card.summary!, /Everyone who opens it gets version v1 from now on/);
-    assert.deepEqual(f("Who can open it"), { label: "Who can open it", value: "Anyone with the link, but nobody can sign in to it, so nobody can work in it.", danger: true });
-    assert.deepEqual(f("Held at"), { label: "Held at", value: "v1: a later publish is a draft until someone makes it live. Its live version moves from v2 to v1, for everyone who opens it", danger: true });
-    assert.equal(f("Who can sign in")!.danger, true);
-    assert.match(f("Who can sign in")!.value, /^nobody: the public view offers no sign-in/);
-    assert.match(card.summary!, /It is online already/);
-    assert.match(card.summary!, /Approving it fails: this strut server serves acme\/x, whose serve\.yaml writes the public view/);
+    assert.deepEqual(
+      card.fields!.filter((x) => x.danger).map((x) => x.label),
+      ["Approving it fails", "Anyone with the link reads", "Who can use it"],
+    );
+    assert.equal(f("Approving it fails")!.value, "this strut server serves acme/x, whose serve.yaml writes the public view at every deploy");
+    assert.equal(f("Anyone with the link reads")!.value, "sheets/get-values, an outside service the page calls with this server's own credentials");
+    assert.match(f("Who can use it")!.value, /^Nobody: the public view offers no sign-in, so every visitor is anonymous and no worker can sign in\. The public view's own setting, unchanged\.$/);
+    assert.deepEqual(f("Held at"), { label: "Held at", value: "v1: a later publish is a draft until someone makes it live. Its live version moves from v2 to v1, for everyone who opens it" });
+    assert.equal(f("Reads the page may call")!.danger, undefined, "the list is a detail: the danger is said once, in place");
+    assert.equal(card.summary, "Online already: only what it needs now is added, and nothing there is taken down. It also shows 1 thing the page reads and 1 step on this server.");
     const seeded = makePublicCard({ name: "strut/views" }, { needs, version: "v1", live: { version: "v1", held: false }, seeded: true, listed: false, visitors: { signIn: ["sphinx"], set: false } });
-    assert.doesNotMatch(seeded.summary!, /Approving it fails/, "a seeded app is added, not held");
-    assert.doesNotMatch(seeded.summary!, /later changes/i, "a seeded app follows strut's releases");
-    assert.deepEqual(seeded.fields!.find((x) => x.label === "Held at"), { label: "Held at", value: "not held: strut seeds this app, so it follows strut's releases", detail: true });
+    assert.equal(seeded.fields!.find((x) => x.label === "Approving it fails"), undefined, "a seeded app is added, not held");
+    assert.deepEqual(seeded.fields!.find((x) => x.label === "Held at"), { label: "Held at", value: "not held: strut seeds this app, so it follows strut's releases" });
     const none = makePublicCard({ name: "nope" }, { needs: { error: 'no app "nope" on this strut server' }, listed: false, visitors: { signIn: ["sphinx"], set: false } });
-    assert.deepEqual(none.fields, [{ label: "App", value: 'nope — no app "nope" on this strut server', danger: true }]);
+    assert.deepEqual(none.fields, [{ label: "Approving it fails", value: 'no app "nope" on this strut server', danger: true }]);
     assert.equal(none.input, undefined, "nothing to pin");
   });
 });
@@ -310,7 +302,7 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     assert.equal(field("Reads the page may call"), needs.reads.map(needLine).join("\n"));
     assert.equal(field("Steps"), needs.steps.map(needLine).join("\n"));
     assert.equal(field("Concept trees"), needs.concepts.map((c) => `${needLine(c)} (read by ${c.from.join(", ")})`).join("\n"));
-    assert.match(field("Who can sign in")!, /Sphinx account/);
+    assert.match(field("Who can use it")!, /Sphinx account/);
 
     // A member is refused: their own page's accept, their session at the route, their person token.
     const page = ctx({ app: { name: "strut/jamie", version: "v1", firstParty: true }, workflow: RUN_STEP_FLOW, path: `${RUN_STEP_FLOW}/decide` });
@@ -367,8 +359,8 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     const rec = await record(out.proposal);
     assert.deepEqual(rec.input, { name: "workers", version: "v2" });
     assert.equal(
-      rec.card!.fields.find((f) => f.label === "Who can sign in")!.value,
-      "a Lightning wallet (LNURL-auth); their Sphinx account, through the wallet that holds it (Peel), with a key per domain, so a visitor is someone new on each domain. The public view's own setting, unchanged. Anyone else sees the page signed out.",
+      rec.card!.fields.find((f) => f.label === "Who can use it")!.value,
+      "Whoever signs in with a Lightning wallet or their Sphinx account, in the Peel app (a key per domain, so a visitor is someone new on each domain); anyone else sees it signed out. The public view's own setting, unchanged.",
     );
     // The builder publishes again before the admin answers: v3 is live, the yes still holds v2.
     await publishApp(3);
@@ -394,7 +386,7 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
     const out = (await ask({ name: "strut/seeded" })) as { proposal: string };
     const rec = await record(out.proposal);
-    assert.doesNotMatch(rec.card!.summary!, /Approving it fails/);
+    assert.equal(rec.card!.fields.find((f) => f.label === "Approving it fails"), undefined);
     const admin = await decide(out.proposal, { cookie: await signIn("ada", "admin") });
     assert.equal(admin.body.status, "applied", JSON.stringify(admin.body.result));
     assert.ok((await view()).apps.some((a) => a.name === "strut/seeded"));

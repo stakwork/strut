@@ -65,7 +65,7 @@ import { tool, type ToolSet } from "ai";
 import { appOfIdentity } from "../auth.js";
 import { globToRegExp } from "../closure.js";
 import { adminSecrets, type SecretsCapability } from "../capabilities.js";
-import type { AppRef, HostRef, StepRegistry } from "../core.js";
+import { isFirstParty, type AppRef, type HostRef, type StepRegistry } from "../core.js";
 import type { Automations } from "../scheduler.js";
 import type { GraphReader } from "../graph/search.js";
 import type { GraphBackend } from "../graph/backend.js";
@@ -79,6 +79,7 @@ import { resolveStep } from "../steps/registry.js";
 import type { AppsCapability } from "./apps.js";
 import { automationRefusal, type AppAutomationCall, isAppAutomationType, runAppAutomation } from "./automations.js";
 import { isFirstPartyName, isPreviewLabel } from "./files.js";
+import { KNOWLEDGE_APP } from "./knowledge-seed.js";
 import { reservedAppType } from "./graph-types.js";
 import type { AppManifest } from "./manifest.js";
 import type { AppCallStatus, AppMonitor } from "./monitor.js";
@@ -318,20 +319,35 @@ export async function graphWriteTypes(
   return problem ?? types;
 }
 
-/** The reason a graph write is refused on this app's declared types, or null. */
+/** Strut's own Knowledge page shown to an ADMIN of this server (as
+ *  src/sealed.ts `isAdminPage` reads a page): the one page that writes any
+ *  domain node, `Concept` included. A member's page writes none. */
+export function knowledgeAdminPage(app: AppRef | undefined): boolean {
+  return app?.name === KNOWLEDGE_APP && isFirstParty(app) && app.admin === true;
+}
+
+/** The reason a graph write is refused on this app's declared types, or null.
+ *  `knowledgeAdminPage` writes any domain type in the ontology, `Concept`
+ *  included — still never strut's own bookkeeping, ontology roots or the
+ *  claims layer. */
 export async function graphWriteRefusal(
   type: string,
   config: Record<string, unknown>,
   manifest: AppManifest,
   reader: Pick<GraphReader, "getNode"> | undefined,
+  app?: AppRef,
 ): Promise<string | null> {
+  const knowledge = knowledgeAdminPage(app);
   const declared = Object.keys(manifest.data?.graph?.types ?? {});
   const touched = await graphWriteTypes(type, config, reader);
   if (typeof touched === "string") return touched;
   for (const t of touched) {
     // Whatever an older manifest declares (./graph-types.ts).
     const reserved = reservedAppType(t);
-    if (reserved) return `a graph write on "${t}" is refused: ${t} ${reserved} (plans/apps.md §4.3)`;
+    if (reserved && !(knowledge && t.toLowerCase() === "concept")) {
+      return `a graph write on "${t}" is refused: ${t} ${reserved} (plans/apps.md §4.3)`;
+    }
+    if (knowledge) continue;
     // Case-blind, as the graph resolves a type: a node read back carries its live casing.
     if (!declared.some((d) => d.toLowerCase() === t.toLowerCase())) {
       return `a graph write on "${t}" is refused: this app declares ${declared.length ? declared.join(", ") : "no graph types"} (app.yaml data.graph.types) — an app writes only the types it declares (plans/apps.md §4.3)`;
@@ -585,8 +601,13 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
         : shared;
     if (GRAPH_WRITES.has(base)) {
       // A per-call bag's own reader: what this caller may see of the graph.
-      const own = deps.visitor?.services ? (bag as { graph?: GraphBackend } | undefined)?.graph?.reader : undefined;
-      const bad = await graphWriteRefusal(base, cfg, manifest, own ?? readerOf(app));
+      // Knowledge's admin page writes the tree's nodes, so it reads them where the UI does.
+      const own = deps.visitor?.services
+        ? (bag as { graph?: GraphBackend } | undefined)?.graph?.reader
+        : knowledgeAdminPage(app)
+          ? (deps.reader ?? (pinnedTo(wired, "ui") ?? wired)?.reader)
+          : undefined;
+      const bad = await graphWriteRefusal(base, cfg, manifest, own ?? readerOf(app), app);
       if (bad) return refuse(`step_run refused: ${bad}`);
     }
     // The step that runs: in an app of a package, the package's own of that

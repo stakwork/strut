@@ -8,8 +8,7 @@ import { LINEAGE_EDGE_TYPE, useHost, useStrutClient } from "@strut/kit";
 import { NodeReaderBody, getEdges, getNodes, type GraphNode } from "strut/views";
 import { Button } from "@/components/ui/button";
 import { conceptLink } from "../lib/jobs";
-import type { ConversationConcept } from "../lib/trace";
-import type { ConceptUse } from "../lib/types";
+import { USE_WORDS, type ConversationConcept } from "../lib/trace";
 import { errorText } from "./bits";
 
 export interface SelectedConcept {
@@ -17,14 +16,6 @@ export interface SelectedConcept {
   name: string;
   peer?: string;
 }
-
-const HOW: Record<ConceptUse, string> = {
-  proposed: "edited",
-  opened: "opened",
-  neighbors: "listed its neighbours",
-  injected: "given",
-  searched: "in search results",
-};
 
 interface LineageNode {
   ref_id: string;
@@ -129,7 +120,7 @@ export function ConceptReader({
         {!selected.peer && (
           <button
             type="button"
-            onClick={() => void host.openLink(conceptLink(selected.ref_id))}
+            onClick={() => void host.openLink(conceptLink(selected.ref_id, { open: "tab" }))}
             className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             Open in Knowledge
@@ -147,7 +138,7 @@ export function ConceptReader({
                 <span aria-hidden>·</span>
                 <span className="min-w-0 truncate text-foreground/85">{r.actor}</span>
                 <span aria-hidden>·</span>
-                <span className="shrink-0">{r.uses.map((u) => HOW[u]).join(", ")}</span>
+                <span className="shrink-0">{r.uses.map((u) => USE_WORDS[u]).join(", ")}</span>
               </li>
             ))}
           </ul>

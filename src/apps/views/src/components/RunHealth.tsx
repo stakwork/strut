@@ -30,7 +30,7 @@ export function RunHealth({ workflow, runId, live, events: given, onOpenStep, cl
   const events = (given ?? q.data) as HealthEvent[] | undefined;
   const h = useMemo(() => (events ? foldRunHealth(events) : null), [events]);
   if (!h) {
-    if (q.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.error)}</p>;
+    if (q.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.error)}</p>;
     return <Skeleton className={cn("h-32 w-full", className)} />;
   }
   const s = h.stats;
@@ -47,9 +47,9 @@ export function RunHealth({ workflow, runId, live, events: given, onOpenStep, cl
         </p>
       )}
       {h.errors.length > 0 && (
-        <Group icon={AlertTriangle} title="Failed" tone="text-destructive">
+        <Group icon={AlertTriangle} title="Failed" tone="text-warning">
           {h.errors.map((e) => (
-            <Row key={e.path} step={e} onOpen={open} detail={<span className="text-destructive">{e.message || "failed"}</span>} />
+            <Row key={e.path} step={e} onOpen={open} detail={<span className="text-warning">{e.message || "failed"}</span>} />
           ))}
         </Group>
       )}

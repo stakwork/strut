@@ -3,11 +3,12 @@
 // `graph/find` pages every Concept with its properties, then
 // `graph/graph-edges` reads the edges among them, 1,000 at a time with
 // every Concept as `among`. The same steps on a Neo4j and a Ladybug file.
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { conceptPagePath, useStrutClient, type StrutClient } from "@strut/kit";
 import { getEdges, getNeighbors, readLog, type GraphHit } from "strut/views";
 import { buildTree, conceptOf, TREE_TYPE, type Concept, type ConceptTree } from "./tree";
 import { groupLinks, isSystemType, orderTypes, typeDescription, type OntologyType } from "./ontology";
+import type { EditPayload, TypeSchema } from "./attributes";
 import { DREAM, type ClaimedConcept, type PendingChange } from "./learning";
 import { CYCLES_STEP, cycleSpan, runsOf, type DreamCycle } from "./cycles";
 import type { ChecksView } from "./checks";
@@ -61,24 +62,112 @@ function answer<T>(step: string, r: unknown): T {
   return r as T;
 }
 
-/** The ontology: every domain type `graph/get-ontology` names, counted with `graph/find`, empty ones left out. */
-export async function readOntology(client: StrutClient): Promise<OntologyType[]> {
-  const o = answer<{ node_types?: Record<string, Array<{ type: string; description?: string }>> }>("graph/get-ontology", await client.run("graph/get-ontology", {}));
-  const types = Object.values(o.node_types ?? {})
+export interface OntologyData {
+  /** Domain types holding at least one node, ordered for the sidebar. */
+  types: OntologyType[];
+  /** Every non-system domain type with its attribute schema (including empty types, for creation). */
+  schemas: TypeSchema[];
+}
+
+/** The ontology: every domain type `graph/get-ontology` names (with attributes), counted with `graph/find`. */
+export async function readOntology(client: StrutClient): Promise<OntologyData> {
+  const o = answer<{
+    node_types?: Record<string, Array<{ type: string; description?: string; attributes?: Record<string, string>; inherited_attributes?: Record<string, string> }>>;
+  }>("graph/get-ontology", await client.run("graph/get-ontology", { include_attributes: true }));
+  const raw = Object.values(o.node_types ?? {})
     .flat()
     .filter((t) => !isSystemType(t.type));
+  const schemas: TypeSchema[] = raw
+    .map((t) => {
+      const attrs = { ...(t.attributes ?? {}) };
+      const rawDesc = (t.description ?? "").trim();
+      if (/^\??(string|boolean|int|float|datetime|list|complex)$/.test(rawDesc) && !("description" in attrs) && !("description" in (t.inherited_attributes ?? {}))) {
+        attrs["description"] = rawDesc;
+      }
+      return {
+        type: t.type,
+        description: typeDescription(t.description),
+        attributes: attrs,
+        ...(t.inherited_attributes ? { inherited_attributes: t.inherited_attributes } : {}),
+      };
+    })
+    .sort((a, b) => (a.type === TREE_TYPE ? -1 : b.type === TREE_TYPE ? 1 : a.type.localeCompare(b.type)));
   const counted = await Promise.all(
-    types.map(async (t) => {
+    raw.map(async (t) => {
       const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
       return { type: t.type, description: typeDescription(t.description), count: typeof r === "string" ? 0 : ((r as { total?: number }).total ?? 0) };
     }),
   );
-  return orderTypes(counted);
+  return { types: orderTypes(counted), schemas };
 }
 
 export function useOntology() {
   const client = useStrutClient();
   return useQuery({ queryKey: ["knowledge", "ontology"], queryFn: () => readOntology(client), staleTime: 5 * 60_000 });
+}
+
+export interface CreateNodeResult {
+  status: string;
+  ref_id: string;
+  node_type: string;
+  messages?: string[];
+}
+
+export interface EditNodeResult {
+  status: string;
+  ref_id?: string;
+  updated?: string[];
+  deleted?: string[];
+  note?: string;
+  proposal?: string;
+  url?: string;
+}
+
+export interface DeleteNodeResult {
+  status: string;
+  ref_id: string;
+  node_type: string;
+  name: string;
+}
+
+function invalidateGraph(qc: ReturnType<typeof useQueryClient>) {
+  void qc.invalidateQueries({ queryKey: ["knowledge"] });
+  void qc.invalidateQueries({ queryKey: ["strut"] });
+}
+
+export function useCreateNode() {
+  const client = useStrutClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { node_type: string; node_data: Record<string, unknown> }) => {
+      const r = answer<CreateNodeResult>("graph/create-node", await client.run("graph/create-node", input));
+      if (!r?.ref_id) throw new Error("graph/create-node did not return a node id");
+      return r;
+    },
+    onSuccess: () => invalidateGraph(qc),
+  });
+}
+
+export function useEditNode() {
+  const client = useStrutClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { ref_id: string } & EditPayload) => {
+      return answer<EditNodeResult>("graph/edit-node", await client.run("graph/edit-node", input));
+    },
+    onSuccess: () => invalidateGraph(qc),
+  });
+}
+
+export function useDeleteNode() {
+  const client = useStrutClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { ref_id: string }) => {
+      return answer<DeleteNodeResult>("graph/delete-node", await client.run("graph/delete-node", input));
+    },
+    onSuccess: () => invalidateGraph(qc),
+  });
 }
 
 /** Search every domain type at once, or one (`type`); strut's own workflows, runs and jobs left out. */

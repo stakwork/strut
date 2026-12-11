@@ -50,7 +50,7 @@ function KeepDrop({ keep, onKeep }: { keep: boolean; onKeep: (keep: boolean) => 
         <Check className="mr-0.5 inline size-3 align-[-2px]" />
         Keep
       </button>
-      <button type="button" aria-pressed={!keep} title="Drop" onClick={() => onKeep(false)} className={cn(mini, !keep ? "border-destructive/40 bg-destructive/10 text-destructive" : "bg-card text-muted-foreground hover:border-foreground/30")}>
+      <button type="button" aria-pressed={!keep} title="Drop" onClick={() => onKeep(false)} className={cn(mini, !keep ? "border-warning/40 bg-warning/10 text-warning" : "bg-card text-muted-foreground hover:border-foreground/30")}>
         <X className="inline size-3 align-[-2px]" />
         <span className="sr-only">Drop</span>
       </button>
@@ -204,7 +204,7 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
                                 ))}
                                 {o.cons.map((t) => (
                                   <li key={`-${t}`} className="flex gap-1">
-                                    <span className="font-bold text-destructive">−</span>
+                                    <span className="font-bold text-warning">−</span>
                                     {t}
                                   </li>
                                 ))}
@@ -255,7 +255,7 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
                   Open on the canvas
                 </button>
               )}
-              {sent.state === "failed" && <span className="min-w-0 flex-1 text-xs text-destructive">{sent.error}</span>}
+              {sent.state === "failed" && <span className="min-w-0 flex-1 text-xs text-warning">{sent.error}</span>}
               {onGo && (
                 <button
                   type="button"

@@ -224,4 +224,97 @@ describe("a journey's copy of a server that bills every run", () => {
       await copy.close();
     }
   });
+
+  it("copies imported custom kit apps transitively in dependency order before building the target app", async () => {
+    const writeAndPublish = async (name: string, files: Record<string, string>) => {
+      const dir = join(root, "src", name);
+      for (const [rel, body] of Object.entries(files)) {
+        await mkdir(join(dir, dirname(rel)), { recursive: true });
+        await writeFile(join(dir, rel), body);
+      }
+      const r = await strut.apps.publish(dir, name, { surface: "person" });
+      assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+    };
+
+    await writeAndPublish("base-kit", {
+      "app.yaml": "title: Base Kit\n",
+      "src/index.ts": 'export const BADGE = "from-base-kit";\n',
+      "src/App.tsx": 'import { BADGE } from "./index";\nexport default function App() { return <main>{BADGE}</main>; }\n',
+    });
+    await writeAndPublish("scan-tutorial", {
+      "app.yaml": "title: Scan Tutorial\n",
+      "src/index.tsx": 'import { BADGE } from "base-kit";\nexport function ScanTutorial() { return <div>Tutorial: {BADGE}</div>; }\n',
+      "src/App.tsx": 'import { ScanTutorial } from "./index";\nexport default function App() { return <main><ScanTutorial /></main>; }\n',
+    });
+    await writeAndPublish("scanner-consumer", {
+      "app.yaml": "title: Scanner Consumer\n",
+      "src/App.tsx": 'import { ScanTutorial } from "scan-tutorial";\nexport default function App() { return <main><ScanTutorial /></main>; }\n',
+    });
+
+    const source: JourneySource = {
+      workspace: strut.workspace,
+      apps: strut.apps,
+      registry: () => strut.getRegistry(),
+      request: async (path, init = {}) => strut.app.fetch(inProcessRequest(new Request(`http://localhost${path}`, init), "admin")),
+      kit,
+    };
+
+    // 1. Published app importing a kit chain, without listing any kit in the journey's `apps:`.
+    const implicitCopy = await openCopy(source, {
+      journey: parseJourney("claim: Consumer renders tutorial\nsteps:\n  - open: scanner-consumer\n", "implicit-kit"),
+      apps: [{ name: "scanner-consumer" }],
+      fixtures: join(root, "fixtures"),
+      recorder: await Recorder.open(join(root, "rec", "implicit-kit.json"), "free"),
+    });
+    try {
+      const listed = (await (await implicitCopy.request("/apps")).json()) as { apps: Array<{ name: string }> };
+      const names = listed.apps.map((a) => a.name);
+      assert.ok(names.includes("base-kit"), JSON.stringify(names));
+      assert.ok(names.includes("scan-tutorial"), JSON.stringify(names));
+      assert.ok(names.includes("scanner-consumer"), JSON.stringify(names));
+    } finally {
+      await implicitCopy.close();
+    }
+
+    // 2. Journey explicitly declares `apps: [scan-tutorial]`, with consumer listed first (as `runJourneys` does).
+    const explicitCopy = await openCopy(source, {
+      journey: parseJourney("claim: Tutorial journey runs\napps: [scan-tutorial]\nsteps:\n  - open: scanner-consumer\n", "explicit-kit"),
+      apps: [{ name: "scanner-consumer" }, { name: "scan-tutorial" }],
+      fixtures: join(root, "fixtures"),
+      recorder: await Recorder.open(join(root, "rec", "explicit-kit.json"), "free"),
+    });
+    try {
+      const listed = (await (await explicitCopy.request("/apps")).json()) as { apps: Array<{ name: string }> };
+      const names = listed.apps.map((a) => a.name);
+      assert.ok(names.includes("base-kit"), JSON.stringify(names));
+      assert.ok(names.includes("scan-tutorial"), JSON.stringify(names));
+      assert.ok(names.includes("scanner-consumer"), JSON.stringify(names));
+    } finally {
+      await explicitCopy.close();
+    }
+
+    // 3. Unbuilt local app directory importing `scan-tutorial` (no dist/build.json yet).
+    const localDir = join(root, "src", "unbuilt-consumer");
+    await mkdir(join(localDir, "src"), { recursive: true });
+    await writeFile(join(localDir, "app.yaml"), "title: Unbuilt Consumer\n");
+    await writeFile(
+      join(localDir, "src", "App.tsx"),
+      'import { ScanTutorial } from "scan-tutorial";\nexport default function App() { return <main><ScanTutorial /></main>; }\n',
+    );
+    const localCopy = await openCopy(source, {
+      journey: parseJourney("claim: Unbuilt consumer builds in copy\nsteps:\n  - open: unbuilt-consumer\n", "unbuilt-kit"),
+      apps: [{ name: "unbuilt-consumer", dir: localDir }],
+      fixtures: join(root, "fixtures"),
+      recorder: await Recorder.open(join(root, "rec", "unbuilt-kit.json"), "free"),
+    });
+    try {
+      const listed = (await (await localCopy.request("/apps")).json()) as { apps: Array<{ name: string }> };
+      const names = listed.apps.map((a) => a.name);
+      assert.ok(names.includes("base-kit"), JSON.stringify(names));
+      assert.ok(names.includes("scan-tutorial"), JSON.stringify(names));
+      assert.ok(names.includes("unbuilt-consumer"), JSON.stringify(names));
+    } finally {
+      await localCopy.close();
+    }
+  });
 });

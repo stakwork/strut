@@ -269,7 +269,7 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
   return (
     // No handles: nothing is connected by hand, and edges meet the border (FloatingEdge).
     <div className={cn("relative rounded-lg border [&_[data-handlepos]]:invisible", className)} style={{ height }} data-testid="node-graph">
-      {error && <p className="absolute left-3 top-3 z-10 rounded bg-card px-2 py-1 text-sm text-destructive shadow">{error}</p>}
+      {error && <p className="absolute left-3 top-3 z-10 rounded bg-card px-2 py-1 text-sm text-warning shadow">{error}</p>}
       {loading && <Loader2 className="absolute right-3 top-3 z-10 size-4 animate-spin text-muted-foreground" />}
       <ReactFlow
         nodes={flowNodes}

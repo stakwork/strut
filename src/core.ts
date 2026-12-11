@@ -129,13 +129,20 @@ export interface StepDef<
   onReplay?: (cfg: z.infer<TInput>, ctx: StepContext<TServices>, output: z.infer<TOutput>) => Promise<void>;
 }
 
-/** What a gated step says of itself on the person's card (`StepDef.describe`). */
+/** What a gated step says of itself on the person's card (`StepDef.describe`).
+ *  A host shows the title, the summary and the dangers, and folds the rest
+ *  under Details: say each thing once, in the place it belongs. */
 export interface ProposalDescription {
+  /** The headline: what happens, in one line ("Commit 15 changes to
+   *  stakwork/strut-canvas → main"). */
   title?: string;
+  /** One short line under it, when there is one worth seeing at a glance (a
+   *  commit's message title, a page's description). Never what the title
+   *  or the fields already say. */
   summary?: string;
   /** The facts the person decides on, for the card (src/proposal-card.ts
-   *  clamps them: 12 fields, 500 chars a value). Nothing: the card is built
-   *  from the step's input. */
+   *  clamps them: 12 fields, 500 chars a value), folded under Details.
+   *  Nothing: the card is built from the step's input. */
   fields?: CardField[];
   /** Button labels; default Accept / Reject. */
   actions?: { accept: string; reject: string };

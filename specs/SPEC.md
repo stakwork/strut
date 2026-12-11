@@ -348,7 +348,9 @@ A PACKAGE may answer in the task store's place (`provides.human` in its
 `strut.yaml`; `src/human-provider.ts`, specs/API.md "A package answers the
 human step"): its `ask` step is handed the ask first, the run parks on
 `human:<package>:<id>`, and the package wakes it. A task type the package
-does not hold is the task store's, as above.
+does not hold is the task store's, as above. An app whose `worker:` names
+the package declares its task types there (its `declare` step), never in
+the task store.
 
 ```yaml
 - id: review

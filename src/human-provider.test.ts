@@ -182,6 +182,9 @@ describe("provides.human in strut.yaml", () => {
     assert.deepEqual(info.human, { ask: "acme/people/ask", settled: "acme/people/settled", cancel: "acme/people/cancel" });
     const bare = await readPackage(await writeTree(join(root, "bare"), { ...PEOPLE, "strut.yaml": "package: acme/people\nversion: 0.1.0\nprovides:\n  human:\n    ask: ask\n    settled: settled\n" }));
     assert.deepEqual(bare.human, { ask: "acme/people/ask", settled: "acme/people/settled" });
+    // `declare`, the kinds of work an app on the package declares (src/tasks/app-types.ts).
+    const takes = await readPackage(await writeTree(join(root, "takes"), { ...PEOPLE, "strut.yaml": MANIFEST + "    declare: answer\n" }));
+    assert.equal(takes.human?.declare, "acme/people/answer");
   });
 
   it("refuses a step the package does not ship, a helper, a missing ask or settled, and a key it does not know", async () => {
@@ -193,6 +196,7 @@ describe("provides.human in strut.yaml", () => {
     await assert.rejects(read("    ask: github/create-pr\n    settled: settled\n"), /provides\.human\.ask: "github\/create-pr" is not a step of the package/);
     await assert.rejects(read("    ask: _help\n    settled: settled\n", { "steps/_help.ts": "export const x = 1;\n" }), /provides\.human\.ask: "_help" is not a step of the package/);
     await assert.rejects(read("    ask: ask\n"), /provides\.human\.settled/);
+    await assert.rejects(read("    ask: ask\n    settled: settled\n    declare: nope\n"), /provides\.human\.declare: "nope" is not a step of the package/);
     await assert.rejects(read("    ask: ask\n    settled: settled\n    wake: answer\n"), /bad_package/);
   });
 });

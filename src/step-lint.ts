@@ -27,6 +27,8 @@
  * `servicesPastVisitor` is the other question, asked of a custom step an
  * APP grants (src/apps/apps.ts, a build's warning): does it reach a service
  * a visitor's call never carries — the shell, files, the app's own tables?
+ * `servicesPastWorker` asks it of a package's worker step, which a signed-in
+ * visitor's call runs with its package's own reach.
  */
 
 /** Module → what to use instead. Matched with or without the `node:` prefix. */
@@ -107,10 +109,20 @@ export const VISITOR_SERVICES: readonly string[] = ["http", "secrets", "graph", 
 const SERVICE_RE = /\bservices!?\s*(?:\?\.|\.)\s*([A-Za-z_$][\w$]*)|\bservices!?\s*(?:\?\.)?\[\s*["']([\w$]+)["']\s*\]/g;
 const DESTRUCTURE_RE = /\{([^{}]*)\}\s*=\s*(?:[\w$]+\s*\??\.\s*)?services\b/g;
 
-/** The `ctx.services.<name>` a step's source reaches that a visitor's call
- *  never carries (`VISITOR_SERVICES`): a member's page runs the step, a
- *  visitor's — every worker who signs in through Peel — fails. Sorted. */
-export function servicesPastVisitor(source: string): string[] {
+/**
+ * What a package's WORKER step (`worker: true`, named in its package's
+ * `provides.worker`) still lacks on a signed-in visitor's call. That call
+ * runs it on the server's own services behind its package's fence, with the
+ * person's own `payouts` beside them (src/apps/tools.ts `packageWorker`):
+ * what the fence takes off every package's step (src/packages/fence.ts
+ * `fencedServices`) and the admin doors alone are missing — and `pay` and
+ * `invites` when its package does not ask for them. Keep in step with the
+ * fence.
+ */
+export const PAST_WORKER: readonly string[] = ["automations", "earningsAdmin", "onWrites", "secretBlanks", "sellingAdmin", "sphinx", "staffAdmin", "trials"];
+
+/** Every `ctx.services.<name>` a step's source reaches. */
+function servicesUsed(source: string): string[] {
   const text = stripComments(source);
   const used = new Set<string>();
   for (const m of text.matchAll(SERVICE_RE)) used.add((m[1] ?? m[2])!);
@@ -120,7 +132,22 @@ export function servicesPastVisitor(source: string): string[] {
       if (/^[A-Za-z_$][\w$]*$/.test(name)) used.add(name); // never `...rest`
     }
   }
-  return [...used].filter((s) => !VISITOR_SERVICES.includes(s)).sort();
+  return [...used].sort();
+}
+
+/** The `ctx.services.<name>` a step's source reaches that a visitor's call
+ *  never carries (`VISITOR_SERVICES`): a member's page runs the step, a
+ *  visitor's — every worker who signs in through Peel — fails. Sorted. */
+export function servicesPastVisitor(source: string): string[] {
+  return servicesUsed(source).filter((s) => !VISITOR_SERVICES.includes(s));
+}
+
+/** The `ctx.services.<name>` a package's worker step reaches that even a
+ *  worker's call never carries (`PAST_WORKER`, and `pay` or `invites` its
+ *  package does not ask for: `requires.pay`, `requires.invites`). Sorted. */
+export function servicesPastWorker(source: string, grants: { pay?: boolean; invites?: boolean } = {}): string[] {
+  const past = [...PAST_WORKER, ...(grants.pay ? [] : ["pay"]), ...(grants.invites ? [] : ["invites"])];
+  return servicesUsed(source).filter((s) => past.includes(s));
 }
 
 /** The findings as one message, a line each. */

@@ -4,7 +4,7 @@ import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
 import { adminStanding, proposalsOf } from "../../../proposals.js";
-import { commitBranch, describeSend, notOpened } from "./_shared.js";
+import { changesCount, commitBranch, describeSend, itemNames, messageField, messageTitle, notOpened, repoName } from "./_shared.js";
 
 /**
  * An AGENT asks to commit a package this strut works on as a git repo; a
@@ -119,19 +119,31 @@ export default defineStep({
     const straight = target === repo.branch;
     // A fork's pull request goes to the repository it was forked from.
     const into = repo.forkOf ? `${repo.forkOf}'s ${repo.branch}` : repo.branch;
-    const where = straight ? `straight to ${repo.branch}` : `to ${target ? `the branch ${target}` : "a new branch"}${cfg.pr === false ? "" : ` with a pull request into ${into}`}`;
-    const changed = repo.forked;
-    const lines = [
-      `Pushes ${where} on ${repo.url}${repo.path ? ` (the package in ${repo.path}/)` : ""}, as the person who accepts${straight ? ` (if ${repo.branch} is protected, to a new branch with a pull request instead)` : ""}.`,
-      changed.length ? `Changed here since the commit installed (${repo.commit.slice(0, 7)}): ${changed.map((i) => i.name).join(", ")}.` : `Nothing changed here since the commit installed (${repo.commit.slice(0, 7)}).`,
-      `Message: ${cfg.message.split("\n")[0]}`,
-    ];
+    const pr = !straight && cfg.pr !== false;
+    const changed = repo.forked.map((i) => i.name);
+    // The headline: how much, where, onto what.
+    const what = changed.length ? changesCount(changed.length) : cfg.package;
+    const onto = straight || !pr ? `→ ${target ?? "a new branch"}` : `as a pull request into ${into}`;
     const fields: CardField[] = [
-      { label: "Repository", value: `${repo.url}${repo.path ? `#${repo.path}` : ""}`, kind: "ref" },
-      { label: "Pushes", value: where, ...(straight ? { danger: true } : {}) },
-      { label: "Changed", value: changed.length ? changed.map((i) => i.name).join(", ") : "nothing" },
+      { label: "Package", value: `${cfg.package}${repo.path ? ` (in ${repo.path}/)` : ""}`, kind: "ref" },
+      { label: "Repository", value: repo.url, kind: "ref" },
+      {
+        label: "Branch",
+        value: straight
+          ? `${repo.branch}, pushed as whoever accepts (a new branch with a pull request instead, if ${repo.branch} is protected)`
+          : `${target ? `the branch ${target}` : "a new branch"}${pr ? `, with a pull request into ${into}` : ""}, pushed as whoever accepts`,
+      },
+      { label: `Changed since ${repo.commit.slice(0, 7)}`, value: itemNames(cfg.package, changed) },
+      ...messageField(cfg.message),
     ];
-    return { title, summary: lines.join(" "), fields, actions: { accept: "Commit and push", reject: "Don't commit" }, full: true };
+    const summary = messageTitle(cfg.message);
+    return {
+      title: `Commit ${what} to ${repoName(repo.url)} ${onto}`,
+      ...(summary ? { summary } : {}),
+      fields,
+      actions: { accept: "Commit and push", reject: "Don't commit" },
+      full: true,
+    };
   },
   // What the person reads once it applied: above all, a pull request still
   // to merge, since until then the change is live here and nowhere else.
@@ -183,18 +195,18 @@ type HomePlan = NonNullable<Awaited<ReturnType<NonNullable<NonNullable<StrutCapa
 function describeHere(cfg: z.infer<typeof input>, plan: HomePlan, member: boolean) {
   const version = plan.version ?? "the next version";
   const sent = plan.changes.filter((c) => c.change === "edited" || c.change === "new").map((c) => c.name);
-  const changed = sent.length ? sent.join(", ") : "nothing yet";
   const waits = member && plan.membersPush === "review";
   const fields: CardField[] = [
-    { label: "Package", value: cfg.package, kind: "ref" },
-    { label: "Releases", value: version },
+    { label: "Where", value: `This server's latest, where every strut that follows ${cfg.package} takes it${waits ? ", once an admin here has reviewed it" : ""}.` },
     { label: "Builds on", value: plan.base ? (plan.base.version ?? plan.base.digest.slice(7, 19)) : "nothing: its first release" },
-    { label: "Changed", value: changed },
+    { label: "Changes", value: itemNames(cfg.package, sent) },
+    ...messageField(cfg.message),
   ];
-  const summary =
-    `Releases ${cfg.package} ${version} here: everything under its name, onto this server's latest, where every strut that follows it takes it. ` +
-    `Changed here since ${plan.base ? (plan.base.version ?? "its last release") : "it was made"}: ${changed}. ` +
-    (waits ? "Waits for an admin's review. " : "") +
-    `Message: ${cfg.message.split("\n")[0]}`;
-  return { title: `Release ${cfg.package} ${version} here`, summary, fields, actions: { accept: "Commit", reject: "Don't commit" } };
+  const summary = messageTitle(cfg.message);
+  return {
+    title: `Release ${cfg.package} ${version} here${waits ? " (an admin reviews it first)" : ""}`,
+    ...(summary ? { summary } : {}),
+    fields,
+    actions: { accept: "Commit", reject: "Don't commit" },
+  };
 }

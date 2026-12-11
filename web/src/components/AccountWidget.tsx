@@ -3,7 +3,7 @@ import { workerOf, type CreditView, type PlacementController, type WorkerView } 
 import { hostWallet, type AccountApi } from "../app-host";
 import { copyText, inviteCodeOf, inviteUrlOf, urlQrSvg, webAccountMode } from "../link-safety";
 import { signOutVisitor, visitorInfo } from "../visitor-signin";
-import { fiatOfMsat, fiatText } from "@strut/kit/folds";
+import { fiatOfMsat, fiatText, workerSteps } from "@strut/kit/folds";
 import { useHostFormats, useHostWords } from "../use-host-words";
 
 // ── The visitor's account widget ───────────────────────────────────────────
@@ -11,7 +11,8 @@ import { useHostFormats, useHostWords } from "../use-host-words";
 // Strut's own, drawn over a visitor's app (components/AppHost.tsx) and never
 // inside its frame. A pill that opens a panel: who is signed in (the sheet's
 // sign-in flow, the one `useVisitor` draws), the credit held at this seller,
-// and — for a signed-in worker on a site that grants `task/me` — what is held
+// and — for a signed-in worker on a site that grants `task/me` (or its page's
+// package's `me`, app.yaml's `worker:`) — what is held
 // and what can be withdrawn. Where it sits and whether it is collapsed is the
 // controller's (../account-widget): the app may move or collapse it, but a
 // collapsed widget is a dot that stays on screen and opens on a click.
@@ -32,6 +33,8 @@ export function AccountWidget(props: {
   const words = useHostWords();
   const fmt = useHostFormats();
   const { appName, placement, api, from } = props;
+  /** The page's worker steps: its package's (`worker:`), or strut's own `task/*`. */
+  const steps = api.steps ?? workerSteps();
   const [state, setState] = useState(placement.state());
   useEffect(() => placement.subscribe(() => setState(placement.state())), [placement]);
   const [open, setOpen] = useState(false);
@@ -68,7 +71,7 @@ export function AccountWidget(props: {
 
   const readWorker = async () => {
     try {
-      setWorker(api.run ? workerOf(await api.run("task/me", {}), words, fmt, walletName) : null);
+      setWorker(api.run ? workerOf(await api.run(steps.me, {}), words, fmt, walletName) : null);
     } catch {
       setWorker(null);
     }
@@ -127,7 +130,7 @@ export function AccountWidget(props: {
         if (r) setNote(r.state === "pending" ? words.withdrawPendingLightning : words.withdrawnLightning);
         return;
       }
-      const r = (await api.run("task/withdraw", { msat: worker.maxMsat })) as { state?: string; error?: string };
+      const r = (await api.run(steps.withdraw, { msat: worker.maxMsat })) as { state?: string; error?: string };
       setNote(r.state === "failed" ? r.error ?? words.withdrawFailed : r.state === "pending" ? words.withdrawPending(walletName) : words.withdrawn(walletName));
     } catch (err) {
       setNote(err instanceof Error ? err.message : String(err));

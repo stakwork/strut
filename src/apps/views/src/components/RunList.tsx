@@ -27,7 +27,7 @@ export function RunList({ workflow, runs: given, limit = 20, status, job, select
   const q = useRuns(workflow, { limit, status, job, live: true, enabled: !given });
   const runs = given ?? q.data;
   if (!runs) {
-    if (q.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.error)}</p>;
+    if (q.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.error)}</p>;
     return (
       <div className={cn("flex flex-col gap-2", className)}>
         {Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-9 w-full" />)}

@@ -25,9 +25,9 @@ import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
@@ -61,7 +61,7 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(toolCalls({}), undefined);
   });
 
-  it("foldConversationConcepts: a turn's or job's line names what it was first to READ; every use is kept for Concepts read and each page", () => {
+  it("foldConversationConcepts: each turn's and job run's list is every Concept it read or was given; every use is kept for Concepts read and each page", () => {
     const c = (ref_id: string, name: string, uses: string[], at: string) => ({ ref_id, name, uses, at });
     const t1 = {
       turn: 1,
@@ -93,11 +93,14 @@ describe("strut/jamie — the pure parts", () => {
       }],
     ]);
     const res = foldConversationConcepts([t1, t2] as never, jobsById as never, new Map([["j1", "Fix login bug"]]));
-    // A turn's line names what it READ, never what every run is handed (given)…
-    assert.deepEqual(res.byTurn.get("r-t1")?.map((x) => x.name), ["Code Change"]);
-    // …which does not count as seen: the job that opens it is the first to name it.
-    assert.deepEqual(res.byJob.get("r-j1")?.map((x) => x.name), ["Pod", "Job"]);
-    assert.deepEqual(res.byTurn.get("r-t2")?.map((x) => x.name), ["Architecture Principles"], "Pod was read before");
+    // A turn lists what it read and what it was given, with how; a search hit it never opened is left out.
+    assert.deepEqual(res.byTurn.get("r-t1")?.map((x) => [x.name, x.uses]), [["Job", ["injected"]], ["Code Change", ["opened", "searched"]]]);
+    // Each run's own list, whatever an earlier run of the conversation read.
+    assert.deepEqual(res.byJob.get("r-j1")?.map((x) => x.name), ["Code Change", "Pod", "Job"]);
+    assert.deepEqual(res.byTurn.get("r-t2")?.map((x) => x.name), ["Pod", "Architecture Principles"], "Pod too, though a job read it before");
+    // Only searched: not on the turn.
+    const searched = foldConversationConcepts([{ ...t2, runId: "r-s", concepts: [c("c-x", "X", ["searched"], "10:03:00")] }] as never);
+    assert.equal(searched.byTurn.get("r-s"), undefined);
     assert.deepEqual(res.all.get("c-job")?.uses, ["opened", "injected"], "every use kept");
     assert.deepEqual(res.all.get("c-pod")?.runs.map((r) => [r.actor, r.turn, r.uses]), [["Fix login bug", 2, ["opened"]], ["Orchestrator", 3, ["proposed"]]]);
     assert.deepEqual(res.all.get("c-pod")?.uses, ["proposed", "opened"]);
@@ -143,6 +146,10 @@ describe("strut/jamie — the pure parts", () => {
     const res = foldConversationConcepts(turns as never, jobsById as never, new Map([["j1", "First"], ["j2", "Second"]]));
 
     assert.deepEqual(res.all.get("c-orch")?.runs.map((r) => [r.turn, r.uses]), [[1, ["injected"]], [3, ["opened"]]]);
+    // Given once per thread: the second turn's list leaves the page off, the third has it as opened.
+    assert.deepEqual(res.byTurn.get("r-t0")?.map((x) => x.uses), [["injected"]]);
+    assert.equal(res.byTurn.get("r-t1"), undefined);
+    assert.deepEqual(res.byTurn.get("r-t2")?.map((x) => x.uses), [["opened"]]);
     assert.deepEqual(res.all.get("c-orch")?.uses, ["opened", "injected"], "every use still kept");
     // Each job is its own thread: given once to each.
     assert.deepEqual(res.all.get("c-job")?.runs.map((r) => [r.actor, r.turn]), [["First", 1], ["Second", 2]]);
@@ -767,6 +774,7 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(rows[2]!.page, "web workspace");
     assert.deepEqual(holdRows("j", [{ id: "b1", kind: "browser", note: "login" }], {})[0]!.page, undefined, "only a pod's note names a workspace page");
     assert.equal(conceptLink("abc 1"), "?app=strut%2Fknowledge&input=node%3Dabc%201");
+    assert.equal(conceptLink("abc 1", { open: "tab" }), "?app=strut%2Fknowledge&input=node%3Dabc%201&open=tab");
     const now = new Date(2026, 10, 4, 18, 0);
     assert.match(sinceWords(new Date(2026, 10, 4, 14, 2).toISOString(), now)!, /14:02|2:02/);
     assert.match(sinceWords(new Date(2026, 10, 2, 9, 5).toISOString(), now)!, /2.*(09:05|9:05)/, "another day: the day too");
@@ -788,6 +796,31 @@ describe("strut/jamie — the pure parts", () => {
       liveStrip([...updates, { kind: "pod", at, id: "p2", state: "held" }], "r1", [{ id: "p1", kind: "pod", note: "hive" }, { id: "p2", kind: "pod", note: "web" }]).tally,
       ["2 pods held: hive, web"],
     );
+  });
+
+  it("a job's card follows the job's newer turns once it is continued, on the job's newest card in the thread", () => {
+    // The card's turn asked; the person pressed Go and the job runs again.
+    const asked = { workflow: "job", runId: "1793900000000" };
+    const runs = [
+      { workflow: "job", runId: "1793900009000", status: "running" },
+      { workflow: "browser-explore", runId: "1793900008000", status: "success", parentRunId: "1793900000000" },
+      { workflow: "job", runId: "1793900000000", status: "success" },
+    ];
+    assert.deepEqual(cardTurn(asked, runs, true), { workflow: "job", runId: "1793900009000" }, "the turn the Go started");
+    assert.deepEqual(cardTurn(asked, runs, false), asked, "a newer card in the thread shows that turn");
+    assert.deepEqual(cardTurn(asked, runs.slice(1), true), asked, "a run a turn launched is not a turn");
+    assert.deepEqual(cardTurn(asked, undefined, true), asked, "the job is being read");
+    assert.deepEqual(cardTurn({ runId: "1793900009000" }, runs, true), { runId: "1793900009000" }, "already the newest");
+    // The question it asked is answered once the job took a turn since.
+    assert.equal(answeredSince(runs, asked.runId), true);
+    assert.equal(answeredSince(runs, "1793900009000"), false);
+    // Each job's newest card in a thread, oldest turn first.
+    const cards = newestJobCards([
+      { jobs: [{ job: "j1", runId: "r1" }] },
+      { jobs: [] },
+      { jobs: [{ job: "j2", runId: "r2" }, { job: "j1", runId: "r3" }] },
+    ]);
+    assert.deepEqual([...cards], [["j1", "r3"], ["j2", "r2"]]);
   });
 
   it("a job's card: its pill, and the live strip's line and tally for the run in flight", () => {
@@ -899,7 +932,7 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(prPill("draft"), { label: "Draft", tone: "muted" });
     assert.match(prIconColor("open"), /emerald/);
     assert.match(prIconColor("merged"), /violet/);
-    assert.match(prIconColor("closed"), /rose/);
+    assert.equal(prIconColor("closed"), "text-muted-foreground");
     assert.equal(prIconColor("draft"), "text-muted-foreground");
     assert.equal(prIconColor(undefined), "text-muted-foreground");
     assert.equal(prSummaryState([]), undefined);

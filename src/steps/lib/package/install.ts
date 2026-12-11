@@ -73,22 +73,25 @@ export default defineStep({
   async describe(cfg, ctx: StepContext<StrutCapabilities>) {
     const name = cfg.package.startsWith("pk:") ? cfg.package.slice(3).split("/").slice(1, 3).join("/") : cfg.package;
     const title = `Install the package ${name}`;
+    const actions = { accept: "Install", reject: "Don't install" };
     const cap = ctx.services?.packages;
-    if (!cap || !PACKAGE_NAME.test(name)) return { title };
+    if (!cap || !PACKAGE_NAME.test(name)) return { title, actions };
     const found = await cap.search(name, { limit: 50 }).catch(() => null);
     const hit = found?.packages.find((h) => h.package === name && (!cfg.index || h.index === cfg.index) && (!cfg.digest || h.digest === cfg.digest));
+    const verified = "The install checks every file against the publisher's own signed catalog";
     if (!hit) {
       return {
         title,
-        summary:
-          `${name} is not listed by an index this strut server follows` +
-          (cfg.package.startsWith("pk:") ? `; it would be fetched by its publisher's key from ${cfg.url ?? "the catalog URL given"}.` : ".") +
-          " What it holds is not known before the install, which checks every file against the publisher's signed catalog.",
+        summary: "Not listed by an index this server follows: what it holds is not known before the install.",
+        fields: [{ label: "Checked", value: cfg.package.startsWith("pk:") ? `${verified}, fetched by its publisher's key from ${cfg.url ?? "the catalog URL given"}.` : `${verified}.` }],
+        actions,
       };
     }
     const d = hit.detail;
-    const lines: string[] = [];
-    lines.push(`${hit.package} ${hit.version}${hit.license ? ` (${hit.license})` : " (no license named)"} from ${hit.publisher} — key ${hit.key.slice(0, 8)}…${hit.key.slice(-6)}, listed by the index ${hit.index}; digest ${hit.digest.replace(/^sha256:/, "").slice(0, 12)}.`);
+    const fields: CardField[] = [
+      { label: "Version", value: `${hit.version}${hit.license ? ` (${hit.license})` : " (no license named)"}` },
+      { label: "Publisher", value: `${hit.publisher} — key ${hit.key.slice(0, 8)}…${hit.key.slice(-6)}, listed by the index ${hit.index}`, kind: "ref" },
+    ];
     if (d) {
       const holds = [
         d.apps.length ? `${words(d.apps.length, "app")} (${d.apps.map((a) => a.title).join(", ")})` : "",
@@ -96,42 +99,24 @@ export default defineStep({
         d.steps ? `${words(d.steps, "step")} — TypeScript that runs inside this strut server` : "",
         d.concepts ? words(d.concepts, "Concept page") : "",
       ].filter(Boolean);
-      lines.push(`It brings ${holds.length ? holds.join(", ") : "nothing the index could read"}.`);
+      fields.push({ label: "Brings", value: holds.join(", ") || "nothing the index could read" });
       const can: string[] = [];
       if (d.can.spends) can.push("spend (a model is called)");
       if (d.can.acts) can.push("act (a step changes something outside the run)");
       if (d.can.code) can.push("run code (its own TypeScript, or exec)");
-      lines.push(can.length ? `It can ${can.join("; ")}.` : "It only reads: no model call, no step that acts, no code of its own.");
-      if (d.job?.tools.length) lines.push(`It gives the job agent ${jobTools(d.job)}.`);
-      lines.push(d.secrets.length ? `It needs the secret${d.secrets.length === 1 ? "" : "s"} ${d.secrets.join(", ")}.` : "It needs no secret.");
+      fields.push({ label: "Can", value: can.length ? can.join("; ") : "only read: no model call, no step that acts, no code of its own" });
+      if (d.job?.tools.length) fields.push({ label: "Job agent's tools", value: jobTools(d.job) });
+      fields.push({ label: "Needs", value: d.secrets.length ? `the secret${d.secrets.length === 1 ? "" : "s"} ${d.secrets.join(", ")}` : "no secret" });
     } else {
-      lines.push("The index has not read its archive yet, so what it holds is not known before the install.");
+      fields.push({ label: "Brings", value: "not known before the install: the index has not read its archive yet" });
     }
     const req = hit.requires;
-    if (req?.packages?.length) lines.push(`It installs ${req.packages.map((p) => p.package).join(", ")} with it.`);
-    if (req?.binaries?.length || req?.runtimes?.length) lines.push(`It needs on this machine: ${[...(req.binaries ?? []), ...(req.runtimes ?? [])].join(", ")}.`);
-    if (req?.pay) lines.push("It records what people earn here, paid from this server's wallet.");
-    if (req?.invites) lines.push("It invites people here, a Peel invite with starting sats from this server's wallet.");
-    lines.push("Read off the index's copy, unsigned; the install re-verifies every file against the publisher's own catalog, and the key above is pinned.");
-    const fields: CardField[] = [
-      { label: "Version and license", value: `${hit.package} ${hit.version}${hit.license ? ` (${hit.license})` : " (no license named)"}` },
-      { label: "Publisher key", value: `${hit.publisher} — ${hit.key.slice(0, 8)}…${hit.key.slice(-6)}`, kind: "ref" },
-    ];
-    if (d) {
-      const holds = [
-        d.apps.length ? words(d.apps.length, "app") : "",
-        d.workflows ? words(d.workflows, "workflow") : "",
-        d.steps ? words(d.steps, "step") : "",
-        d.concepts ? words(d.concepts, "Concept page") : "",
-      ].filter(Boolean);
-      fields.push({ label: "Brings", value: holds.join(", ") || "nothing the index could read" });
-      fields.push({ label: "Needs", value: d.secrets.length ? d.secrets.join(", ") : "no secret" });
-      fields.push({ label: "Runs code", value: d.can.code ? "yes" : "no", ...(d.can.code ? { danger: true } : {}) });
-      if (d.job?.tools.length) fields.push({ label: "Job agent's tools", value: jobTools(d.job) });
-    }
-    if (req?.pay) fields.push({ label: "Pays people", value: "yes", danger: true });
-    if (req?.invites) fields.push({ label: "Invites people", value: "yes", danger: true });
-    return { title, summary: lines.join(" "), fields, actions: { accept: "Install", reject: "Don't install" }, full: !!d };
+    if (req?.packages?.length) fields.push({ label: "Installs with it", value: req.packages.map((p) => p.package).join(", ") });
+    if (req?.binaries?.length || req?.runtimes?.length) fields.push({ label: "Needs on this machine", value: [...(req.binaries ?? []), ...(req.runtimes ?? [])].join(", ") });
+    if (req?.pay) fields.push({ label: "Pays people", value: "yes: it records what people earn here, paid from this server's wallet" });
+    if (req?.invites) fields.push({ label: "Invites people", value: "yes: a Peel invite with starting sats from this server's wallet" });
+    fields.push({ label: "Checked", value: `Read off the index's copy, unsigned (digest ${hit.digest.replace(/^sha256:/, "").slice(0, 12)}). ${verified}, and the key above is pinned.` });
+    return { title, ...(hit.description ? { summary: hit.description } : {}), fields, actions, full: !!d };
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     if (!ctx.proposal) {

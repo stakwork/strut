@@ -121,7 +121,7 @@ export function DocumentView({ workflow, runId, path, file: givenFile, text: giv
     if (first) first.scrollIntoView({ block: "center" });
   }, [text, termKey]);
 
-  if (read && q.isError) return <p className={cn("text-sm text-destructive", className)}>{errorText(q.error)}</p>;
+  if (read && q.isError) return <p className={cn("text-sm text-warning", className)}>{errorText(q.error)}</p>;
   if (read && q.isPending) return <Skeleton className={cn("h-48 w-full", className)} />;
   if (text === undefined) return <p className={cn("text-sm text-muted-foreground", className)}>{file ? `${relPath(file.path)} is not a text document (${file.mediaType}).` : `No file ${path ? relPath(path) : ""} in run ${runId ?? ""}.`}</p>;
 
