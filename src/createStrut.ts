@@ -155,7 +155,7 @@ import { seedKnowledgeApp } from "./apps/knowledge-seed.js";
 import { seedEarningsApp } from "./apps/earnings-seed.js";
 import { seedSellingApp } from "./apps/selling-seed.js";
 import { mayBeWorkersApp, moveAppState, takeCustomers, takesWorkersPlace, WORKERS_APP, workersAppOf } from "./apps/workers-app.js";
-import { seedTasksApp, TASKS_APP } from "./apps/tasks-seed.js";
+import { seedTasksApp, TASKS_APP, tasksStandIn } from "./apps/tasks-seed.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
@@ -5309,6 +5309,14 @@ export async function createStrut<TServices = unknown>(
     draining: () => drain.refusal(),
     ...(opts.publicRuns?.principal ? { principal: opts.publicRuns.principal } : {}),
   });
+  /** The page Tasks' links open while Tasks is out of the public view: the
+   *  worker page of the package that answers `human` (src/apps/tasks-seed.ts). */
+  const tasksPage = async (publicApps?: readonly string[]): Promise<string | null> =>
+    tasksStandIn({
+      provider: humanProvider?.package,
+      publicApps: publicApps ?? (await publicSurface.get()).apps.map((a) => a.name),
+      manifestOf: (name) => apps.manifestOf(name),
+    });
   // The invites service (made with the task routes below), for a short link's redirect.
   let inviteService: ReturnType<typeof createInvites> | undefined;
   const publicDoors = publicRoutes(app, {
@@ -5340,6 +5348,8 @@ export async function createStrut<TServices = unknown>(
     ...(artifacts ? { artifacts } : {}),
     fileHeaders: (path) => artifactHeaders(path),
     documentHeaders: (path) => artifactHeaders(path, true),
+    // Tasks out of the public view: its links open the box's worker page.
+    standIn: async (name) => (name === TASKS_APP ? tasksPage() : null),
     serverName,
     brandStyles: async (appName?: string) => brandStylesFor(await readBrand(dataDir), appName),
     liveStatus,
@@ -9222,7 +9232,11 @@ export async function createStrut<TServices = unknown>(
     invites: (inviteService = createInvites({
       payer: () => payments.payer(),
       inviteSats: async () => (await payouts.settings()).inviteSats,
-      publicApps: async () => (await publicSurface.get()).apps.map((a) => a.name),
+      publicApps: async () => {
+        const names = (await publicSurface.get()).apps.map((a) => a.name);
+        // Tasks out of the public view opens the box's worker page: its invites' links still work.
+        return !names.includes(TASKS_APP) && (await tasksPage(names).catch(() => null)) ? [...names, TASKS_APP] : names;
+      },
       typeApp: async (name) => (await (hostTasks ?? tasks.capability).types()).find((t) => t.name === name)?.app,
       takenBy: async (code) => (await tasks.grantedBy(`invite:${code}`))[0],
       setName: (actor, name) => people.setName(actor, name, "host").then(() => undefined),

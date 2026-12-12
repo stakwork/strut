@@ -12,7 +12,10 @@ types, workers, answers, payouts, Support — is the box's WORKERS APP, an
 installed package's admin app that calls the `staff/*` steps
 (`src/apps/workers-app.ts`; strut shipped its own, `strut/workers`, until
 2026-12). Tasks was `strut/worker`, and strut's Workers app `strut/staff`,
-until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
+until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`). Once a package
+answers the work (`provides.human`, below) and an admin takes Tasks out of
+the public view, Tasks' links (an old invite's, the page a worker saved in
+Peel) open that package's worker page (docs/apps.md, `tasksStandIn`).
 
 ## Key concepts
 

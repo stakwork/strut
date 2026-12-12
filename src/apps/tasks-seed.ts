@@ -25,6 +25,32 @@ export interface TasksSeedOptions {
   cacheDir?: string;
 }
 
+/**
+ * The page Tasks' links open while Tasks is OUT of the public view: the box's
+ * WORKER PAGE, an app of the package that answers `human` (`provides.human`,
+ * src/human-provider.ts) whose `app.yaml` says `worker: <that package>`, in
+ * the public view; the first by name. Once a box's work moves to that
+ * package, an admin takes Tasks out of the public view and puts the
+ * package's page in, and every link to Tasks (an old invite's, the page a
+ * worker saved in Peel) opens the package's page. While Tasks is in the
+ * public view, it is itself: null. Null too with no such page.
+ */
+export async function tasksStandIn(o: {
+  /** The package that answers `human` on the box, if any. */
+  provider: string | undefined;
+  /** The apps in the public view. */
+  publicApps: readonly string[];
+  manifestOf(name: string): Promise<{ manifest: { worker?: string | undefined } } | null>;
+}): Promise<string | null> {
+  const pkg = o.provider;
+  if (!pkg || o.publicApps.includes(TASKS_APP)) return null;
+  for (const name of [...o.publicApps].sort()) {
+    if (!name.startsWith(`${pkg}/`)) continue;
+    if ((await o.manifestOf(name).catch(() => null))?.manifest.worker === pkg) return name;
+  }
+  return null;
+}
+
 /** Seed `strut/tasks`. Null when there is no built kit. */
 export async function seedTasksApp(opts: TasksSeedOptions): Promise<{ version: string; changed: boolean } | null> {
   return seedBundledApp({

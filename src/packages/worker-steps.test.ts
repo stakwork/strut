@@ -65,7 +65,7 @@ const PEOPLE: Record<string, string> = {
   "steps/unlisted.ts": step("acme/people/unlisted", "worker: true,", "z.object({})", BAG),
   // Listed or not, a step that is no worker's is not a visitor's to call.
   "steps/plain.ts": step("acme/people/plain", "", "z.object({})", BAG),
-  "apps/desk/app.yaml": "title: Desk\ngrants:\n  steps: [acme/people/answer, acme/people/whoami, acme/people/unlisted, acme/people/plain]\n",
+  "apps/desk/app.yaml": "title: Desk\nworker: acme/people\ngrants:\n  steps: [acme/people/answer, acme/people/whoami, acme/people/unlisted, acme/people/plain]\n",
   "apps/desk/src/App.tsx": "export default function App() { return <p>desk</p>; }\n",
 };
 
@@ -154,6 +154,26 @@ describe("a package's worker steps, through the public door", () => {
     await strut?.close?.().catch(() => {});
     await rm(root, { recursive: true, force: true, maxRetries: 5 });
     restoreEnv?.();
+  });
+
+  it("Tasks out of the public view opens the package's worker page: a saved Tasks link, and an old invite's", async () => {
+    // A page a worker saved: what the host reads, then the page itself.
+    const info = await req("/public/apps/strut/tasks");
+    assert.equal(info.status, 200, await info.clone().text());
+    assert.equal(((await info.json()) as { name: string }).name, APP, "the host hosts the page the answer names");
+    const doc = await req("/public/apps/strut/tasks/document");
+    assert.equal(doc.status, 200);
+    assert.match(await doc.text(), /<meta name="strut-worker" content="acme\/people">/);
+    // A web invite staff made in strut's own Workers app, never opened: its link still opens Tasks, which is the package's page now.
+    const made = await req("/tasks/invites", { method: "POST", headers: auth, body: JSON.stringify({ peel: false, name: "Ada" }) });
+    assert.ok(made.ok, await made.clone().text());
+    const { shortLink, app } = (await made.json()) as { shortLink: string; app: string };
+    assert.equal(app, "strut/tasks");
+    const open = await req(new URL(shortLink).pathname, { redirect: "manual" });
+    assert.equal(open.status, 302);
+    assert.equal(new URL(open.headers.get("location")!).searchParams.get("app"), "strut/tasks");
+    // Nothing else stands in for anything.
+    assert.equal((await req("/public/apps/acme/people/drafts")).status, 404);
   });
 
   it("says which they are on GET /packages", async () => {

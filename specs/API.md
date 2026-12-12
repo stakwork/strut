@@ -3481,6 +3481,18 @@ old names carries them over at its first boot: the old app's database and
 viewer state move to the new name, the old app is deleted, and each task
 type's `app` and the public view's entry name the new one.
 
+ONCE A PACKAGE ANSWERS THE WORK (`src/apps/tasks-seed.ts` `tasksStandIn`):
+while `strut/tasks` is OUT of the public view, `GET /public/apps/strut/tasks`
+and its `/document` answer for the box's WORKER PAGE — an app of the package
+that answers `human` (`provides.human`, §17) whose `app.yaml` says `worker:
+<that package>`, in the public view, the first by name (`name` in the body is
+its own, which a visitor's host hosts). So when a box's work moves to that
+package, an admin takes Tasks out of the public view and puts the package's
+page in, and every link to Tasks — an old invite's, the page a worker saved
+in Peel — opens the package's page. Staff's invites still count Tasks as
+online then, so an old invite's link keeps working. While Tasks is in the
+public view it is itself.
+
 A worker app strut seeds on every server (`src/apps/tasks/`,
 `src/apps/tasks-seed.ts`, after `strut/views`: it is `WorkerPage`),
 titled "Tasks" (named `strut/worker` until 2026-11-25), for any task type
@@ -5824,7 +5836,7 @@ a `404`, as if it were not there.
 | `GET /public/concepts/:name` | `{ ref_id, name, properties, parent?, root, children: [{ name, description? }] }` — `properties.docs` is the page |
 | `GET /public/graph/nodes/:ref_id` | as `/graph/nodes/:ref_id` (§9), for a VISIBLE node |
 | `GET /public/apps` | `[{ name, version, title, description?, icon?, permissions?, resourceDomains?, wallet?, account?, link, peelLink }]` — each at the version the public view serves; `link` the visitor's page (`<base>/?app=<name>&solo=1&public=1`, base `STRUT_PUBLIC_URL`, else the request's origin with `x-forwarded-host` / `-proto` / `-prefix`), `peelLink` the same opened in Peel (`peel://open?url=<link, percent-encoded>`); `account` where the visitor's host draws its account widget by default (`app.yaml`'s `account: { corner, style }`, defaults filled; `style: "none"`: the host draws no widget over this app, which draws its own sign-out and wallet); `permissions` what its frame is granted beyond every app's (as `dist/build.json` says); `resourceDomains` the hosts its pictures may come from (`app.yaml`'s `csp.resourceDomains`, as `dist/build.json` says), from which a visitor's host loads a picture for the page when asked; `wallet` the wallet connection the version requests (its `dist/build.json`'s, `app.yaml`'s `wallet:`), which a visitor's host offers the person's wallet on (specs/WALLET.md §1.1). Nothing else of the build |
-| `GET /public/apps/:name` | one of them |
+| `GET /public/apps/:name` | one of them (an old name answers for the new one; `strut/tasks` out of the view, for the box's worker page, §14.16) |
 | `GET /public/apps/:name/document` | the page: that version's `dist/index.html` with a VISITOR's identity in `<meta name="strut-app-token">` and `<meta name="strut-public-view" content="1">` beside it |
 | `GET /public/domain?domain=<host>` | `{ app }` when a public app lists the host in its `domains` (§17.1; a name in any case), else `404 { error }`. What a proxy in front asks before it fetches a certificate for a name it was never configured with: Caddy's on-demand TLS calls its `ask` URL with `?domain=<name>` and goes on only on a 2xx (a Stadeum box's Caddy does). A listed host's `/` is that app alone (`plans/public-surface.md` §9) |
 | `GET /public/brand[?app=]` | `{ styles }`: the brand's look (§14.12), what strut's host hands a visitor's page; `styles: null` when `app` is in `unbranded` (stripping any `@...` suffix). Never exposes `brand.name` (that rides in each document) or `unbranded` |
