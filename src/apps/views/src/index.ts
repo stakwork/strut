@@ -58,6 +58,7 @@ export { WalkView, WALK_VIEW_INTERVAL_MS, type WalkViewProps, type WalkViewMode 
 export { RunGraphReader } from "./components/run-graph/reader";
 export { useNode, useNeighbors, useGraphSearch, getNodes, getNeighbors, getEdges, type GraphNode, type GraphNeighbor, type GraphHit, type GraphEdges } from "./lib/graph";
 export { nodeColor, edgeColor, runGraphColorMap, isProvenanceType } from "./lib/colors";
+export { detectBodyKind, formatJsonValue, humanizeKey, readableLabel, readableText, readableValue } from "./lib/readable";
 export {
   fromGetValues, fromFile, fromRows, diffTables, resolveSources, parseCsv, parseCell, cellA1, columnLetters, spreadsheetRef,
   type SheetBook, type SheetTable, type SheetCell, type SheetChanges, type CellRef,

@@ -4,6 +4,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { nodeColor } from "../lib/colors";
 import { errorText } from "../lib/format";
+import { readableLabel, readableText } from "../lib/readable";
 import { useNode, type GraphNode } from "../lib/graph";
 
 export interface NodeCardProps {
@@ -26,18 +27,20 @@ export function NodeCard({ refId, node: given, onOpen, className }: NodeCardProp
     return <Skeleton className={cn("h-28 w-full", className)} />;
   }
   const prose = nodeText(node.properties ?? {}).prose[0];
+  const proseText = prose ? readableText(prose[1]) : "";
+  const title = readableLabel(node.name) || node.ref_id.slice(0, 8);
   const edges = Object.entries(node.edges ?? {}).sort((a, b) => b[1] - a[1]);
   const body = (
     <>
       <div className="flex items-start gap-2">
         <span className="mt-1.5 inline-block size-2.5 shrink-0 rounded-full" style={{ backgroundColor: nodeColor(node.node_type) }} />
         <div className="min-w-0 flex-1">
-          <div className="break-words font-medium">{node.name || node.ref_id.slice(0, 8)}</div>
+          <div className="break-words font-medium">{title}</div>
           <div className="font-mono text-xs text-muted-foreground">{node.ref_id}</div>
         </div>
         <Badge variant="outline" className="shrink-0 font-normal">{node.node_type}</Badge>
       </div>
-      {prose && <p className="line-clamp-3 text-muted-foreground">{prose[1]}</p>}
+      {proseText && <p className="line-clamp-3 text-muted-foreground">{proseText}</p>}
       {edges.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {edges.slice(0, 8).map(([type, n]) => (

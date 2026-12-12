@@ -7,7 +7,7 @@
 // the conversations the dream read (`knowledge/cycles`).
 import { useMemo, useState, type ReactNode } from "react";
 import { AlertCircle, ChevronDown, Moon, X } from "lucide-react";
-import { ConceptDiff } from "strut/views";
+import { ConceptDiff, readableText } from "strut/views";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useCycleChange, useCycles, usePageRuns } from "../lib/read";
@@ -97,15 +97,15 @@ function CycleCard({ cycle, parentsOf, showTree, only }: { cycle: DreamCycle; pa
         <ul className="space-y-2.5">
           {lessons.map((l, i) => (
             <li key={`${l.session}-${l.turn}-${i}`} className="space-y-0.5 text-sm" data-testid="cycle-lesson">
-              <p className="break-words italic text-muted-foreground">“{l.said}”</p>
+              <p className="break-words italic text-muted-foreground">“{readableText(l.said)}”</p>
               <p className="break-words">
                 <span className="text-xs text-muted-foreground">Claim on {l.concept}: </span>
-                {l.claim}
+                {readableText(l.claim)}
               </p>
               {l.change && (
                 <p className="break-words">
                   <span className="text-xs text-muted-foreground">{cycle.review ? "Proposed: " : "Changed: "}</span>
-                  {l.change}
+                  {readableText(l.change)}
                 </p>
               )}
             </li>

@@ -20,6 +20,7 @@ import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { edgeColor, nodeColor } from "../lib/colors";
 import { errorText } from "../lib/format";
+import { readableLabel } from "../lib/readable";
 import { getNeighbors, getNodes } from "../lib/graph";
 import {
   clearNodeEdgeTypes,
@@ -160,6 +161,7 @@ function SwimlaneNode({ data }: NodeProps<Node<SwimlaneNodeData>>) {
 
 function CardNode({ data }: NodeProps<Node<CardNodeData>>) {
   const color = nodeColor(data.nodeType);
+  const label = readableLabel(data.name) || data.refId.slice(0, 8);
   return (
     <div
       style={{
@@ -182,7 +184,7 @@ function CardNode({ data }: NodeProps<Node<CardNodeData>>) {
         <button
           type="button"
           className="nodrag absolute -right-2 -top-2.5 flex h-5 items-center gap-0.5 rounded-full border border-primary/50 bg-card px-1.5 text-[10px] tabular-nums text-foreground shadow-sm hover:bg-muted"
-          aria-label={`Filtered edges on ${data.name}: ${data.filterSummary.shown} of ${data.filterSummary.total} edge types shown`}
+          aria-label={`Filtered edges on ${label}: ${data.filterSummary.shown} of ${data.filterSummary.total} edge types shown`}
           title={`Showing ${data.filterSummary.shown} of ${data.filterSummary.total} edge types`}
           data-testid="node-edge-filter-badge"
           onClick={(e) => {
@@ -195,8 +197,8 @@ function CardNode({ data }: NodeProps<Node<CardNodeData>>) {
         </button>
       )}
       <div className="flex min-w-0 flex-1 flex-col justify-center">
-        <span className={cn("truncate text-xs", data.isCenter ? "font-semibold" : "font-medium")}>
-          {data.name || data.refId.slice(0, 8)}
+        <span className={cn("truncate text-xs", data.isCenter ? "font-semibold" : "font-medium")} title={label}>
+          {label}
         </span>
         <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
           <span className="size-1.5 shrink-0 rounded-full" style={{ background: color }} />
@@ -207,7 +209,7 @@ function CardNode({ data }: NodeProps<Node<CardNodeData>>) {
         <button
           type="button"
           className="nodrag flex h-5 shrink-0 items-center justify-center gap-0.5 rounded-full border bg-background/80 px-1.5 text-[10px] tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          aria-label={data.canFold ? `Fold ${data.name}` : `Open ${data.name}'s ${data.more} more`}
+          aria-label={data.canFold ? `Fold ${label}` : `Open ${label}'s ${data.more} more`}
           title={data.canFold ? "Fold" : `Open ${data.more} more`}
           data-testid="node-toggle"
           disabled={data.isLoading}
@@ -679,7 +681,7 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
         <div
           ref={menuRef}
           role="menu"
-          aria-label={`Edge types for ${menuNode.name || menuNode.ref_id}`}
+          aria-label={`Edge types for ${readableLabel(menuNode.name) || menuNode.ref_id}`}
           data-testid="node-edge-menu"
           style={{ left: menuPos.left, top: menuPos.top }}
           className="absolute z-30 w-60 rounded-lg border bg-popover p-1 text-popover-foreground shadow-lg"
