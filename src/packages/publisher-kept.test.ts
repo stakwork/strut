@@ -193,6 +193,58 @@ describe("a desktop sends its packages to a store that keeps them", () => {
     assert.equal((await third.run("acme/linear/sync", {})).output, "issues two");
   });
 
+  it("puts each package on the store with one press: the first lists the desktop and sends, the next sends with no second listing; a server with a public address is unchanged", async () => {
+    await startIndex();
+    await follow();
+    /** A release built and listed in the fleet catalog, on no channel. */
+    const build = async (pkg: string, workflow: string) => {
+      const res = await desktop!.app.request("/packages/publish", json({ package: pkg, version: "1.0.0", workflows: [workflow] }));
+      const body = (await res.json()) as { digest: string };
+      assert.equal(res.status, 201, JSON.stringify(body));
+      return body.digest;
+    };
+    /** What the Package tab's Put on the store does on a desktop (web/src/kept-store.ts, fix 3a):
+     *  the release onto the public channel, one-way, and on the first press the kept listing at the
+     *  index this server follows. */
+    const press = async (pkg: string, digest: string) => {
+      const moved = await desktop!.app.request("/packages/channels/public", json({ package: pkg, digest, public: true }, "PUT"));
+      assert.equal(moved.status, 200, await moved.clone().text());
+      const l = await line();
+      const asked = l.kept || (l.asked?.keep && (l.asked.status === "listed" || l.asked.status === "pending"));
+      if (!asked) assert.equal((await putOnTheStore()).status, 200);
+    };
+
+    await desktopWs.publishStep("acme/linear/fetch", STEP("issues one"));
+    const linear = await build("acme/linear", "acme/linear/sync");
+    const before = await listings();
+    assert.equal(before.reachable, false);
+    assert.equal(before.listings.find((l) => l.index === "store")!.asked, undefined, "nothing asked before the first press");
+    await press("acme/linear", linear);
+    await onTheStore();
+    const first = await line();
+    assert.equal(first.listed, true);
+    assert.equal(first.kept, true, "the first press listed the desktop on the store");
+    assert.equal((await keptCatalog())!.channels?.["public"]?.["acme/linear"], linear);
+
+    // A second package: one press, sent with no second listing.
+    await desktopWs.publishWorkflow("acme/tools/run", "v1", "name: acme/tools/run\ndescription: Run them\nsteps:\n  - { id: s, type: log, config: { message: hi } }\n");
+    const tools = await build("acme/tools", "acme/tools/run");
+    await press("acme/tools", tools);
+    await onTheStore();
+    const second = await line();
+    assert.equal(second.asked!.at, first.asked!.at, "the listing was asked once");
+    assert.notEqual(second.asked!.send!.seq, first.asked!.send!.seq);
+    const kept = (await keptCatalog())!;
+    assert.deepEqual(kept.channels?.["public"], { "acme/linear": linear, "acme/tools": tools });
+    assert.equal((await fetch(`${await keptBase()}/packages/acme/tools/archive?digest=${tools}&format=tar`)).status, 200);
+    const pending = ((await index!.app.request("/index/requests", { headers: auth }).then((r) => r.json())) as { pending: unknown[] }).pending;
+    assert.deepEqual(pending, [], "no second request at the store");
+
+    // A server with a public address is offered Make public and List on, as before.
+    third = await boot(new WorkspaceManager(join(root, "third")), { publicUrl: "https://acme.example" });
+    assert.equal(((await (await third.app.request("/publisher/listings", { headers: auth })).json()) as { reachable: boolean }).reachable, true);
+  });
+
   it("sends each Release, Roll back and withdrawal, and one made while the store is down lands once it is back", async () => {
     await startIndex();
     await follow();

@@ -6,10 +6,12 @@ import { ConfirmButton } from "./ConfirmButton";
 // One line per index this strut follows (plans/index-listing.md §1): listed
 // (read off the index's signed card), waiting for its operator, refused —
 // with List, Change and Take off. Each ask is a request sealed by the PUBLIC
-// key, sent from this server. A server no index can read at its address (a
-// desktop) is offered Put on <index> instead: a KEPT listing, the index
-// keeping what this server sends it, its line reading On the store, Sending…
-// or Refused (plans/store-keeps-the-file.md item 3). Two places draw it:
+// key, sent from this server. On a server no index can read at its address (a
+// desktop), Put on the store is on each package instead (PackagesPanel.tsx,
+// kept-store.ts): its first press asks the store for a KEPT listing, the store
+// keeping what this server sends it, and the store's line reads On the store,
+// Sending… or Refused, with Change (plans/store-keeps-the-file.md item 3, fix
+// 3a). Two places draw it:
 // - the Packages tab ("packages"): the name, for the packages made public;
 // - the Public view tab ("view", plans/public-view-listing.md §5): the
 //   public view in the store, for a server that may have no package at all —
@@ -122,6 +124,19 @@ export function ListingLines(props: {
       void load();
     }
   };
+  /** Ask the store again to keep this server's packages: a first Put on the store whose ask failed. */
+  const askKept = async (l: api.ListingLine) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.askListing({ index: l.index, keep: true, ...(l.asked?.description ? { description: l.asked.description } : {}), ...(l.asked?.url ? { url: l.asked.url } : {}) });
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+      void load();
+    }
+  };
   /** Take the row off, or — the view's line, on a server whose packages stay listed — the view alone. */
   const takeOff = async (l: api.ListingLine, viewOnly: boolean) => {
     setBusy(true);
@@ -188,8 +203,11 @@ export function ListingLines(props: {
               </>
             ) : waiting ? (
               <button class="btn btn-sm" disabled={busy} onClick={() => void takeOff(l, false)}>Withdraw</button>
+            ) : keeps(l) ? (
+              // Put on the store is on each package; a first press whose ask failed is tried again here.
+              l.asked?.keep && l.asked.status === "error" ? <button class="btn btn-sm" disabled={busy} onClick={() => void askKept(l)}>Try again</button> : null
             ) : (
-              <button class="btn btn-sm btn-primary" disabled={busy || (view && !props.viewShows)} onClick={() => open(l)}>{view ? "Show on" : keeps(l) ? "Put on" : "List on"} {label}</button>
+              <button class="btn btn-sm btn-primary" disabled={busy || (view && !props.viewShows)} onClick={() => open(l)}>{view ? "Show on" : "List on"} {label}</button>
             )}
             {l.listed && l.kept && l.asked?.send?.state === "refused" && <div class="auto-error">Refused: {l.asked.send.reason}</div>}
             {l.asked?.status === "refused" && l.asked.reason && !l.listed && <div class="auto-error">{l.asked.reason.replace(/^listing_refused: /, "Refused: ")}</div>}
@@ -233,7 +251,7 @@ export function ListingLines(props: {
                 </div>
                 <div class="auto-card-actions">
                   <button class="btn btn-primary" disabled={busy || (!form.keep && !form.base.trim()) || (!name && !form.name.trim())} onClick={() => void send()}>
-                    {busy ? "Sending…" : l.listed ? "Send the change" : view ? "Ask to be shown" : form.keep ? "Put on the store" : "Ask to be listed"}
+                    {busy ? "Sending…" : l.listed ? "Send the change" : view ? "Ask to be shown" : "Ask to be listed"}
                   </button>
                   <button class="btn" disabled={busy} onClick={() => setForm(null)}>Cancel</button>
                 </div>
