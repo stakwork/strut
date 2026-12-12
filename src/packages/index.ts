@@ -420,8 +420,8 @@ export interface PackageIndex {
   countInstall(ping: InstallPing): Promise<{ counted: boolean; reason?: string }>;
   /** A package's installs; zeros when none was counted. */
   installs(name: string): InstallStats;
-  /** Close the installs file. */
-  close(): void;
+  /** Wait for the crawls in flight, start no more, and close the installs file. */
+  close(): Promise<void>;
   /** The KEPT store (./index-kept.ts): the catalogs and tars publishers with
    *  a kept row send here, served at the address their row names. */
   kept: KeptStore;
@@ -793,8 +793,11 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     await rename(tmp, liveFile(prefix));
     return state;
   };
+  // Set by `close`, which waits for the crawls in flight: none starts after.
+  let closed = false;
   const liveInFlight = new Map<string, Promise<LiveState>>();
   const crawlLive = (prefix: string, row: IndexLiveRow): Promise<LiveState> => {
+    if (closed) return Promise.reject(new Error("index_closed: the index is closing"));
     const running = liveInFlight.get(prefix);
     if (running) return running;
     const p = crawlLiveOne(prefix, row).finally(() => liveInFlight.delete(prefix));
@@ -816,6 +819,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
   // One crawl of a prefix at a time; a second call joins it.
   const inFlight = new Map<string, Promise<CrawlState>>();
   const crawlPrefix = (prefix: string, row: IndexRow): Promise<CrawlState> => {
+    if (closed) return Promise.reject(new Error("index_closed: the index is closing"));
     const running = inFlight.get(prefix);
     if (running) return running;
     const p = crawlOne(prefix, row).finally(() => inFlight.delete(prefix));
@@ -1151,7 +1155,9 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       const db = counts(false);
       return db ? db.stats(name, now()) : noInstalls();
     },
-    close() {
+    async close() {
+      closed = true;
+      await Promise.allSettled([...inFlight.values(), ...liveInFlight.values()]);
       installsDb?.close();
       installsDb = undefined;
     },
