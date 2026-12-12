@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 
-import { defineStep, type RunEvent, type RunSummary, type StepRegistry } from "./core.js";
+import { defineStep, type RunEvent, type RunSummary, type Step, type StepRegistry } from "./core.js";
 import { createStrut, type Strut } from "./createStrut.js";
 import { WorkspaceManager } from "./workspace.js";
 import { buildRegistryTools } from "./steps/core/agent.js";
@@ -475,6 +475,59 @@ describe("parked runs", () => {
     assert.deepEqual(src.cancelled, []);
     assert.equal(parking.length, 1);
   });
+
+  /** `hold` keeps running, at a checkpoint every few ms, until the run is
+   *  cancelled; any other key parks on `ans:<key>`. */
+  const holdOrPark = defineStep({
+    type: "hold-or-park",
+    input: z.object({ key: z.string() }),
+    output: z.any(),
+    async run(cfg, ctx) {
+      if (cfg.key !== "hold") return ctx.park!(`ans:${cfg.key}`);
+      for (;;) {
+        await ctx.control!.checkpoint();
+        await sleep(5);
+      }
+    },
+  });
+  const besideLive: Array<[string, Step[]]> = [
+    ["a branch of its own", [
+      { id: "ask", type: "hold-or-park", config: { key: "k11" }, depends: [] },
+      { id: "live", type: "hold-or-park", config: { key: "hold" }, depends: [] },
+    ]],
+    ...[1, 2].map((concurrency): [string, Step[]] => [`a foreach's next iteration (concurrency ${concurrency})`, [
+      { id: "each", type: "foreach", config: { items: ["k11", "hold"], concurrency, body: { id: "one", type: "hold-or-park", config: { key: "{{ $current }}" } } } },
+    ]]),
+  ];
+  for (const [where, steps] of besideLive) {
+    it(`a cancel while ${where} still runs beside a parked step: the run ends cancelled, and the source is told`, async () => {
+      const src = testSource();
+      const { strut, workspace, dir } = await makeServer({ steps: { "hold-or-park": holdOrPark }, register: src.source });
+      try {
+        await workspace.publishWorkflow("live-cancel", "v1", { steps });
+        const runId = await launch(strut, "live-cancel");
+        const deadline = Date.now() + 2000;
+        for (;;) {
+          const log = await events(strut, "live-cancel", runId);
+          const holding = log.some((e) => e.type === "step.start" && (e.input as { key?: string } | undefined)?.key === "hold");
+          if (holding && log.some((e) => e.type === "step.parked")) break;
+          if (Date.now() > deadline) throw new Error("the step never parked beside a live one");
+          await sleep(10);
+        }
+        assert.equal((await strut.app.request(`/workflows/live-cancel/runs/${runId}/cancel`, { method: "POST" })).status, 202);
+        const s = await ended(strut, "live-cancel", runId);
+        await released(strut, "live-cancel", runId);
+        assert.equal(s.status, "cancelled");
+        assert.equal(s.waitingOn, undefined);
+        assert.equal((await events(strut, "live-cancel", runId)).at(-1)?.type, "run.cancelled");
+        assert.deepEqual(src.cancelled, ["ans:k11"]);
+        assert.deepEqual(await readdir(join(dir, "parking")).catch(() => []), [], "not kept as a waiting run");
+      } finally {
+        await strut.close();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
 
   it("no run.end callback while the run waits; it goes at the real end", async () => {
     const posts: Array<{ event: string; status: string }> = [];

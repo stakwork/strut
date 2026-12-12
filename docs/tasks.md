@@ -58,7 +58,9 @@ Peel) open that package's worker page (docs/apps.md, `tasksStandIn`).
   the run with `ctx.services.parking.wake(workflow, runId)`; strut asks
   `settled { id }` (answer `{ settled }`) right after a park and for every
   waiting run at boot, so a wake a restart lost happens then, and tells
-  `cancel { id, workflow, runId }` when a waiting run is cancelled. The
+  `cancel { id, workflow, runId }` when a waiting run is cancelled, or a
+  live one whose `human` step had parked (beside a branch still running,
+  as a rescue's watch loop is: docs/engine.md "Parked runs"). The
   steps run behind the package's own fence, in its package: `ask` as the
   run's person with the run's bag, `settled` and `cancel` as one step run
   of the server's own, kept nowhere. One package answers on a box

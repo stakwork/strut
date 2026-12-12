@@ -42,7 +42,7 @@ import { outputTooBig } from "./output-cap.js";
 import { guardEscapes } from "./escaped-errors.js";
 import { shellCapability } from "./capabilities.js";
 import type { RunSandbox, SandboxFor, StartProgram } from "./shell.js";
-import { ParkedError, isParkedError, mergeParked, parkPrefix, type ParkingCapability } from "./park.js";
+import { ParkedError, cancelWithParked, isParkedError, mergeParked, parkPrefix, parkTargets, type ParkingCapability } from "./park.js";
 
 type JobsRecordRun = JobsCapability["recordRun"];
 /** The bag's jobs capability, or undefined on a bag with none. */
@@ -1013,8 +1013,10 @@ async function executeRun<TServices = unknown>(
     // wake resumes it from its journal under the same id. Unless it is being
     // cancelled: a cancel that came after the last checkpoint any branch
     // reached would be lost, so the run ends cancelled, and what it parked
-    // on is told so (`RunEndInfo.waitingOn` with `status: "cancelled"`).
-    if (isParkedError(err) && opts?.controller?.state === "cancelling") parkedOn = err.on;
+    // on is told so (`RunEndInfo.waitingOn` with `status: "cancelled"`). So
+    // is what a cancel carries of the branches beside it that parked.
+    if (isCancelledError(err) && parkTargets(err).length) parkedOn = parkTargets(err);
+    else if (isParkedError(err) && opts?.controller?.state === "cancelling") parkedOn = err.on;
     else if (isParkedError(err)) {
       parkedOn = err.on;
       const finishedAt = new Date().toISOString();
@@ -1293,11 +1295,12 @@ async function executeFlow(
     // The worst branch decides: a REAL failure over a CancelledError (so a
     // genuine error isn't masked when cancellation raced in behind it), and
     // either over a park — the flow parks only when every branch that did
-    // not finish parked, waiting on all of their targets (src/park.ts).
+    // not finish parked, waiting on all of their targets (src/park.ts). A
+    // cancel carries the targets of the branches beside it that parked.
     const real = rejections.find((r) => !isCancelledError(r.reason) && !isParkedError(r.reason));
     if (real) throw real.reason;
     const cancelled = rejections.find((r) => isCancelledError(r.reason));
-    if (cancelled) throw cancelled.reason;
+    if (cancelled) throw cancelWithParked(cancelled.reason, rejections.map((r) => r.reason));
     throw mergeParked(rejections.map((r) => r.reason));
   }
 
@@ -1869,7 +1872,7 @@ async function executeForeach(
       try {
         await runIteration(i);
       } catch (err) {
-        if (!isParkedError(err)) throw err;
+        if (!isParkedError(err)) throw cancelWithParked(err, parked);
         parked.push(err);
       }
     }
@@ -1906,7 +1909,7 @@ async function executeForeach(
   );
   if (failures.length > 0) {
     const cancelled = failures.find((f) => isCancelledError(f.err));
-    if (cancelled) throw cancelled.err;
+    if (cancelled) throw cancelWithParked(cancelled.err, parked);
     failures.sort((a, b) => a.i - b.i);
     throw failures[0]!.err;
   }
