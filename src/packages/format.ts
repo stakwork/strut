@@ -68,6 +68,12 @@
  * a name the package does not ship; the install refuses a second package
  * that answers on the box.
  *
+ * Its `provides.journey` names the steps that set the package up on a
+ * journey's throwaway copy (src/journeys/package-seed.ts): `seed`, and
+ * `read`, when it reads its setup off the server first, each the package's
+ * own step by its name inside the package. `readPackage` resolves them to
+ * full types (`journey`) and refuses a name the package does not ship.
+ *
  * Its `provides.worker` names the package's WORKER steps: each `worker:
  * true` on its definition, a step that decides from the person who called
  * it. A signed-in visitor's page that an app in the public view grants one
@@ -160,6 +166,7 @@ import { checkInputTemplates, triggerSchema, type TriggerDraft } from "../automa
 import { globToRegExp } from "../closure.js";
 import { FORGE_STEPS, GIT_HOST_RE, type GitHost } from "../git-hosts.js";
 import { HUMAN_STEPS, type HumanStep, type ProvidesHuman } from "../human-provider.js";
+import { JOURNEY_STEPS, type ProvidesJourney } from "../journeys/package-seed.js";
 import { parseConceptFile } from "../concept-seed.js";
 import { packagePrefixOf } from "../package-lookup.js";
 import { hashTree } from "../version.js";
@@ -387,6 +394,12 @@ const manifestSchema = z
         // (src/apps/tools.ts `packageWorker`), each by its name inside the
         // package. Shown at install: they answer people who are no members.
         worker: names.optional(),
+        // Its setup on a journey's throwaway copy (src/journeys/package-seed.ts):
+        // its own steps, each by its name inside the package.
+        journey: z
+          .object({ read: z.string().min(1).optional(), seed: z.string().min(1) })
+          .strict()
+          .optional(),
       })
       .strict()
       .optional(),
@@ -499,6 +512,8 @@ export interface PackageInfo {
   human?: ProvidesHuman;
   /** The manifest's `provides.worker`, each step by its full type. */
   workerSteps?: string[];
+  /** The manifest's `provides.journey`, each step by its full type. */
+  journey?: ProvidesJourney;
   /** The manifest's `calls:`, its app by its full name. */
   calls?: PackageCalls;
 }
@@ -711,6 +726,18 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     if (ownSteps.has(`${pkg}/${name}`)) workerSteps.push(`${pkg}/${name}`);
     else problems.push(`${MANIFEST_FILE}: provides.worker: ${JSON.stringify(name)} is not a step of the package — name one of its own by <name> (steps/<name>.ts)`);
   }
+  // The steps that set it up on a journey's copy: the package's own, by their full types.
+  let journey: ProvidesJourney | undefined;
+  if (manifest.provides?.journey) {
+    const named: Partial<Record<(typeof JOURNEY_STEPS)[number], string>> = {};
+    for (const field of JOURNEY_STEPS) {
+      const name = manifest.provides.journey[field];
+      if (!name) continue;
+      if (ownSteps.has(`${pkg}/${name}`)) named[field] = `${pkg}/${name}`;
+      else problems.push(`${MANIFEST_FILE}: provides.journey.${field}: ${JSON.stringify(name)} is not a step of the package — name one of its own by <name> (steps/<name>.ts)`);
+    }
+    if (named.seed) journey = { seed: named.seed, ...(named.read ? { read: named.read } : {}) };
+  }
   const schedules = manifest.schedules ? resolveSchedules(pkg, manifest.schedules, items, manifest.provides?.secrets ?? [], problems) : undefined;
   const on = manifest.on ? resolveOn(pkg, manifest.on, items, problems) : undefined;
   const caps = manifest.maxRunCostUsd ? resolveCaps(pkg, manifest.maxRunCostUsd, items, problems) : undefined;
@@ -738,6 +765,7 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     ...(gitHosts.length ? { gitHosts } : {}),
     ...(human ? { human } : {}),
     ...(workerSteps.length ? { workerSteps: [...new Set(workerSteps)].sort() } : {}),
+    ...(journey ? { journey } : {}),
     ...(calls ? { calls } : {}),
   };
 }

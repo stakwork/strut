@@ -264,6 +264,7 @@ import { searchWorkflows } from "./search.js";
 import type { AutomationStepsCapability, AutomationStepsOptions } from "./steps/lib/automation/_shared.js";
 import { BrowserService } from "./browser/service.js";
 import { createJourneys, type JourneyClaimsDeps, type JourneysCapability } from "./journeys/runner.js";
+import { sourcePackages } from "./journeys/copy.js";
 import { seedJourneyWorkflows } from "./journeys/seed.js";
 import { BROWSER_MCP_SERVER, RunBrowser, browserFromEnv, playwrightOf, registeredBrowserIn } from "./browser/mcp.js";
 import { watchImages } from "./packages/images.js";
@@ -346,6 +347,12 @@ export interface StrutOptions<TServices = unknown> {
    *  a no-op (the consumer owns step composition). If omitted, strut
    *  discovers steps via `buildRegistry(await workspace.materializeCustomSteps())`. */
   registry?: StepRegistry;
+  /** The supplied `registry` already holds the steps of every package this
+   *  server will install: a journey's copy (src/journeys/copy.ts), which runs
+   *  the server's own steps. Installs are then allowed, and add nothing to
+   *  it. Without it, a supplied registry refuses installs, which could not
+   *  add a package's steps to it. */
+  registryHoldsPackages?: boolean;
 
   /** Where to persist run events + summaries. Defaults to a `FileRunStore`
    *  rooted at the workspace path. Pass `new MemoryRunStore()` for
@@ -2833,6 +2840,15 @@ export async function createStrut<TServices = unknown>(
       request: (path, init = {}) => sendInProcess(new Request(`http://localhost${path}`, init)),
       ...(opts.kit ? { kit: opts.kit } : {}),
       webDist,
+      // The packages a journey's copy installs (src/journeys/copy.ts): each
+      // release from this server's package cache, as it was installed here.
+      packages: async () => sourcePackages((await listInstalledPackages({ workspace, cache: packageStore, ...(graph ? { graph } : {}) })).filter(holdsItsOwn), (digest) => packageStore.dirOf(digest)),
+      // A package's `provides.journey.read`, as strut's own call, as its `declare` is.
+      runPackageStep: async (type, pkg, config) => {
+        const r = await runSingleStep(type, registry, services, { config, literalConfig: true, package: pkg });
+        if (r.status !== "success") throw new Error(r.error?.message ?? `${type}: ${r.status}`);
+        return r.output;
+      },
     },
     browser: () => playwrightOf((services as Record<string, unknown>)["browser"]),
     dataDir,
@@ -6523,6 +6539,7 @@ export async function createStrut<TServices = unknown>(
       return registry;
     },
     stepSources: () => stepSources,
+    ...(opts.registryHoldsPackages ? { registryHoldsPackages: true } : {}),
   };
   // Every install as it goes, whichever door (src/packages/progress.ts) —
   // and, once one writes a package a followed index lists, that index told
@@ -6732,7 +6749,7 @@ export async function createStrut<TServices = unknown>(
     return c.json({ packages: packagesOut });
   });
   app.post("/packages/install", async (c) => {
-    if (registryWasInjected) return c.json({ error: "Installing is disabled when the registry is provided at construction time" }, 409);
+    if (registryWasInjected && !opts.registryHoldsPackages) return c.json({ error: "Installing is disabled when the registry is provided at construction time" }, 409);
     type Body = { ref?: unknown; digest?: unknown; url?: unknown; tokenSecret?: unknown; index?: unknown; wait?: unknown };
     const body = await c.req.json<Body>().catch(() => ({}) as Body);
     if (body.tokenSecret !== undefined) return c.json({ error: TOKEN_SECRET_GONE }, 400);
