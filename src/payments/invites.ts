@@ -61,6 +61,15 @@
  * hands the package the token its link carried (`take`, `takenBy`), for
  * good. Only that package lists, cancels and takes its invites.
  *
+ * STRUT'S OWN invites (made by no package: staff's, before a package answered
+ * `human`) count as the box's human-provider package's too (`strutOwn`, which
+ * its door passes, src/payments/package-invites.ts): once a box's work moves
+ * to that package, its admin lists and cancels them beside its own, and a
+ * person who opens one for the first time comes in by it there, as by one of
+ * its own. Strut's task store still gives its own work by them as before
+ * (`ofPerson`, a token), and a Sphinx invite someone already came in by in
+ * the task store (`takenBy`) is theirs, never another's.
+ *
  * A CUSTOMER (a member whose account an admin opened, src/payments/accounts.ts)
  * invites people through a package's door too, on its own pages: the invite
  * is noted as theirs (`owner`), and only they list and cancel it there. A
@@ -333,16 +342,16 @@ export interface Invites {
   /** `package`: made by that package's invite door, opening `app` (a Sphinx invite too) with no kinds of work: the package keeps what it is for. */
   /** `owner`: a customer's, a Sphinx one's starting sats taken from their account first (`insufficient_funds` when it has less free). */
   create(o: { sats?: number; type?: string; types?: string[]; label?: string; lang?: JoinLang; base: string; by?: string; peel?: boolean; name?: string; app?: string; note?: string; package?: string; owner?: string }): Promise<InviteView>;
-  /** Every invite the daemon keeps, newest first; with `package`, only the ones that package made; with `owner`, only that customer's. */
-  list(o: { base: string; package?: string; owner?: string }): Promise<InvitesList>;
-  /** Cancel a Sphinx invite at the daemon, or revoke a no-Peel invite (`revoked`). With `package`, only one that package made; with `owner`, only that customer's. */
-  cancel(code: string, o?: { package?: string; owner?: string }): Promise<{ code: string; status: InviteStatus | SignInInviteStatus }>;
+  /** Every invite the daemon keeps, newest first; with `package`, only the ones that package made (and strut's own, with `strutOwn`); with `owner`, only that customer's. */
+  list(o: { base: string; package?: string; strutOwn?: boolean; owner?: string }): Promise<InvitesList>;
+  /** Cancel a Sphinx invite at the daemon, or revoke a no-Peel invite (`revoked`). With `package`, only one that package made (or strut's own, with `strutOwn`); with `owner`, only that customer's. */
+  cancel(code: string, o?: { package?: string; strutOwn?: boolean; owner?: string }): Promise<{ code: string; status: InviteStatus | SignInInviteStatus }>;
   /** Whether an invite may still let someone in: a Sphinx invite while the daemon has it (sending, ready, used), a `link_` code until revoked. */
   live(code: string): Promise<boolean>;
   /** A Sphinx invite has let its person in: when the daemon still holds it `ready` (an account Peel already had ignored it), cancel it so its starting sats come back. A failure is only logged. */
   spent(code: string): Promise<void>;
-  /** `person` comes in by `package`'s invites: with `token` (what a Sphinx invite's link carried), that invite becomes theirs when nobody took it and the daemon still has it, and its unused sats come back (`spent`). Answers every invite of the package that is the person's: a Sphinx invite they took, a live no-Peel invite that signs them in. A token that is not strut's, or another package's, or another's invite, gives nothing. */
-  take(o: { package: string; person: string; token?: string }): Promise<TakenInvite[]>;
+  /** `person` comes in by `package`'s invites (and strut's own, with `strutOwn`): with `token` (what a Sphinx invite's link carried), that invite becomes theirs when nobody took it and the daemon still has it, and its unused sats come back (`spent`). Answers every invite of the package that is the person's: a Sphinx invite they took, a live no-Peel invite that signs them in. A token that is not strut's, or another package's, or another's invite, gives nothing. */
+  take(o: { package: string; strutOwn?: boolean; person: string; token?: string }): Promise<TakenInvite[]>;
   /** A `link_` code's: false once staff revoked it (a grant link made before notes: true). */
   linkLive(code: string): Promise<boolean>;
   /** A browser signs in by no-Peel invite `short` with its verified `p256:…` `key`: the `person` it signs in as. The first browser's key becomes the person (setting `firstUsedAt`); a later browser's is kept on the invite (`signIn.keys`). Names the person when the invite carries a name. Refused once revoked. */
@@ -393,6 +402,9 @@ function fromWallet(err: unknown): never {
 
 export function createInvites(deps: InvitesDeps): Invites {
   const notes = deps.notes ?? memoryInviteNotes();
+  /** Is an invite (by its note) `package`'s: one it made, or strut's own (made by no package) when they count as its. */
+  const ofPackage = (note: InviteNote | undefined, o: { package?: string; strutOwn?: boolean }): boolean =>
+    !o.package || note?.package === o.package || (o.strutOwn === true && !note?.package);
   const view = (inv: WalletInvite, base: string, apps: string[], note: InviteNote | undefined): InviteView => {
     const types = noteTypes(note);
     const singleType = types && types.length === 1 ? types[0] : undefined;
@@ -562,8 +574,8 @@ export function createInvites(deps: InvitesDeps): Invites {
 
     async list(o) {
       const [apps, sats, noted] = await Promise.all([deps.publicApps(), deps.inviteSats(), notes.all()]);
-      // With a package: only the invites it made; with an owner, only that customer's.
-      const mine = (code: string) => (!o.package || noted[code]?.package === o.package) && (!o.owner || noted[code]?.owner === o.owner);
+      // With a package: only the invites it made (and strut's own, when they count as its); with an owner, only that customer's.
+      const mine = (code: string) => ofPackage(noted[code], o) && (!o.owner || noted[code]?.owner === o.owner);
       // No-Peel invites are strut's own: listed whatever the wallet can do.
       const own = Object.entries(noted).flatMap(([code, n]) => (n.signIn && mine(code) ? [signInView(code, { ...n, signIn: n.signIn }, o.base)] : []));
       const head = { sats };
@@ -643,7 +655,7 @@ export function createInvites(deps: InvitesDeps): Invites {
     async cancel(code, o = {}) {
       if (typeof code !== "string" || !INVITE_CODE.test(code)) throw new InviteError("bad_request", "an invite's code is 1 to 128 letters, digits, - or _");
       const noted = (await notes.all())[code];
-      if (o.package && noted?.package !== o.package) throw new InviteError("unknown_invite", `no invite ${code} of ${o.package}`);
+      if (!ofPackage(noted, o)) throw new InviteError("unknown_invite", `no invite ${code} of ${o.package}`);
       if (o.owner && noted?.owner !== o.owner) throw new InviteError("unknown_invite", `no invite ${code} of yours`);
       if (code.startsWith(GRANT_LINK_PREFIX)) {
         if (!noted?.signIn) throw new InviteError("unknown_invite", `no invite ${code}`);
@@ -739,7 +751,12 @@ export function createInvites(deps: InvitesDeps): Invites {
         const turn = taking.then(async () => {
           const note = (await notes.all())[at.code];
           // Only its package's Sphinx invite, nobody's yet, that the daemon still has.
-          if (!note || note.package !== o.package || note.signIn || note.takenBy) return false;
+          if (!note || !ofPackage(note, o) || note.signIn || note.takenBy) return false;
+          // Strut's own: not one someone already came in by in the task store.
+          if (!note.package) {
+            const was = await deps.takenBy?.(at.code).catch(() => undefined);
+            if (was && was !== o.person) return false;
+          }
           if (!(await this.live(at.code).catch(() => false))) return false;
           await notes.set(at.code, { ...note, takenBy: o.person, takenAt: new Date().toISOString() });
           return true;
@@ -750,7 +767,7 @@ export function createInvites(deps: InvitesDeps): Invites {
       }
       const noted = await notes.all();
       return Object.entries(noted).flatMap(([code, n]): TakenInvite[] => {
-        if (n.package !== o.package) return [];
+        if (!ofPackage(n, o)) return [];
         if (n.signIn) return n.signIn.actor === o.person && !n.revokedAt ? [{ code, app: n.signIn.app, ...(n.firstUsedAt ? { takenAt: n.firstUsedAt } : {}) }] : [];
         return n.takenBy === o.person ? [{ code, app: n.app ?? TASKS_APP, ...(n.takenAt ? { takenAt: n.takenAt } : {}) }] : [];
       });

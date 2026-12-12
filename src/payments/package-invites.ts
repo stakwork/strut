@@ -28,6 +28,12 @@
  *   which hands it to the step; the first person whose call hands it over
  *   takes the invite, for good, while the daemon still has it. A web
  *   invite's person is the one its link signs in.
+ *
+ * Strut's own invites — staff's, made by no package — count as the box's
+ * human-provider package's (`provides.human`, src/human-provider.ts): the
+ * package that answers the work they were for once a box's work moves there.
+ * Its admin lists and cancels them beside its own, and a person who opens
+ * one for the first time comes in by it on its pages (src/payments/invites.ts).
  */
 import type { JoinLang } from "../public-join.js";
 import { InviteError, type Invites, type InvitesList, type InviteView, type TakenInvite } from "./invites.js";
@@ -78,6 +84,8 @@ export interface InvitesDoorDeps {
   base(): string | undefined;
   /** Whether `actor` is a CUSTOMER: a member whose account an admin opened. Left out: nobody is. */
   customer?(actor: string): Promise<boolean>;
+  /** The package that answers `human` on this box, whose strut's own invites count as. Left out: none. */
+  humanProvider?(): string | undefined;
 }
 
 /** What the door reads of the call. */
@@ -122,6 +130,8 @@ export function invitesDoor(deps: InvitesDoorDeps): InvitesDoor {
       if (own && call.actor && (await deps.customer?.(call.actor).catch(() => false))) return { by: call.actor, owner: call.actor };
       throw new InviteError("forbidden", `${what} is for an admin, or a customer, on one of ${pkg}'s own pages`);
     };
+    /** Strut's own invites count as this package's when it answers `human` here. */
+    const strutOwn = (): { strutOwn?: true } => (deps.humanProvider?.() === pkg ? { strutOwn: true } : {});
     return Object.freeze({
       async create(o: PackageInviteInput) {
         const who = await caller("making an invite");
@@ -148,19 +158,19 @@ export function invitesDoor(deps: InvitesDoorDeps): InvitesDoor {
       },
       async list() {
         const who = await caller("listing invites");
-        const out = await service().list({ base: base(), package: pkg, ...(who.owner ? { owner: who.owner } : {}) });
+        const out = await service().list({ base: base(), package: pkg, ...strutOwn(), ...(who.owner ? { owner: who.owner } : {}) });
         // A web invite's QR, as staff's list draws it: what staff show a person to scan.
         const invites = await Promise.all(out.invites.map((v) => (v.peel === false ? withQr(packageView(v)) : packageView(v))));
         return { ...out, invites };
       },
       async cancel(code: string) {
         const who = await caller("cancelling an invite");
-        return service().cancel(code, { package: pkg, ...(who.owner ? { owner: who.owner } : {}) });
+        return service().cancel(code, { package: pkg, ...strutOwn(), ...(who.owner ? { owner: who.owner } : {}) });
       },
       async take(o: { token?: string } = {}) {
         if (!call.actor) throw new InviteError("forbidden", "an invite is taken by a person: this call has none");
         if (o.token !== undefined && typeof o.token !== "string") throw new InviteError("bad_request", "token is what an invite's link carried");
-        const invites = await service().take({ package: pkg, person: call.actor, ...(o.token ? { token: o.token } : {}) });
+        const invites = await service().take({ package: pkg, ...strutOwn(), person: call.actor, ...(o.token ? { token: o.token } : {}) });
         return { invites };
       },
     });

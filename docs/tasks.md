@@ -740,7 +740,12 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   `package-invites.ts`): the same invites, opening its app, with no kind of
   work, so the task store gives nothing by them (`t: []`, and `ofPerson`
   skips them); `live` and `spent` are invites.ts's, which `enterInvite`
-  reaches through createStrut.
+  reaches through createStrut. Strut's own invites count as the box's
+  human-provider package's (`provides.human`; docs/payments.md "STRUT'S OWN
+  INVITES"): once a box's work moves there, its admin lists and cancels them,
+  and a person who opens one for the first time comes in by it on the
+  package's pages, as by its own. The task store still gives its own work by
+  them.
   Open work lets anyone in on their first `task/next` (ruling 9). `a=` lives
   only in the link; the mixer keeps code → starting sats and the core
   ignores a section it does not know.

@@ -4565,6 +4565,14 @@ the package's), or one of staff's (`no_worker_app`, `no_pay_credential`,
 strut's own invite, another package's, one cancelled or one another person
 took, gives nothing.
 
+Strut's own invites (staff's, §17.2) count as the package's that answers
+`human` on the box (`provides.human`), and as no other's: its `list` shows
+them beside its own (with `takenBy`, also a Sphinx invite someone came in by
+in strut's task store), its `cancel` cancels them, and its `take` hands them
+to the person who comes in by one, as its own — except a Sphinx invite
+someone else already came in by in the task store. A customer's `list` and
+`cancel` never reach them.
+
 ```ts
 // steps/next.ts of a package with requires.invites: true
 const { invites } = await ctx.services.invites!.take({ token: cfg.invite });
