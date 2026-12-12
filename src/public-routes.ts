@@ -99,6 +99,10 @@ export interface PublicRouteDeps {
   };
   /** The headers an app's document is served with (it runs: it is the app). */
   documentHeaders?: (path: string) => Record<string, string>;
+  /** The app that opens in place of `name` while `name` is not in the public
+   *  view: for `strut/tasks`, the box's worker page (src/apps/tasks-seed.ts
+   *  `tasksStandIn`). Null or left out: none. */
+  standIn?: (name: string) => Promise<string | null | undefined>;
   /** A worker invite's short link (`GET /public/i/:code`): active with its full join link, claimed when already used, or expired otherwise. */
   inviteLink?: (short: string, base: string) => Promise<ShortInviteResolution | undefined>;
   /** The server's name (its brand's, src/brand.ts), for the invite page. */
@@ -605,13 +609,23 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     return c.json({ app: name }, 200, { "cache-control": "no-store" });
   });
 
+  /** The app a name opens: its new name when it was renamed
+   *  (src/apps/renamed.ts), and for one out of the public view, the app that
+   *  stands in for it (`standIn`: Tasks, the box's worker page). The
+   *  answer's `name` is the app's own, which the visitor's host hosts. */
+  const opened = async (asked: string): Promise<string> => {
+    const name = renamedApp(asked);
+    if (!deps.standIn || (await surface.get()).apps.some((a) => a.name === name)) return name;
+    return (await deps.standIn(name).catch(() => null)) ?? name;
+  };
+
   // The page itself: the document of the version the public view serves,
   // carrying the PUBLIC identity (it opens `POST /public/mcp` for this app
   // and nothing else) and `<meta name="strut-public-view">`, which the kit
-  // reads as `useHost().public`. An app's old name (src/apps/renamed.ts)
-  // answers for its new one, here and below.
+  // reads as `useHost().public`. An app's old name (src/apps/renamed.ts),
+  // or one an app stands in for (`opened`), answers for it, here and below.
   app.get("/public/apps/:name{.+}/document", async (c) => {
-    const name = renamedApp(c.req.param("name"));
+    const name = await opened(c.req.param("name"));
     if (!deps.apps || !(await surface.get()).apps.some((a) => a.name === name)) return notPublic(c, `app "${name}"`);
     const doc = await deps.apps.document(name).catch(() => null);
     if (!doc) return notPublic(c, `app "${name}"`);
@@ -619,7 +633,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   });
 
   app.get("/public/apps/:name{.+}", async (c) => {
-    const name = renamedApp(c.req.param("name"));
+    const name = await opened(c.req.param("name"));
     if (!deps.apps || !(await surface.get()).apps.some((a) => a.name === name)) return notPublic(c, `app "${name}"`);
     const info = await deps.apps.info(name).catch(() => null);
     return info ? c.json(withLinks(info, c)) : notPublic(c, `app "${name}"`);
