@@ -346,6 +346,33 @@ describe("a package answers the human step", () => {
     assert.deepEqual(after.calls.find((c) => c["step"] === "cancel" && c["id"] === ask.id), { step: "cancel", id: ask.id, workflow: "pets", runId });
   });
 
+  it("the cancel of a live run, its ask parked beside a branch still running, is told to the package's cancel step", async () => {
+    await workspace.publishWorkflow("watched", "v1", {
+      steps: [
+        { id: "review", type: "human", config: { task: "match" }, depends: [] },
+        { id: "watch", type: "loop", config: { maxIterations: 10000, until: "{{ false }}", body: { id: "tick", type: "wait", config: { durationMs: 10 } } }, depends: [] },
+      ],
+    });
+    const runId = await launch(strut, "watched");
+    const deadline = Date.now() + 3000;
+    while (!(await strut.store.getRunEvents("watched", runId)).some((e) => e.type === "step.parked" && e.path === "watched/review")) {
+      if (Date.now() > deadline) throw new Error("the ask never parked");
+      await sleep(10);
+    }
+    const ask = (await storeOf(strut)).asks.find((a) => a.runId === runId)!;
+    assert.equal(ask.status, "open");
+    assert.equal((await strut.store.getRunSummary("watched", runId))?.status, undefined, "the run is live, not waiting");
+
+    const res = await strut.app.request(`/workflows/watched/runs/${runId}/cancel`, { method: "POST" });
+    assert.equal(res.status, 202);
+    const done = await ended(strut, "watched", runId);
+    assert.equal(done.status, "cancelled");
+    assert.equal(done.waitingOn, undefined);
+    const after = await storeOf(strut);
+    assert.equal(after.asks.find((a) => a.id === ask.id)!.status, "cancelled", "nothing left for a worker to pick");
+    assert.deepEqual(after.calls.find((c) => c["step"] === "cancel" && c["id"] === ask.id), { step: "cancel", id: ask.id, workflow: "watched", runId });
+  });
+
   it("refused where nothing could wake the run: a single-step run", async () => {
     const r = await runSingleStep("human", strut.getRegistry(), strut.services, { config: { task: "match" }, literalConfig: true });
     assert.equal(r.status, "error");

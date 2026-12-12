@@ -758,7 +758,11 @@ edited and run again in real sandboxes, as uid 1000).
   (the cancel came after their last checkpoint — a woken run cancelled
   while its parked steps run again): `run.cancelled`, and its end hook
   (`RunEndInfo { status: "cancelled", waitingOn }`) tells each target's
-  source, as a cancel of a waiting run does. A park lets go of the run's
+  source, as a cancel of a waiting run does. So does a run cancelled while
+  a branch is still running beside one that parked (a `human` step beside
+  a watch loop, an iteration of a `foreach` after one that parked): the
+  cancel wins and carries their targets (`cancelWithParked`), so no task
+  is left open for a worker to pick. A park lets go of the run's
   job; on any durable resume `job/dir`'s replay takes it again
   (`StepDef.onReplay`, above). A park fails the step (`park_refused:`) where nothing
   could wake the run: no source for the prefix, a single-step run, a
@@ -833,7 +837,7 @@ an error a step lets ESCAPE (a callback's throw, a promise it never awaits) fail
 
 ### `src/park.ts`
 
-PARKED RUNS (plans/human-steps.md §2, RUN_CONTROL_SPEC §5.6): a run that waits for something outside it leaves memory and comes back by durable resume. `ParkedError` / `isParkedError` / `mergeParked` (what `ctx.park("<prefix>:<id>")` throws; the runner's `step.parked`, `run.waiting`, the `waiting` summary with `waitingOn`), `parkPrefix`, the WAITING INDEX (`FileWaitingIndex`: one file a run under `<dataDir>/parking/` until it really ends; `MemoryWaitingIndex`) and `createParking` — the wake's bookkeeping over seams createStrut fills: `register(prefix, { settled, cancelled? })` → `{ wake(workflow, runId) }` (registering asks the source about every run already waiting on its prefix: a settle across a restart wakes at the next boot), `parked` (indexed, each target asked whether it settled: no lost wake), `released` (a wake held while the run was live goes when its controller lets go), `ended`, `cancelled` (each source told), `flush` (the drain lifted); wakes for one run within `wakeDelayMs` are one resume. `strut.parking.register` is the door; the bag's `parking` is what `ctx.park` asks (`accepts(on)`) and how a source kept by steps wakes a run (`wake(workflow, runId)`, the same wake a registered source's waker makes)
+PARKED RUNS (plans/human-steps.md §2, RUN_CONTROL_SPEC §5.6): a run that waits for something outside it leaves memory and comes back by durable resume. `ParkedError` / `isParkedError` / `mergeParked` (what `ctx.park("<prefix>:<id>")` throws; the runner's `step.parked`, `run.waiting`, the `waiting` summary with `waitingOn`), `cancelWithParked` / `parkTargets` (a cancel beside branches that parked carries their targets to the run's end), `parkPrefix`, the WAITING INDEX (`FileWaitingIndex`: one file a run under `<dataDir>/parking/` until it really ends; `MemoryWaitingIndex`) and `createParking` — the wake's bookkeeping over seams createStrut fills: `register(prefix, { settled, cancelled? })` → `{ wake(workflow, runId) }` (registering asks the source about every run already waiting on its prefix: a settle across a restart wakes at the next boot), `parked` (indexed, each target asked whether it settled: no lost wake), `released` (a wake held while the run was live goes when its controller lets go), `ended`, `cancelled` (each source told), `flush` (the drain lifted); wakes for one run within `wakeDelayMs` are one resume. `strut.parking.register` is the door; the bag's `parking` is what `ctx.park` asks (`accepts(on)`) and how a source kept by steps wakes a run (`wake(workflow, runId)`, the same wake a registered source's waker makes)
 
 ### `src/journal.ts`
 

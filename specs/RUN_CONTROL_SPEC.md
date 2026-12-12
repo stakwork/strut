@@ -556,8 +556,12 @@ controller on a parked outcome: cancelling, the run finalizes `cancelled`
 (`run.cancelled`, never `run.waiting`), and its teardown carries what the
 parked branches waited on (`RunEndInfo { status: "cancelled", waitingOn }`)
 so each target's source is told (`cancelled(on)`), as for a cancel of a
-waiting run: the `task` source closes the run's open tasks. (A cancel after
-every branch FINISHED still ends `success`: the work was done.)
+waiting run: the `task` source closes the run's open tasks. A cancel that
+stops a branch still running beside parked ones (a `human` step beside a
+watch loop; a `foreach` iteration after one that parked) is the same: the
+flow's outcome is cancelled, and the CancelledError carries the parked
+branches' targets to the teardown. (A cancel after every branch FINISHED
+still ends `success`: the work was done.)
 
 **Where a park fails the step instead** (`park_refused:`, an ordinary
 error) — wherever nothing could wake the run: a prefix no source
