@@ -221,10 +221,9 @@ export function createPushes(deps: PushesDeps): Pushes {
       const name = pkg.manifest.package;
       if (pkg.manifest.bundle) throw new PushRefusal("release_refused", `${name} is a bundle: a bundle is followed from its repository, never pushed`);
       return deps.oneAtATime(async () => {
-        const { info } = await deps.catalog.publisher.ensure();
-        if (info.name && name.split("/")[0] !== info.name) {
-          throw new PushRefusal("release_refused", `${name} is not under this strut server's publisher ${info.name}: a package pushed here is named ${info.name}/<name>`);
-        }
+        // Any name: a box keeps a package under a name it doesn't hold
+        // (package-homes Decided 36); only the store binds one (publisher.ts).
+        await deps.catalog.publisher.ensure();
         const all = await read();
         if (all.some((r) => r.digest === pkg.digest && r.state === "waiting")) throw new PushRefusal("release_present", `${name} at ${pkg.digest} waits for review already`);
         const current = await onMain(name);
@@ -362,9 +361,6 @@ export interface PushSenderDeps {
    *  on the box's own latest as a push from elsewhere lands there. Without
    *  it, nothing commits here. */
   box?: Pushes;
-  /** This box's publisher name, when it has one: only a package under it is
-   *  kept here (`homePlan`). */
-  publisherName?(): Promise<string | undefined>;
 }
 
 export interface SendOutcome {
@@ -402,9 +398,6 @@ export interface PushSender {
   plan(pkg: string, peer: string, actor?: string): Promise<{ base?: { version?: string; digest: string }; changes: PackageChange[]; reachable: boolean; membersPush?: string }>;
 }
 
-/** A manifest's keys a build here writes: any other a release carries is
- *  kept in its own `strut.yaml` (a git repo's), and a push would drop it. */
-const BUILT_KEYS = new Set(["package", "version", "description", "license", "requires"]);
 /** `1.4.0` → `1.4.1`; none for a label that is not three numbers. */
 const nextPatch = (v?: string) => {
   const m = /^(\d+)\.(\d+)\.(\d+)$/.exec(v ?? "");
@@ -453,6 +446,8 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
       ...(picked ? p : { workflows: here!.workflows, steps: here!.steps, apps: here!.apps, concepts: named("concept"), types: named("type") }),
       ...(p.description !== undefined ? { description: p.description } : {}),
       ...(p.license !== undefined ? { license: p.license } : {}),
+      // What the release holds that a build does not write goes on with it (Decided 34).
+      ...(from ? { keep: { manifest: from.manifest, dir: from.dir, files: from.files } } : {}),
     };
   };
 
@@ -474,15 +469,6 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
    *  comes back as an answer; any other is thrown. */
   const attempt = async (input: { peer?: string; package: string; version?: string; picks?: PushPicks; actor?: string; message?: string; waiting?: boolean }, base: string | undefined, from: CachedPackage | undefined) => {
     const built = await deps.build(await requestOf(input.package, input, from));
-    // What the release holds that a build here does not write: a key of its
-    // `strut.yaml`, or a file beside it (`serve.yaml`). It is a git repo's.
-    const lost = [
-      ...Object.keys(from?.manifest ?? {}).filter((k) => !BUILT_KEYS.has(k) && JSON.stringify((from!.manifest as Record<string, unknown>)[k]) !== JSON.stringify((built.manifest as Record<string, unknown>)[k])),
-      ...(from?.files ?? []).filter((f) => !f.includes("/") && !built.files.includes(f)),
-    ];
-    if (lost.length) {
-      throw new PushRefusal("release_refused", `${input.package} holds ${lost.join(", ")}, which a build here does not write: it is kept in a git repository, and changed there`);
-    }
     if (from && (await unchanged(built, from))) throw new PushRefusal("release_present", `nothing changed here since ${input.package} ${from.manifest.version} (${base})`);
     const tar = await packTar(built.dir, built.files);
     if (input.peer === undefined) {
@@ -560,10 +546,6 @@ export function createPushSender(deps: PushSenderDeps): PushSender {
       };
     },
     async homePlan(pkg) {
-      // A box with a publisher name keeps only packages under it: its
-      // catalog refuses any other (`push`), so no Commit… is offered for one.
-      const name = await deps.publisherName?.();
-      if (name && pkg.split("/")[0] !== name) return undefined;
       const installed = await installedOf(pkg);
       if (installed?.door === "repo") return undefined;
       const team = installed ? await deps.subscriptions.team(pkg) : undefined;

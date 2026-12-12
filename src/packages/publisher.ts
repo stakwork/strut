@@ -391,6 +391,11 @@ async function commit(deps: CatalogDeps, fleet: Draft, touched?: Touched): Promi
   const prevPublic = await base(deps.publicCatalogs);
   const nextPublic = info?.public ? projectPublic(fleet, prevPublic, publicChannels) : undefined;
   for (const t of nextPublic ? moved.filter((m) => publicChannels.includes(m.channel)) : []) {
+    // The store binds a name to one publisher: a package kept here under a
+    // name this server doesn't hold never goes on it (package-homes Decided 36).
+    if (info?.name && t.package.split("/")[0] !== info.name) {
+      throw new Error(`catalog_name_not_held: ${t.package} is not under this server's publisher name, ${info.name}: the store binds a name to one publisher, so it can't go on the store from here`);
+    }
     const digest = fleet.channels?.[t.channel]?.[t.package];
     const release = fleet.packages[t.package]?.releases.find((r) => r.digest === digest);
     const missing = privateRequirements(nextPublic!, release);

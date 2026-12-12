@@ -199,10 +199,13 @@ export interface KeptStore {
   remove(target: TakedownTarget): Promise<void>;
   /** The bytes of the tars kept here for a key, on disk; undefined when the store keeps nothing for it. */
   usage(key: string): Promise<number | undefined>;
+  /** Wait for the sends under way, and take none after (`kept_closed`):
+   *  nothing is written under the store's folder once it returns. */
+  close(): Promise<void>;
 }
 
 /** A send door's error code → its HTTP status. */
-export const KEPT_ERROR_STATUS: Record<string, 400 | 401 | 403 | 404 | 409 | 410 | 413 | 429> = {
+export const KEPT_ERROR_STATUS: Record<string, 400 | 401 | 403 | 404 | 409 | 410 | 413 | 429 | 503> = {
   kept_invalid: 400,
   catalog_invalid: 400,
   catalog_noncanonical: 400,
@@ -217,6 +220,7 @@ export const KEPT_ERROR_STATUS: Record<string, 400 | 401 | 403 | 404 | 409 | 410
   kept_over_limit: 413,
   kept_taken_down: 410,
   kept_busy: 429,
+  kept_closed: 503,
 };
 
 interface Held {
@@ -246,9 +250,11 @@ export function createKeptStore(deps: KeptStoreDeps): KeptStore {
   const tarsDir = (key: string) => join(keyDir(key), "tars");
   const tarFile = (key: string, digest: string) => join(tarsDir(key), `${digest.slice("sha256:".length)}.tar`);
 
-  // One change at a time per key.
+  // One change at a time per key; none once the store is closed.
   const chains = new Map<string, Promise<unknown>>();
+  let closed = false;
   const serial = <T>(key: string, fn: () => Promise<T>): Promise<T> => {
+    if (closed) return Promise.reject(new Error("kept_closed: this store is closing — send it again once it is back"));
     const next = (chains.get(key) ?? Promise.resolve()).then(fn);
     const settled = next.catch(() => undefined);
     chains.set(key, settled);
@@ -538,6 +544,11 @@ export function createKeptStore(deps: KeptStoreDeps): KeptStore {
       let bytes = 0;
       for (const digest of await heldTars(key)) bytes += (await stat(tarFile(key, digest)).catch(() => ({ size: 0 }))).size;
       return bytes;
+    },
+
+    async close() {
+      closed = true;
+      while (chains.size) await Promise.allSettled([...chains.values()]);
     },
   };
   return store;

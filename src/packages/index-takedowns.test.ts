@@ -357,6 +357,43 @@ describe("a takedown's kept files, after its days", () => {
     await index.takedowns.sweep();
     assert.ok(!existsSync(join(dir, "kept", signer.key)));
     assert.equal(await index.kept.usage(signer.key), undefined);
-    index.close();
+    await index.close();
+  });
+
+  it("closing waits for a sweep under way and runs none after, so nothing is deleted once close returns", async () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    let clock = Date.parse("2026-12-11T00:00:00Z");
+    const dir = join(root, "index");
+    const index = createPackageIndex({
+      secrets: new MemorySecretStore(),
+      dir,
+      cache: new PackageCache(join(root, "cache")),
+      keep: { floorBytes: 0 },
+      now: () => clock,
+      fetch: (async () => new Response("no", { status: 404 })) as typeof fetch,
+    });
+    const signer = keyFromSeed(Buffer.alloc(32, 6));
+    await index.setRow("shut", { key: signer.key, urls: [keptCatalogUrl("http://store.test", signer.key)] }, { crawl: false });
+    const tar = Buffer.alloc(200, 3);
+    const digest = `sha256:${"2".repeat(64)}`;
+    const card = canonicalJson(sealCard({ v: 1, key: signer.key, seq: 1, packages: { "shut/pkg": { releases: [{ version: "1.0.0", digest, tar: { sha256: sha(tar), infohash: "0".repeat(40) } }] } } }, signer.privateKey));
+    await index.kept.putCatalog(signer.key, Buffer.from(card));
+    await index.kept.putTar(signer.key, sha(tar), tar);
+    await index.takedowns.takeDown({ key: signer.key, package: "shut/pkg", reason: "bad" });
+    clock += 31 * DAY;
+    const file = join(dir, "kept", signer.key, "tars", `${digest.slice("sha256:".length)}.tar`);
+    assert.ok(existsSync(file));
+
+    // A sweep under way when close is called: close returns only once it has, and it stops before its next takedown.
+    let settled = false;
+    const sweeping = index.takedowns.sweep().then(() => (settled = true));
+    await index.close();
+    assert.equal(settled, true, "close waited for the sweep");
+    await sweeping;
+    // None after close: the file past its days stays, and the takedown is not marked.
+    assert.deepEqual(await index.takedowns.sweep(), []);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.ok(existsSync(file), "nothing is deleted once close returns");
+    assert.equal((await index.takedowns.list()).takedowns[0]!.deletedAt, undefined);
   });
 });

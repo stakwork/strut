@@ -22,6 +22,10 @@
  * the days everything is as it was; after them the files come back with the
  * publisher's next send.
  *
+ * CLOSING: `close()` waits for a sweep under way (it stops before its next
+ * takedown) and the changes being written, and no sweep starts after, so
+ * nothing is deleted once it returns; the index's own `close()` calls it.
+ *
  * An owner's DELIST of a kept row (`DELETE /index/:prefix`, ./index.ts
  * `removeRow`) is a takedown of its publisher when it was the key's last
  * kept row, with the reason `delisted`: its kept files go after the same
@@ -131,8 +135,10 @@ export interface Takedowns {
   takeDown(target: TakedownTarget & { reason: string; by?: string }): Promise<Takedown>;
   /** Lift the takedown of exactly that target. */
   restore(target: TakedownTarget): Promise<Takedown>;
-  /** Delete the kept files of every takedown past its days; returns those swept. */
+  /** Delete the kept files of every takedown past its days; returns those swept. None after `close`. */
   sweep(): Promise<Takedown[]>;
+  /** Wait for a sweep under way and the changes being written, and start no sweep after. */
+  close(): Promise<void>;
 }
 
 const sameTarget = (a: TakedownTarget, b: TakedownTarget) => a.key === b.key && a.package === b.package && a.digest === b.digest;
@@ -199,6 +205,7 @@ export function createTakedowns(deps: TakedownsDeps): Takedowns {
     (pkg !== undefined && digest !== undefined ? list.find((t) => t.key === key && t.package === pkg && t.digest === digest) : undefined);
 
   let sweeping: Promise<Takedown[]> | undefined;
+  let closed = false;
 
   return {
     days: deps.days,
@@ -269,9 +276,11 @@ export function createTakedowns(deps: TakedownsDeps): Takedowns {
     },
 
     sweep() {
+      if (closed) return Promise.resolve([]);
       sweeping ??= (async () => {
         const swept: Takedown[] = [];
         for (const due of (await allTakedowns()).filter((t) => !t.deletedAt && Date.parse(t.until) <= now())) {
+          if (closed) break;
           await deps.deleteFiles(due);
           // Marked only if it is still the takedown: a restore in between leaves it lifted.
           const marked = await serial(async () => {
@@ -290,6 +299,12 @@ export function createTakedowns(deps: TakedownsDeps): Takedowns {
         sweeping = undefined;
       });
       return sweeping;
+    },
+
+    async close() {
+      closed = true;
+      await sweeping?.catch(() => undefined);
+      await chain;
     },
   };
 }

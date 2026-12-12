@@ -429,8 +429,10 @@ export interface PackageIndex {
   countInstall(ping: InstallPing): Promise<{ counted: boolean; reason?: string }>;
   /** A package's installs; zeros when none was counted. */
   installs(name: string): InstallStats;
-  /** Close the installs file. */
-  close(): void;
+  /** Wait for the takedowns' sweep, the kept store's sends under way and
+   *  the crawls in flight, start none after, and close the installs file:
+   *  nothing is written or deleted under the index's folder once it returns. */
+  close(): Promise<void>;
   /** The KEPT store (./index-kept.ts): the catalogs and tars publishers with
    *  a kept row send here, served at the address their row names. */
   kept: KeptStore;
@@ -820,10 +822,13 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     await rename(tmp, liveFile(prefix));
     return state;
   };
+  // Set by close(): no crawl starts after it, the one a kept catalog's change starts included.
+  let closed = false;
   const liveInFlight = new Map<string, Promise<LiveState>>();
   const crawlLive = (prefix: string, row: IndexLiveRow): Promise<LiveState> => {
     const running = liveInFlight.get(prefix);
     if (running) return running;
+    if (closed) return Promise.resolve({ prefix, url: row.url, checkedAt: "" });
     const p = crawlLiveOne(prefix, row).finally(() => liveInFlight.delete(prefix));
     liveInFlight.set(prefix, p);
     return p;
@@ -845,6 +850,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
   const crawlPrefix = (prefix: string, row: IndexRow): Promise<CrawlState> => {
     const running = inFlight.get(prefix);
     if (running) return running;
+    if (closed) return Promise.resolve({ prefix, key: row.key });
     const p = crawlOne(prefix, row).finally(() => inFlight.delete(prefix));
     inFlight.set(prefix, p);
     return p;
@@ -1196,7 +1202,13 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       const db = counts(false);
       return db ? db.stats(name, now()) : noInstalls();
     },
-    close() {
+    async close() {
+      closed = true;
+      // The takedowns' sweep first: it deletes through the kept store, which closes next.
+      await takedowns.close();
+      // The kept store's sends next: one that makes a catalog current asks for a crawl, which no longer starts.
+      await kept.close();
+      while (inFlight.size || liveInFlight.size) await Promise.allSettled([...inFlight.values(), ...liveInFlight.values()]);
       installsDb?.close();
       installsDb = undefined;
     },
