@@ -178,7 +178,7 @@ import { LISTING_MAX_BYTES, baseProblem, hostPatternProblem, perMinute, reposPro
 import { LISTING_ERROR_STATUS, LISTING_REQUESTS_PER_MINUTE, createRequestsDesk, type RequestsDesk } from "./packages/index-requests.js";
 import { KEEP_DEFAULTS, KEPT_CATALOG_MAX_BYTES, KEPT_ERROR_STATUS, KEPT_SENDS_PER_MINUTE, keepLimitsFromEnv, keptUrlsFor, type KeepLimits } from "./packages/index-kept.js";
 import { REPORTS_PER_MINUTE, REPORT_MAX_BYTES, TAKEDOWN_ERROR_STATUS, takedownDaysFromEnv, type Takedown } from "./packages/index-takedowns.js";
-import { LISTINGS_FILE, createPublisherListings } from "./packages/publisher-listings.js";
+import { KEPT_RETRY_MS, LISTINGS_FILE, createPublisherListings, type PublisherListings } from "./packages/publisher-listings.js";
 import { packageCache } from "./packages/cache.js";
 import { graphTypesResolver, workspaceFences, type FenceDoors } from "./packages/fence.js";
 import { payDoor } from "./payments/package-pay.js";
@@ -1088,6 +1088,11 @@ export interface Strut<TServices = unknown> {
    *  peers' installed packages — what `/packages/indexes` and
    *  `/packages/search` are over. */
   indexes: PackageIndexes;
+
+  /** This strut's asks to be listed on those indexes, and its sends to a
+   *  store that keeps its packages (src/packages/publisher-listings.ts):
+   *  what `/publisher/listings` is over; `retry` sends what has not landed. */
+  listings: PublisherListings;
 
   /** Reads over the claims layer (plans/claims.md) — null unless the
    *  workspace is graph-backed AND the layer is on (`StrutOptions.claims`):
@@ -7269,8 +7274,20 @@ export async function createStrut<TServices = unknown>(
   });
   const catalogDeps = { publisher, catalogs: catalogStore(dataDir), publicCatalogs: publicCatalogStore(dataDir) };
   // This strut's asks to be LISTED on the indexes it follows
-  // (plans/index-listing.md §1; src/packages/publisher-listings.ts).
-  const listings = createPublisherListings({ file: join(packageStore.root, LISTINGS_FILE), indexes, publisher });
+  // (plans/index-listing.md §1; src/packages/publisher-listings.ts), and what
+  // it sends a store that KEEPS its packages (plans/store-keeps-the-file.md
+  // item 3): the public catalog as served, and each public release's plain tar.
+  const listings = createPublisherListings({
+    file: join(packageStore.root, LISTINGS_FILE),
+    indexes,
+    publisher,
+    publicCatalog: () => catalogDeps.publicCatalogs.current(),
+    tarOf: async (pkg, digest) => {
+      const info = await packageStore.get(digest);
+      if (!info || info.manifest.package !== pkg) throw new Error(`kept_no_file: ${pkg} at ${digest} is not in this strut server's package cache`);
+      return packTar(info.dir, info.files);
+    },
+  });
   /** A publisher refusal's code → its status, else as a package refusal. */
   const catalogError = (c: Context, err: unknown) => {
     const code = /^([a-z_]+):/.exec(err instanceof Error ? err.message : String(err))?.[1] ?? "";
@@ -7333,16 +7350,26 @@ export async function createStrut<TServices = unknown>(
   // §1): a request sealed by the PUBLIC key, sent to the index strut beside
   // the followed card. Each followed index is a line: listed (read off its
   // signed card), what was asked last, and the answer. A person's act.
-  app.get("/publisher/listings", async (c) => c.json({ listings: await listings.list() }));
+  // `reachable`: an index can read this server at its address (STRUT_PUBLIC_URL,
+  // else the one this request came in on) — https at a public name. A server
+  // with none (a desktop) asks a store to KEEP its packages instead (`keep`).
+  app.get("/publisher/listings", async (c) => c.json({ listings: await listings.list(), reachable: !baseProblem(baseOfRequest(c)) }));
   const listingOutcome = (c: Context, out: Awaited<ReturnType<typeof listings.ask>>) => {
     if (out.status >= 200 && out.status < 300) return c.json({ ...out.answer, record: out.record }, out.status as 200 | 202);
     const status = out.status >= 400 && out.status < 500 ? (out.status as 400) : 502;
     return c.json({ error: (out.answer["error"] as string | undefined) ?? `the index answered ${out.status}`, record: out.record }, status);
   };
   app.post("/publisher/listings", async (c) => {
-    const body = await c.req.json<{ index?: unknown; base?: unknown; description?: unknown; url?: unknown; live?: unknown; repos?: unknown }>().catch(() => ({}) as Record<string, unknown>);
+    const body = await c.req.json<{ index?: unknown; base?: unknown; keep?: unknown; description?: unknown; url?: unknown; live?: unknown; repos?: unknown }>().catch(() => ({}) as Record<string, unknown>);
     if (typeof body.index !== "string") return c.json({ error: "index is the id of an index this strut server follows (GET /packages/indexes)" }, 400);
-    if (typeof body.base !== "string") return c.json({ error: "base is where this server is reached: an origin and at most one path segment (https://<swarm>:3355/lab)" }, 400);
+    // A KEPT listing (plans/store-keeps-the-file.md item 3): the index the caller
+    // names keeps what this server sends it, so it reads no address of this server's.
+    if (body.keep !== undefined && body.keep !== true) return c.json({ error: "keep is true, or left out" }, 400);
+    const keep = body.keep === true;
+    if (keep && (body.base !== undefined || body.live !== undefined || body.repos !== undefined)) {
+      return c.json({ error: "keep names no base, live or repos: the store keeps what this server sends it" }, 400);
+    }
+    if (!keep && typeof body.base !== "string") return c.json({ error: "base is where this server is reached: an origin and at most one path segment (https://<swarm>:3355/lab)" }, 400);
     if ((body.description !== undefined && typeof body.description !== "string") || (body.url !== undefined && typeof body.url !== "string") || (body.live !== undefined && typeof body.live !== "boolean")) {
       return c.json({ error: "description and url are strings, live a boolean" }, 400);
     }
@@ -7361,12 +7388,18 @@ export async function createStrut<TServices = unknown>(
       // an index could list, it mints nothing.
       const shown = (await catalogDeps.publicCatalogs.current())?.card.packages ?? {};
       if (body.live !== true && !inGit && !Object.keys(shown).some((p) => p.startsWith(`${name}/`))) {
-        throw new Error(`listing_nothing_public: this strut server has made no package under ${name}/ public — make one public, name the packages it keeps in git (repos), or ask for its public view (live: true)`);
+        throw new Error(
+          keep
+            ? `listing_nothing_public: this strut server has made no package under ${name}/ public — make one public first: the store keeps what this server made public`
+            : `listing_nothing_public: this strut server has made no package under ${name}/ public — make one public, name the packages it keeps in git (repos), or ask for its public view (live: true)`,
+        );
       }
+      const said = { ...(body.description !== undefined ? { description: body.description as string } : {}), ...(body.url !== undefined ? { url: body.url as string } : {}) };
+      if (keep) return listingOutcome(c, await listings.ask(body.index, { keep: true, ...said }));
       const badBase = baseProblem(body.base, { allowHttp: true });
       if (badBase) throw new Error(`listing_invalid: ${badBase}`);
       if (body.live === true || inGit) await oneAtATime(() => ensurePublicCatalog(catalogDeps));
-      return listingOutcome(c, await listings.ask(body.index, { base: body.base, ...(body.description !== undefined ? { description: body.description as string } : {}), ...(body.url !== undefined ? { url: body.url as string } : {}), ...(body.live !== undefined ? { live: body.live as boolean } : {}), ...(repos !== undefined ? { repos } : {}) }));
+      return listingOutcome(c, await listings.ask(body.index, { base: body.base as string, ...said, ...(body.live !== undefined ? { live: body.live as boolean } : {}), ...(repos !== undefined ? { repos } : {}) }));
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       const code = /^([a-z_]+):/.exec(message)?.[1] ?? "";
@@ -8546,6 +8579,9 @@ export async function createStrut<TServices = unknown>(
     const servePoll = opts.servePoll ?? (Number.isFinite(envServePoll) && envServePoll >= 0 ? envServePoll : SERVE_POLL_MINUTES);
     if (servePoll !== false && servePoll > 0) subscriptionTimers.push(setInterval(() => void served!.sync(), servePoll * 60_000));
   }
+  // A kept listing's send that did not land (src/packages/publisher-listings.ts):
+  // tried again at boot and every minute, until it does.
+  subscriptionTimers.push(setTimeout(() => void listings.retry(), 3_000), setInterval(() => void listings.retry(), KEPT_RETRY_MS));
   for (const t of subscriptionTimers) t.unref?.();
 
   app.delete("/packages/:publisher/:name", async (c) => {
@@ -13938,6 +13974,8 @@ export async function createStrut<TServices = unknown>(
     // before the stores go.
     for (const t of subscriptionTimers) clearTimeout(t);
     while (syncing.size) await Promise.allSettled([...syncing]);
+    // A send to a store that keeps this server's packages is cut off, its state written.
+    await listings.close();
     await imagesBooted;
     packageImages.close();
     // What the history still has waiting is committed before the stores go.
@@ -14274,6 +14312,7 @@ export async function createStrut<TServices = unknown>(
     history,
     index,
     indexes,
+    listings,
     payments,
     remote,
     ledger,
