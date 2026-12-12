@@ -6557,20 +6557,147 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
 }
 .account-panel {
-  width: min(280px, 100%);
+  width: min(304px, 100%);
+  max-height: calc(100vh - 72px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--sp-2);
-  padding: var(--sp-3);
-  border: 1px solid var(--border-strong);
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
   border-radius: var(--r-lg);
   background: var(--surface);
-  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.35);
 }
 .account-widget .btn { white-space: nowrap; }
 .account-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); }
+.account-head { padding: 0 2px; }
+.account-status { display: inline-flex; align-items: center; gap: 7px; font-weight: 700; color: var(--text); }
+.account-status-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); flex: none; }
+.account-ghost-btn {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: var(--r-md);
+  cursor: pointer;
+}
+.account-ghost-btn:hover { background: var(--surface-2); color: var(--text); }
 .account-num { font-variant-numeric: tabular-nums; color: var(--text-muted); }
-.account-note { color: var(--text-muted); font-size: 12px; overflow-wrap: anywhere; }
+.account-note { color: var(--text-muted); font-size: 12px; line-height: 1.45; overflow-wrap: anywhere; }
+.account-balance-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+}
+.account-balance-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: 0 2px;
+  flex-wrap: nowrap;
+}
+.account-balance-sats {
+  font-size: 20px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  color: var(--text);
+  white-space: nowrap;
+}
+.account-balance-fiat {
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+.account-withdraw-btn {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: var(--r-md);
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.account-recovery {
+  border-top: 1px solid var(--border);
+  padding-top: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.account-recovery-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+.account-recovery-head svg { color: var(--text-muted); flex: none; }
+.account-recovery-text {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--text-muted);
+}
+.account-recovery-actions {
+  display: flex;
+  gap: var(--sp-2);
+  margin-top: 2px;
+}
+.account-soft-btn {
+  flex: 1;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: var(--r-md);
+  padding: 8px 10px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.account-soft-btn:hover { border-color: var(--border-strong); filter: brightness(1.04); }
+.account-soft-btn.is-ok { border-color: var(--ok); color: var(--ok); }
+.account-qr-wrap {
+  padding: var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+.account-qr-card {
+  width: 148px;
+  height: 148px;
+  padding: 6px;
+  border-radius: var(--r-md);
+  background: #ffffff;
+  border: 1px solid var(--border);
+}
+.account-qr-card svg { display: block; width: 100%; height: 100%; }
+.account-qr-cap {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-align: center;
+}
 .account-collapse {
   align-self: flex-end;
   padding: 0;
@@ -6580,6 +6707,116 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
   font: inherit;
   font-size: 12px;
   cursor: pointer;
+}
+.account-collapse:hover { color: var(--text-muted); }
+
+/* Centered first-visit link-safety card (components/LinkSafetyCard.tsx):
+   rendered in AppHost at z-index 5 (above AccountWidget at 4, below CameraSheet
+   at 6), only for web (p256:) visitors and never inside Peel. Styled exclusively
+   with strut's /brand-mapped CSS variables. */
+.link-safety-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+.link-safety-card {
+  width: min(332px, 100%);
+  max-height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: 22px 20px 18px;
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.35);
+  font-size: 13px;
+}
+.link-safety-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+}
+.link-safety-emblem {
+  width: 44px;
+  height: 44px;
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+.link-safety-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+  color: var(--text);
+}
+.link-safety-points {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.link-safety-point {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  line-height: 1.42;
+  color: var(--text-muted);
+}
+.link-safety-point-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.link-safety-point-text strong {
+  color: var(--text);
+  font-weight: 700;
+}
+.link-safety-ico {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-md);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin-top: 1px;
+}
+.link-safety-ico.is-keep { color: var(--accent); }
+.link-safety-ico.is-private { color: var(--warning); }
+.link-safety-cta {
+  width: 100%;
+  min-height: 44px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 700;
+  justify-content: center;
 }
 
 /* The host's camera (components/CameraSheet.tsx): over the app's frame, which

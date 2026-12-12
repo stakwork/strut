@@ -9,7 +9,9 @@ import { nativeWalletApp, signInNote, type SignInAsk, type WalletAsk } from "../
 import { strangerDocument } from "../remote-app";
 import type { ClaimEnd, PaymentRequired, PayOutcome } from "../visitor-pay";
 import { AccountWidget } from "./AccountWidget";
+import { LinkSafetyCard } from "./LinkSafetyCard";
 import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, workerPackageOf, type PlacementController } from "../account-widget";
+import { dismissLinkSafety, inviteCodeOf, shouldShowLinkSafety } from "../link-safety";
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
 import { LiveVideoLayer } from "./LiveVideoLayer";
@@ -19,7 +21,7 @@ import type { CameraActionResult, CameraCapture, CameraPhoto, CameraScanResult }
 import { SignInSheet } from "./SignInSheet";
 import { WithdrawSheet } from "./WithdrawSheet";
 import { useHostWords } from "../use-host-words";
-import { signInSilently, signInWithKey, signInWithSphinx, usableMethods, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "../visitor-signin";
+import { signInSilently, signInWithKey, signInWithSphinx, usableMethods, visitorInfo, type SignInMethod, type VisitorSession, type WithdrawAnswer } from "../visitor-signin";
 
 // ── An app's page, hosted (plans/apps.md §7.3) ─────────────────────────────
 //
@@ -171,6 +173,12 @@ export function AppHost(props: {
   const [sessionTick, setSessionTick] = useState(0);
   /** The widget signed the visitor in or out: the frame loads again as the new viewer. */
   const [restart, setRestart] = useState(0);
+  /** Visitor identity & native host wallet for the first-visit link-safety card.
+   *  `hostWalletName === undefined` while still checking `hostWallet(window)` so
+   *  Peel never flashes the web card. */
+  const [visitorActor, setVisitorActor] = useState<string | undefined>(undefined);
+  const [hostWalletName, setHostWalletName] = useState<string | null | undefined>(undefined);
+  const [linkSafetyDismissed, setLinkSafetyDismissed] = useState(false);
   const handlers = useRef({ onMessage: props.onMessage, onNavigate: props.onNavigate, onReady: props.onReady });
   handlers.current = { onMessage: props.onMessage, onNavigate: props.onNavigate, onReady: props.onReady };
   const inputKey = props.toolInput ? JSON.stringify(props.toolInput) : "";
@@ -470,6 +478,43 @@ export function AppHost(props: {
     connRef.current?.setToolInput(toolInput.current);
   }, [inputKey]);
 
+  // First-visit web link-safety card: check native host wallet and signed-in
+  // visitor actor (never shown inside Peel or to non-p256 visitors).
+  useEffect(() => {
+    if (!visitor) {
+      setVisitorActor(undefined);
+      setHostWalletName(null);
+      return;
+    }
+    let on = true;
+    hostWallet(window).then(
+      (w) => on && setHostWalletName(w?.cap.wallet?.trim() || null),
+      () => on && setHostWalletName(null),
+    );
+    visitorInfo(from).then(
+      (i) => on && setVisitorActor(i.actor),
+      () => on && setVisitorActor(undefined),
+    );
+    return () => {
+      on = false;
+    };
+  }, [visitor, from, sessionTick, restart]);
+
+  useEffect(() => {
+    setLinkSafetyDismissed(false);
+  }, [visitorActor, app.name]);
+
+  const inviteCode = visitor && !from ? inviteCodeOf(app.name) : undefined;
+  const linkSafetyMode =
+    visitor && state.status === "ready" && hostWalletName !== undefined && !linkSafetyDismissed
+      ? shouldShowLinkSafety({
+          visitor,
+          actor: visitorActor,
+          walletName: hostWalletName ?? undefined,
+          inviteCode,
+        })
+      : null;
+
   return (
     <div class={`app-host${theme === "light" ? " light" : ""}`}>
       {/* Every app's attributes; the effect sets the version's before the srcdoc. */}
@@ -477,11 +522,21 @@ export function AppHost(props: {
       <LiveVideoLayer spots={liveVideo} onStatus={(s) => connRef.current?.liveVideoStatus(s)} />
       {account && visitor && (
         <AccountWidget
+          appName={app.name}
           placement={account.placement}
           api={account.api}
           tick={sessionTick}
           onSession={() => setRestart((n) => n + 1)}
           {...(from ? { from } : {})}
+        />
+      )}
+      {linkSafetyMode && (
+        <LinkSafetyCard
+          mode={linkSafetyMode}
+          onDismiss={() => {
+            if (visitorActor) dismissLinkSafety(visitorActor, linkSafetyMode);
+            setLinkSafetyDismissed(true);
+          }}
         />
       )}
       {payment && (

@@ -9,6 +9,8 @@ import {
   type GraphLink,
   type NodeParent,
 } from "./views/src/lib/node-graph-filter.js";
+import { columnForNeighbor, layoutSwimlanes, type LayoutNodeInput } from "./views/src/lib/node-graph-layout.js";
+import { edgeColor } from "./views/src/lib/colors.js";
 
 describe("NodeGraph per-node edge-type filter", () => {
   const links: GraphLink[] = [
@@ -111,5 +113,112 @@ describe("NodeGraph per-node edge-type filter", () => {
 
     hidden = clearNodeEdgeTypes(hidden, "job");
     assert.equal(hidden.size, 0);
+  });
+});
+
+describe("NodeGraph edge-grouped swimlane layout", () => {
+  it("maps incoming centre neighbours to -1, outgoing to +1, and expands outer columns outward", () => {
+    assert.equal(columnForNeighbor(0, "reverse"), -1);
+    assert.equal(columnForNeighbor(0, "forward"), 1);
+    assert.equal(columnForNeighbor(-1, "forward"), -2);
+    assert.equal(columnForNeighbor(-1, "reverse"), -2);
+    assert.equal(columnForNeighbor(1, "forward"), 2);
+    assert.equal(columnForNeighbor(1, "reverse"), 2);
+  });
+
+  it("places incoming swimlanes left of centre and outgoing swimlanes right of centre, grouped by edge type", () => {
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "job", node_type: "Concept", name: "Job", degree: 5, col: 0 },
+      { ref_id: "call1", node_type: "Run", name: "Run A", degree: 1, from: "job", col: -1, edgeType: "ACCESSED" },
+      { ref_id: "call2", node_type: "Run", name: "Run B", degree: 1, from: "job", col: -1, edgeType: "ACCESSED" },
+      { ref_id: "note1", node_type: "Note", name: "Summary", degree: 1, from: "job", col: -1, edgeType: "DERIVED_FROM" },
+      { ref_id: "pod", node_type: "Concept", name: "Pod", degree: 2, from: "job", col: 1, edgeType: "PARENT_OF" },
+      { ref_id: "plan", node_type: "Concept", name: "Plan", degree: 1, from: "job", col: 1, edgeType: "PARENT_OF" },
+    ];
+    const links: GraphLink[] = [
+      { source: "call1", target: "job", type: "ACCESSED" },
+      { source: "call2", target: "job", type: "ACCESSED" },
+      { source: "note1", target: "job", type: "DERIVED_FROM" },
+      { source: "job", target: "pod", type: "PARENT_OF" },
+      { source: "job", target: "plan", type: "PARENT_OF" },
+    ];
+
+    const layout = layoutSwimlanes({ rootId: "job", nodes, links });
+    assert.ok(layout.center);
+    assert.equal(layout.center.x, 0);
+
+    const incoming = layout.lanes.filter((l) => l.side === "incoming");
+    const outgoing = layout.lanes.filter((l) => l.side === "outgoing");
+    assert.equal(incoming.length, 2);
+    assert.equal(outgoing.length, 1);
+
+    for (const lane of incoming) assert.ok(lane.x + lane.width < layout.center.x);
+    for (const lane of outgoing) assert.ok(lane.x > layout.center.x + layout.center.width);
+
+    assert.equal(incoming[0]!.edgeType, "ACCESSED");
+    assert.equal(incoming[1]!.edgeType, "DERIVED_FROM");
+    assert.ok(incoming[0]!.y < incoming[1]!.y);
+
+    const accTrunk = layout.trunkEdges.find((e) => e.edgeType === "ACCESSED");
+    const parTrunk = layout.trunkEdges.find((e) => e.edgeType === "PARENT_OF");
+    assert.equal(accTrunk?.target, "job");
+    assert.equal(parTrunk?.source, "job");
+    assert.equal(layout.crossEdges.length, 0);
+  });
+
+  it("paginates dense swimlanes at defaultLimit, keeps expanded nodes visible, and supports collapsing", () => {
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "job", node_type: "Concept", name: "Job", degree: 10, col: 0 },
+      ...Array.from({ length: 10 }, (_, i) => ({
+        ref_id: `child-${i}`,
+        node_type: "Concept",
+        name: `Child ${String(i).padStart(2, "0")}`,
+        degree: 2,
+        from: "job",
+        col: 1,
+        edgeType: "PARENT_OF",
+      })),
+      { ref_id: "grandchild", node_type: "Concept", name: "Grandchild", degree: 1, from: "child-9", col: 2, edgeType: "PARENT_OF" },
+    ];
+    const links: GraphLink[] = [
+      ...Array.from({ length: 10 }, (_, i) => ({ source: "job", target: `child-${i}`, type: "PARENT_OF" })),
+      { source: "child-9", target: "grandchild", type: "PARENT_OF" },
+      { source: "child-0", target: "child-1", type: "DERIVED_FROM" },
+    ];
+
+    const layout = layoutSwimlanes({
+      rootId: "job",
+      nodes,
+      links,
+      expandedNodes: new Set(["child-9"]),
+      defaultLimit: 4,
+    });
+
+    const col1Lane = layout.lanes.find((l) => l.col === 1)!;
+    assert.equal(col1Lane.totalCount, 10);
+    assert.equal(col1Lane.shownCount, 4);
+    assert.equal(col1Lane.hiddenCount, 6);
+    assert.ok(layout.nodePositions.has("child-9"), "expanded node stays visible despite pagination");
+    assert.ok(layout.nodePositions.has("grandchild"), "2nd-hop child is placed in col +2");
+    assert.equal(layout.crossEdges.length, 1);
+    assert.equal(layout.crossEdges[0]!.type, "DERIVED_FROM");
+
+    const collapsed = layoutSwimlanes({
+      rootId: "job",
+      nodes,
+      links,
+      collapsedGroups: new Set([col1Lane.groupKey]),
+      expandedNodes: new Set(["child-9"]),
+      defaultLimit: 4,
+    });
+    assert.equal(collapsed.lanes.length, 1);
+    assert.equal(collapsed.lanes[0]!.collapsed, true);
+    assert.ok(!collapsed.nodePositions.has("grandchild"));
+  });
+
+  it("assigns semantic and deterministic colours for edge types", () => {
+    assert.equal(edgeColor("PARENT_OF"), "#f59e0b");
+    assert.equal(edgeColor("ACCESSED"), "#3b82f6");
+    assert.equal(edgeColor("CUSTOM_REL"), edgeColor("CUSTOM_REL"));
   });
 });

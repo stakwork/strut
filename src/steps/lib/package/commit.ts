@@ -113,7 +113,7 @@ export default defineStep({
     }
     if (!repo) {
       const here = await ctx.services?.packages?.installed?.(cfg.package).catch(() => undefined);
-      return { title, summary: notOpened(cfg.package, here, await ctx.services?.packages?.publisherName?.().catch(() => undefined)) };
+      return { title, summary: notOpened(cfg.package, here) };
     }
     const target = commitBranch(cfg, repo);
     const straight = target === repo.branch;
@@ -174,7 +174,7 @@ export default defineStep({
     const kept = !!(await packages?.homePlan?.(cfg.package).catch(() => undefined)) || !!(await teamOf(packages, cfg.package));
     if (packages?.repo && !kept && !(await packages.repo(cfg.package).catch(() => undefined))) {
       const here = await packages.installed?.(cfg.package).catch(() => undefined);
-      throw new Error(`package_repo_not_open: ${notOpened(cfg.package, here, await packages.publisherName?.().catch(() => undefined))}`);
+      throw new Error(`package_repo_not_open: ${notOpened(cfg.package, here)}`);
     }
     const door = packages?.commit;
     if (!door) throw new Error("package/commit needs strut's package door (ctx.services.packages.commit); the standard strut server provides it.");

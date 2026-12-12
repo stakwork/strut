@@ -160,7 +160,7 @@ import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
 import { DOCUMENT_FILE, readBuildInfo, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
-import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, unpackZip } from "./packages/archive.js";
+import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, readCapped, unpackZip } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
 import { buildPackage, type BuildRequest } from "./packages/build.js";
 import { createRepos, type RepoItem, type Repos } from "./packages/repos.js";
@@ -176,6 +176,7 @@ import { INDEXES_FILE, createIndexes, indexSubscriptionProblem, parseIndexesEnv,
 import { PUBLISHER_PREFIX, Z32_KEY, releaseFor, type IndexLiveRow, type IndexRow } from "./packages/card.js";
 import { LISTING_MAX_BYTES, baseProblem, hostPatternProblem, perMinute, reposProblem } from "./packages/listing.js";
 import { LISTING_ERROR_STATUS, LISTING_REQUESTS_PER_MINUTE, createRequestsDesk, type RequestsDesk } from "./packages/index-requests.js";
+import { KEEP_DEFAULTS, KEPT_CATALOG_MAX_BYTES, KEPT_ERROR_STATUS, KEPT_SENDS_PER_MINUTE, keepLimitsFromEnv, keptUrlsFor, type KeepLimits } from "./packages/index-kept.js";
 import { LISTINGS_FILE, createPublisherListings } from "./packages/publisher-listings.js";
 import { packageCache } from "./packages/cache.js";
 import { graphTypesResolver, workspaceFences, type FenceDoors } from "./packages/fence.js";
@@ -734,8 +735,13 @@ export interface StrutOptions<TServices = unknown> {
    *  STRUT_INDEX_AUTO_HOSTS, a JSON list of host patterns) are listed with no
    *  person, everything else waits for the operator; `reserved` (else
    *  STRUT_INDEX_RESERVED) adds to the names only the operator lists;
-   *  `allowHttp` takes a base on plain http (tests, a LAN). */
-  index?: boolean | { urls?: string[]; autoHosts?: string[]; reserved?: string[]; allowHttp?: boolean };
+   *  `allowHttp` takes a base on plain http (tests, a LAN).
+   *  THE KEPT STORE (plans/store-keeps-the-file.md; src/packages/index-kept.ts):
+   *  a publisher listed with `keep: true` sends its catalog and tars to
+   *  `/index/kept/:key/…`, open, and the index serves them; `keep` (else
+   *  STRUT_INDEX_KEEP_GB, _PACKAGE_MB, _RELEASES, _FLOOR_GB) sets its limits,
+   *  in bytes here. */
+  index?: boolean | { urls?: string[]; autoHosts?: string[]; reserved?: string[]; allowHttp?: boolean; keep?: Partial<KeepLimits> };
 
   /** The HISTORY (src/history.ts, plans/concept-history.md): the whole
    *  workspace as a package directory, committed to `<dataDir>/history.git`
@@ -1315,7 +1321,7 @@ export async function createStrut<TServices = unknown>(
   const voice = voiceConfig(opts.voice, bootEnv());
   // The package index role (src/packages/index.ts): on, its reads — and
   // its MCP door, `POST /index/mcp` — open to anyone.
-  const indexConfig = ((): { urls?: string[]; autoHosts?: string[]; reserved?: string[]; allowHttp?: boolean } | undefined => {
+  const indexConfig = ((): { urls?: string[]; autoHosts?: string[]; reserved?: string[]; allowHttp?: boolean; keep?: Partial<KeepLimits> } | undefined => {
     /** A JSON list of strings from the environment, each checked. */
     const envList = (name: string, check: (v: string) => string | undefined): string[] | undefined => {
       const raw = bootEnv()[name];
@@ -1333,7 +1339,7 @@ export async function createStrut<TServices = unknown>(
       }
       return list as string[];
     };
-    const listing = (cfg: { autoHosts?: string[]; reserved?: string[] }) => {
+    const listing = (cfg: { autoHosts?: string[]; reserved?: string[]; keep?: Partial<KeepLimits> }) => {
       for (const p of cfg.autoHosts ?? []) {
         const problem = hostPatternProblem(p);
         if (problem) throw new Error(`index.autoHosts: ${problem}`);
@@ -1341,7 +1347,8 @@ export async function createStrut<TServices = unknown>(
       for (const v of cfg.reserved ?? []) if (!PUBLISHER_PREFIX.test(v)) throw new Error(`index.reserved: ${JSON.stringify(v)} is not a publisher name`);
       const autoHosts = cfg.autoHosts ?? envList("STRUT_INDEX_AUTO_HOSTS", hostPatternProblem);
       const reserved = cfg.reserved ?? envList("STRUT_INDEX_RESERVED", (v) => (PUBLISHER_PREFIX.test(v) ? undefined : `${JSON.stringify(v)} is not a publisher name`));
-      return { ...(autoHosts ? { autoHosts } : {}), ...(reserved ? { reserved } : {}) };
+      const keep = { ...keepLimitsFromEnv(bootEnv()), ...cfg.keep };
+      return { ...(autoHosts ? { autoHosts } : {}), ...(reserved ? { reserved } : {}), keep };
     };
     if (opts.index !== undefined) return opts.index === false ? undefined : opts.index === true ? listing({}) : { ...opts.index, ...listing(opts.index) };
     if (bootEnv()["STRUT_INDEX"] !== "1") return undefined;
@@ -1353,7 +1360,12 @@ export async function createStrut<TServices = unknown>(
    *  request its seal, the ping nothing (it only makes the index read a
    *  catalog it already lists). Budgeted per address. */
   const INDEX_POSTS = new Set(["/index/requests", "/index/ping", "/index/installs"]);
-  const INDEX_READ = /^\/index\/(?:catalog|packages(?:\/|$)|concepts(?:\/|$)|icons\/|live$|mcp$)/;
+  const INDEX_READ = /^\/index\/(?:catalog|packages(?:\/|$)|concepts(?:\/|$)|icons\/|live$|mcp$|kept\/[^/]+\/packages\/)/;
+  /** The kept store's send doors (src/packages/index-kept.ts): a catalog is
+   *  POSTed, a tar PUT, each proven by the publisher's own seal. Open,
+   *  budgeted per address. */
+  const indexKeptSend = (method: string, path: string) =>
+    (method === "POST" && /^\/index\/kept\/[^/]+\/catalog$/.test(path)) || (method === "PUT" && /^\/index\/kept\/[^/]+\/tars\/[^/]+$/.test(path));
   /** The index's MCP door (src/packages/index-tools.ts): the one POST the
    *  role opens, the three read tools over the same derived pages. */
   const INDEX_MCP = "/index/mcp";
@@ -3608,7 +3620,7 @@ export async function createStrut<TServices = unknown>(
     // preflight for them.
     const open = read
       ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || !!deviceTokenOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
-      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
+      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (((path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || indexKeptSend(c.req.method, path))) || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
     if (open) return next();
     // An outside agent's turn (src/turn-doors.ts): its token opens its own
     // door while the turn lasts, and nothing else.
@@ -7254,7 +7266,7 @@ export async function createStrut<TServices = unknown>(
   /** A publisher refusal's code → its status, else as a package refusal. */
   const catalogError = (c: Context, err: unknown) => {
     const code = /^([a-z_]+):/.exec(err instanceof Error ? err.message : String(err))?.[1] ?? "";
-    const status = ({ publisher_unsafe_key: 409, publisher_name: 400, catalog_no_release: 404, catalog_channel: 400, catalog_channel_public: 409, catalog_private_requirement: 409, publisher_not_public: 409 } as Record<string, 400 | 404 | 409>)[code];
+    const status = ({ publisher_unsafe_key: 409, publisher_name: 400, catalog_no_release: 404, catalog_channel: 400, catalog_channel_public: 409, catalog_private_requirement: 409, catalog_name_not_held: 409, publisher_not_public: 409 } as Record<string, 400 | 404 | 409>)[code];
     return status ? c.json({ error: (err as Error).message }, status) : packageError(c, err);
   };
   app.get("/publisher", async (c) => {
@@ -7374,11 +7386,9 @@ export async function createStrut<TServices = unknown>(
     if (typeof req === "string") return c.json({ error: req }, 400);
     try {
       const { built, catalog, publicBefore } = await oneAtATime(async () => {
-        const { info } = await publisher.ensure(); // refused before a build when the key cannot be kept safely
-        // With a name set, every package published here is under it.
-        if (info.name && req.package.split("/")[0] !== info.name) {
-          throw new Error(`package_build_refused: ${req.package} is not under this strut server's publisher ${info.name}: a package published here is named ${info.name}/<name>`);
-        }
+        await publisher.ensure(); // refused before a build when the key cannot be kept safely
+        // Any name is kept here (package-homes Decided 36); the store alone
+        // binds a name to this publisher (publisher.ts `commit`).
         const built = await buildPackage(buildDeps, req);
         const publicBefore = (await catalogDeps.publicCatalogs.current())?.digest;
         // The release names its plain tar's sha256 and infohash (§13).
@@ -7916,7 +7926,6 @@ export async function createStrut<TServices = unknown>(
     subscriptions,
     peers: (actor) => (actor && peersCap.forPrincipal ? peersCap.forPrincipal(actor) : peersCap),
     box: pushes,
-    publisherName: async () => (await publisher.get())?.name,
   });
   packagesBag["publisherName"] ??= async () => (await publisher.get())?.name;
   // Commit…'s card for a package kept here (package-homes §2.2).
@@ -8120,6 +8129,7 @@ export async function createStrut<TServices = unknown>(
         dataDir,
         ...((services as Record<string, unknown>)["shell"] ? { shell: (services as Record<string, unknown>)["shell"] as ShellCapability } : {}),
         ...(indexConfig.urls ? { urls: indexConfig.urls } : {}),
+        ...(indexConfig.keep ? { keep: indexConfig.keep } : {}),
         // What this strut knows of a step a package's workflow uses — a lib
         // step's `effect` and `secrets` — for the derived page's flags.
         stepInfo: (type) => {
@@ -8219,6 +8229,8 @@ export async function createStrut<TServices = unknown>(
       ...(indexConfig?.reserved ? { reserved: indexConfig.reserved } : {}),
       ...(indexConfig?.allowHttp ? { allowHttp: true } : {}),
       serial: oneAtATime,
+      // A kept row's address: beside the index's own catalog URLs, else where this server is reached.
+      keptUrls: (key, origin) => keptUrlsFor(indexConfig?.urls ?? [], key, opts.publicUrl?.replace(/\/+$/, "") ?? origin),
     }));
     const requestBudget = perMinute(LISTING_REQUESTS_PER_MINUTE);
     const pingBudget = perMinute(LISTING_REQUESTS_PER_MINUTE);
@@ -8232,7 +8244,7 @@ export async function createStrut<TServices = unknown>(
       const length = Number(c.req.header("content-length") ?? 0);
       if (length > LISTING_MAX_BYTES) return c.json({ error: `listing_invalid: a listing request is at most ${LISTING_MAX_BYTES} bytes` }, 400);
       try {
-        const answer = await desk.submit(await c.req.text());
+        const answer = await desk.submit(await c.req.text(), { origin: publicUrlOf(c) });
         return c.json(answer, answer.status === "pending" ? 202 : 200);
       } catch (err) {
         return deskError(c, err);
@@ -8262,7 +8274,7 @@ export async function createStrut<TServices = unknown>(
     app.get("/index/requests", async (c) => c.json(await desk.list()));
     app.post("/index/requests/:id/approve", async (c) => {
       try {
-        return c.json(await desk.approve(c.req.param("id"), await resolveActor(c)));
+        return c.json(await desk.approve(c.req.param("id"), await resolveActor(c), { origin: publicUrlOf(c) }));
       } catch (err) {
         return deskError(c, err);
       }
@@ -8276,7 +8288,54 @@ export async function createStrut<TServices = unknown>(
         return deskError(c, err);
       }
     });
+    // THE KEPT STORE (plans/store-keeps-the-file.md; src/packages/index-kept.ts):
+    // a publisher with a kept row sends its sealed public catalog, then each
+    // tar the answer says it needs — open, each proven by the publisher's own
+    // seal and budgeted per address — and the store serves them below.
+    const keptBudget = perMinute(KEPT_SENDS_PER_MINUTE);
+    const keptError = (c: Context, err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      const code = /^([a-z_]+):/.exec(message)?.[1] ?? "";
+      return c.json({ error: message }, KEPT_ERROR_STATUS[code] ?? 500);
+    };
+    /** The body, read no further than `max`: past it, the limit it names. */
+    const keptBody = async (c: Context, max: number, limit: string): Promise<Buffer> => {
+      try {
+        return await readCapped(c.req.raw as unknown as Response, max, "body");
+      } catch (err) {
+        throw new Error(`kept_over_limit: ${limit} (${err instanceof Error ? err.message : String(err)})`);
+      }
+    };
+    const releaseBytes = indexConfig?.keep?.releaseBytes ?? KEEP_DEFAULTS.releaseBytes;
+    app.post("/index/kept/:key/catalog", async (c) => {
+      if (!keptBudget.allow(visitorAddress(c))) return c.json({ error: `kept_busy: ${KEPT_SENDS_PER_MINUTE} sends a minute from one address` }, 429, { "retry-after": "60" });
+      try {
+        return c.json(await index.kept.putCatalog(c.req.param("key"), await keptBody(c, KEPT_CATALOG_MAX_BYTES, `a catalog is at most ${KEPT_CATALOG_MAX_BYTES} bytes`)));
+      } catch (err) {
+        return keptError(c, err);
+      }
+    });
+    app.put("/index/kept/:key/tars/:sha256", async (c) => {
+      if (!keptBudget.allow(visitorAddress(c))) return c.json({ error: `kept_busy: ${KEPT_SENDS_PER_MINUTE} sends a minute from one address` }, 429, { "retry-after": "60" });
+      try {
+        return c.json(await index.kept.putTar(c.req.param("key"), c.req.param("sha256"), await keptBody(c, releaseBytes, `a release's plain tar is at most ${releaseBytes} bytes here (STRUT_INDEX_KEEP_PACKAGE_MB)`)), 201);
+      } catch (err) {
+        return keptError(c, err);
+      }
+    });
     // Open to anyone from here on.
+    // The kept copy, at an address of the shape an install already reads:
+    // the catalog's path ends in /packages/catalog, so `releaseUrls` (pk.ts)
+    // builds the archive's beside it. Byte for byte what the publisher sealed.
+    app.get("/index/kept/:key/packages/catalog", (c) => index.kept.respond({ key: c.req.param("key"), ifNoneMatch: c.req.header("if-none-match") }));
+    app.get("/index/kept/:key/packages/:publisher/:name/archive", (c) => {
+      const format = c.req.query("format");
+      return index.kept.respond({
+        key: c.req.param("key"),
+        archive: { package: `${c.req.param("publisher")}/${c.req.param("name")}`, digest: c.req.query("digest") ?? "", ...(format !== undefined ? { format } : {}) },
+        ifNoneMatch: c.req.header("if-none-match"),
+      });
+    });
     app.get("/index/catalog", async (c) => {
       const digest = c.req.query("digest");
       if (digest !== undefined && !PACKAGE_DIGEST.test(digest)) return c.json({ error: "digest is sha256:<64 hex>" }, 400);

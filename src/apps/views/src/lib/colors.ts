@@ -27,8 +27,29 @@ function hashedColor(type: string): string {
   return `hsl(${hash % 360} 62% 52%)`;
 }
 
+const EDGE_PALETTE: Record<string, string> = {
+  PARENT_OF: "#f59e0b",
+  ACCESSED: "#3b82f6",
+  DERIVED_FROM: "#8b5cf6",
+  CALLS: "#10b981",
+  USES_STEP: "#10b981",
+  USES: "#10b981",
+  MODIFIES: "#f97316",
+  TOUCHES: "#f97316",
+  VERSION_OF: "#06b6d4",
+  SUPERSEDES: "#06b6d4",
+  CONTAINS: "#14b8a6",
+  BELONGS_TO: "#6366f1",
+  HAS_TRIGGER: "#ec4899",
+};
+
 export function nodeColor(type: string): string {
   return PALETTE[type] ?? hashedColor(type);
+}
+
+/** A colour per edge type: semantic hues for common relationships, stable hash for any other. */
+export function edgeColor(type: string): string {
+  return EDGE_PALETTE[type] ?? hashedColor(`edge:${type}`);
 }
 
 /** A colour per type: the palette's for a type it names, a hashed one for any other. */

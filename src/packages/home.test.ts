@@ -8,9 +8,9 @@
  */
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createStrut, type Strut } from "../createStrut.js";
 import type { StepContext } from "../core.js";
 import type { Proposal } from "../proposals.js";
@@ -19,6 +19,9 @@ import { MemoryRunStore } from "../store.js";
 import { WorkspaceManager } from "../workspace.js";
 import { subscriptionProblem } from "./subscriptions.js";
 import type { PushRecord } from "./pushes.js";
+import { packTar } from "./archive.js";
+import { readZip } from "../steps/lib/docx/_zip.js";
+import { loadYaml } from "../yaml.js";
 
 const KEY = "home-api-key";
 const PEER_KEY = "home-peer-key";
@@ -334,15 +337,76 @@ describe("a package kept on a box", () => {
     assert.equal((await commitOn(box, { message: "x" }, as("evan"), "acme/nothing")).status, 409);
   });
 
-  it("a package under another name than the box's is not kept here: its card says why, and offers no release", async () => {
-    await boxWs.publishWorkflow("other/thing/run", "v1", FLOW("other/thing/run", "Run it"));
+  it("a package under another name than the box's is kept and released here, and never goes on the store (Decided 36)", async () => {
+    await boxWs.publishStep("other/thing/fetch", STEP("other/thing/fetch", "o"));
+    await boxWs.publishWorkflow("other/thing/run", "v1", FLOW("other/thing/run", "Run it", "other/thing/fetch"));
     const packages = (box.services as { packages: { homePlan(pkg: string): Promise<unknown> } }).packages;
-    assert.equal(await packages.homePlan("other/thing"), undefined);
-    assert.ok(await packages.homePlan("acme/tool"));
-    await assert.rejects(message("other/thing"), /package_repo_not_open: other\/thing is not under this server's publisher name, acme,/);
+    assert.ok(await packages.homePlan("other/thing"), "kept here, whatever its name");
+    await message("other/thing", "Run it");
     const card = await propose("evan", { package: "other/thing", message: "Run it" });
-    assert.equal(card.title, "Commit other/thing to its repository");
-    assert.match(card.summary ?? "", /not under this server's publisher name, acme/);
-    assert.equal(card.approver, "admin");
+    assert.equal(card.title, "Release other/thing 1.0.0 here");
+    const applied = await acceptAsAdmin(card);
+    assert.equal(applied.status, "applied", JSON.stringify(applied.result));
+    const released = (applied.result?.output ?? {}) as { digest?: string };
+    assert.equal(await mainOf("other/thing"), released.digest);
+    // The store binds a name to one publisher: this one can't go on it from here.
+    const store = await box.app.request("/packages/channels/public", json({ package: "other/thing", digest: released.digest, public: true }, "PUT"));
+    assert.equal(store.status, 409);
+    assert.match(((await store.json()) as { error: string }).error, /^catalog_name_not_held: other\/thing is not under this server's publisher name, acme/);
+  });
+
+  it("a release here keeps what a build doesn't write: a schedule, a run cap, requires.git and a README (Decided 34)", async () => {
+    // A release from git, with what only its own strut.yaml and files say.
+    const dir = join(root, "from-git");
+    const files: Record<string, string> = {
+      "strut.yaml": "package: acme/sched\nversion: 1.0.0\nrequires:\n  git: true\nschedules:\n  - workflow: sync\n    trigger: { every: interval, minutes: 15 }\nmaxRunCostUsd:\n  sync: 2\n",
+      "README.md": "# Sched\n",
+      "workflows/sync.yaml": FLOW("acme/sched/sync", "Sync it", "acme/sched/fetch"),
+      "workflows/report.yaml": FLOW("acme/sched/report", "Report it", "acme/sched/fetch"),
+      "steps/fetch.ts": STEP("acme/sched/fetch", "one"),
+    };
+    for (const [rel, text] of Object.entries(files)) {
+      await mkdir(dirname(join(dir, rel)), { recursive: true });
+      await writeFile(join(dir, rel), text);
+    }
+    const sent = await box.app.request("/packages/releases", { method: "POST", headers: { ...auth, "content-type": "application/x-tar" }, body: new Uint8Array(await packTar(dir, Object.keys(files).sort())) });
+    assert.equal(sent.status, 201, await sent.clone().text());
+    assert.equal((await box.app.request("/packages/subscriptions/run-sched", json({ here: true, package: "acme/sched" }, "PUT"))).status, 200);
+    await until(async () => (await box.subscriptions.get("run-sched"))?.applied?.packages.length, (n) => n === 1, "the box runs it");
+
+    /** A release's strut.yaml, and whether it carries the README, as the box serves it. */
+    const releaseOf = async (digest: string) => {
+      const zip = await box.app.request(`/packages/acme/sched/archive?digest=${encodeURIComponent(digest)}&format=zip`, { headers: auth });
+      assert.equal(zip.status, 200);
+      const entries = readZip(Buffer.from(await zip.arrayBuffer()));
+      const manifest = loadYaml(entries.find((e) => e.name === "strut.yaml")!.data.toString("utf8")) as Record<string, unknown>;
+      return { manifest, readme: entries.some((e) => e.name === "README.md") };
+    };
+    const kept = (r: { manifest: Record<string, unknown>; readme: boolean }) => [
+      r.manifest["schedules"],
+      r.manifest["maxRunCostUsd"],
+      (r.manifest["requires"] as { git?: boolean } | undefined)?.git,
+      r.readme,
+    ];
+    const expected = [[{ workflow: "sync", trigger: { every: "interval", minutes: 15 } }], { sync: 2 }, true, true];
+
+    // Commit… on the box: the build writes the workflows, and the rest comes from 1.0.0.
+    await boxWs.publishWorkflow("acme/sched/report", "w1", FLOW("acme/sched/report", "Report it weekly", "acme/sched/fetch"));
+    const made = await box.app.request("/packages/acme/sched/commit", { method: "POST", headers: as("evan"), body: JSON.stringify({ message: "Weekly" }) });
+    assert.equal(made.status, 201, await made.clone().text());
+    const r1 = (await made.json()) as { version: string; digest: string };
+    assert.equal(r1.version, "1.0.1");
+    assert.deepEqual(kept(await releaseOf(r1.digest)), expected);
+
+    // A follower's Commit… sends it home with the same, built on 1.0.1.
+    assert.equal((await onDesk("/packages/subscriptions/sched", { peer: "box", channel: "main", package: "acme/sched" }, "PUT")).status, 200);
+    assert.notEqual((await desk.subscriptions.sync("sched")).status, "error");
+    await until(async () => (await rowOf(desk, "acme/sched"))?.version, (v) => v === "1.0.1", "the desk runs 1.0.1");
+    await deskWs.publishWorkflow("acme/sched/sync", "w1", FLOW("acme/sched/sync", "Sync it hourly", "acme/sched/fetch"));
+    const back = await desk.app.request("/packages/acme/sched/commit", { method: "POST", headers: as("bo"), body: JSON.stringify({ message: "Hourly" }) });
+    assert.equal(back.status, 201, await back.clone().text());
+    const r2 = (await back.json()) as { version: string; digest: string; to?: string };
+    assert.deepEqual([r2.version, r2.to], ["1.0.2", "box"]);
+    assert.deepEqual(kept(await releaseOf(r2.digest)), expected);
   });
 });

@@ -3071,14 +3071,18 @@ export interface PendingListing {
   id: string;
   prefix: string;
   key: string;
-  base: string;
-  host: string;
+  /** Where the server is, and its host: none for a kept listing. */
+  base?: string;
+  host?: string;
+  /** A kept listing (plans/store-keeps-the-file.md): this index keeps what the publisher sends. */
+  keep?: true;
   reason: "host" | "second name" | "same host" | "move" | "takeover" | "live row";
   description?: string;
   url?: string;
   live?: boolean;
   receivedAt: string;
-  catalog: { seq: number; digest: string; packages: string[] };
+  /** What the index read at the base; none for a kept listing. */
+  catalog?: { seq: number; digest: string; packages: string[] };
   /** What the server's public view showed, when the name is used by the view alone. */
   view?: { apps: number; workflows: number; steps: number; concepts: number; runnable: number };
   heldBy?: string;
