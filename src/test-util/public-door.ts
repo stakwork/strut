@@ -46,8 +46,10 @@ async function signIn(req: Fetch, body: (challenge: string) => Promise<Record<st
   return (await res.json()) as { actor: string; token: string };
 }
 
-/** A visitor signs in with a new browser key: its actor and token. */
-export const keySignIn = (req: Fetch) => p256Key().then((key) => signIn(req, async (c) => ({ challenge: c, method: "key", ...(await p256Sign(key, c)) })));
+/** A visitor signs in with a new browser key: its actor and token. With
+ *  `inviteCode` (a web invite's short code), as the web host signs in by one. */
+export const keySignIn = (req: Fetch, inviteCode?: string) =>
+  p256Key().then((key) => signIn(req, async (c) => ({ challenge: c, method: "key", ...(inviteCode ? { inviteCode } : {}), ...(await p256Sign(key, c)) })));
 
 /** A Sphinx account signs in as Peel does (`sphinx`): its key signs the
  *  challenge as a Lightning message and it sends its Sphinx address, which
