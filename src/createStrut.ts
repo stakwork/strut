@@ -2856,7 +2856,13 @@ export async function createStrut<TServices = unknown>(
    *  server. Handed to the fence the same way. */
   const fenceDoors: FenceDoors = {
     pay: payDoor({ ledger, ledgerIfAny, ...(opts.tasks?.now ? { now: opts.tasks.now } : {}) }),
-    invites: invitesDoor({ invites: () => inviteService, base: () => lastBase ?? (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined), customer: isCustomer }),
+    invites: invitesDoor({
+      invites: () => inviteService,
+      base: () => lastBase ?? (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined),
+      customer: isCustomer,
+      // Strut's own invites count as the package's that answers `human` here.
+      humanProvider: () => humanProvider?.package,
+    }),
   };
   /** The workspace's registry: core, lib and its custom steps, a step a
    *  package installed behind that package's fence (src/packages/fence.ts). */
