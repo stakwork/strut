@@ -53,7 +53,7 @@ import { isPriced, runnableReserve } from "./public-runnable.js";
 import { parseAuthorization, tokenRefusal, type VerifiedToken } from "./l402.js";
 import { CREDIT_PURCHASE_MAX_USD, CREDIT_PURCHASE_MIN_USD, type Credit, type CreditRefusal } from "./public-credit.js";
 import { microsToUsd, priceOf, usdToMicros, type Micros } from "./payments/ledger.js";
-import { PUBLIC_LAUNCHES_PER_MINUTE, PUBLIC_RUN_BODY_MAX_BYTES, PUBLIC_RUN_FILES_BODY_MAX_BYTES, PUBLIC_RUN_KEY_MAX, PUBLIC_RUN_WAIT_MAX_S, type PublicRuns } from "./public-runs.js";
+import { PUBLIC_LAUNCHES_PER_MINUTE, PUBLIC_RUN_BODY_MAX_BYTES, PUBLIC_RUN_FILES_BODY_MAX_BYTES, PUBLIC_RUN_FILES_MAX_BYTES, PUBLIC_RUN_KEY_MAX, PUBLIC_RUN_WAIT_MAX_S, type PublicRuns } from "./public-runs.js";
 import { parseAttachments, type Attachment } from "./ai/attachments.js";
 import type { PublicTools } from "./public-tools.js";
 import { defaultVisitorAddress } from "./visitor-address.js";
@@ -855,7 +855,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
 
     // The body: `input` and `key`, validated against the `input:` block, and
     // files only where the item takes them (`attachments: true`, the chat's
-    // caps). Nothing a stranger sends picks the version, the knobs, a job or
+    // caps, `PUBLIC_RUN_FILES_MAX_BYTES` together, inline or sent in parts).
+    // Nothing a stranger sends picks the version, the knobs, a job or
     // a callback.
     const takesFiles = item.kind === "workflow" && item.attachments === true;
     const read = await r.readBody(takesFiles ? PUBLIC_RUN_FILES_BODY_MAX_BYTES : PUBLIC_RUN_BODY_MAX_BYTES);
@@ -869,7 +870,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     if (extra.length) return refuse(400, `a public launch runs the workflow as published and takes { input, key${takesFiles ? ", attachments" : ""} } alone — drop ${extra.join(", ")}`);
     let files: Attachment[] = [];
     try {
-      files = parseAttachments(sentFiles);
+      files = parseAttachments(sentFiles, PUBLIC_RUN_FILES_MAX_BYTES);
     } catch (err) {
       return refuse(400, `attachments: ${err instanceof Error ? err.message : String(err)}`);
     }

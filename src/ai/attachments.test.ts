@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, truncate } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,7 @@ import {
   parseAttachments,
   saveAttachments,
   saveRunAttachments,
+  UPLOADS_DIR,
   type Attachment,
 } from "./attachments.js";
 import { fileArtifactsCapability } from "../capabilities.js";
@@ -59,6 +60,25 @@ describe("chat attachments", () => {
     assert.throws(() => parseAttachments([{ name: "notes.txt", upload: first.upload }]), /send the file again/, "one call takes it");
     assert.throws(() => parseAttachments([{ name: "x.pdf", upload: "AAAAAAAAAAAAAAAAAAAAAAAA" }]), /no upload AAAA.*send the file again/);
     assert.throws(() => parseAttachments([{ name: "x.pdf" }]), /data \(base64 string\) or attachments\[0\]\.upload is required/);
+  });
+
+  it("files sent in parts are held to the caps by their size before any is read; the refused call takes them", async () => {
+    const MB = 1024 * 1024;
+    // 150 MB uploads, sparse and unreadable: a call that read them before
+    // the total cap would fail on the read (EACCES), not on the cap. (As root
+    // a mode-000 file still reads; there this checks the refusal alone.)
+    const big = async () => {
+      const { upload } = await appendUploadPart(undefined, 0, Buffer.from("%PDF"));
+      await truncate(join(UPLOADS_DIR, upload), 150 * MB);
+      await chmod(join(UPLOADS_DIR, upload), 0o000);
+      return upload;
+    };
+    const named = [{ name: "a.pdf", upload: await big() }, { name: "b.pdf", upload: await big() }];
+    assert.throws(() => parseAttachments(named), /attachments total more than 200\.0 MB/);
+    assert.throws(() => parseAttachments(named.slice(0, 1)), /no upload .*send the file again/, "the refused call took them");
+    // A smaller total, as a stranger's launch passes: refused by size too.
+    const one = [{ name: "c.pdf", upload: await big() }];
+    assert.throws(() => parseAttachments(one, 15 * MB), /attachments total more than 15\.0 MB/);
   });
 
   it("save: under uploads/<chat>/, never outside it, never over an earlier file of the same name", async () => {

@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, statSync } from "node:fs";
 import { appendFile, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
@@ -113,12 +113,26 @@ const BY_EXTENSION: Record<string, string> = {
 };
 
 /** Validate and decode `POST /chat`'s `attachments`. Throws with the message
- *  a 400 carries; nothing has been written yet. */
-export function parseAttachments(raw: unknown): Attachment[] {
+ *  a 400 carries; nothing has been written yet. `totalBytes` is the most
+ *  the files may be together (a stranger's launch passes its own, smaller).
+ *
+ *  Every file is held to the caps by its SIZE before a file sent in parts
+ *  is read: ten 200 MB uploads are refused as they lie on disk, never read
+ *  into memory first (2 GB). The call that names an upload takes it,
+ *  refused or not. */
+export function parseAttachments(raw: unknown, totalBytes = MAX_ATTACHMENTS_TOTAL_BYTES): Attachment[] {
   if (raw === undefined || raw === null) return [];
   if (!Array.isArray(raw)) throw new Error("attachments must be an array");
   if (raw.length > MAX_ATTACHMENTS) throw new Error(`at most ${MAX_ATTACHMENTS} attachments per message`);
-  return checkAttachmentCaps(raw.map((item, i) => decodeAttachment(item, `attachments[${i}]`)));
+  const opened: OpenAttachment[] = [];
+  try {
+    raw.forEach((item, i) => opened.push(openAttachment(item, `attachments[${i}]`)));
+    checkSizes(opened, totalBytes);
+  } catch (err) {
+    for (const a of opened) a.drop();
+    throw err;
+  }
+  return opened.map((a) => ({ name: a.name, mediaType: a.mediaType, bytes: a.read() }));
 }
 
 /** The caps every set of files a person sends is held to — a chat message,
@@ -127,17 +141,19 @@ export function parseAttachments(raw: unknown): Attachment[] {
  *  other file `MAX_ATTACHMENT_BYTES`, `MAX_ATTACHMENTS_TOTAL_BYTES`
  *  together. Throws the first one broken; returns `list`. */
 export function checkAttachmentCaps<T extends Attachment>(list: T[]): T[] {
+  checkSizes(list.map((a) => ({ name: a.name, mediaType: a.mediaType, size: a.bytes.length })));
+  return list;
+}
+
+function checkSizes(list: Array<{ name: string; mediaType: string; size: number }>, totalBytes = MAX_ATTACHMENTS_TOTAL_BYTES): void {
   if (list.length > MAX_ATTACHMENTS) throw new Error(`at most ${MAX_ATTACHMENTS} attachments at once`);
   let total = 0;
   for (const a of list) {
     const cap = IMAGE_TYPES.has(a.mediaType) ? MAX_IMAGE_BYTES : MAX_ATTACHMENT_BYTES;
-    if (a.bytes.length > cap) throw new Error(`${a.name} is ${formatBytes(a.bytes.length)}; the limit is ${formatBytes(cap)}`);
-    total += a.bytes.length;
-    if (total > MAX_ATTACHMENTS_TOTAL_BYTES) {
-      throw new Error(`attachments total more than ${formatBytes(MAX_ATTACHMENTS_TOTAL_BYTES)} in one message`);
-    }
+    if (a.size > cap) throw new Error(`${a.name} is ${formatBytes(a.size)}; the limit is ${formatBytes(cap)}`);
+    total += a.size;
+    if (total > totalBytes) throw new Error(`attachments total more than ${formatBytes(totalBytes)} in one message`);
   }
-  return list;
 }
 
 /** One `{ name, mediaType?, data }` decoded — base64 or a data URL, the
@@ -145,11 +161,41 @@ export function checkAttachmentCaps<T extends Attachment>(list: T[]): T[] {
  *  `{ name, mediaType?, upload }` read from where its parts were put. No
  *  size cap: the caller's. `label` names it in an error. */
 export function decodeAttachment(item: unknown, label: string): Attachment {
+  const a = openAttachment(item, label);
+  return { name: a.name, mediaType: a.mediaType, bytes: a.read() };
+}
+
+/** An attachment checked but not yet read: an inline one's bytes are in the
+ *  request already; a file sent in parts has its size on disk, and its bytes
+ *  are read by `read()` alone (and taken), or it is let go by `drop()`. */
+interface OpenAttachment {
+  name: string;
+  mediaType: string;
+  size: number;
+  read(): Buffer;
+  drop(): void;
+}
+
+function openAttachment(item: unknown, label: string): OpenAttachment {
   const a = item as Partial<AttachmentInput> | null;
   if (!a || typeof a.name !== "string" || !a.name.trim()) throw new Error(`${label}.name (string) is required`);
   const name = a.name.trim();
   if (typeof a.upload === "string" && a.data === undefined) {
-    return { name, mediaType: normalizeType(a.mediaType, name), bytes: readUpload(a.upload, `${label} (${name})`) };
+    const { path, size } = uploadFile(a.upload, `${label} (${name})`);
+    const drop = () => rmSync(path, { force: true });
+    return {
+      name,
+      mediaType: normalizeType(a.mediaType, name),
+      size,
+      // Read whole and taken: one call names it once, so a 200 MB file is
+      // not left on the disk beside where it was saved.
+      read: () => {
+        const bytes = readFileSync(path);
+        drop();
+        return bytes;
+      },
+      drop,
+    };
   }
   if (typeof a.data !== "string") throw new Error(`${label}.data (base64 string) or ${label}.upload is required`);
   let data = a.data;
@@ -160,7 +206,8 @@ export function decodeAttachment(item: unknown, label: string): Attachment {
     data = data.slice(m[0].length);
   }
   if (!/^[A-Za-z0-9+/\s]*={0,2}\s*$/.test(data)) throw new Error(`${label} (${name}): data is not base64`);
-  return { name, mediaType: normalizeType(a.mediaType ?? fromUrl, name), bytes: Buffer.from(data, "base64") };
+  const bytes = Buffer.from(data, "base64");
+  return { name, mediaType: normalizeType(a.mediaType ?? fromUrl, name), size: bytes.length, read: () => bytes, drop: () => {} };
 }
 
 /** The given media type, else the extension's; a browser sends "" or
@@ -421,19 +468,16 @@ export async function appendUploadPart(upload: string | undefined, at: number, b
   return { upload, size: size + bytes.length };
 }
 
-/** A file sent in parts, read whole and taken: one call names it once, so a
- *  200 MB file is not left on the disk beside where it was saved. */
-function readUpload(upload: string, label: string): Buffer {
+/** A file sent in parts, as a call names it: where it waits and its size
+ *  there, nothing read. Throws when there is none. */
+function uploadFile(upload: string, label: string): { path: string; size: number } {
   if (!UPLOAD_ID.test(upload)) throw new Error(`${label}: no upload ${JSON.stringify(upload)}`);
   const path = join(UPLOADS_DIR, upload);
-  let bytes: Buffer;
-  try {
-    bytes = readFileSync(path);
-  } catch {
+  const size = statSync(path, { throwIfNoEntry: false })?.size;
+  if (size === undefined) {
     throw new Error(`${label}: no upload ${upload} — one is named by one call, within ${UPLOAD_KEEP_MS / 60_000} minutes; send the file again`);
   }
-  rmSync(path, { force: true });
-  return bytes;
+  return { path, size };
 }
 
 async function sweepUploads(dir: string): Promise<void> {

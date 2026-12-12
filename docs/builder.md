@@ -186,7 +186,8 @@ index. A change in this area updates this file, not AGENTS.md.
   or a data URL; the message may then be empty; or `upload`, a file an
   app's page sent in parts first, `app/upload`) — at most 10, 200 MB each
   and together, 5 MB an image, refused with a 400 before anything is
-  persisted. Each file is written to `<dataDir>/uploads/<chatId>/` (never
+  persisted (a file sent in parts by its size, before it is read). Each
+  file is written to `<dataDir>/uploads/<chatId>/` (never
   over an earlier one of the same name) and becomes parts of the user
   message after the typed text: an `[attachment] <name> (<type>, <size>) —
   saved at <absolute path>` line, then the image or PDF as a `file` part (the
