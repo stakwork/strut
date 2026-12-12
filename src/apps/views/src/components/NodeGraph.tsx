@@ -108,8 +108,6 @@ function SwimlaneNode({ data }: NodeProps<Node<SwimlaneNodeData>>) {
         height: data.height,
         background: `color-mix(in oklab, ${color} 6%, var(--card))`,
         borderColor: `color-mix(in oklab, ${color} 32%, var(--border))`,
-        borderLeftColor: color,
-        borderLeftWidth: 3,
       }}
       className="relative flex flex-col justify-between rounded-xl border shadow-xs"
     >
@@ -173,8 +171,6 @@ function CardNode({ data }: NodeProps<Node<CardNodeData>>) {
         height: data.height,
         borderColor: data.isCenter ? color : `color-mix(in oklab, ${color} 35%, var(--border))`,
         borderWidth: data.isCenter ? 2 : 1,
-        borderLeftColor: color,
-        borderLeftWidth: data.isCenter ? 4 : 3,
         background: data.isCenter ? `color-mix(in oklab, ${color} 8%, var(--card))` : "var(--card)",
         color: "var(--card-foreground)",
         opacity: data.isLoading ? 0.6 : 1,
