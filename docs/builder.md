@@ -204,7 +204,11 @@ index. A change in this area updates this file, not AGENTS.md.
   names it, else removed after an hour) and the request names it `{ name,
   mediaType?, upload }` — no 200 MB file is one JSON string in
   the page or on the server (a 200 MB base64 config cost the server ~1.2 GB
-  and crashed Node 26 in `JSON.stringify`, 2026-12-11). The
+  and crashed Node 26 in `JSON.stringify`, 2026-12-11). A package's
+  worker steps take a page's files the same way: `strut` exports
+  `parseAttachments`, `normalizeType` and the caps (`MAX_ATTACHMENTS`,
+  `MAX_ATTACHMENT_BYTES`, `MAX_IMAGE_BYTES`, `MAX_ATTACHMENTS_TOTAL_BYTES`),
+  so a page on a package's steps (`worker:`) sends a large file in parts too. The
   flyout attaches by the paperclip, a drop on the flyout or a pasted
   screenshot, and shows the files as chips (`transcript.ts` `userContent`).
   **A run takes them too** — `POST …/run { attachments }`, the same shape
