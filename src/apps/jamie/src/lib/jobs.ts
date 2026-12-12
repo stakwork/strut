@@ -104,6 +104,18 @@ function checklist(u: LiveUpdate): LiveItem[] {
   });
 }
 
+/** A turn's checklist as its card shows it once the turn ended (`status`,
+ *  its run's): done, every step, when it succeeded; the step under way
+ *  stopped (to do again) when it failed or was stopped. As strut settles
+ *  it when the run ends (src/jobs.ts `settleJobChecklist`), for a turn
+ *  that ended before strut did, or whose settled list the card missed.
+ *  Unchanged while the turn runs or waits. */
+export function settledChecklist(items: readonly LiveItem[], status: string | undefined): readonly LiveItem[] {
+  if (status === "success") return items.map((i) => (i.state === "done" ? i : { ...i, state: "done" }));
+  if (status === "error" || status === "cancelled" || status === "stale") return items.map((i) => (i.state === "doing" ? { ...i, state: "todo" } : i));
+  return items;
+}
+
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 const VERDICTS: Array<[state: string, word: string]> = [
