@@ -13879,7 +13879,7 @@ export async function createStrut<TServices = unknown>(
     requestsDesk?.close();
     // A ping still on its way to an index, and the index's installs file.
     await installPings?.settle();
-    index?.close();
+    await index?.close();
     // The browser connection, when strut built it: every run's context goes with it.
     await ownBrowser?.close();
     await ownStt?.close();
