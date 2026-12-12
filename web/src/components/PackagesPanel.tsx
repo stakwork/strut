@@ -9,6 +9,7 @@ import { canWords, indexIdOf, type InstallLink } from "../store-links";
 import { ConfirmButton } from "./ConfirmButton";
 import { ChevronRightIcon, CloseIcon, FileIcon, LockIcon, UnlockIcon } from "../icons";
 import { ListingLines } from "./ListingLines";
+import { keptStoreOf } from "../kept-store";
 import { CopyButton } from "./CopyButton";
 import { CreateRepo, MoveToRepo, PackageRepos } from "./PackageRepos";
 
@@ -47,11 +48,18 @@ export function channelNames(catalog: api.Catalog | null): string[] {
 /** One package in this strut's catalog: what each channel holds, and every
  *  release newest first. A channel moves to any release — an earlier one is
  *  a rollback — and taking the package out of a channel uninstalls it from
- *  every strut that follows the channel. Each move pings the peers on file. */
+ *  every strut that follows the channel. Each move pings the peers on file.
+ *  On a server no index can read (a desktop), going public is Put on the
+ *  store (plans/store-keeps-the-file.md fix 3a): the same one-way act, and the
+ *  first press also asks the store this server follows to keep its packages. */
 export function CatalogPackage(props: { name: string; catalog: api.Catalog; publicChannels: string[]; onChanged: () => void }) {
   const entry = props.catalog.packages[props.name];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [store, setStore] = useState<{ line: api.ListingLine; asked: boolean } | null>(null);
+  useEffect(() => {
+    api.listListings().then((r) => setStore(keptStoreOf(r)), () => setStore(null));
+  }, []);
   if (!entry) return null;
   const channels = channelNames(props.catalog);
   const held = (ch: string) => props.catalog.channels?.[ch]?.[props.name];
@@ -73,6 +81,30 @@ export function CatalogPackage(props: { name: string; catalog: api.Catalog; publ
       setBusy(false);
     }
   };
+  const storeLabel = store ? store.line.label ?? store.line.index : "";
+  const putOnTheStore = async (digest: string) => {
+    if (!store) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.moveChannel(api.PUBLIC_CHANNEL, props.name, digest, { public: true });
+      // The first press lists this server on the store; after it, each change is sent.
+      if (!store.asked) {
+        await api.askListing({ index: store.line.index, keep: true });
+        setStore({ ...store, asked: true });
+      }
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+      props.onChanged();
+    }
+  };
+  const putOnTheStoreButton = (r: api.CatalogRelease) => (
+    <ConfirmButton key={api.PUBLIC_CHANNEL} class="btn" label="Put on the store" disabled={busy} tone="primary"
+      note={`Put ${r.version} on ${storeLabel}? It keeps it, so people install it while this server is off. This can't be undone yet.`}
+      confirmLabel="Put on the store" onConfirm={() => void putOnTheStore(r.digest)} />
+  );
 
   return (
     <div class="package-releases-section">
@@ -104,7 +136,7 @@ export function CatalogPackage(props: { name: string; catalog: api.Catalog; publ
               </div>
               {(offer.length > 0 || !everPublic(r.digest)) && (
                 <div class="auto-card-actions">
-                  {offer.map((ch) => (
+                  {offer.map((ch) => store && ch === api.PUBLIC_CHANNEL && !held(ch) ? putOnTheStoreButton(r) : (
                     <ConfirmButton key={ch} class="btn" label={`Put on ${ch}`} disabled={busy} tone="primary"
                       note={isPublic(ch)
                         ? `Put ${r.version} on ${ch}, a public channel? Anyone may install it from this strut server's public catalog, and what was published stays published.`
@@ -113,7 +145,7 @@ export function CatalogPackage(props: { name: string; catalog: api.Catalog; publ
                           : `Put ${r.version} on ${ch}? Every strut that follows ${ch} installs it.`}
                       confirmLabel={`Put on ${ch}`} onConfirm={() => void move(ch, r.digest)} />
                   ))}
-                  {!everPublic(r.digest) && !channels.includes(api.PUBLIC_CHANNEL) && (
+                  {!everPublic(r.digest) && !channels.includes(api.PUBLIC_CHANNEL) && (store ? putOnTheStoreButton(r) :
                     <ConfirmButton class="btn" label="Make public" disabled={busy} tone="primary"
                       note={`Make ${r.version} public? It is listed in this strut server's PUBLIC catalog, sealed by a second key, on the channel ${api.PUBLIC_CHANNEL} — for anyone to install. What was published stays published.`}
                       confirmLabel="Make public" onConfirm={() => void move(api.PUBLIC_CHANNEL, r.digest, { public: true })} />

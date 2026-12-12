@@ -3046,20 +3046,36 @@ export interface ListingLine {
   requests?: string;
   /** Our name with our public key on the index's signed card, read now. */
   listed: boolean;
+  /** Listed, and the row names the index's own copy: the store keeps what this server sends. */
+  kept?: boolean;
   row?: { key: string; urls: string[]; description?: string; url?: string };
   /** Another key holds our name there. */
   heldBy?: string;
   /** The live row under our name: the store shows this server's public view. */
   live?: { url: string; description?: string };
   cardError?: string;
-  asked?: { status: "listed" | "pending" | "removed" | "refused" | "error"; reason?: string; base?: string; description?: string; url?: string; live?: boolean; at: string };
+  asked?: {
+    status: "listed" | "pending" | "removed" | "refused" | "error";
+    reason?: string;
+    base?: string;
+    keep?: boolean;
+    description?: string;
+    url?: string;
+    live?: boolean;
+    /** A kept listing's last send: `sent` (On the store), `sending`, or `refused` with the store's reason. */
+    send?: { seq: number; state: "sent" | "sending" | "refused"; reason?: string; at: string };
+    at: string;
+  };
 }
 
-export const listListings = () => fetchJSON<{ listings: ListingLine[] }>("/publisher/listings").then((r) => r.listings);
+/** The lines, and whether an index can read this server at its address
+ *  (`reachable`): without one (a desktop), a store keeps its packages instead. */
+export const listListings = () => fetchJSON<{ listings: ListingLine[]; reachable: boolean }>("/publisher/listings");
 
-/** `POST /publisher/listings`: ask a followed index for this strut's name.
+/** `POST /publisher/listings`: ask a followed index for this strut's name —
+ *  at `base`, or KEPT (`keep: true`): the index keeps what this server sends.
  *  The answer: listed at once, or waiting for its operator (`reason`). */
-export const askListing = (body: { index: string; base: string; description?: string; url?: string; live?: boolean }) =>
+export const askListing = (body: { index: string; base?: string; keep?: true; description?: string; url?: string; live?: boolean }) =>
   fetchJSON<{ status: "listed" | "pending"; reason?: string }>("/publisher/listings", { method: "POST", body: JSON.stringify(body) });
 
 /** `DELETE /publisher/listings/:index`: take this strut's row (or its waiting request) off the index. */
