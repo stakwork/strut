@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import { MARK_DOS } from "../../../tasks/task-store.js";
 import { workerCall } from "./_shared.js";
+import { attachmentInputSchema } from "../../../ai/attachments.js";
 
 /** One file of a kept task, as its worker reads it: on a fix, the mark its
  *  rejection put on it, until it is done. */
@@ -30,9 +31,9 @@ export default defineStep({
     lease: z.string().min(1).describe("The kept task's lease (task/next's, or a task/history { kept } item's)."),
     answer: z.record(z.string(), z.unknown()).optional().describe("What is filled in so far: replaces the saved answer. Left out, it stays."),
     add: z
-      .array(z.object({ name: z.string().min(1), mediaType: z.string().optional(), data: z.string(), at: z.number().int().min(0).optional() }))
+      .array(attachmentInputSchema.extend({ at: z.number().int().min(0).optional() }))
       .optional()
-      .describe("Files to put on the task: `[{ name, mediaType?, data, at? }]`, `data` base64 or a data URL; `at` is where in the list (0 first), the end when left out."),
+      .describe("Files to put on the task: `[{ name, mediaType?, data, at? }]`, `data` base64 or a data URL, or `upload` for one sent in parts (app/upload); `at` is where in the list (0 first), the end when left out."),
     remove: z.array(z.string().min(1)).optional().describe("Files to take off, by `path`."),
     done: z.array(z.string().min(1)).optional().describe("Files whose mark is done, by `path`: the mark comes off (a page added after one marked add)."),
   }),

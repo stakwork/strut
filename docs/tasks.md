@@ -514,7 +514,7 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   answer and pay are; defaults one file, none required, `image/*` and
   `application/pdf`), `task/next` hands the rule out, and `task/submit {
   lease, answer, attachments }` carries the files in the chat's shape and
-  caps (`parseAttachments`: 10 files, 5 MB an image, 15 MB together), held
+  caps (`parseAttachments`: 10 files, 5 MB an image, 200 MB together, one over 10 MB sent in parts as `upload`), held
   to the rule — every check before anything is written, a refusal
   `bad_answer` with the task still the worker's. They are saved in the
   task's RUN's artifacts as `tasks/<task id>/<name>` (a job run's too; a

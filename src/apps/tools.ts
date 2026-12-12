@@ -167,9 +167,10 @@ export function scopeAppJobs(app: string, type: string, config: Record<string, u
   return out;
 }
 
-/** Always granted: the page's own door for its failures (§8), and its
- *  storage (`app/state`, ./state.ts) — a framed page has no other. */
-export const ALWAYS_GRANTED: ReadonlySet<string> = new Set(["app/report-error", "app/state"]);
+/** Always granted: the page's own door for its failures (§8), its
+ *  storage (`app/state`, ./state.ts) and a large file's parts (`app/upload`)
+ *  — a framed page has no other. */
+export const ALWAYS_GRANTED: ReadonlySet<string> = new Set(["app/report-error", "app/state", "app/upload"]);
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const hasTemplate = (v: unknown): boolean => typeof v === "string" && v.includes("{{");

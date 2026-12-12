@@ -2,6 +2,7 @@ import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { requireRuns, runInput, inFrame } from "./_shared.js";
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS, MAX_ATTACHMENTS_TOTAL_BYTES, MAX_IMAGE_BYTES, attachmentInputSchema, formatBytes } from "../../../ai/attachments.js";
 
 export default defineStep({
   type: "run/launch",
@@ -10,7 +11,7 @@ export default defineStep({
     "The actor is the caller (billed as if they pressed Run); from an app the run records origin: \"app\" and the app. " +
     "`params` may narrow what the workflow's agents are granted, never widen it. `job` launches under a job (`title` names it). " +
     "`key` dedupes in flight: a run of this workflow launched under the same key and still running is returned as { runId, existing: true } instead of a second launch — a double click, a re-mounted component, a retried request all land on one run. " +
-    "`attachments` are files for the run, as POST …/run takes them (at most 10, 10 MB each, 5 MB an image, 15 MB together): saved under the run's artifacts as attachments/<name>, put on each agent step's prompt, never in `input`. " +
+    `\`attachments\` are files for the run, as POST …/run takes them (at most ${MAX_ATTACHMENTS}, ${formatBytes(MAX_ATTACHMENT_BYTES)} each, ${formatBytes(MAX_IMAGE_BYTES)} an image, ${formatBytes(MAX_ATTACHMENTS_TOTAL_BYTES)} together; one over 10 MB sent in parts first, app/upload, and named by its \`upload\`): saved under the run's artifacts as attachments/<name>, put on each agent step's prompt, never in \`input\`. ` +
     "`conversation` (strut's own app only) names the viewer's conversation a job turn belongs to, so strut wakes it when the turn ends.",
   input: z.object({
     workflow: z.string().describe("The workflow name."),
@@ -20,7 +21,7 @@ export default defineStep({
     title: z.string().optional().describe("With `job`: the job's title."),
     key: z.string().optional().describe("Dedupe key: an in-flight run of this workflow under the same key is returned instead of launching another."),
     attachments: z
-      .array(z.object({ name: z.string(), mediaType: z.string().optional(), data: z.string().describe("Base64, or a data URL.") }))
+      .array(attachmentInputSchema)
       .optional()
       .describe("Files for the run: saved under its artifacts as attachments/<name>, on each agent step's prompt."),
     conversation: z
