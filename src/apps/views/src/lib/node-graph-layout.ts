@@ -1,6 +1,7 @@
 import type { GraphLink } from "./node-graph-filter";
 
 export const DEFAULT_GROUP_LIMIT = 6;
+export const DEFAULT_MAX_NODES = 50;
 export const CENTER_WIDTH = 204;
 export const CENTER_HEIGHT = 64;
 export const LANE_WIDTH = 236;
@@ -180,6 +181,13 @@ export function layoutSwimlanes(opts: {
     }
 
     const orderedGroups = [...groups.entries()].sort(([, a], [, b]) => {
+      // In outer columns (|col| >= 2), order swimlanes by their parent's Y position first
+      // so trunk wires between adjacent columns don't cross.
+      if (Math.abs(col) >= 2 && a.parentId !== b.parentId) {
+        const ay = nodePositions.get(a.parentId)?.y ?? 0;
+        const by = nodePositions.get(b.parentId)?.y ?? 0;
+        if (ay !== by) return ay - by;
+      }
       const byEdge = compareEdgeTypes(a.edgeType, b.edgeType, a.items.length, b.items.length);
       if (byEdge !== 0) return byEdge;
       return a.parentId.localeCompare(b.parentId);
@@ -320,4 +328,134 @@ export function layoutSwimlanes(opts: {
   }
 
   return { center, lanes, nodePositions, trunkEdges, crossEdges };
+}
+
+export interface NeighborRecord {
+  ref_id: string;
+  node_type: string;
+  name: string;
+  edge_type: string;
+  direction: "forward" | "reverse";
+  edges?: Record<string, number>;
+}
+
+export interface ExpandedNeighborhood {
+  placed: Map<string, LayoutNodeInput>;
+  links: Map<string, GraphLink>;
+  expanded: Set<string>;
+  /** True when the BFS stopped because `maxNodes` was reached with more neighbours left. */
+  limitReached: boolean;
+}
+
+const BFS_CONCURRENCY = 4;
+
+/**
+ * Breadth-first multi-layer neighbourhood expansion around `root`, placing
+ * layers outward (`col ± 1`) until either no more connected nodes remain,
+ * `maxLayers` hops have been traversed, or `maxNodes` (default 50) nodes
+ * are placed.
+ */
+export async function expandNeighborhood(opts: {
+  root: LayoutNodeInput;
+  fetchNeighbors: (id: string) => Promise<NeighborRecord[]>;
+  degreeOf: (edges: Record<string, number> | undefined) => number;
+  maxNodes?: number;
+  maxLayers?: number;
+  hiddenTypes?: ReadonlySet<string>;
+  isAlive?: () => boolean;
+}): Promise<ExpandedNeighborhood> {
+  const {
+    root,
+    fetchNeighbors,
+    degreeOf,
+    maxNodes = DEFAULT_MAX_NODES,
+    maxLayers = Infinity,
+    hiddenTypes,
+    isAlive = () => true,
+  } = opts;
+
+  const placed = new Map<string, LayoutNodeInput>([[root.ref_id, { ...root, col: 0 }]]);
+  const links = new Map<string, GraphLink>();
+  const expanded = new Set<string>();
+  const knownDegree = new Map<string, number>();
+  let limitReached = false;
+
+  const addLink = (source: string, type: string, target: string) => {
+    const key = `${source}|${type}|${target}`;
+    if (links.has(key)) return;
+    links.set(key, { source, target, type });
+    knownDegree.set(source, (knownDegree.get(source) ?? 0) + 1);
+    knownDegree.set(target, (knownDegree.get(target) ?? 0) + 1);
+  };
+
+  let frontier: string[] = [root.ref_id];
+  let layer = 0;
+
+  while (frontier.length > 0 && layer < maxLayers && isAlive()) {
+    layer++;
+    const toFetch = frontier.filter((id) => {
+      const p = placed.get(id);
+      if (!p) return false;
+      if (id !== root.ref_id && hiddenTypes?.has(p.node_type)) return false;
+      if (id !== root.ref_id && p.degree <= (knownDegree.get(id) ?? 0)) return false;
+      return true;
+    });
+    if (!toFetch.length) break;
+
+    const nextFrontier: string[] = [];
+
+    for (let i = 0; i < toFetch.length; i += BFS_CONCURRENCY) {
+      if (!isAlive()) break;
+      const batch = toFetch.slice(i, i + BFS_CONCURRENCY);
+      const results = await Promise.all(batch.map(async (id) => ({ id, around: await fetchNeighbors(id) })));
+      if (!isAlive()) break;
+
+      for (const { id, around } of results) {
+        const from = placed.get(id);
+        if (!from) continue;
+        let droppedAny = false;
+
+        for (const n of around) {
+          if (placed.has(n.ref_id)) {
+            const [source, target] = n.direction === "forward" ? [id, n.ref_id] : [n.ref_id, id];
+            addLink(source, n.edge_type, target);
+            continue;
+          }
+          if (hiddenTypes?.has(n.node_type)) continue;
+          if (placed.size >= maxNodes) {
+            droppedAny = true;
+            limitReached = true;
+            continue;
+          }
+          placed.set(n.ref_id, {
+            ref_id: n.ref_id,
+            node_type: n.node_type,
+            name: n.name,
+            degree: degreeOf(n.edges),
+            from: id,
+            col: columnForNeighbor(from.col, n.direction),
+            edgeType: n.edge_type,
+          });
+          const [source, target] = n.direction === "forward" ? [id, n.ref_id] : [n.ref_id, id];
+          addLink(source, n.edge_type, target);
+          nextFrontier.push(n.ref_id);
+        }
+
+        if (!droppedAny) expanded.add(id);
+      }
+
+      if (placed.size >= maxNodes) break;
+    }
+
+    if (placed.size >= maxNodes) {
+      if (nextFrontier.some((id) => (placed.get(id)?.degree ?? 0) > (knownDegree.get(id) ?? 0))) {
+        limitReached = true;
+      }
+      break;
+    }
+
+    frontier = nextFrontier;
+  }
+
+  return { placed, links, expanded, limitReached };
 }

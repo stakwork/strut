@@ -15,7 +15,7 @@ import {
   type ReactFlowInstance,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Filter, Loader2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, Filter, Layers, Loader2 } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { edgeColor, nodeColor } from "../lib/colors";
@@ -32,6 +32,8 @@ import {
 import {
   columnForNeighbor,
   DEFAULT_GROUP_LIMIT,
+  DEFAULT_MAX_NODES,
+  expandNeighborhood,
   LANE_HEADER_HEIGHT,
   layoutSwimlanes,
   type LayoutNodeInput,
@@ -51,6 +53,8 @@ export interface NodeGraphProps {
   selected?: string | null;
   /** Node types not drawn (the centre always is); toggling one refits, it reads nothing again. */
   hiddenTypes?: ReadonlySet<string>;
+  /** Maximum nodes loaded automatically across layers (default 50). */
+  maxNodes?: number;
   /** The canvas's height in px. */
   height?: number;
   className?: string;
@@ -271,7 +275,7 @@ function FitOnResize({ fit }: { fit: () => void }) {
  * centre, outgoing/children on the right. Each swimlane is coloured by edge
  * type, collapsible, and paginated; each node card is accented by node type.
  */
-export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, height = 480, className }: NodeGraphProps) {
+export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MAX_NODES, onSelect, selected, height = 480, className }: NodeGraphProps) {
   const client = useStrutClient();
   const { theme } = useHost();
   const [placed, setPlaced] = useState<Map<string, Placed>>(new Map());
@@ -280,6 +284,8 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
   const [hiddenEdgeTypes, setHiddenEdgeTypes] = useState<Map<string, Set<string>>>(new Map());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+  const [multiLayer, setMultiLayer] = useState(true);
+  const [limitReached, setLimitReached] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -383,26 +389,43 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
     setHiddenEdgeTypes(new Map());
     setCollapsedGroups(new Set());
     setExpandedGroups(new Set());
+    setLimitReached(false);
     setContextMenu(null);
+    setLoading(refId);
     (async () => {
       try {
         const n = (await getNodes(client, [refId])).get(refId);
         if (!alive) return;
         if (!n || "error" in n) throw new Error(n && "error" in n ? n.error : `no node ${refId}`);
-        const start = new Map<string, Placed>([
-          [refId, { ref_id: refId, node_type: n.node_type, name: n.name, degree: degreeOf(n.edges, edgeTypes), col: 0 }],
-        ]);
-        setPlaced(start);
-        await expand(refId, start);
+        const root: Placed = { ref_id: refId, node_type: n.node_type, name: n.name, degree: degreeOf(n.edges, edgeTypes), col: 0 };
+        setPlaced(new Map([[refId, root]]));
+        const result = await expandNeighborhood({
+          root,
+          fetchNeighbors: (id) => getNeighbors(client, id, { edgeTypes }),
+          degreeOf: (e) => degreeOf(e, edgeTypes),
+          maxNodes,
+          maxLayers: multiLayer ? Infinity : 1,
+          isAlive: () => alive,
+        });
+        if (!alive) return;
+        setPlaced(result.placed);
+        setLinks(result.links);
+        setExpanded(result.expanded);
+        setLimitReached(result.limitReached);
+        setError(null);
+        if (result.placed.size > 1) fitPending.current = true;
+        else fit();
       } catch (e) {
         if (alive) setError(errorText(e));
+      } finally {
+        if (alive) setLoading(null);
       }
     })();
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, refId, expand]);
+  }, [client, refId, edgeKey, maxNodes, multiLayer, fit]);
 
   /** What is drawn: the centre, and every placed node of a type not hidden. */
   const visible = useMemo(
@@ -626,6 +649,20 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
     };
   }, [contextMenu, menuEdgeTypes.length]);
 
+  const layerDepth = useMemo(() => {
+    let max = 0;
+    for (const p of layout.nodePositions.values()) {
+      const d = Math.abs(p.col);
+      if (d > max) max = d;
+    }
+    return max;
+  }, [layout]);
+
+  const placedCount = useMemo(
+    () => [...visible.values()].filter((p) => reachable.has(p.ref_id)).length,
+    [visible, reachable],
+  );
+
   return (
     <div
       ref={containerRef}
@@ -634,7 +671,31 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, onSelect, selected, h
       data-testid="node-graph"
     >
       {error && <p className="absolute left-3 top-3 z-10 rounded bg-card px-2 py-1 text-sm text-warning shadow">{error}</p>}
-      {loading && <Loader2 className="absolute right-3 top-3 z-10 size-4 animate-spin text-muted-foreground" />}
+      <div
+        data-testid="node-graph-layers"
+        className="absolute right-3 top-3 z-10 flex items-center gap-2 rounded-full border bg-card/95 px-2.5 py-1 text-[11px] text-muted-foreground shadow-sm backdrop-blur"
+      >
+        {loading ? (
+          <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+        ) : (
+          <Layers className="size-3.5 text-muted-foreground" />
+        )}
+        <span className="tabular-nums">
+          {placedCount} {placedCount === 1 ? "node" : "nodes"}
+          {limitReached && multiLayer ? ` (limit ${maxNodes})` : ""}
+          {layerDepth > 0 ? ` · ${layerDepth} ${layerDepth === 1 ? "layer" : "layers"}` : ""}
+        </span>
+        <button
+          type="button"
+          data-testid="node-graph-layer-toggle"
+          onClick={() => setMultiLayer((v) => !v)}
+          disabled={!!loading}
+          className="rounded-full border bg-background/80 px-2 py-0.5 text-[10px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+          title={multiLayer ? "Show only immediate neighbours (1 layer)" : `Show connected layers (up to ${maxNodes} nodes)`}
+        >
+          {multiLayer ? "1 layer" : `All layers (max ${maxNodes})`}
+        </button>
+      </div>
       <ReactFlow
         nodes={flowNodes}
         edges={flowEdges}

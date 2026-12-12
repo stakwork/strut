@@ -9,7 +9,14 @@ import {
   type GraphLink,
   type NodeParent,
 } from "./views/src/lib/node-graph-filter.js";
-import { columnForNeighbor, layoutSwimlanes, type LayoutNodeInput } from "./views/src/lib/node-graph-layout.js";
+import {
+  columnForNeighbor,
+  DEFAULT_MAX_NODES,
+  expandNeighborhood,
+  layoutSwimlanes,
+  type LayoutNodeInput,
+  type NeighborRecord,
+} from "./views/src/lib/node-graph-layout.js";
 import { edgeColor } from "./views/src/lib/colors.js";
 
 describe("NodeGraph per-node edge-type filter", () => {
@@ -220,5 +227,123 @@ describe("NodeGraph edge-grouped swimlane layout", () => {
     assert.equal(edgeColor("PARENT_OF"), "#f59e0b");
     assert.equal(edgeColor("ACCESSED"), "#3b82f6");
     assert.equal(edgeColor("CUSTOM_REL"), edgeColor("CUSTOM_REL"));
+  });
+
+  it("orders outer-column swimlanes by their parent's Y position to avoid trunk crossings", () => {
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "root", node_type: "Concept", name: "Root", degree: 2, col: 0 },
+      { ref_id: "a", node_type: "Concept", name: "Alpha", degree: 2, from: "root", col: 1, edgeType: "PARENT_OF" },
+      { ref_id: "z", node_type: "Concept", name: "Zeta", degree: 2, from: "root", col: 1, edgeType: "PARENT_OF" },
+      { ref_id: "a1", node_type: "Document", name: "Doc A", degree: 1, from: "a", col: 2, edgeType: "ABOUT" },
+      { ref_id: "z1", node_type: "Concept", name: "Sub Z", degree: 1, from: "z", col: 2, edgeType: "PARENT_OF" },
+    ];
+    const links: GraphLink[] = [
+      { source: "root", target: "a", type: "PARENT_OF" },
+      { source: "root", target: "z", type: "PARENT_OF" },
+      { source: "a", target: "a1", type: "ABOUT" },
+      { source: "z", target: "z1", type: "PARENT_OF" },
+    ];
+    const layout = layoutSwimlanes({ rootId: "root", nodes, links });
+    const col2 = layout.lanes.filter((l) => l.col === 2);
+    assert.equal(col2.length, 2);
+    assert.equal(col2[0]!.parentId, "a");
+    assert.equal(col2[1]!.parentId, "z");
+    assert.ok(col2[0]!.y < col2[1]!.y);
+  });
+});
+
+describe("NodeGraph multi-layer BFS expansion", () => {
+  it("expands multiple layers outward, records cross-links, and skips fetching leaf nodes", async () => {
+    const graph: Record<string, NeighborRecord[]> = {
+      cardiology: [
+        { ref_id: "medicine", node_type: "Concept", name: "Medicine", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 1 } },
+        { ref_id: "arrhythmia", node_type: "Concept", name: "Arrhythmia", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1, ABOUT: 2 } },
+        { ref_id: "hypertension", node_type: "Concept", name: "Hypertension", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1, ABOUT: 1 } },
+      ],
+      arrhythmia: [
+        { ref_id: "cardiology", node_type: "Concept", name: "Cardiology", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 3 } },
+        { ref_id: "trial", node_type: "Document", name: "SPRINT-AF", edge_type: "ABOUT", direction: "reverse", edges: { ABOUT: 2 } },
+        { ref_id: "guide", node_type: "Document", name: "ESC 2026", edge_type: "ABOUT", direction: "reverse", edges: { ABOUT: 1 } },
+      ],
+      hypertension: [
+        { ref_id: "cardiology", node_type: "Concept", name: "Cardiology", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 3 } },
+        { ref_id: "trial", node_type: "Document", name: "SPRINT-AF", edge_type: "ABOUT", direction: "reverse", edges: { ABOUT: 2 } },
+      ],
+      trial: [
+        { ref_id: "arrhythmia", node_type: "Concept", name: "Arrhythmia", edge_type: "ABOUT", direction: "forward", edges: { PARENT_OF: 1, ABOUT: 2 } },
+        { ref_id: "hypertension", node_type: "Concept", name: "Hypertension", edge_type: "ABOUT", direction: "forward", edges: { PARENT_OF: 1, ABOUT: 1 } },
+      ],
+    };
+
+    const fetched: string[] = [];
+    const res = await expandNeighborhood({
+      root: { ref_id: "cardiology", node_type: "Concept", name: "Cardiology", degree: 3, col: 0 },
+      fetchNeighbors: async (id) => {
+        fetched.push(id);
+        return graph[id] ?? [];
+      },
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+    });
+
+    assert.equal(res.placed.size, 6);
+    assert.equal(res.limitReached, false);
+    assert.equal(res.placed.get("medicine")?.col, -1);
+    assert.equal(res.placed.get("arrhythmia")?.col, 1);
+    assert.equal(res.placed.get("trial")?.col, 2);
+    assert.equal(res.placed.get("guide")?.col, 2);
+    assert.ok(!fetched.includes("medicine"));
+    assert.ok(!fetched.includes("guide"));
+    assert.ok(res.links.has("trial|ABOUT|hypertension"));
+  });
+
+  it("caps expansion at 50 nodes by default and marks limitReached while leaving truncated parents expandable", async () => {
+    assert.equal(DEFAULT_MAX_NODES, 50);
+    const res = await expandNeighborhood({
+      root: { ref_id: "root", node_type: "Concept", name: "Root", degree: 10, col: 0 },
+      fetchNeighbors: async (id) => {
+        if (id === "root") {
+          return Array.from({ length: 10 }, (_, i) => ({
+            ref_id: `c-${i}`,
+            node_type: "Concept",
+            name: `Child ${i}`,
+            edge_type: "PARENT_OF",
+            direction: "forward" as const,
+            edges: { PARENT_OF: 11 },
+          }));
+        }
+        if (id.startsWith("c-")) {
+          return Array.from({ length: 10 }, (_, j) => ({
+            ref_id: `${id}-g-${j}`,
+            node_type: "Concept",
+            name: `Grand ${id}-${j}`,
+            edge_type: "PARENT_OF",
+            direction: "forward" as const,
+            edges: { PARENT_OF: 1 },
+          }));
+        }
+        return [];
+      },
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+    });
+
+    assert.equal(res.placed.size, 50);
+    assert.equal(res.limitReached, true);
+    assert.ok(res.expanded.has("root"));
+    const unexpandedChildren = Array.from({ length: 10 }, (_, i) => `c-${i}`).filter((id) => !res.expanded.has(id));
+    assert.ok(unexpandedChildren.length > 0);
+  });
+
+  it("respects maxLayers: 1 for single-layer mode", async () => {
+    const res = await expandNeighborhood({
+      root: { ref_id: "root", node_type: "Concept", name: "Root", degree: 1, col: 0 },
+      fetchNeighbors: async (id) =>
+        id === "root"
+          ? [{ ref_id: "c1", node_type: "Concept", name: "Child 1", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 2 } }]
+          : [{ ref_id: "g1", node_type: "Concept", name: "Grand 1", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } }],
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+      maxLayers: 1,
+    });
+    assert.equal(res.placed.size, 2);
+    assert.ok(!res.placed.has("g1"));
   });
 });
