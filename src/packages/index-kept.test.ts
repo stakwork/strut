@@ -141,7 +141,9 @@ describe("the kept store: a publisher no one reaches puts a package on the store
     await third?.close();
     await index.close();
     desktop = third = undefined;
-    await rm(root, { recursive: true, force: true });
+    // A kept catalog's crawl runs on its own (`onCurrent`) and may still be
+    // writing under crawl/ as the index closes: retry, as rm does on ENOTEMPTY.
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
 
   /** The desktop asks the index to keep its name: a listing sealed by its public key, with keep and no base. */
