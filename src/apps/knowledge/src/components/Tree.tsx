@@ -4,6 +4,7 @@
 // lit). Only open rows mount. ↑ ↓ move, ← → fold and open, ↵ selects.
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronRight } from "lucide-react";
+import { readableLabel } from "strut/views";
 import { cn } from "@/lib/utils";
 import { hasDocs, visibleRows, type ConceptTree, type Row } from "../lib/tree";
 
@@ -67,7 +68,7 @@ function TreeRow({ tree, row, selected, lit, focused, onToggle, onSelect }: {
       )}
       {/* Hollow: nothing written here for a reader yet. */}
       <span className={cn("size-2 shrink-0 rounded-full", hasDocs(c) ? "bg-amber-500" : "border border-amber-500")} />
-      <span className="min-w-0 flex-1 truncate" title={c.name}>{c.name}</span>
+      <span className="min-w-0 flex-1 truncate" title={readableLabel(c.name) || c.id.slice(0, 8)}>{readableLabel(c.name) || c.id.slice(0, 8)}</span>
       {row.childCount > 0 && <span className="shrink-0 text-[11px] tabular-nums text-muted-foreground">{row.childCount}</span>}
     </div>
   );

@@ -8,7 +8,7 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useStrutClient } from "@strut/kit";
-import { DocumentView, useNode } from "strut/views";
+import { detectBodyKind, DocumentView, readableLabel, readableText, useNode } from "strut/views";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -20,11 +20,19 @@ import { SectionLabel, type Picked } from "./bits";
 
 /** Docs as the card draws them: the card scrolls, so they are not a box of their own. */
 export function Docs({ text }: { text: string | null | undefined }) {
-  return text ? (
-    <DocumentView text={text} kind="markdown" className="[&>div]:max-h-none [&>div]:overflow-visible [&>div]:border-0 [&>div]:p-0" />
-  ) : (
-    <p className="text-sm text-muted-foreground">Nothing written on this yet.</p>
-  );
+  if (!text) return <p className="text-sm text-muted-foreground">Nothing written on this yet.</p>;
+  const kind = detectBodyKind(text);
+  if (kind === "json") {
+    const formatted = readableText(text, { multiline: true });
+    return formatted ? (
+      <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground" data-testid="docs-json">
+        {formatted}
+      </div>
+    ) : (
+      <p className="text-sm text-muted-foreground">Nothing written on this yet.</p>
+    );
+  }
+  return <DocumentView text={text} kind={kind} className="[&>div]:max-h-none [&>div]:overflow-visible [&>div]:border-0 [&>div]:p-0" />;
 }
 
 /** Each Concept on `path` (root first, the card's own last), with its whole text. */
@@ -41,19 +49,21 @@ export function WithParents({ path, tree, onSelect }: { path: string[]; tree?: C
 function PathPage({ id, depth, own, name, onSelect }: { id: string; depth: number; own: boolean; name?: string; onSelect: (n: Picked) => void }) {
   const q = useNode(id);
   const t = q.data ? textOf(q.data.properties) : null;
-  const title = q.data?.name ?? name ?? id.slice(0, 8);
+  const rawTitle = q.data?.name ?? name ?? id.slice(0, 8);
+  const title = readableLabel(rawTitle) || id.slice(0, 8);
+  const desc = t?.description ? readableText(t.description) : null;
   return (
     <section className={cn("space-y-2 border-l-2 pl-4", own ? "border-primary" : "border-border")} data-testid="parent-page">
       <SectionLabel>{own ? "This concept" : depth === 0 ? "Root" : `Parent, ${depth} below the root`}</SectionLabel>
       {own ? (
         <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
       ) : (
-        <button type="button" onClick={() => onSelect({ ref_id: id, node_type: TREE_TYPE, name: title })} className="text-left text-lg font-semibold tracking-tight hover:underline">
+        <button type="button" onClick={() => onSelect({ ref_id: id, node_type: TREE_TYPE, name: rawTitle })} className="text-left text-lg font-semibold tracking-tight hover:underline">
           {title}
         </button>
       )}
       {q.isLoading && <Skeleton className="h-16" />}
-      {t?.description && <p className="text-sm leading-relaxed text-muted-foreground">{t.description}</p>}
+      {desc && <p className="text-sm leading-relaxed text-muted-foreground">{desc}</p>}
       {q.data && <Docs text={t?.docs} />}
     </section>
   );

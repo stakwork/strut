@@ -14,7 +14,7 @@
 // (src/apps/tools.ts `knowledgeAdminPage`).
 import { useMemo, useState } from "react";
 import { AlertCircle, ArrowLeft, BookOpen, History, Loader2, Maximize2, Minimize2, Pencil, Trash2, X } from "lucide-react";
-import { ConceptDiff, useNode } from "strut/views";
+import { ConceptDiff, readableLabel, readableText, readableValue, useNode } from "strut/views";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useDeleteNode, useEditNode, useLinks } from "../lib/read";
@@ -83,7 +83,9 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
   if (q.isLoading) return <Skeleton className="m-4 h-32" />;
   if (!n) return <p className="p-4 text-sm text-muted-foreground">That node isn't in the graph any more.</p>;
   const t = textOf(n.properties);
-  const above = path && path.length > 1 ? path.slice(0, -1).map((p) => tree?.nodes[p]?.name ?? p).join(" › ") : null;
+  const displayName = readableLabel(n.name) || n.ref_id.slice(0, 8);
+  const displayDesc = t.description ? readableText(t.description) : null;
+  const above = path && path.length > 1 ? path.slice(0, -1).map((p) => readableLabel(tree?.nodes[p]?.name ?? p)).join(" › ") : null;
   /** A Concept's text is written through `knowledge/use` (./ConceptText `EditText`); any other node's attributes here. */
   const concept = n.node_type === TREE_TYPE;
 
@@ -247,7 +249,7 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
         {confirmDelete && (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs" data-testid="delete-confirm-bar">
             <span className="flex-1 text-foreground">
-              Delete <strong>{n.name}</strong> ({n.node_type})? Its links will be removed.
+              Delete <strong>{displayName}</strong> ({n.node_type})? Its links will be removed.
             </span>
             <button
               type="button"
@@ -330,8 +332,8 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
           <>
             <header className="space-y-1">
               {above && <p className="truncate text-xs text-muted-foreground">{above}</p>}
-              <h1 className={cn("break-words font-semibold tracking-tight", wide ? "text-xl" : "text-base")}>{n.name}</h1>
-              {t.description && !history && !parents && !editing && <p className="text-sm leading-relaxed text-muted-foreground">{t.description}</p>}
+              <h1 className={cn("break-words font-semibold tracking-tight", wide ? "text-xl" : "text-base")}>{displayName}</h1>
+              {displayDesc && !history && !parents && !editing && <p className="text-sm leading-relaxed text-muted-foreground">{displayDesc}</p>}
             </header>
 
             {history && <ConceptDiff page={{ name: n.name }} />}
@@ -384,12 +386,19 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
               <section className="space-y-2" data-testid="node-attributes">
                 <SectionLabel>Attributes</SectionLabel>
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
-                  {attrs.map((a) => (
-                    <div key={a.name} className="contents">
-                      <dt className="text-muted-foreground">{attrLabel(a.name)}</dt>
-                      <dd className="break-all font-mono">{a.value}</dd>
-                    </div>
-                  ))}
+                  {attrs.map((a) => {
+                    const raw = n.properties?.[a.name];
+                    const formatted =
+                      typeof raw === "object" && raw !== null
+                        ? readableValue(raw, { multiline: true })
+                        : readableText(a.value, { multiline: true });
+                    return (
+                      <div key={a.name} className="contents">
+                        <dt className="text-muted-foreground">{attrLabel(a.name)}</dt>
+                        <dd className="whitespace-pre-wrap break-words text-foreground">{formatted || a.value}</dd>
+                      </div>
+                    );
+                  })}
                 </dl>
               </section>
             )}

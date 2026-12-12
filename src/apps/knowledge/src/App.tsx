@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowLeft, ChevronRight, History, Loader2, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search } from "lucide-react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
-import { MermaidDiagrams, NodeGraph } from "strut/views";
+import { MermaidDiagrams, NodeGraph, readableLabel } from "strut/views";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useChanges, useClaimed, useConceptTree, useCycles, useOntology, useSearch } from "./lib/read";
@@ -411,7 +411,7 @@ function Knowledge() {
                       {i > 0 && <span>›</span>}
                       <button type="button" onClick={() => pick(t)} className={cn("inline-flex min-w-0 items-center gap-1 truncate hover:text-foreground", i === trail.length - 1 && "text-foreground")}>
                         {t.node_type && <Dot type={t.node_type} />}
-                        {t.name || t.ref_id.slice(0, 8)}
+                        {readableLabel(t.name) || t.ref_id.slice(0, 8)}
                       </button>
                     </span>
                   ))}

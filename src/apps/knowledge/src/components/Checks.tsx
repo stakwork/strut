@@ -9,6 +9,7 @@ import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, Check as CheckIcon, Loader2, Minus, Pencil, Play, Plus, X } from "lucide-react";
 import { foldDiffLines, lineDiff, useStrutClient } from "@strut/kit";
+import { readableText } from "strut/views";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -109,24 +110,24 @@ function SamplePanel({ sample, admin }: { sample: Sample; admin: boolean }) {
         <>
           <div>
             <p className="text-muted-foreground">Message</p>
-            <p className="whitespace-pre-wrap break-words">{messageOf(q.data.input)}</p>
+            <p className="whitespace-pre-wrap break-words">{readableText(messageOf(q.data.input), { multiline: true })}</p>
           </div>
           <div>
             <p className="text-muted-foreground">Reply</p>
-            <p className="whitespace-pre-wrap break-words font-serif text-sm">{replyOf(q.data)}</p>
+            <p className="whitespace-pre-wrap break-words font-serif text-sm">{readableText(replyOf(q.data), { multiline: true })}</p>
           </div>
           {ask && (
             <div data-testid="check-sample-ask">
               <p className="text-muted-foreground">Question</p>
-              <p className="whitespace-pre-wrap break-words font-serif text-sm">{ask}</p>
+              <p className="whitespace-pre-wrap break-words font-serif text-sm">{readableText(ask, { multiline: true })}</p>
             </div>
           )}
           {held && (
             <div data-testid="check-sample-held">
               <p className="text-muted-foreground">The job it would have started (held: a trial starts none)</p>
-              {held.title && <p className="font-medium">{held.title}</p>}
-              <p className="whitespace-pre-wrap break-words">{held.brief}</p>
-              {held.rest.length > 0 && <p className="text-muted-foreground">{held.rest.join(" · ")}</p>}
+              {held.title && <p className="font-medium">{readableText(held.title)}</p>}
+              <p className="whitespace-pre-wrap break-words">{readableText(held.brief, { multiline: true })}</p>
+              {held.rest.length > 0 && <p className="text-muted-foreground">{held.rest.map((r) => readableText(r)).join(" · ")}</p>}
             </div>
           )}
         </>
@@ -246,8 +247,8 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
           const spent = spendOf(ran);
           return (
             <li key={c.id ?? k} className="flex items-center gap-2" data-testid="check-case">
-              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={caseLabel(c)}>
-                {caseLabel(c)}
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={readableText(caseLabel(c))}>
+                {readableText(caseLabel(c))}
               </span>
               {(ran.length > 0 || !missed) && <Dots samples={ran} at={`${at}:${c.id ?? k}`} picked={acts.picked} onPick={acts.onPick} />}
               {missed > 0 && (

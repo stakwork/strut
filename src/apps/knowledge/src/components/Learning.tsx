@@ -5,7 +5,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronDown, Lightbulb, Loader2, RotateCcw, X } from "lucide-react";
 import { useStrutClient } from "@strut/kit";
-import { ConceptDiff } from "strut/views";
+import { ConceptDiff, readableText } from "strut/views";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import type { PendingChange } from "../lib/learning";
@@ -59,8 +59,8 @@ function ChangeCard({ change, wide, onWide }: { change: PendingChange; wide: boo
         <div className="flex items-start gap-2">
           <Lightbulb className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
           <div className="min-w-0 space-y-0.5">
-            <p className="break-words text-sm font-medium">{change.title}</p>
-            {change.rationale && <p className="break-words text-xs italic text-muted-foreground">{change.rationale}</p>}
+            <p className="break-words text-sm font-medium">{readableText(change.title)}</p>
+            {change.rationale && <p className="break-words text-xs italic text-muted-foreground">{readableText(change.rationale)}</p>}
           </div>
         </div>
       )}
