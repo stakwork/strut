@@ -269,7 +269,7 @@ function ItemRow(props: {
               </label>
             )}
             {row.kind === "workflow" && (
-              <label class="public-files" title="A launch may carry files (10 at most, 15 MB together), saved with the run and shown to its agents">
+              <label class="public-files" title="A launch may carry files (10 at most, 100 MB together), saved with the run and shown to its agents">
                 <input type="checkbox" checked={item.attachments === true} onChange={(e) => props.edit((r) => setAttachments(r, row, (e.target as HTMLInputElement).checked))} />
                 <span>Takes files</span>
               </label>

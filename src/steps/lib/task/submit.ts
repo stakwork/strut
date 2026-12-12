@@ -17,7 +17,7 @@ export default defineStep({
     "A WORKER's page answers the task it leases (the kit's useTask().submit): `answer` must fit the task type's answer schema; one answer per lease, before it expires. " +
     "Settles the task, and the workflow run waiting on it goes on with the answer. " +
     "A KEPT task (a type saved keep) is handed in the same way, once: its answer is the one given here, else the one saved, and its files are the ones saved to it with task/save, in order (any sent here are added last). " +
-    "`attachments` are the files the task type takes with an answer (task/next's `attachments`: how many, of what types) — `[{ name, mediaType?, data }]`, base64 or a data URL, at most 10, 5 MB an image, 15 MB together — saved in the task's run, where its next steps read them. Only an app page's own call, as its viewer.",
+    "`attachments` are the files the task type takes with an answer (task/next's `attachments`: how many, of what types) — `[{ name, mediaType?, data }]`, base64 or a data URL, at most 10, 5 MB an image, 100 MB together — saved in the task's run, where its next steps read them. Only an app page's own call, as its viewer.",
   input: z.object({
     lease: z.string().min(1).describe("The lease task/next handed out."),
     answer: z.unknown().optional().describe("The answer, in the task type's answer schema. A kept task's (a type saved keep) may be left out: the answer saved with task/save is the one handed in, with the files saved to it."),

@@ -183,8 +183,8 @@ index. A change in this area updates this file, not AGENTS.md.
 
 - **Attachments — files on a builder message** (`src/ai/attachments.ts`).
   `POST /chat { attachments: [{ name, mediaType?, data }] }` (`data` base64
-  or a data URL; the message may then be empty) — at most 10, 10 MB each, 5
-  MB an image, 15 MB together, refused with a 400 before anything is
+  or a data URL; the message may then be empty) — at most 10, 100 MB each, 5
+  MB an image, 100 MB together, refused with a 400 before anything is
   persisted. Each file is written to `<dataDir>/uploads/<chatId>/` (never
   over an earlier one of the same name) and becomes parts of the user
   message after the typed text: an `[attachment] <name> (<type>, <size>) —

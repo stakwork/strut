@@ -195,7 +195,7 @@ by the gate.
 | `title`          | the job's name (`plans/job-index.md`), recorded on the JOB, never on the run: the host's label for it, kept until a later launch carries another. 400 without `job` |
 | `jobCallback`    | `{ url }` (http/https) — the JOB's live updates (`job.update`: a hold taken or let go, a check's evidence, a verify ended, a step's screenshot or walkthrough frame) are POSTed there as they happen, from every run under the job; see `CALLBACKS.md` §5. Kept on the job, never returned; the latest launch that carries one wins, `null` clears it, absent keeps it. With or without `job`, the jobs THIS run starts (`job/start`, `job/continue`) inherit it — an orchestrator turn's host hears every job it starts at one URL, each event naming its `job` and `runId`. 400 for another scheme. `{ room: true }` as for `callback` |
 | `mcp`            | `[{ name, url, token?, headers?, toolFilter? }]` (`McpServer`, `src/core.ts`; at most 10) — YOUR MCP servers, the way back into you for this run's agents: every `agent` step gets their tools as `<name>_<tool>` unless it says `mcp: false`, and so do the jobs a turn starts (`job/start`, `job/continue`) and the runs it launches (`meta/run-workflow`) — never a peer. `url` is a Streamable HTTP endpoint (http/https); `token` is sent as `Authorization: Bearer <token>`, `headers` for any other scheme; `toolFilter` keeps those tools only (names or globs). `name`: letters, digits, `_`, `-`, unique. A bad entry is a 400 and nothing launches. The log records `mcp: [{ name, origin }]` only; the entries are kept beside it for a resume and returned by nothing. A server that cannot be reached when an agent starts is skipped, the agent going on without its tools |
-| `attachments`    | `[{ name, mediaType?, data }]` (`src/ai/attachments.ts`) — files for the run's agents, the person's message's: `data` is base64 or a data URL, `mediaType` defaults from the data URL, else the extension. At most 10, 10 MB each, 5 MB an image, 15 MB together; a bad one is a 400 and nothing launches. Saved under the run's artifacts as `attachments/<name>` (`GET /artifacts/:runId` lists them) and put on every `agent` step's prompt after its text — an image or a PDF as a file the model sees, text and Word inline, anything else announced by its path — unless the step says `attachments: false`, or lists the run's files it wants instead (`attachments: "{{ photo.attachments }}"`: a worker's photo, §22 "Files from a worker"); a sub-agent never gets them. `run.start` records `attachments: [{ name, mediaType, size, path }]`, never the bytes (the agent's transcript keeps what the model saw). An orchestrator turn hands a job the ones it needs by name (`job/start` / `job/continue` `attachments`; a name retyped with plain spaces where the file's has a no-break one, as a macOS screenshot's, still matches) — this message's, or one an earlier turn of its session carried (the turn log records them, `/sessions?id=`); not to a builder job on a peer |
+| `attachments`    | `[{ name, mediaType?, data }]` (`src/ai/attachments.ts`) — files for the run's agents, the person's message's: `data` is base64 or a data URL, `mediaType` defaults from the data URL, else the extension. At most 10, 100 MB each, 5 MB an image, 100 MB together; a bad one is a 400 and nothing launches. Saved under the run's artifacts as `attachments/<name>` (`GET /artifacts/:runId` lists them) and put on every `agent` step's prompt after its text — an image or a PDF as a file the model sees, text and Word inline, anything else announced by its path — unless the step says `attachments: false`, or lists the run's files it wants instead (`attachments: "{{ photo.attachments }}"`: a worker's photo, §22 "Files from a worker"); a sub-agent never gets them. `run.start` records `attachments: [{ name, mediaType, size, path }]`, never the bytes (the agent's transcript keeps what the model saw). An orchestrator turn hands a job the ones it needs by name (`job/start` / `job/continue` `attachments`; a name retyped with plain spaces where the file's has a no-break one, as a macOS screenshot's, still matches) — this message's, or one an earlier turn of its session carried (the turn log records them, `/sessions?id=`); not to a builder job on a peer |
 | `conversation`   | a session id (§9; a bad one is a 400) — the conversation this run belongs to, for a job turn you launch yourself: when it ends, strut WAKES that conversation as it does for a job a turn started (`CALLBACKS.md` §9, `src/wake.ts`). Recorded on `run.start`; read wherever `startedBy.session` is (a proposal's conversation). The deployment's only: a peer's launch carrying it is a 403 |
 | `branch`         | a Concept BRANCH's name (§5.7) — the run's Concepts are that branch's, the rest of the graph is live. A launch-level field like `job`, never in `input`: recorded on `run.start` and the summary, handed to steps as `ctx.branch`, kept by a durable resume, and every run this run starts is on it (`job/start`, `job/continue`, `meta/run-workflow`, `meta/run-step`, `run/launch`, the wake turn reporting on its job) and can name no other. A conversation stays on the branch its first turn ran on: an `agent` step's session whose first turn ran on another branch (or on main) fails the turn `session_branch:`. The deployment's only: 403 for any other scope, and a peer's launch carrying it is a 403 (a branch does not cross to another strut); a malformed name is a 400, a branch that does not exist a 404, and nothing launches. A run that names one dropped since (a resume, a wake) ends at once `no_branch:` |
 | `wake`           | `true`: ASK strut to wake this run's conversation when a job ends — on a person's turn (`input.session`), the jobs it starts; on a job turn you launch naming a `conversation`, that job (`CALLBACKS.md` §9, `src/wake.ts`). Opt-in: a launch that does not ask is never woken, so a host that wakes on its own never gets two. `true` or `false` (else a 400); recorded on `run.start` as `wakeAsked`. A peer's is dropped (its turns are relays) |
@@ -2249,7 +2249,7 @@ does. The HTTP status says how it ended, so a host sends again until a
 | `403` | Refused: one of the checks above |
 | `500` | The step itself failed (its message in the result) |
 | `400` | A call the tool could not take: unknown tool, bad arguments, a JSON-RPC error, or a `config` the step's input does not take (`<type> cannot take this config: <field>: …`), which is checked before the step runs. A config with `input` beside it has its templates resolved first, so the step checks it and a bad one is a `500` |
-| `413` | The request is over 36 MiB (`HOST_CALL_BODY_MAX_BYTES`: a 25 MiB file as base64, with room for the rest). Every other caller of `/mcp` keeps its own cap |
+| `413` | The request is over `HOST_CALL_BODY_MAX_BYTES` (about 134 MiB: 100 MiB of files as base64, with room for the rest). Every other caller of `/mcp` keeps its own cap |
 | `406` | No `Accept: application/json, text/event-stream`: MCP's rule, though the answer is never a stream |
 
 ```bash
@@ -2480,7 +2480,7 @@ as `agentTools: ["run/*"]`, and the §3 … §7 routes' layers one more way
 | `run/get` | `{ workflow, runId, wait? (ms, ≤ 55 000) }` | the summary whole + `artifacts`; in flight, the partial summary (`partial: true`) after holding up to `wait` |
 | `run/events` | `{ workflow, runId, skip? }` | the log as `GET …/events` serves it (transcripts as links, long fields replaced by their size), cut at 5 000 keeping the head and the last event |
 | `run/transcript` | `{ workflow, runId, path, full? }` | `{ path, messages, full?, truncated? }` — one agent's session by step path, the bare array `GET …/transcripts/<path>` serves (a page cannot follow that link); `full` = `?full=1`, a session turn's thread (`full: true` when stitched). Cut at 2 MB of JSON: long strings to head + tail (64k, 16k, then 4k chars), then messages left out after the system prompt and the task; `truncated: { chars, strings, stringMax, messages?: { at, count } }` says what went. No transcript at the path, or a session gone, is an error with the route's 404 message |
-| `run/launch` | `{ workflow, input?, params?, job?, title?, key?, attachments?, conversation? }` | `{ runId }` at once (detached, like `POST …/run`; `params` may narrow a grant, never widen it, and may add to an `approve` list, never take from it); with `key`, the run of this workflow still in flight under the same key: `{ runId, existing: true }`. `attachments`: `POST …/run`'s (§3: `[{ name, mediaType?, data }]`, at most 10, 10 MB each, 5 MB an image, 15 MB together), saved under the run's artifacts as `attachments/<name>` and on each agent's prompt, never in `input`. `conversation`: `POST …/run`'s (§3), the conversation a JOB turn (`job`, `builder`) belongs to, so strut wakes it when the turn ends — strut's own app only, and only a conversation its viewer may continue (their own `<actor>/…`, one they took a turn in, a shared one: §9.1; else `conversation_not_yours:`) |
+| `run/launch` | `{ workflow, input?, params?, job?, title?, key?, attachments?, conversation? }` | `{ runId }` at once (detached, like `POST …/run`; `params` may narrow a grant, never widen it, and may add to an `approve` list, never take from it); with `key`, the run of this workflow still in flight under the same key: `{ runId, existing: true }`. `attachments`: `POST …/run`'s (§3: `[{ name, mediaType?, data }]`, at most 10, 100 MB each, 5 MB an image, 100 MB together), saved under the run's artifacts as `attachments/<name>` and on each agent's prompt, never in `input`. `conversation`: `POST …/run`'s (§3), the conversation a JOB turn (`job`, `builder`) belongs to, so strut wakes it when the turn ends — strut's own app only, and only a conversation its viewer may continue (their own `<actor>/…`, one they took a turn in, a shared one: §9.1; else `conversation_not_yours:`) |
 | `run/cancel` | `{ workflow, runId, force? }` | `{ ok: true, runId, state }`; a run that is not live is an error. `force: true` is `POST …/cancel { force: true }` (§6.1): it abandons a step that never returns |
 | `run/workflow` | `{ workflow }` | `{ name, description?, category?, activeVersion?, input? (the \`input:\` block), params?, peer? }` |
 | `run/files` | `{ workflow, runId, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }`, cut at 2 MB (`truncated: true`) — the job's directory for a job run, else the run's artifacts |
@@ -2493,7 +2493,7 @@ for an agent's thread, goes into one of the app's jobs (above: the page's
 
 | Step | Config | Result |
 | ---- | ------ | ------ |
-| `job/upload` | `{ job, name, mediaType?, data }` — `data` base64 or a data URL, at most 10 MB | `{ job, path, name, mediaType, size }`: saved at `<job's directory>/uploads/<name>`, a taken name numbered (`notes-2.txt`), never overwritten; the job is made when there is none. Takes no hold and is never kept as a run (its input is the bytes) |
+| `job/upload` | `{ job, name, mediaType?, data }` — `data` base64 or a data URL, at most 100 MB | `{ job, path, name, mediaType, size }`: saved at `<job's directory>/uploads/<name>`, a taken name numbered (`notes-2.txt`), never overwritten; the job is made when there is none. Takes no hold and is never kept as a run (its input is the bytes) |
 | `job/delete-upload` | `{ job, path }` | `{ job, path, removed }` — only a file under `uploads/`; `removed: false` when there was none |
 
 A run launched under the same job (`run/launch { job: "library", input:
@@ -5693,7 +5693,7 @@ anyone without its definition or its runs being shown. One pricing rule,
 | `capUsd` | the most one run may spend, above 0; required with a markup. Left out on an item with a daily cap, a run may spend a tenth of the daily cap, so ten run at once |
 | `dailyCapUsd` | the spend the owner carries per UTC day, above 0 |
 | `results` | a workflow's: what its launcher reads, `output` (the default) or the whole `run` |
-| `attachments` | a workflow's: `true` lets a launch carry files — `attachments: [{ name, mediaType?, data }]` (base64 or a data URL), the chat's caps (10 files, 10 MB each, 5 MB an image, 15 MB together) — saved under the run's artifacts as `attachments/<name>` and put on each agent step's prompt. Off when absent: a stranger's files are kept only where the owner said so |
+| `attachments` | a workflow's: `true` lets a launch carry files — `attachments: [{ name, mediaType?, data }]` (base64 or a data URL), the chat's caps (10 files, 100 MB each, 5 MB an image, 100 MB together) — saved under the run's artifacts as `attachments/<name>` and put on each agent step's prompt. Off when absent: a stranger's files are kept only where the owner said so |
 | `budget` | a workflow's: the field of its `input:` block that is the LAUNCHER's budget, a number in dollars. That launch's cap is the number sent, above 0 and at most `capUsd` (required with it), so the reserve set aside and the invoice follow the launch: `base + markup × budget` (`plans/visitor-tasks.md` §3). Nothing new is sent: the field rides in `input` |
 
 Base and markup both 0 is free. The RESERVE a run needs is derived, never
@@ -5921,7 +5921,7 @@ are exposed to a browser's script).
 
 | Route | |
 | --- | --- |
-| `POST /public/workflows/:name/run` | `{ input?, key?, attachments? }` (`attachments` only where the item says `attachments: true`; the body is 256 KB, and up to 15 MB of files more with them) → `202 { runId, token, credit? }` (`existing: true` when `key` named a run of this caller's: one in flight, or — with a credit token — any run that token and key launched); priced with no token, or one short: `402` (§17.5) |
+| `POST /public/workflows/:name/run` | `{ input?, key?, attachments? }` (`attachments` only where the item says `attachments: true`; the body is 256 KB, and up to 100 MB of files more with them) → `202 { runId, token, credit? }` (`existing: true` when `key` named a run of this caller's: one in flight, or — with a credit token — any run that token and key launched); priced with no token, or one short: `402` (§17.5) |
 | `GET /public/workflows/:name/runs/:runId` | with the run token (`?t=` or `Authorization: Bearer`): the launcher's view; `?wait=<s>` holds while the run is in flight, at most 55 s |
 | `POST /public/workflows/:name/runs/:runId/cancel` | with the run token: cancels that run and the runs it started; `202 { ok, runId, state }`, `409` when it already ended |
 
@@ -7312,7 +7312,7 @@ call alone: no other step, workflow, agent tool or proposal finds them on
   several workers, once every answer is in and the type's rule decides
   ("Copies" below). `attachments` are the files the type takes with an
   answer, `[{ name, mediaType?, data }]` as `POST …/run` takes them (`data`
-  base64 or a data URL; at most 10, 5 MB an image, 10 MB another file, 15
+  base64 or a data URL; at most 10, 5 MB an image, 100 MB another file, 100
   MB together), then held to the type's rule: a type with none refuses any;
   too few, too many or a type it does not take is `bad_answer`, and the task
   stays the worker's. They are saved in the task's run before it settles
@@ -7688,7 +7688,7 @@ goes, and handed in once.
   in one guarded write, and answers the task as it now stands, `{ ok,
   answer?, files }`. `add` is files in `task/submit`'s shape with an
   optional `at` — `[{ name, mediaType?, data, at? }]`, at most 10 a call,
-  5 MB an image, 15 MB together, of the types the type's `attachments`
+  5 MB an image, 100 MB together, of the types the type's `attachments`
   rule takes — each put at `at` (0 first) or at the end; `remove` takes
   files off by `path` and deletes them; `answer` replaces the saved answer
   (any JSON object of at most 256 KB: the answer schema is held to at the
@@ -8129,7 +8129,7 @@ opts in with `attachments` (an admin's, as its answer and pay are):
 
 - **Sent** with `task/submit { lease, answer, attachments }` (the kit's
   `useTask().submit(answer, files)`), in `POST …/run`'s shape and caps (10
-  files, 5 MB an image, 10 MB another file, 15 MB together), then held to
+  files, 5 MB an image, 100 MB another file, 100 MB together), then held to
   the type's rule; everything is checked before anything is written.
   `task/next` hands the rule out as `attachments`.
 - **Saved** in the task's RUN's artifacts as `tasks/<task id>/<name>` (a
@@ -8149,7 +8149,7 @@ opts in with `attachments` (an admin's, as its answer and pay are):
   sees them, below).
 - **The door.** A page's request on `POST /public/mcp` with a signed-in
   visitor's session, and any on `POST /mcp`, may be as large as a public
-  launch with files (`PUBLIC_RUN_FILES_BODY_MAX_BYTES`, about 20.3 MB); an
+  launch with files (`PUBLIC_RUN_FILES_BODY_MAX_BYTES`, about 134 MB); an
   anonymous visitor's stays at 4 MB (`413`).
 
 ### A check before an answer is accepted (`plans/human-steps.md` §5.6.7 c)

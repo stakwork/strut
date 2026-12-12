@@ -287,9 +287,10 @@ const LLMS_TXT_CACHE_MS = 30_000;
  *  the SDK's 4 MB (`MCP_BODY_MAX_BYTES`). */
 const APP_DOOR_BODY_MAX_BYTES = PUBLIC_RUN_FILES_BODY_MAX_BYTES;
 /** The most a HOST's call on `POST /mcp` may be (plans/people-and-hosts.md
- *  §3): a 25 MiB file as base64 (about 33.4 MiB), with room for the rest of
- *  the message. Every other caller keeps its own cap. */
-export const HOST_CALL_BODY_MAX_BYTES = 36 * 1024 * 1024;
+ *  §3): matches `APP_DOOR_BODY_MAX_BYTES` so attachments up to 100 MB fit as
+ *  base64 with room for the rest of the message. Every other caller keeps its
+ *  own cap. */
+export const HOST_CALL_BODY_MAX_BYTES = APP_DOOR_BODY_MAX_BYTES;
 /** The most a body Peel posts to link or renew may be (`POST /people/link`,
  *  `/people/token`): a challenge, a key, a signature, a name, an address. */
 const PEEL_BODY_MAX_BYTES = 8 * 1024;

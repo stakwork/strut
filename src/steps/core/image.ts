@@ -96,7 +96,7 @@ export default defineStep({
       .array(listedFileSchema)
       .optional()
       .describe(
-        "source images to EDIT, files of the run: each a path or `{ path, name?, mediaType? }` — what a `human` step's `attachments` hands out, so `images: \"{{ photo.attachments }}\"` transforms the photo a worker sent (a step that sent none leaves no list, and the image is drawn from the prompt alone). png, jpeg, gif or webp; at most 10, 5 MB each, 15 MB together. A model that cannot edit fails the step; the images are never dropped",
+        "source images to EDIT, files of the run: each a path or `{ path, name?, mediaType? }` — what a `human` step's `attachments` hands out, so `images: \"{{ photo.attachments }}\"` transforms the photo a worker sent (a step that sent none leaves no list, and the image is drawn from the prompt alone). png, jpeg, gif or webp; at most 10, 5 MB each, 100 MB together. A model that cannot edit fails the step; the images are never dropped",
       ),
   }),
   output: z.object({

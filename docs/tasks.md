@@ -514,7 +514,7 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   answer and pay are; defaults one file, none required, `image/*` and
   `application/pdf`), `task/next` hands the rule out, and `task/submit {
   lease, answer, attachments }` carries the files in the chat's shape and
-  caps (`parseAttachments`: 10 files, 5 MB an image, 15 MB together), held
+  caps (`parseAttachments`: 10 files, 5 MB an image, 100 MB together), held
   to the rule — every check before anything is written, a refusal
   `bad_answer` with the task still the worker's. They are saved in the
   task's RUN's artifacts as `tasks/<task id>/<name>` (a job run's too; a
@@ -527,7 +527,7 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`).
   A test instance checks them as a task does and drops them (no run; graders
   see the answer alone). Staff read them on the lease and through
   `GET /tasks/:id/files/<path>`. A page's MCP request with a session may be
-  20 MB (`APP_DOOR_BODY_MAX_BYTES`), an anonymous one 4 MB. Nothing in the
+  134 MB (`APP_DOOR_BODY_MAX_BYTES`), an anonymous one 4 MB. Nothing in the
   run can take back an answer's pay: staff's review does (ruled 2026-11-15).
   A type's CHECK refuses a bad answer before it is paid (next).
 - **A check before an answer is accepted** (`plans/human-steps.md` §5.6.7,

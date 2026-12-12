@@ -10,7 +10,7 @@ export default defineStep({
     "The actor is the caller (billed as if they pressed Run); from an app the run records origin: \"app\" and the app. " +
     "`params` may narrow what the workflow's agents are granted, never widen it. `job` launches under a job (`title` names it). " +
     "`key` dedupes in flight: a run of this workflow launched under the same key and still running is returned as { runId, existing: true } instead of a second launch — a double click, a re-mounted component, a retried request all land on one run. " +
-    "`attachments` are files for the run, as POST …/run takes them (at most 10, 10 MB each, 5 MB an image, 15 MB together): saved under the run's artifacts as attachments/<name>, put on each agent step's prompt, never in `input`. " +
+    "`attachments` are files for the run, as POST …/run takes them (at most 10, 100 MB each, 5 MB an image, 100 MB together): saved under the run's artifacts as attachments/<name>, put on each agent step's prompt, never in `input`. " +
     "`conversation` (strut's own app only) names the viewer's conversation a job turn belongs to, so strut wakes it when the turn ends.",
   input: z.object({
     workflow: z.string().describe("The workflow name."),

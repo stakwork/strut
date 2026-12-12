@@ -37,11 +37,14 @@ import type { RunAttachment } from "../core.js";
 export const ATTACHMENT_PREFIX = "[attachment]";
 export const MAX_ATTACHMENTS = 10;
 /** One file, decoded. */
-export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+export const MAX_ATTACHMENT_BYTES = 100 * 1024 * 1024;
 /** One image — Anthropic refuses a larger one. */
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 /** Every file of one message together. */
-export const MAX_ATTACHMENTS_TOTAL_BYTES = 15 * 1024 * 1024;
+export const MAX_ATTACHMENTS_TOTAL_BYTES = 100 * 1024 * 1024;
+/** Largest PDF sent inline to a model; larger PDFs stay saved on disk so the
+ *  request stays under a provider's limit (Anthropic: 32 MB). */
+export const MAX_INLINE_PDF_BYTES = 10 * 1024 * 1024;
 /** Text inlined per file; the rest is in the saved file. */
 export const ATTACHMENT_TEXT_MAX_CHARS = 200_000;
 
@@ -293,6 +296,9 @@ export async function attachmentParts(a: Attachment, savedAt: string): Promise<u
   const header = `${ATTACHMENT_PREFIX} ${a.name} (${a.mediaType}, ${formatBytes(a.bytes.length)}) — saved at ${savedAt}`;
   const kind = kindOf(a);
   if (kind === "image" || kind === "pdf") {
+    if (kind === "pdf" && a.bytes.length > MAX_INLINE_PDF_BYTES) {
+      return [{ type: "text", text: `${header}\n\nNot shown inline (PDF is larger than ${formatBytes(MAX_INLINE_PDF_BYTES)}); inspect the file with bash.` }];
+    }
     return [
       { type: "text", text: header },
       { type: "file", data: a.bytes.toString("base64"), mediaType: a.mediaType, filename: a.name },

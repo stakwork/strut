@@ -227,8 +227,8 @@ index. A change in this area updates this file, not AGENTS.md.
   the door answers one JSON body (`createMcpDoor({ json: true })`) once
   the step is done, 200 only when it finished — 403 refused, 500 the step
   failed, 400 a call it could not take — so a host sends again until a
-  2xx. A request may be up to 36 MiB (`HOST_CALL_BODY_MAX_BYTES`, a 25 MiB
-  file as base64). Tested in src/apps/host-door.test.ts with a test app
+  2xx. A request may be up to ~134 MiB (`HOST_CALL_BODY_MAX_BYTES`, 100 MiB of
+  files as base64). Tested in src/apps/host-door.test.ts with a test app
   and test steps: nothing here is about Sphinx or Support.
 
 - **An app's own SQLite** (plans/apps.md §4.4, work item 3;

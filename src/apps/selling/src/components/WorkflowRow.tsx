@@ -149,7 +149,7 @@ export function WorkflowRow(props: {
                       ))}
                     </span>
                   </Field>
-                  <Toggle label="Can attach files" hint="Up to 10, 15 MB together." checked={item.attachments === true} onChange={(on) => ifItem((s) => setAttachments(s, name, on))} />
+                  <Toggle label="Can attach files" hint="Up to 10, 100 MB together." checked={item.attachments === true} onChange={(on) => ifItem((s) => setAttachments(s, name, on))} />
                 </>
               )}
             </Group>

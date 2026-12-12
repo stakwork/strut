@@ -18,8 +18,8 @@ import { IconButton } from "./bits";
 /** The server's caps on a run's files (src/ai/attachments.ts): checked here
  *  first, so a person hears it before anything is sent. */
 const MAX_FILES = 10;
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_TOTAL_BYTES = 15 * 1024 * 1024;
+const MAX_FILE_BYTES = 100 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 100 * 1024 * 1024;
 
 /** A touch screen's keyboard would cover the thread: there the input takes
  *  the focus only when the person taps it. */
@@ -86,8 +86,8 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
     const next = [...files, ...Array.from(list)];
     const big = next.find((f) => f.size > MAX_FILE_BYTES);
     if (next.length > MAX_FILES) return setFileError(`At most ${MAX_FILES} files a message.`);
-    if (big) return setFileError(`${big.name} is over 10 MB.`);
-    if (next.reduce((n, f) => n + f.size, 0) > MAX_TOTAL_BYTES) return setFileError("Over 15 MB of files in one message.");
+    if (big) return setFileError(`${big.name} is over 100 MB.`);
+    if (next.reduce((n, f) => n + f.size, 0) > MAX_TOTAL_BYTES) return setFileError("Over 100 MB of files in one message.");
     setFileError(null);
     setFiles(next);
     if (!touchScreen()) focusEnd(area.current);

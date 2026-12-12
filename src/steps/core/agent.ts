@@ -1357,7 +1357,7 @@ const agentStep = defineStep({
       ])
       .default(true)
       .describe(
-        "the files on this agent's prompt, after its text — an image or a PDF as a file the model sees, text inline, anything else by its saved path. `true`: the files the run was launched with (`POST …/run { attachments }`); a run launched without any has none. `false`: none (a judge, a second agent of the workflow). A LIST: exactly those files of the run's artifacts, each a path or `{ path, name?, mediaType? }` — what a `human` step's `attachments` hands out, so `attachments: \"{{ photo.attachments }}\"` shows the agent the files a worker sent (a step that sent none leaves no list, and `true` applies); at most 10, 5 MB an image, 15 MB together, or the step fails. A sub-agent (an agent called as a tool) never gets any.",
+        "the files on this agent's prompt, after its text — an image or a PDF as a file the model sees, text inline, anything else by its saved path. `true`: the files the run was launched with (`POST …/run { attachments }`); a run launched without any has none. `false`: none (a judge, a second agent of the workflow). A LIST: exactly those files of the run's artifacts, each a path or `{ path, name?, mediaType? }` — what a `human` step's `attachments` hands out, so `attachments: \"{{ photo.attachments }}\"` shows the agent the files a worker sent (a step that sent none leaves no list, and `true` applies); at most 10, 5 MB an image, 100 MB together, or the step fails. A sub-agent (an agent called as a tool) never gets any.",
       ),
     model: z
       .string()

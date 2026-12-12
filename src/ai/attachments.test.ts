@@ -6,8 +6,12 @@ import { join } from "node:path";
 
 import {
   ATTACHMENT_TEXT_MAX_CHARS,
+  MAX_ATTACHMENT_BYTES,
   MAX_ATTACHMENTS,
+  MAX_ATTACHMENTS_TOTAL_BYTES,
+  MAX_INLINE_PDF_BYTES,
   attachmentParts,
+  checkAttachmentCaps,
   loadRunAttachments,
   parseAttachments,
   saveAttachments,
@@ -28,9 +32,17 @@ describe("chat attachments", () => {
     assert.equal(one({ name: "blob", data: b64("x") }).mediaType, "application/octet-stream");
     assert.throws(() => parseAttachments(Array.from({ length: MAX_ATTACHMENTS + 1 }, () => ({ name: "a", data: "" }))), /at most 10/);
     assert.throws(() => parseAttachments([{ name: " ", data: "" }]), /name \(string\) is required/);
+    assert.equal(MAX_ATTACHMENT_BYTES, 100 * 1024 * 1024);
+    assert.equal(MAX_ATTACHMENTS_TOTAL_BYTES, 100 * 1024 * 1024);
+    // Attachments up to 100 MB are allowed; over 100 MB single or combined is rejected.
+    assert.equal(checkAttachmentCaps([{ name: "big.bin", mediaType: "application/octet-stream", bytes: Buffer.alloc(MAX_ATTACHMENT_BYTES) }]).length, 1);
     assert.throws(
-      () => parseAttachments(Array.from({ length: 2 }, (_, i) => ({ name: `${i}.bin`, data: b64(Buffer.alloc(8 * 1024 * 1024)) }))),
-      /total more than 15\.0 MB/,
+      () => checkAttachmentCaps([{ name: "huge.bin", mediaType: "application/octet-stream", bytes: Buffer.alloc(MAX_ATTACHMENT_BYTES + 1) }]),
+      /limit is 100\.0 MB/,
+    );
+    assert.throws(
+      () => checkAttachmentCaps(Array.from({ length: 2 }, (_, i) => ({ name: `${i}.bin`, mediaType: "application/octet-stream", bytes: Buffer.alloc(51 * 1024 * 1024) }))),
+      /total more than 100\.0 MB/,
     );
   });
 
@@ -95,6 +107,11 @@ describe("chat attachments", () => {
 
     const [bin] = (await attachmentParts(one({ name: "x.xlsx", data: b64(Buffer.from([0x50, 0x4b, 0, 0xff])) }), "/u/x.xlsx")) as any[];
     assert.match(bin.text, /^\[attachment\] x\.xlsx \(application\/octet-stream, 4 B\) — saved at \/u\/x\.xlsx\n\nNot shown inline/);
+
+    // A PDF over MAX_INLINE_PDF_BYTES stays saved on disk rather than being base64-inlined into the model prompt.
+    const bigPdf = await attachmentParts({ name: "large.pdf", mediaType: "application/pdf", bytes: Buffer.alloc(MAX_INLINE_PDF_BYTES + 1) }, "/u/large.pdf") as any[];
+    assert.equal(bigPdf.length, 1);
+    assert.match(bigPdf[0].text, /^\[attachment\] large\.pdf \(application\/pdf, 10\.0 MB\) — saved at \/u\/large\.pdf\n\nNot shown inline \(PDF is larger than 10\.0 MB\)/);
   });
 
   it("parts: a .docx and a .doc become their text; a broken one says so", async () => {

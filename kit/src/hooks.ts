@@ -1252,7 +1252,7 @@ export interface UseTask {
   task: WorkerTask | null;
   /** Answer it: in the task type's answer schema, with the `files` its
    *  `attachments` rule takes (a photo from `useCamera().capture()`: at
-   *  most 10, 5 MB an image, 15 MB together) — saved in the task's run for
+   *  most 10, 5 MB an image, 100 MB together) — saved in the task's run for
    *  the workflow's next steps. Then the next one is asked for, and
    *  `useWorker()` is read again, so its balance moves. Returns `{ ok: true,
    *  practice? }` (with immediate feedback for practice tasks). */
@@ -1513,7 +1513,7 @@ export interface UseKept {
    *  else it goes last), `remove` files by `path`, `answer` what is filled in
    *  so far. One call may do all three: a page retaken is
    *  `{ remove: [old.path], add: [{ file, at }] }`. At most 10 files a call, 5
-   *  MB an image, 15 MB together. Safe to send again when the answer was lost
+   *  MB an image, 100 MB together. Safe to send again when the answer was lost
    *  on the way: a file the task holds, by its name and bytes, is not added
    *  twice — so send the SAME `File` again, and give each photo a name of
    *  its own. Answers the task as it now stands. */

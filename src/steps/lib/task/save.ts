@@ -21,7 +21,7 @@ export default defineStep({
   worker: true,
   description:
     "A WORKER's page saves to the KEPT task it holds (a task type saved keep; the kit's useKept().save): what is done so far stays on the server, so the worker can leave and come back on any device. " +
-    "`add` puts files on it — `[{ name, mediaType?, data, at? }]`, base64 or a data URL, at most 10 a call, 5 MB an image, 15 MB together — each at `at` (0 is first) or at the end; `remove` takes files off by their `path`; `answer` replaces the answer saved so far (any JSON object: the type's answer schema is held to when it is handed in). " +
+    "`add` puts files on it — `[{ name, mediaType?, data, at? }]`, base64 or a data URL, at most 10 a call, 5 MB an image, 100 MB together — each at `at` (0 is first) or at the end; `remove` takes files off by their `path`; `answer` replaces the answer saved so far (any JSON object: the type's answer schema is held to when it is handed in). " +
     "One call may do all three, removals first: a page retaken is `{ remove: [old path], add: [{ …, at: its place }] }`. Sent again, a save does nothing more: a file the task already holds (the same name and the same bytes) is not added twice, so give each photo a name of its own. " +
     "On the fix of a task that was sent back (task/next { from }), a file the rejection marked carries mark { do: replace | remove | add, why? }: replacing or removing the file ends its mark, and `done` takes the mark off files by `path` (send it with the page added after one marked add). " +
     "Answers the task as it now stands: { ok: true, answer?, files: [{ name, mediaType, size, path, mark? }] } in order; read a file with task/file { lease, path }. With nothing to change it only reads. " +

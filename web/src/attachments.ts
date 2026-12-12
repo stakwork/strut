@@ -7,7 +7,7 @@ import type { AttachmentView } from "@strut/kit/folds";
 export type PendingAttachment = AttachmentView & { data: string; bytes: number };
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_FILE_BYTES = 100 * 1024 * 1024;
 /** Anthropic scales an image down to this long edge anyway; sending it at
  *  that size keeps the chat's replayed history small. */
 const MAX_IMAGE_EDGE = 1568;

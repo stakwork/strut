@@ -302,7 +302,7 @@ export default defineStep({
       .union([z.boolean(), z.array(listedFileSchema)])
       .default(true)
       .describe(
-        "the files on the prompt, after its text, as the agent step's `attachments`: `true`, the files the run was launched with; `false`, none; a LIST, those files of the run's artifacts (at most 10, 5 MB an image, 15 MB together). Each is a link to where strut saved it, which the agent opens with its own tools; an image is also shown to its model when the agent takes images. Called as a tool, the step sends none",
+        "the files on the prompt, after its text, as the agent step's `attachments`: `true`, the files the run was launched with; `false`, none; a LIST, those files of the run's artifacts (at most 10, 5 MB an image, 100 MB together). Each is a link to where strut saved it, which the agent opens with its own tools; an image is also shown to its model when the agent takes images. Called as a tool, the step sends none",
       ),
   }),
   output: z.object({
