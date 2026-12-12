@@ -21,6 +21,18 @@ import { STEP_RUN_TOOL, buildAppTools } from "./tools.js";
 import { KNOWLEDGE_APP, KNOWLEDGE_DIR, seedKnowledgeApp } from "./knowledge-seed.js";
 import { VIEWS_APP } from "./views-seed.js";
 import { buildTree, conceptOf, hasDocs, opening, parentsByName, pathToRoot, reach, rowKey, visibleRows, type Concept } from "./knowledge/src/lib/tree.js";
+import {
+  canGoBack,
+  canGoForward,
+  emptyHistory,
+  isEditableTarget,
+  jumpHistory,
+  pushHistory,
+  removeHistoryItem,
+  stepHistory,
+  updateHistoryItem,
+  visibleTrail,
+} from "./knowledge/src/lib/history.js";
 import { groupLinks, isSystemType, linkLabel, orderTypes, textOf, typeDescription, typePlural } from "./knowledge/src/lib/ontology.js";
 import {
   attrLabel, buildCreateData, buildEditPayload, displayAttributes, editableFields, formatAttrValue, initialDraft, isSystemAttribute, parseAttrValue,
@@ -47,6 +59,97 @@ import { foldConceptDiff } from "../../kit/src/folds/concept-diff.js";
 
 const c = (id: string, name = id, docs: string | null = null): Concept => ({ id, name, description: null, docs, repo: null, file: null });
 const edge = (source: string, target: string, edge_type = "PARENT_OF") => ({ source, target, edge_type });
+
+describe("strut/knowledge: selection history and arrow navigation", () => {
+  const n = (ref_id: string, name = ref_id) => ({ ref_id, node_type: "Concept", name });
+
+  it("tracks back/forward stack: push appends, stepping moves cursor without duplicating, pushing after back clears forward entries", () => {
+    let h = emptyHistory<{ ref_id: string; node_type: string; name: string }>();
+    assert.equal(canGoBack(h), false);
+    assert.equal(canGoForward(h), false);
+    assert.equal(stepHistory(h, -1), null);
+    assert.equal(stepHistory(h, 1), null);
+
+    h = pushHistory(h, n("a", "Alpha"));
+    h = pushHistory(h, n("b", "Beta"));
+    h = pushHistory(h, n("c", "Gamma"));
+    assert.deepEqual(h.entries.map((x) => x.ref_id), ["a", "b", "c"]);
+    assert.equal(h.index, 2);
+    assert.equal(canGoBack(h), true);
+    assert.equal(canGoForward(h), false);
+
+    // Re-selecting the active node does not duplicate it.
+    const same = pushHistory(h, n("c", "Gamma"));
+    assert.deepEqual(same.entries.map((x) => x.ref_id), ["a", "b", "c"]);
+    assert.equal(same.index, 2);
+
+    // Stepping back twice moves cursor without mutating entries.
+    const back1 = stepHistory(h, -1)!;
+    assert.equal(back1.item.ref_id, "b");
+    assert.equal(back1.history.index, 1);
+    assert.equal(canGoBack(back1.history), true);
+    assert.equal(canGoForward(back1.history), true);
+
+    const back2 = stepHistory(back1.history, -1)!;
+    assert.equal(back2.item.ref_id, "a");
+    assert.equal(back2.history.index, 0);
+    assert.equal(canGoBack(back2.history), false);
+    assert.equal(stepHistory(back2.history, -1), null);
+
+    // Stepping forward returns to b without duplicating.
+    const fwd1 = stepHistory(back2.history, 1)!;
+    assert.equal(fwd1.item.ref_id, "b");
+    assert.deepEqual(fwd1.history.entries.map((x) => x.ref_id), ["a", "b", "c"]);
+    assert.equal(fwd1.history.index, 1);
+
+    // Selecting a new node from the middle clears forward entries ("c").
+    const branched = pushHistory(fwd1.history, n("d", "Delta"));
+    assert.deepEqual(branched.entries.map((x) => x.ref_id), ["a", "b", "d"]);
+    assert.equal(branched.index, 2);
+    assert.equal(canGoForward(branched), false);
+  });
+
+  it("caps history length, supports jump/update/remove, and slices a visible trail window around cursor", () => {
+    let h = emptyHistory<{ ref_id: string; node_type: string; name: string }>();
+    for (const id of ["n1", "n2", "n3", "n4", "n5"]) h = pushHistory(h, n(id), 4);
+    assert.deepEqual(h.entries.map((x) => x.ref_id), ["n2", "n3", "n4", "n5"]);
+    assert.equal(h.index, 3);
+
+    // Jump to index 1 keeps forward entries intact.
+    const jumped = jumpHistory(h, 1)!;
+    assert.equal(jumped.item.ref_id, "n3");
+    assert.equal(jumped.history.index, 1);
+    assert.equal(canGoForward(jumped.history), true);
+
+    // Window around cursor shows entries including active index.
+    assert.deepEqual(
+      visibleTrail(jumped.history, 3).map((x) => [x.item.ref_id, x.index]),
+      [["n2", 0], ["n3", 1], ["n4", 2]],
+    );
+
+    // Update replaces metadata in place.
+    const updated = updateHistoryItem(jumped.history, n("n3", "Renamed"));
+    assert.equal(updated.entries[1]!.name, "Renamed");
+
+    // Removing the active node lands on the previous neighbour.
+    const removed = removeHistoryItem(updated, "n3");
+    assert.deepEqual(removed.history.entries.map((x) => x.ref_id), ["n2", "n4", "n5"]);
+    assert.equal(removed.current?.ref_id, "n2");
+    assert.equal(removed.history.index, 0);
+  });
+
+  it("detects editable targets so arrow keys are ignored while typing", () => {
+    assert.equal(isEditableTarget(null), false);
+    assert.equal(isEditableTarget({ tagName: "DIV" }), false);
+    assert.equal(isEditableTarget({ tagName: "BUTTON" }), false);
+    assert.equal(isEditableTarget({ tagName: "INPUT" }), true);
+    assert.equal(isEditableTarget({ tagName: "textarea" }), true);
+    assert.equal(isEditableTarget({ tagName: "SELECT" }), true);
+    assert.equal(isEditableTarget({ tagName: "DIV", isContentEditable: true }), true);
+    assert.equal(isEditableTarget({ tagName: "DIV", getAttribute: (k) => (k === "contenteditable" ? "true" : null) }), true);
+    assert.equal(isEditableTarget({ tagName: "SPAN", closest: () => ({ tagName: "DIV" }) }), true);
+  });
+});
 
 describe("strut/knowledge: the tree", () => {
   // Codebase ─┬─ strut ─┬─ Apps ── Jamie

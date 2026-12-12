@@ -11,7 +11,7 @@
 // every pick is reported back so the host's address bar follows it. Narrow
 // (a phone, a side panel), the sidebar and the graph take the page in turn.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ArrowLeft, ChevronRight, History, Loader2, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowRight, ChevronRight, History, Loader2, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search } from "lucide-react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
 import { MermaidDiagrams, NodeGraph, readableLabel } from "strut/views";
 import { Input } from "@/components/ui/input";
@@ -19,6 +19,19 @@ import { cn } from "@/lib/utils";
 import { useChanges, useClaimed, useConceptTree, useCycles, useOntology, useSearch } from "./lib/read";
 import { changesByConcept, waitingAcross } from "./lib/learning";
 import { opening, pathToRoot, rowKey, TREE_TYPE } from "./lib/tree";
+import {
+  canGoBack,
+  canGoForward,
+  emptyHistory,
+  isEditableTarget,
+  jumpHistory,
+  pushHistory,
+  removeHistoryItem,
+  stepHistory,
+  updateHistoryItem,
+  visibleTrail,
+  type SelectionHistory,
+} from "./lib/history";
 import { typePlural } from "./lib/ontology";
 import { Tree } from "./components/Tree";
 import { TypeList } from "./components/TypeList";
@@ -131,7 +144,7 @@ function Knowledge() {
   /** The picked node (in the card) and the node the graph is drawn round: every pick, a tap on the graph too, moves both. */
   const [sel, setSel] = useState<Picked | null>(null);
   const [centre, setCentre] = useState<string | null>(null);
-  const [trail, setTrail] = useState<Picked[]>([]);
+  const [history, setHistory] = useState(() => emptyHistory<Picked>());
   const [hidden, setHidden] = useState<Set<string>>(new Set());
   const [wide, setWide] = useState(false);
   /** The card is open (closing it keeps the pick marked on the graph). */
@@ -161,22 +174,16 @@ function Knowledge() {
 
   const linked = input?.node ?? input?.concept;
 
-  /** Pick `n`: into the card, the graph round it, the trail, revealed in the sidebar, reported. */
-  const pick = useCallback(
-    (n: Picked, opts: { from?: "link"; quiet?: boolean } = {}) => {
+  /** Move selection and graph centre to `n`, syncing sidebar and host link. */
+  const applySelection = useCallback(
+    (n: Picked, opts: { from?: "link" } = {}) => {
       setSel(n);
-      setChanges(false);
-      setDreams(false);
-      setCreating(false);
-      if (!opts.quiet) setCard(true);
       setCentre(n.ref_id);
-      setTrail((t) => (t[t.length - 1]?.ref_id === n.ref_id ? t : [...t.filter((x) => x.ref_id !== n.ref_id), n].slice(-TRAIL)));
       if (n.node_type) setOpenType(n.node_type);
       if (n.node_type === TREE_TYPE && tree) {
         const above = opening(pathToRoot(tree, n.ref_id) ?? [n.ref_id]).filter((k) => !open.has(k));
         if (above.length) setOpenList([...open, ...above]);
       }
-      if (narrow) setRailOpen(false);
       if (opts.from !== "link" && linked !== n.ref_id) {
         try {
           void host.openLink(link({ node: n.ref_id }));
@@ -185,8 +192,53 @@ function Knowledge() {
         }
       }
     },
-    [tree, open, setOpenList, narrow, host, link, linked],
+    [tree, open, setOpenList, host, link, linked],
   );
+
+  /** Pick `n`: into the card, the graph round it, the history, revealed in the sidebar, reported. */
+  const pick = useCallback(
+    (n: Picked, opts: { from?: "link"; quiet?: boolean } = {}) => {
+      setChanges(false);
+      setDreams(false);
+      setCreating(false);
+      if (!opts.quiet) setCard(true);
+      setHistory((h) => pushHistory(h, n));
+      if (narrow) setRailOpen(false);
+      applySelection(n, opts);
+    },
+    [narrow, applySelection],
+  );
+
+  const navigateTo = useCallback(
+    (next: { history: SelectionHistory<Picked>; item: Picked } | null) => {
+      if (!next) return;
+      setHistory(next.history);
+      applySelection(next.item);
+    },
+    [applySelection],
+  );
+
+  const goBack = useCallback(() => navigateTo(stepHistory(history, -1)), [history, navigateTo]);
+  const goForward = useCallback(() => navigateTo(stepHistory(history, 1)), [history, navigateTo]);
+  const jumpTo = useCallback((idx: number) => navigateTo(jumpHistory(history, idx)), [history, navigateTo]);
+
+  // Left / Right arrow keys step back and forward through selected node history.
+  useEffect(() => {
+    if (changes || dreams || creating) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      if (isEditableTarget(e.target)) return;
+      const stepped = stepHistory(history, e.key === "ArrowLeft" ? -1 : 1);
+      if (!stepped) return;
+      e.preventDefault();
+      navigateTo(stepped);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [changes, dreams, creating, history, navigateTo]);
+
+  const trailItems = useMemo(() => visibleTrail(history, TRAIL), [history]);
 
   // A deep link opens its node (the card says so when it is gone); with none, the first root concept.
   useEffect(() => {
@@ -390,26 +442,44 @@ function Knowledge() {
               </div>
             )}
 
-            {!changes && !dreams && trail.length > 1 && (
-              <div className="absolute bottom-3 left-1/2 z-10 flex max-w-[70%] -translate-x-1/2 items-center gap-2 rounded-lg border bg-background/95 px-2 py-1.5 text-xs shadow-lg backdrop-blur" data-testid="trail">
+            {!changes && !dreams && history.entries.length > 1 && (
+              <div className="absolute bottom-3 left-1/2 z-10 flex max-w-[70%] -translate-x-1/2 items-center gap-1.5 rounded-lg border bg-background/95 px-2 py-1.5 text-xs shadow-lg backdrop-blur" data-testid="trail">
                 <button
                   type="button"
                   aria-label="Back"
-                  onClick={() => {
-                    const prev = trail[trail.length - 2]!;
-                    setTrail(trail.slice(0, -1));
-                    setSel(prev);
-                    setCentre(prev.ref_id);
-                  }}
-                  className="rounded p-1 text-muted-foreground hover:text-foreground"
+                  title="Back (←)"
+                  disabled={!canGoBack(history)}
+                  onClick={goBack}
+                  className="rounded p-1 text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                  data-testid="trail-back"
                 >
                   <ArrowLeft className="size-3.5" />
                 </button>
+                <button
+                  type="button"
+                  aria-label="Forward"
+                  title="Forward (→)"
+                  disabled={!canGoForward(history)}
+                  onClick={goForward}
+                  className="rounded p-1 text-muted-foreground hover:text-foreground disabled:pointer-events-none disabled:opacity-35"
+                  data-testid="trail-forward"
+                >
+                  <ArrowRight className="size-3.5" />
+                </button>
                 <div className="flex min-w-0 items-center gap-1 overflow-hidden text-muted-foreground">
-                  {trail.map((t, i) => (
-                    <span key={t.ref_id} className="flex min-w-0 items-center gap-1">
+                  {trailItems.map(({ item: t, index: idx }, i) => (
+                    <span key={`${t.ref_id}-${idx}`} className="flex min-w-0 items-center gap-1">
                       {i > 0 && <span>›</span>}
-                      <button type="button" onClick={() => pick(t)} className={cn("inline-flex min-w-0 items-center gap-1 truncate hover:text-foreground", i === trail.length - 1 && "text-foreground")}>
+                      <button
+                        type="button"
+                        onClick={() => jumpTo(idx)}
+                        aria-current={idx === history.index ? "step" : undefined}
+                        className={cn(
+                          "inline-flex min-w-0 items-center gap-1 truncate hover:text-foreground",
+                          idx === history.index && "font-medium text-foreground",
+                          idx > history.index && "opacity-60",
+                        )}
+                      >
                         {t.node_type && <Dot type={t.node_type} />}
                         {readableLabel(t.name) || t.ref_id.slice(0, 8)}
                       </button>
@@ -463,18 +533,17 @@ function Knowledge() {
                     onClose={() => setCard(false)}
                     onUpdated={(u) => {
                       setSel(u);
-                      setTrail((t) => t.map((x) => (x.ref_id === u.ref_id ? u : x)));
+                      setHistory((h) => updateHistoryItem(h, u));
                     }}
                     onDeleted={(refId) => {
                       setCard(false);
                       setWide(false);
-                      const next = trail.filter((x) => x.ref_id !== refId);
-                      const prev = next[next.length - 1] ?? null;
-                      setTrail(next);
-                      setSel(prev);
-                      setCentre(prev?.ref_id ?? null);
+                      const { history: next, current } = removeHistoryItem(history, refId);
+                      setHistory(next);
+                      setSel(current);
+                      setCentre(current?.ref_id ?? null);
                       try {
-                        void host.openLink(link(prev ? { node: prev.ref_id } : {}));
+                        void host.openLink(link(current ? { node: current.ref_id } : {}));
                       } catch {
                         // No identity: nothing to report to.
                       }
