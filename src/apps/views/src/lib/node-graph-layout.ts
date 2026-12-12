@@ -13,7 +13,7 @@ export const LANE_FOOTER_HEIGHT = 30;
 export const LANE_PAD_BOTTOM = 10;
 export const NODE_GAP = 8;
 export const LANE_GAP = 16;
-export const COL_GAP = 92;
+export const COL_GAP = 152;
 
 export interface LayoutNodeInput {
   ref_id: string;

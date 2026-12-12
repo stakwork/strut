@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
+  BaseEdge,
   Controls,
+  EdgeLabelRenderer,
+  getBezierPath,
   Handle,
   MarkerType,
   Position,
   ReactFlow,
   useStore,
   type Edge,
+  type EdgeProps,
   type EdgeTypes,
   type Node,
   type NodeProps,
@@ -41,7 +45,47 @@ import {
 } from "../lib/node-graph-layout";
 import { FloatingEdge } from "./FloatingEdge";
 
-const EDGE_TYPES: EdgeTypes = { floating: FloatingEdge };
+function LabeledTrunkEdge({
+  id,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+  sourcePosition,
+  targetPosition,
+  markerEnd,
+  style,
+  label,
+}: EdgeProps) {
+  const [path, lx, ly] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+  const color = typeof style?.stroke === "string" ? style.stroke : undefined;
+  const text = typeof label === "string" ? label : "";
+  return (
+    <>
+      <BaseEdge id={id} path={path} {...(markerEnd ? { markerEnd } : {})} {...(style ? { style } : {})} />
+      {text ? (
+        <EdgeLabelRenderer>
+          <span
+            data-testid="trunk-edge-label"
+            data-edge-type={text}
+            title={text}
+            className="nodrag nopan pointer-events-auto absolute max-w-[120px] truncate rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium leading-tight tracking-tight shadow-xs"
+            style={{
+              transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)`,
+              background: color ? `color-mix(in oklab, ${color} 14%, var(--background))` : "var(--background)",
+              borderColor: color ? `color-mix(in oklab, ${color} 45%, var(--border))` : "var(--border)",
+              color: color ? `color-mix(in oklab, ${color} 70%, var(--foreground))` : "var(--foreground)",
+            }}
+          >
+            {text}
+          </span>
+        </EdgeLabelRenderer>
+      ) : null}
+    </>
+  );
+}
+
+const EDGE_TYPES: EdgeTypes = { floating: FloatingEdge, trunk: LabeledTrunkEdge };
 
 export interface NodeGraphProps {
   /** The node to draw the neighbourhood of. */
@@ -593,11 +637,12 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
       const color = edgeColor(t.edgeType);
       out.push({
         id: t.id,
-        type: "default",
+        type: "trunk",
         source: t.source,
         target: t.target,
         sourceHandle: t.sourceHandle,
         targetHandle: t.targetHandle,
+        label: t.edgeType,
         markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15, color },
         style: {
           stroke: color,
