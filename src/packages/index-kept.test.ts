@@ -141,7 +141,7 @@ describe("the kept store: a publisher no one reaches puts a package on the store
     await third?.close();
     await index.close();
     desktop = third = undefined;
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
 
   /** The desktop asks the index to keep its name: a listing sealed by its public key, with keep and no base. */
@@ -356,7 +356,7 @@ describe("the kept store's limits", () => {
   });
   afterEach(async () => {
     await index.close();
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
 
   it("refuses a release's tar past its size", async () => {
