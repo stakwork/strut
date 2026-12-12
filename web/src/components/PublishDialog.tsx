@@ -51,7 +51,7 @@ const TABS: Array<{ tab: PublishTab; label: string; hint: string; title: string;
     example: "Nothing priced yet? This tab stays empty — sharing for free needs no wallet.",
   },
   {
-    tab: "index", label: "Index", hint: "Who this store lists", title: "The publishers this index lists, and the listing requests waiting for you",
+    tab: "index", label: "Index", hint: "Who this store lists", title: "The publishers this index lists, the listing requests and reports waiting for you, and what is taken down",
     ask: "This server runs a store (an index).",
     answer: "Approve or refuse the publishers asking to be listed, and see who is listed.",
     example: "",

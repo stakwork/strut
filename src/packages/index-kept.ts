@@ -46,6 +46,14 @@
  * LIMITS (each a setting of the index, each refusal naming its limit,
  * `413 kept_over_limit`): the tars one key keeps, the plain tar of one
  * release, and a floor of free disk below which the store takes nothing new.
+ *
+ * TAKEN DOWN (item 2, ./index-takedowns.ts): what the owner took down is not
+ * kept — its files answer `410 kept_taken_down` with the reason, at once,
+ * and a publisher taken down sends nothing (`410 kept_taken_down`) — but its
+ * files stay on disk until the takedown's days pass (`remove`), so a
+ * restore finds them. An archive is revalidated on every read (`no-cache`,
+ * its ETag the digest) and an answer that is not a file is never cached
+ * (`no-store`), so a takedown and a restore hold behind a cache too.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, readdir, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
@@ -55,6 +63,7 @@ import { gzip } from "node:zlib";
 import { isGzip, unpackArchive } from "./archive.js";
 import { Z32_KEY, cardDigest, readCard, type Catalog, type CatalogRelease, type IndexRow } from "./card.js";
 import { PACKAGE_DIGEST, PACKAGE_NAME, readPackage } from "./format.js";
+import { takedownWords, type Takedown, type TakedownOf, type TakedownTarget } from "./index-takedowns.js";
 
 const GB = 1024 ** 3;
 const MB = 1024 ** 2;
@@ -153,6 +162,8 @@ export interface KeptStoreDeps {
   onCurrent?(key: string): void;
   /** Free bytes on the store's disk (tests); default `statfs`. */
   freeBytes?(dir: string): Promise<number>;
+  /** What the owner took down (./index-takedowns.ts). */
+  takenDown?(): Promise<TakedownOf>;
 }
 
 /** `POST …/catalog`'s answer: the seq of the catalog served (null before the
@@ -183,13 +194,18 @@ export interface KeptStore {
   /** A kept URL of a key kept here, answered from the store (the index's
    *  own crawl reads its copy this way); undefined for any other URL. */
   local(url: string): Promise<Response | undefined>;
+  /** Delete the files a takedown covers: the key's whole store, a package's
+   *  tars, or one release's (./index-takedowns.ts `sweep`). */
+  remove(target: TakedownTarget): Promise<void>;
+  /** The bytes of the tars kept here for a key, on disk; undefined when the store keeps nothing for it. */
+  usage(key: string): Promise<number | undefined>;
   /** Wait for the sends under way, and take none after (`kept_closed`):
    *  nothing is written under the store's folder once it returns. */
   close(): Promise<void>;
 }
 
 /** A send door's error code → its HTTP status. */
-export const KEPT_ERROR_STATUS: Record<string, 400 | 401 | 403 | 404 | 409 | 413 | 429 | 503> = {
+export const KEPT_ERROR_STATUS: Record<string, 400 | 401 | 403 | 404 | 409 | 410 | 413 | 429 | 503> = {
   kept_invalid: 400,
   catalog_invalid: 400,
   catalog_noncanonical: 400,
@@ -202,6 +218,7 @@ export const KEPT_ERROR_STATUS: Record<string, 400 | 401 | 403 | 404 | 409 | 413
   catalog_rollback: 409,
   catalog_conflict: 409,
   kept_over_limit: 413,
+  kept_taken_down: 410,
   kept_busy: 429,
   kept_closed: 503,
 };
@@ -272,15 +289,26 @@ export function createKeptStore(deps: KeptStoreDeps): KeptStore {
     }
   };
 
-  /** What a catalog keeps, package by package in name order. */
-  const keptOf = (card: Catalog, prefixes: string[]): KeptRelease[] => {
+  /** The takedowns now (none without the dep). */
+  const downNow = async (): Promise<TakedownOf> => (await deps.takenDown?.()) ?? (() => undefined);
+  /** Its 410: what was taken down, and why. */
+  const gone = (t: Takedown) => json(410, { error: `kept_taken_down: ${takedownWords(t)} was taken down here: ${t.reason}`, reason: t.reason });
+  /** A publisher taken down sends nothing. */
+  const sending = async (key: string) => {
+    const t = (await downNow())(key);
+    if (t) throw new Error(`kept_taken_down: ${takedownWords(t)} was taken down here: ${t.reason}`);
+  };
+
+  /** What a catalog keeps, package by package in name order: never a release
+   *  taken down (`down`), which still holds its place among the newest. */
+  const keptOf = (card: Catalog, prefixes: string[], down?: (pkg: string, digest: string) => unknown): KeptRelease[] => {
     const out: KeptRelease[] = [];
     for (const pkg of Object.keys(card.packages).sort()) {
       if (!prefixes.some((p) => pkg.startsWith(`${p}/`))) continue;
       const pinned = new Set(Object.values(card.channels ?? {}).map((held) => held[pkg]).filter((d): d is string => !!d));
       const seen = new Set<string>();
       card.packages[pkg]!.releases.forEach((release, i) => {
-        if ((i < limits.releases || pinned.has(release.digest)) && !seen.has(release.digest)) {
+        if ((i < limits.releases || pinned.has(release.digest)) && !seen.has(release.digest) && !down?.(pkg, release.digest)) {
           seen.add(release.digest);
           out.push({ package: pkg, release });
         }
@@ -312,18 +340,27 @@ export function createKeptStore(deps: KeptStoreDeps): KeptStore {
    * still to come.
    */
   const settle = async (key: string, prefixes: string[]): Promise<KeptCatalogAnswer & KeptTarAnswer> => {
-    let current = await readHeld(key, "current");
+    const before = await readHeld(key, "current");
+    let current = before;
     const next = await readHeld(key, "next");
     const held = await heldTars(key);
     const newest = next ?? current;
-    const kept = newest ? keptOf(newest.card, prefixes) : [];
+    const of = await downNow();
+    const down = (pkg: string, digest: string) => of(key, pkg, digest);
+    const kept = newest ? keptOf(newest.card, prefixes, down) : [];
     const need = kept.filter((k) => !held.has(k.release.digest));
     if (next && !need.length) {
       await rename(fileOf(key, "next"), fileOf(key, "current"));
       current = next;
       deps.onCurrent?.(key);
     }
-    const keep = new Set([...kept, ...(current && current !== newest ? keptOf(current.card, prefixes) : [])].map((k) => k.release.digest));
+    const keep = new Set([...kept, ...(current && current !== newest ? keptOf(current.card, prefixes, down) : [])].map((k) => k.release.digest));
+    // A file taken down stays until its days pass (`remove`), so a restore finds it.
+    for (const c of [before, next]) {
+      for (const [pkg, entry] of Object.entries(c?.card.packages ?? {})) {
+        for (const r of entry.releases) if (down(pkg, r.digest) && !down(pkg, r.digest)!.deletedAt) keep.add(r.digest);
+      }
+    }
     for (const digest of held) if (!keep.has(digest)) await rm(tarFile(key, digest), { force: true });
     return {
       current: current?.card.seq ?? null,
@@ -350,7 +387,8 @@ export function createKeptStore(deps: KeptStoreDeps): KeptStore {
     const current = await readHeld(key, "current");
     if (!current?.card.packages[pkg]?.releases.some((r) => r.digest === digest)) return { status: "none" };
     if (!prefixes.some((p) => pkg.startsWith(`${p}/`))) return { status: "none" };
-    const kept = keptOf(current.card, prefixes).filter((k) => k.package === pkg).map((k) => k.release.digest);
+    const of = await downNow();
+    const kept = keptOf(current.card, prefixes, (p, d) => of(key, p, d)).filter((k) => k.package === pkg).map((k) => k.release.digest);
     if (kept.includes(digest)) {
       try {
         return { status: "held", tar: await readFile(tarFile(key, digest)) };
@@ -361,12 +399,14 @@ export function createKeptStore(deps: KeptStoreDeps): KeptStore {
     return { status: "dropped", kept };
   };
 
-  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  // An answer that is not the file (a 404, a 410) is never cached: a restore or a send changes it at once.
+  const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
   const matches = (ifNoneMatch: string | undefined, etag: string) => !!ifNoneMatch && ifNoneMatch.split(",").some((t) => t.trim() === "*" || t.trim().replace(/^W\//, "") === etag);
 
   const store: KeptStore = {
     async putCatalog(key, bytes) {
       const prefixes = await listed(key);
+      await sending(key);
       if (bytes.length > KEPT_CATALOG_MAX_BYTES) throw new Error(`kept_over_limit: a catalog is at most ${words(KEPT_CATALOG_MAX_BYTES)}`);
       return serial(key, async () => {
         const current = await readHeld(key, "current");
@@ -389,10 +429,12 @@ export function createKeptStore(deps: KeptStoreDeps): KeptStore {
       if (bytes.length > limits.releaseBytes) throw new Error(`kept_over_limit: a release's plain tar is at most ${words(limits.releaseBytes)} here (STRUT_INDEX_KEEP_PACKAGE_MB), and this one is ${words(bytes.length)}`);
       const got = createHash("sha256").update(bytes).digest("hex");
       if (got !== sha256) throw new Error(`kept_mismatch: these bytes are sha256 ${got}, not the ${sha256} they were sent as`);
+      await sending(key);
       return serial(key, async () => {
         const newest = (await readHeld(key, "next")) ?? (await readHeld(key, "current"));
         if (!newest) throw new Error("kept_not_asked: no catalog has been sent for this key yet — send it first (POST …/catalog)");
-        const kept = keptOf(newest.card, prefixes);
+        const of = await downNow();
+        const kept = keptOf(newest.card, prefixes, (p, d) => of(key, p, d));
         const held = await heldTars(key);
         let matched = kept.filter((k) => k.release.tar?.sha256 === sha256);
         if (!matched.length) {
@@ -421,6 +463,10 @@ export function createKeptStore(deps: KeptStoreDeps): KeptStore {
     },
 
     async respond({ key, archive: wanted, ifNoneMatch }) {
+      const of = Z32_KEY.test(key) ? await downNow() : undefined;
+      // A publisher taken down: its catalog and every archive, delisted or not.
+      const all = of?.(key);
+      if (all) return gone(all);
       const prefixes = Z32_KEY.test(key) ? await deps.prefixesOf(key) : [];
       if (!prefixes.length) return json(404, { error: `no publisher keeps its packages here under ${key}` });
       if (!wanted) {
@@ -435,6 +481,8 @@ export function createKeptStore(deps: KeptStoreDeps): KeptStore {
       if (!PACKAGE_NAME.test(pkg)) return json(400, { error: `${JSON.stringify(pkg)} is not a package name` });
       if (!PACKAGE_DIGEST.test(digest)) return json(400, { error: "digest=sha256:<64 hex> is required" });
       if (format !== undefined && format !== "tar") return json(400, { error: "format is tar, or left out for the .tar.gz" });
+      const down = of?.(key, pkg, digest);
+      if (down) return gone(down);
       const got = await archive(key, pkg, digest, prefixes);
       if (got.status === "none") return json(404, { error: `no kept release of ${pkg} at ${digest} here` });
       if (got.status === "dropped") {
@@ -446,7 +494,8 @@ export function createKeptStore(deps: KeptStoreDeps): KeptStore {
         "content-type": plain ? "application/x-tar" : "application/gzip",
         "content-disposition": `attachment; filename="${pkg.replace("/", "-")}-${digest.slice(7, 19)}${plain ? ".tar" : ".tar.gz"}"`,
         "x-content-type-options": "nosniff",
-        "cache-control": "public, max-age=31536000, immutable",
+        // Revalidated on every read: a takedown holds at once, behind a cache too.
+        "cache-control": "public, no-cache",
         etag,
       };
       if (matches(ifNoneMatch, etag)) return new Response(null, { status: 304, headers });
@@ -470,6 +519,31 @@ export function createKeptStore(deps: KeptStoreDeps): KeptStore {
           ? { archive: { package: `${decodeURIComponent(publisher)}/${decodeURIComponent(name)}`, digest: parsed.searchParams.get("digest") ?? "", ...(format !== null ? { format } : {}) } }
           : {}),
       });
+    },
+
+    remove: (target) =>
+      serial(target.key, async () => {
+        if (!target.package) return void (await rm(keyDir(target.key), { recursive: true, force: true }));
+        const digests = new Set(target.digest ? [target.digest] : []);
+        if (!target.digest) {
+          for (const which of ["current", "next"] as const) {
+            for (const r of (await readHeld(target.key, which))?.card.packages[target.package]?.releases ?? []) digests.add(r.digest);
+          }
+        }
+        for (const digest of digests) await rm(tarFile(target.key, digest), { force: true });
+      }),
+
+    async usage(key) {
+      if (!Z32_KEY.test(key)) return undefined;
+      try {
+        await stat(keyDir(key));
+      } catch (err: any) {
+        if (err?.code === "ENOENT") return undefined;
+        throw err;
+      }
+      let bytes = 0;
+      for (const digest of await heldTars(key)) bytes += (await stat(tarFile(key, digest)).catch(() => ({ size: 0 }))).size;
+      return bytes;
     },
 
     async close() {

@@ -3116,6 +3116,8 @@ export interface IndexOperatorInfo {
   publishers: Record<string, { key: string; urls: string[]; description?: string; url?: string; repos?: Record<string, string> }>;
   crawled: Array<{ prefix: string; key: string; accepted?: { seq: number; digest: string; at: string; url: string }; checkedAt?: string; error?: string; packages?: number }>;
   live: Record<string, { url: string; description?: string }>;
+  /** The kept store: a key's space, and the bytes each kept key's tars use. */
+  kept?: { limit: number; used: Record<string, number> };
 }
 
 export async function getIndexInfo(): Promise<IndexOperatorInfo | null> {
@@ -3130,6 +3132,54 @@ export const setIndexRow = (prefix: string, row: { key: string; urls: string[]; 
   fetchJSON<IndexOperatorInfo>(`/index/${encodeURIComponent(prefix)}`, { method: "PUT", body: JSON.stringify(row) });
 
 export const removeIndexRow = (prefix: string) => fetchJSON<unknown>(`/index/${encodeURIComponent(prefix)}`, { method: "DELETE" });
+
+// ── Reports and takedowns (plans/store-keeps-the-file.md, item 2) ─────────
+
+/** A report waiting for the store's owner: a package, the release seen, why. */
+export interface IndexReport {
+  id: string;
+  package: string;
+  key: string;
+  digest?: string;
+  reason: string;
+  at: string;
+}
+
+/** What the owner took down: a publisher (its key alone), a package, or a release. */
+export interface IndexTakedown {
+  key: string;
+  package?: string;
+  digest?: string;
+  reason: string;
+  at: string;
+  by?: string;
+  /** When its kept files are deleted, and when they were. */
+  until: string;
+  deletedAt?: string;
+}
+
+export interface IndexReports {
+  reports: IndexReport[];
+  takedowns: IndexTakedown[];
+  days: number;
+}
+
+/** `GET /index/reports`; null when this strut is no index. */
+export async function listIndexReports(): Promise<IndexReports | null> {
+  const res = await apiFetch("/index/reports");
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+  return res.json() as Promise<IndexReports>;
+}
+
+export const dismissIndexReport = (id: string) => fetchJSON<unknown>(`/index/reports/${encodeURIComponent(id)}`, { method: "DELETE" });
+
+/** `POST /index/kept/:key/takedown`: no package for the whole publisher, a digest for one release. */
+export const takeDownOnIndex = (key: string, body: { package?: string; digest?: string; reason: string }) =>
+  fetchJSON<IndexTakedown>(`/index/kept/${encodeURIComponent(key)}/takedown`, { method: "POST", body: JSON.stringify(body) });
+
+export const restoreOnIndex = (key: string, body: { package?: string; digest?: string }) =>
+  fetchJSON<IndexTakedown>(`/index/kept/${encodeURIComponent(key)}/restore`, { method: "POST", body: JSON.stringify(body) });
 
 // ── The store front (plans/marketplace.md §7; src/packages/index.ts) ───────
 //
@@ -3318,6 +3368,18 @@ async function storeJSON<T>(path: string): Promise<T> {
   return res.json() as Promise<T>;
 }
 export const storeCatalog = () => storeJSON<IndexCard>("/index/catalog");
+/** `POST /index/reports`: anyone's report of a package, for the store's owner. No credential. */
+export async function reportPackage(pkg: string, reason: string, digest?: string): Promise<void> {
+  const res = await fetch(`${BASE}/index/reports`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ package: pkg, reason, ...(digest ? { digest } : {}) }) });
+  if (!res.ok) {
+    let msg = `${res.status} ${res.statusText}`;
+    try {
+      const body = await res.json();
+      if (body?.error) msg = body.error;
+    } catch {}
+    throw new Error(msg);
+  }
+}
 export const storeSearch = (q = "", limit = 200) => storeJSON<{ packages: StoreHit[] }>(`/index/packages?q=${encodeURIComponent(q)}&limit=${limit}`).then((r) => r.packages);
 /** A package's page, without its Concept pages' text (`docs=0`): the tree is
  *  drawn from names, and a page's docs are `storeConcept`'s. */

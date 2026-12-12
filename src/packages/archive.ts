@@ -190,6 +190,21 @@ export async function readCapped(res: Response, max: number, what = "archive"): 
   return Buffer.concat(chunks);
 }
 
+/** A refused read's own words: the `error` of its JSON body (a store's
+ *  `kept_taken_down: … was taken down here: <reason>`), as `: <error>` cut
+ *  to one short line with no URL query, or nothing. A stranger's text, so
+ *  read no further than 4 KB and never trusted past being shown. */
+export async function refusalOf(res: Response): Promise<string> {
+  try {
+    const error = (JSON.parse((await readCapped(res, 4096, "answer")).toString("utf8")) as { error?: unknown }).error;
+    // Never a URL's query, which may carry a token, as the rest of an error.
+    return typeof error === "string" && error.trim() ? `: ${error.replace(/(https?:\/\/[^\s?;]*)\?[^\s;]*/g, "$1").replace(/\s+/g, " ").trim().slice(0, 300)}` : "";
+  } catch {
+    await res.body?.cancel().catch(() => undefined);
+    return "";
+  }
+}
+
 export interface FetchArchiveOptions {
   /** Where to fetch it, tried in order until one serves the right tree. */
   urls: string[];
@@ -235,10 +250,7 @@ export async function fetchArchive(opts: FetchArchiveOptions): Promise<CachedPac
       where = `${u.origin}${u.pathname}`;
       if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("not an http(s) URL");
       const res = await doFetch(url, { headers: opts.headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-      if (!res.ok) {
-        await res.body?.cancel();
-        throw new Error(`HTTP ${res.status}`);
-      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}${await refusalOf(res)}`);
       // A plain tar is at most what a strut unpacks; a .tar.gz at most what
       // a strut fetches.
       const bytes = await readCapped(res, MAX_UNPACKED_BYTES);

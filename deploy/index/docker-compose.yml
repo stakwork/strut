@@ -61,6 +61,8 @@ services:
       STRUT_INDEX_KEEP_PACKAGE_MB: "${STRUT_INDEX_KEEP_PACKAGE_MB:-}"
       STRUT_INDEX_KEEP_RELEASES: "${STRUT_INDEX_KEEP_RELEASES:-}"
       STRUT_INDEX_KEEP_FLOOR_GB: "${STRUT_INDEX_KEEP_FLOOR_GB:-}"
+      # Days a takedown's kept files stay before they are deleted (empty: 30).
+      STRUT_INDEX_TAKEDOWN_DAYS: "${STRUT_INDEX_TAKEDOWN_DAYS:-}"
       # The operator's credential: rows, crawl, everything but the open reads.
       STRUT_API_KEY: "${STRUT_API_KEY:?set STRUT_API_KEY}"
       # Seals publisher.json, which holds the index key. Never the dev default.
