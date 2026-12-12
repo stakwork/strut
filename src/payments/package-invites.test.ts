@@ -31,6 +31,7 @@ import { createInvites, InviteError, memoryInviteNotes } from "./invites.js";
 import { LightningError } from "./lightning.js";
 import { invitesDoor } from "./package-invites.js";
 import type { Payer, WalletInvite } from "./payer.js";
+import { MemoryLedgerStore } from "./ledger-memory.js";
 
 const BASE = "https://s.example";
 const WORK = "acme/work";
@@ -216,6 +217,117 @@ describe("the invite door", () => {
   });
 });
 
+describe("a customer's own invites through the invite door", () => {
+  let restoreEnv: () => void;
+  before(() => {
+    restoreEnv = setEnv({ STRUT_API_KEY: "package-invites-customers" });
+  });
+  after(() => restoreEnv?.());
+
+  // Members' ids as Stadeum makes them; an admin opened Ada's and Bo's accounts, 1,000 sats each.
+  const ADA = "ada-cm4x7k2q90000abcdefghij";
+  const BO = "bo-cm4x7k2q90001klmnopqrst";
+  const SAM = "sam-cm4x7k2q90002uvwxyzabc";
+  const app = `${WORK}/tasks`;
+  const setup = async () => {
+    const { payer, made } = daemon();
+    const ledger = new MemoryLedgerStore();
+    for (const owner of [ADA, BO]) {
+      await ledger.openAccount({ owner });
+      await ledger.accountCredit({ owner, kind: "deposit", msat: 1_000_000, key: "seed" });
+    }
+    const invites = createInvites({ payer: async () => payer, inviteSats: async () => 100, publicApps: async () => [app, `${OTHER}/tasks`], typeApp: async () => TASKS_APP, notes: memoryInviteNotes(), ledger: async () => ledger });
+    const door = invitesDoor({ invites: () => invites, base: () => BASE, customer: async (actor) => !!(await ledger.account(actor)) });
+    const customer = (actor: string) => door(WORK, { actor, app: { name: `${WORK}/customer` } });
+    const admin = door(WORK, { actor: "staff-1", app: { name: `${WORK}/desk`, admin: true } });
+    const free = async (owner: string) => (await ledger.account(owner))!.freeMsat;
+    return { payer, made, ledger, invites, door, customer, admin, free };
+  };
+
+  it("a customer's web and Peel invites are theirs alone to list and cancel; a member who is no customer makes none", async () => {
+    const { door, customer, admin, made, free } = await setup();
+    const ada = customer(ADA);
+    const web = await ada.create({ app, peel: false, name: "Cy" });
+    assert.equal(web.by, ADA);
+    assert.equal(web.chargedSats, undefined, "a web invite costs nothing");
+    const peel = await ada.create({ app, sats: 300 });
+    assert.equal(peel.chargedSats, 300);
+    assert.equal(peel.by, ADA);
+    assert.equal(await free(ADA), 700_000, "its starting sats out of Ada's account");
+    const bos = await customer(BO).create({ app, peel: false });
+    const house = await admin.create({ app, sats: 200 });
+    assert.equal(house.chargedSats, undefined, "staff's are the house's");
+    assert.deepEqual([await free(ADA), await free(BO)], [700_000, 1_000_000]);
+
+    assert.deepEqual((await ada.list()).invites.map((i) => i.code).sort(), [peel.code, web.code].sort());
+    assert.deepEqual((await customer(BO).list()).invites.map((i) => i.code), [bos.code]);
+    assert.deepEqual((await admin.list()).invites.map((i) => i.code).sort(), [web.code, peel.code, bos.code, house.code].sort(), "staff see every invite of the package");
+    await assert.rejects(ada.cancel(bos.code), refused("unknown_invite"), "another customer's");
+    await assert.rejects(ada.cancel(house.code), refused("unknown_invite"), "staff's");
+    assert.deepEqual(await ada.cancel(web.code), { code: web.code, status: "revoked" });
+
+    // Only a customer, on the package's own page, and never an agent's tool.
+    const made0 = made.length;
+    for (const [what, d] of [
+      ["a member who is no customer", door(WORK, { actor: SAM, app: { name: `${WORK}/customer` } })],
+      ["another package's page", door(WORK, { actor: ADA, app: { name: `${OTHER}/customer` } })],
+      ["an agent's tool", door(WORK, { actor: ADA, app: { name: `${WORK}/customer` }, agentTool: true })],
+      ["a run with no page", door(WORK, { actor: ADA })],
+    ] as const) {
+      await assert.rejects(d.create({ app }), refused("forbidden"), what);
+      await assert.rejects(d.list(), refused("forbidden"), what);
+      await assert.rejects(d.cancel(peel.code), refused("forbidden"), what);
+    }
+    assert.equal(made.length, made0, "nothing refused reached the wallet");
+  });
+
+  it("a Peel invite's sats come out of the customer's balance, refused when short, and back when it is cancelled unused", async () => {
+    const { customer, made, ledger, free } = await setup();
+    const ada = customer(ADA);
+    await assert.rejects(ada.create({ app, sats: 2_000 }), (err: unknown) => refused("insufficient_funds")(err) && /1000 sats free/.test((err as Error).message));
+    assert.equal(made.length, 0, "the wallet paid for nothing");
+    assert.equal(await free(ADA), 1_000_000);
+
+    const peel = await ada.create({ app, sats: 400 });
+    assert.equal(await free(ADA), 600_000);
+    assert.deepEqual(await ada.cancel(peel.code), { code: peel.code, status: "cancelled" });
+    assert.equal(await free(ADA), 1_000_000, "back once the daemon cancelled it");
+    await assert.rejects(ada.cancel(peel.code));
+    await ada.list();
+    assert.equal(await free(ADA), 1_000_000, "given back once");
+    assert.deepEqual((await ledger.accountEntries(ADA)).map((e) => [e.kind, e.msat]), [["adjustment", 400_000], ["adjustment", -400_000], ["deposit", 1_000_000]]);
+  });
+
+  it("its person already had Peel: taking it cancels it, and its sats come back to the customer", async () => {
+    const { customer, door, made, free } = await setup();
+    const peel = await customer(ADA).create({ app, sats: 250 });
+    assert.equal(await free(ADA), 750_000);
+    const token = tokenOf(peel.link!, app);
+    assert.equal((await door(WORK, { actor: "p256:cy", app: { name: app } }).take({ token })).invites.length, 1);
+    await until(() => made[0]!.status === "cancelled");
+    for (let i = 0; i < 100 && (await free(ADA)) !== 1_000_000; i++) await new Promise((r) => setTimeout(r, 5));
+    assert.equal(await free(ADA), 1_000_000);
+  });
+
+  it("a cancel the daemon confirms later, or an invite it never paid for, gives the sats back at the next listing", async () => {
+    const { customer, payer, made, free } = await setup();
+    const ada = customer(ADA);
+    const a = await ada.create({ app, sats: 100 });
+    const b = await ada.create({ app, sats: 200 });
+    assert.equal(await free(ADA), 700_000);
+    made.find((i) => i.code === a.code)!.status = "cancelled"; // cancel_unconfirmed, then confirmed
+    made.find((i) => i.code === b.code)!.status = "failed"; // the mixer was never paid
+    await ada.list();
+    assert.equal(await free(ADA), 1_000_000);
+    // A wallet that makes no invite takes nothing.
+    payer.invite = async () => {
+      throw new LightningError("wallet_unavailable", "the daemon is down");
+    };
+    await assert.rejects(ada.create({ app, sats: 300 }), refused("wallet_unavailable"));
+    assert.equal(await free(ADA), 1_000_000);
+  });
+});
+
 /** A step that calls its bag's `invites` (op `has`: whether it holds one). */
 const INVITE_STEP = (type: string) => `
 import { defineStep, z } from "strut";
@@ -309,7 +421,7 @@ describe("requires.invites on a real strut", () => {
     for (const op of ["create", "list", "cancel"]) {
       const refused = await call("acme/inviter/invite", op, op === "create" ? { app: "acme/inviter/tasks" } : op === "cancel" ? "x" : undefined);
       assert.equal(refused.status, "error", op);
-      assert.match(refused.error?.message ?? "", /^forbidden: .* is for an admin, on one of acme\/inviter's own pages/, op);
+      assert.match(refused.error?.message ?? "", /^forbidden: .* is for an admin, or a customer, on one of acme\/inviter's own pages/, op);
     }
     // A person's call takes: none yet.
     const taken = await call("acme/inviter/invite", "take", {}, "ada");

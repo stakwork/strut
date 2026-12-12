@@ -788,7 +788,8 @@ export interface StrutCapabilities {
    *  the steps of a package whose `strut.yaml` says `requires.pay: true`,
    *  put there by its fence (src/packages/fence.ts); never on the shared
    *  bag. Nothing on it sends money: a person withdraws through strut's own
-   *  door. */
+   *  door. It sets a customer's sats aside and charges their account for
+   *  what it books (`hold`, `release`, `payer`). */
   pay?: PayCapability;
   /** THE INVITE DOOR (src/payments/package-invites.ts): a package invites
    *  people to its own pages and learns who came in by which invite. Only

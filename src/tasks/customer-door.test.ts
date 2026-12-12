@@ -17,6 +17,8 @@ import { WorkspaceManager } from "../workspace.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { setEnv, stepCall } from "../test-util/public-door.js";
 import { createRegistry } from "../steps/registry.js";
+import { FakeWallet } from "../payments/fake-wallet.js";
+import { lightningCapability } from "../payments/lightning.js";
 
 const KEY = "customer-door-key";
 const auth = { authorization: `Bearer ${KEY}`, "content-type": "application/json" };
@@ -32,6 +34,7 @@ describe("customers on a server: a member's own budget and task types (plans/tas
   let restoreEnv: () => void;
   let strut: Awaited<ReturnType<typeof createStrut>>;
   let page: string;
+  const wallet = new FakeWallet();
   const req = (path: string, init: RequestInit = {}) => strut.app.request(`http://customers.test${path}`, init);
   const staff = async (method: string, path: string, body?: unknown) => {
     const res = await req(path, { method, headers: auth, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
@@ -73,11 +76,12 @@ describe("customers on a server: a member's own budget and task types (plans/tas
       payments: { rate: async () => ({ usdPerBtc: 100_000, at: new Date().toISOString(), source: "test" }) },
       views: false, jamie: false, knowledge: false, job: false, orchestrator: false, builder: false,
       browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false,
+      services: { lightning: lightningCapability(wallet) } as never,
     });
     for (const [name, type] of [["ask-ada", "ada-label"], ["ask-bo", "bo-label"], ["ask-house", "house-label"]] as const) await workspace.publishWorkflowByContent(name, ask(name, type));
     const dir = join(root, "apps", "customer");
     await mkdir(join(dir, "src"), { recursive: true });
-    await writeFile(join(dir, "app.yaml"), `title: customer\ngrants:\n  steps: ["task/types", "task/report", "task/account"]\n  workflows: [ask-ada, ask-bo, ask-house]\n`);
+    await writeFile(join(dir, "app.yaml"), `title: customer\ngrants:\n  steps: ["task/types", "task/report", "task/account", "task/deposit", "task/deposit-read"]\n  workflows: [ask-ada, ask-bo, ask-house]\n`);
     await writeFile(join(dir, "src", "App.tsx"), "export default function App() { return <p>customer</p>; }\n");
     const r = await strut.apps.publish(dir, "customer", { surface: "person" });
     assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
@@ -111,6 +115,39 @@ describe("customers on a server: a member's own budget and task types (plans/tas
     assert.equal(account.owner.freeMsat, 1_000_000);
     assert.deepEqual(account.owner.types, ["ada-label"]);
     assert.match((await (await member(SAM))("task/account")).error ?? "", /not_a_customer/);
+  });
+
+  it("a customer adds sats to their own account by a Lightning invoice, and nobody else makes or reads one for them", async () => {
+    const ada = await member(ADA);
+    const paid = async (owner: string) => (await staff("GET", `/tasks/owners/${owner}`)).owner.paidMsat as number;
+    const [adaBefore, boBefore] = [await paid(ADA), await paid(BO)];
+    const invoices = () => wallet.calls.filter((c) => c.method === "makeInvoice").length;
+
+    const asked = (await ada("task/deposit", { sats: 500 })).result as { paymentHash: string; invoice: string; sats: number; expires: string };
+    assert.deepEqual(Object.keys(asked).sort(), ["expires", "invoice", "paymentHash", "sats"]);
+    assert.equal(asked.sats, 500);
+    assert.ok(asked.invoice);
+    assert.match((wallet.calls.filter((c) => c.method === "makeInvoice").at(-1)!.arg as { description: string }).description, new RegExp(`${ADA}$`));
+    assert.deepEqual((await ada("task/deposit-read", { paymentHash: asked.paymentHash })).result, { status: "pending", sats: 500 });
+    // Another customer, or a member who is none, reads nothing of it.
+    assert.match((await (await member(BO))("task/deposit-read", { paymentHash: asked.paymentHash })).error ?? "", /not_found/);
+    assert.match((await (await member(SAM))("task/deposit-read", { paymentHash: asked.paymentHash })).error ?? "", /not_a_customer/);
+
+    wallet.settle(asked.paymentHash);
+    assert.deepEqual((await ada("task/deposit-read", { paymentHash: asked.paymentHash })).result, { status: "paid", sats: 500 });
+    assert.deepEqual((await ada("task/deposit-read", { paymentHash: asked.paymentHash })).result, { status: "paid", sats: 500 }, "read again");
+    assert.equal(await paid(ADA), adaBefore + 500_000, "credited once, to Ada");
+
+    // The invoice is the caller's own: naming another account credits it nothing.
+    const other = (await ada("task/deposit", { sats: 7, owner: BO })).result as { paymentHash: string };
+    wallet.settle(other.paymentHash);
+    await ada("task/deposit-read", { paymentHash: other.paymentHash });
+    assert.equal(await paid(BO), boBefore, "nothing to Bo's");
+    assert.equal(await paid(ADA), adaBefore + 507_000);
+    // A member who is no customer makes no invoice.
+    const made = invoices();
+    assert.match((await (await member(SAM))("task/deposit", { sats: 100 })).error ?? "", /not_a_customer/);
+    assert.equal(invoices(), made);
   });
 
   it("a customer's runs make their own type's tasks from their account, and never another customer's or the house's", async () => {
