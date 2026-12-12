@@ -34,6 +34,10 @@
  * checks an app's `data.graph` gets: `checkAgainstGraph`). Registered first,
  * parents before children, add-only, and never removed: not by an
  * uninstall, not by a take-back. A type is the graph's, not the package's.
+ * One loosening: an UPDATE that drops a required attribute from a type its
+ * installed release declared too makes that attribute optional (`loosen`),
+ * so a package that renames a field is not refused its own update; its old
+ * nodes keep the value.
  *
  * A REPO's COMMIT (`widenTypeFiles`, src/packages/repos.ts): each type file
  * the package holds gains what this graph's type has that it lacks, so a
@@ -449,6 +453,11 @@ export interface CheckedTypes {
   types: PackageType[];
   /** By package: the types it ships, for the report. */
   byPackage: Map<string, string[]>;
+  /** The required attributes a package's update drops from a type its
+   *  installed release declared too (type → attribute → `?<type>`): made
+   *  optional when the types are registered, so a field a package renames
+   *  does not refuse its own update. */
+  loosen?: Map<string, Record<string, string>>;
 }
 
 /**
@@ -458,11 +467,13 @@ export interface CheckedTypes {
  */
 export async function checkPackageTypes(
   graph: GraphBackend | undefined,
-  members: Array<{ pkg: string; dir: string; items: PackageItem[]; read(path: string): Promise<string> }>,
+  members: Array<{ pkg: string; dir: string; items: PackageItem[]; read(path: string): Promise<string>; own?: readonly string[] }>,
   problems: string[],
   warnings: string[],
 ): Promise<CheckedTypes> {
   const out: CheckedTypes = { types: [], byPackage: new Map() };
+  // The types each package's installed release declared: its own to change.
+  const own = new Map<string, Set<string>>(members.map((m) => [m.pkg, new Set(m.own ?? [])]));
   const all = new Map<string, { t: PackageType; text: string; pkg: string }>();
   for (const m of members) {
     const items = m.items.filter((i) => i.kind === "type");
@@ -538,15 +549,17 @@ export async function checkPackageTypes(
   const errors: string[] = [];
   const file = new Map(ordered.map((t) => [t.type, t.file]));
   const at = (type: string, attr?: string) => `${file.get(type) ?? type}${attr ? `: ${attr === "key" ? "key_spec" : attr === "search" ? "index" : attr}` : ""}`;
+  const loosen = new Map<string, Record<string, string>>();
   await checkAgainstGraph(
     ordered.map((t) => t.input),
     graph,
-    { at, noun: "package", inherited: (type) => inheritedOf.get(type) ?? {} },
+    { at, noun: "package", inherited: (type) => inheritedOf.get(type) ?? {}, own: (type) => !!own.get(all.get(type)!.pkg)?.has(type), loosen },
     errors,
     warnings,
   );
   problems.push(...errors);
   out.types = ordered;
+  if (loosen.size) out.loosen = loosen;
   return out;
 }
 
@@ -555,12 +568,14 @@ export async function checkPackageTypes(
  * itself (`private.domains`, ./format.ts; src/graph/scope.ts
  * `PrivateDomains`). A private domain is one package's, holds a type of that
  * package, and holds no type that is not its own: neither another package's
- * in the set nor one this graph has already. `here`: the packages on the
- * box the set does not replace. Refusals go to `problems`.
+ * in the set nor one this graph has already — unless the package's installed
+ * release kept it private already (`kept`), when a type there is one the
+ * package dropped or renamed. `here`: the packages on the box the set does
+ * not replace. Refusals go to `problems`.
  */
 export async function checkPrivateDomains(
   graph: GraphBackend | undefined,
-  members: ReadonlyArray<{ pkg: string; domains: readonly string[] }>,
+  members: ReadonlyArray<{ pkg: string; domains: readonly string[]; kept?: readonly string[] }>,
   checked: CheckedTypes,
   here: ReadonlyArray<{ package: string; privateDomains?: readonly string[] }>,
   problems: string[],
@@ -592,6 +607,9 @@ export async function checkPrivateDomains(
         problems.push(`${m.pkg}: ${at}: no graph type of the package is in the domain ${d} — a private domain is the \`domain:\` of its own types (graph/<Type>.yaml)`);
       }
       // The graph as it is: nothing there already that is not the package's.
+      // A domain its installed release kept private already is the
+      // package's: a type in it is one the package made, still or before.
+      if (m.kept?.includes(d)) continue;
       for (const s of graph ? (await graph.reader.listSchemas({ domains: [d] })).schemas : []) {
         if (!mine.has(s.type)) problems.push(`${m.pkg}: ${at}: this graph's ${s.type} is in the domain ${d} already and is not a type of the package: a private domain holds only its package's types`);
       }
@@ -607,9 +625,12 @@ export async function registerPackageTypes(graph: GraphBackend, checked: Checked
   if (!checked.types.length) return status;
   const edges = checked.types.flatMap((t) => t.edges.map(([e, target]) => [t.type, e, target] as const));
   const r = await registerTypes(graph, checked.types.map((t) => t.input), edges);
+  // What an update dropped from its own types stops being required.
+  for (const [type, attributes] of checked.loosen ?? []) await graph.tx((tx) => graph.schemaSource.extendSchema(type, attributes, tx));
+  if (checked.loosen?.size) graph.schemas.invalidate();
   checked.types.forEach((t, i) => {
     const one = r.types[i]!;
-    status.set(t.type, one.created ? "installed" : one.added.length ? "updated" : "present");
+    status.set(t.type, one.created ? "installed" : one.added.length || checked.loosen?.has(t.type) ? "updated" : "present");
   });
   return status;
 }

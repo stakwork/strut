@@ -146,6 +146,12 @@ export interface GraphCheckOptions {
   /** The attributes a declared type inherits from declared parents, which
    *  satisfy a required attribute the graph holds. */
   inherited?(type: string): Record<string, string>;
+  /** A type the declarer's installed release declared too: a required
+   *  attribute this declaration drops is the declarer's own to drop, so it
+   *  is not refused but put in `loosen` (type → attribute → `?<type>`),
+   *  which the registration makes optional. A package's update only. */
+  own?(type: string): boolean;
+  loosen?: Map<string, Record<string, string>>;
 }
 
 /**
@@ -181,6 +187,10 @@ export async function checkAgainstGraph(inputs: NodeSchemaInput[], graph: GraphB
     const inherited = o.inherited?.(input.type) ?? {};
     for (const [k, t] of Object.entries(schema.attributes)) {
       if (t.startsWith("?") || k in input.attributes || k in inherited || k === "name") continue;
+      if (o.loosen && o.own?.(input.type)) {
+        o.loosen.set(live, { ...o.loosen.get(live), [k]: `?${baseOf(t)}` });
+        continue;
+      }
       errors.push(`${o.at(input.type)}: ${named} requires ${k} (${baseOf(t)}) on every node, and this ${o.noun} does not declare it — the ${o.noun}'s writes would be refused`);
     }
     const index = [...(input.index ?? key)].sort().join(",");
