@@ -164,6 +164,9 @@ const appFile = z.object({
     files: z.record(z.string(), text).optional(),
     app_state: record.optional(),
     graph: z.array(record).optional(),
+    /** What each package the journey reaches sets up for it, `{ <publisher/name>: { … } }`: handed to
+     *  the package's own steps as `ask` (`provides.journey`, ./package-seed.ts), and only it reads it. */
+    packages: z.record(z.string().regex(/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/, "a package is named publisher/name"), z.record(z.string(), z.unknown())).optional(),
   }).strict().optional(),
   fakes: z.object({
     camera: z.union([z.literal("deny"), z.array(text)]).optional(),

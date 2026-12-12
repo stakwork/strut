@@ -106,6 +106,11 @@ export interface PackageDeps extends InstalledDeps {
    *  (core, lib, custom): which are strut's own, for a `job:` that names
    *  strut's steps. Without it the install grants none of strut's. */
   stepSources?(): StepSources;
+  /** The registry `getRegistry` returns already holds the steps of every
+   *  package installed here (a journey's copy, which runs the server's own
+   *  steps, src/journeys/copy.ts): a package's step found in it is that
+   *  package's, never one strut ships. */
+  registryHoldsPackages?: boolean;
   /** The claims layer; without one a package's claims are skipped, said. */
   claims?: ClaimsAuthoring | null;
   /** Fires `run_when: publish` checks, as any publish does. */
@@ -384,7 +389,7 @@ async function installSet(
       ...(m.info.manifest.requires?.sphinx ? { sphinx: true as const } : {}),
       // What it provides, its forge steps by their full types (format.ts `gitHosts`).
       // And the steps that answer `human`, the same way (format.ts `human`).
-      ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}), ...(m.info.human ? { human: m.info.human } : {}), ...(m.info.workerSteps ? { worker: m.info.workerSteps } : {}) } } : {}),
+      ...(m.info.manifest.provides ? { provides: { ...m.info.manifest.provides, ...(m.info.gitHosts ? { git: m.info.gitHosts } : {}), ...(m.info.human ? { human: m.info.human } : {}), ...(m.info.workerSteps ? { worker: m.info.workerSteps } : {}), ...(m.info.journey ? { journey: m.info.journey } : {}) } } : {}),
       // The graph domains it keeps to itself (format.ts `private.domains`).
       ...(m.info.manifest.private ? { privateDomains: m.info.manifest.private.domains } : {}),
       // What a group call records onto, its app by its full name (format.ts `calls`).
@@ -919,7 +924,7 @@ async function checkSet(
         // the package reads as the repo's and the fork as its pending edit.
         out.plan.set(keyOf(item), at ? (take.takeOver && at.modified ? { action: "diverge" } : await planItem(deps, m, item, at, door, team)) : { action: "new" });
         if (item.kind === "step" && isSealedStep(item.name, undefined, sealed)) problems.push(`${item.name} is in a sealed namespace (${sealed.join(", ")}): those are strut's`);
-        if (item.kind === "step" && !at && registry[item.name] && !workspaceSteps.includes(item.name)) problems.push(`${item.name} is a step strut ships`);
+        if (item.kind === "step" && !at && registry[item.name] && !workspaceSteps.includes(item.name) && !deps.registryHoldsPackages) problems.push(`${item.name} is a step strut ships`);
         if (item.kind === "app" && isFirstPartyName(item.name)) problems.push(`the app ${item.name} is under ${FIRST_PARTY_PREFIX}: those are strut's`);
       }
       if (item.kind === "concept") {

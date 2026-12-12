@@ -1248,6 +1248,8 @@ seed:
   workflows: { label-photos: fixtures/label-photos.yaml }   # the copy's own, from fixtures
   task_types:                 # by name (copied from this server), or written here
     - { name: label-photo, app: strut/tasks, paySats: 50, payOn: ok, standing: { workflow: label-photos } }
+  packages:                   # what a package the app is built on sets up, in its own words
+    acme/notes: { names: [hello] }
   files: { book-scanning/books.db: fixtures/books.db }      # into the copy's data root
 fakes:
   camera: [fixtures/label.jpg]  # or: deny
@@ -1276,6 +1278,15 @@ A WORKER APP's end-to-end journey (`layer: e2e`) covers the whole loop: a
 worker takes a task and answers it, a reviewer (`as: reviewer`) reviews it,
 the worker sees the reply, is paid (`check` task/report), and leaves and
 comes back (`back: host`, then Continue).
+
+An app built on a PACKAGE (its page calls the package's steps, or its work
+is the package's: `worker:`) plays with that package installed on the copy,
+as the server has it, on a graph of the copy's own. The package sets up
+what the journey needs: `seed.packages` says what, in the package's own
+words, and the package that answers the `human` step takes `task_types`
+too — a worker app on the Stakwork package names its skills there, as
+before. Its admin's screens are the package's own: a staff step opens the
+package's admin app (`as: admin`).
 
 A backend step that keeps data of its own (a database, a ledger, photos)
 keeps it under the DATA ROOT — `ctx.dataRoot` in a step, `$STRUT_DATA_ROOT`
