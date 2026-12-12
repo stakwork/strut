@@ -171,3 +171,18 @@ describe("chat attachments", () => {
     assert.match(bad.text, /\n\nCould not read it as a Word document \(.+\); inspect the file with bash\.$/);
   });
 });
+
+describe("strut's public entry", () => {
+  it("hands a package's step the reader strut's own steps use: a file sent in parts is read, and taken, by the call that names it", async () => {
+    const entry = await import("../index.js");
+    assert.equal(entry.parseAttachments, parseAttachments);
+    assert.deepEqual([entry.MAX_ATTACHMENT_BYTES, entry.MAX_IMAGE_BYTES, entry.MAX_ATTACHMENTS_TOTAL_BYTES, entry.MAX_ATTACHMENTS], [200 * 1024 * 1024, 5 * 1024 * 1024, 200 * 1024 * 1024, 10]);
+    assert.equal(entry.normalizeType(undefined, "thesis.pdf"), "application/pdf");
+    const part = Buffer.alloc(3 * 1024 * 1024, 7);
+    const { upload } = await appendUploadPart(undefined, 0, part);
+    await appendUploadPart(upload, part.length, part);
+    const [got] = entry.parseAttachments([{ name: "thesis.pdf", upload }]);
+    assert.deepEqual([got!.name, got!.mediaType, got!.bytes.length], ["thesis.pdf", "application/pdf", part.length * 2]);
+    assert.throws(() => entry.parseAttachments([{ name: "thesis.pdf", upload }]), /no upload/);
+  });
+});
