@@ -42,7 +42,7 @@ const step = (type: string, flags: string, input: string, body: string) =>
 const BAG = `const s = ctx.services ?? {}; return { actor: ctx.actor ?? null, wake: typeof s.parking?.wake, artifacts: typeof s.artifacts?.write, payouts: !!s.payouts, storeCalls: typeof s.tasks?.next };`;
 
 const PEOPLE: Record<string, string> = {
-  "strut.yaml": "package: acme/people\nversion: 0.1.0\nprovides:\n  human:\n    ask: ask\n    settled: settled\n  worker: [answer, whoami]\n",
+  "strut.yaml": "package: acme/people\nversion: 0.1.0\nrequires:\n  invites: true\nprovides:\n  human:\n    ask: ask\n    settled: settled\n  worker: [answer, whoami, invited]\n",
   "steps/ask.ts": step("acme/people/ask", "", "z.object({ task: z.string(), workflow: z.string(), runId: z.string(), path: z.string() }).passthrough()", `
     const s = load(ctx);
     let a = s.asks.find((x) => x.workflow === cfg.workflow && x.runId === cfg.runId && x.path === cfg.path);
@@ -61,11 +61,13 @@ const PEOPLE: Record<string, string> = {
     return { ok: true };
   `),
   "steps/whoami.ts": step("acme/people/whoami", "worker: true,", "z.object({})", BAG),
+  // The invites the caller came in by (strut's invite door): what the package's page asks first.
+  "steps/invited.ts": step("acme/people/invited", "worker: true,", "z.object({ token: z.string().optional() })", `return await ctx.services.invites.take(cfg.token ? { token: cfg.token } : {});`),
   // A worker's step the manifest does not list: a visitor's call gives it a visitor's bag, as before.
   "steps/unlisted.ts": step("acme/people/unlisted", "worker: true,", "z.object({})", BAG),
   // Listed or not, a step that is no worker's is not a visitor's to call.
   "steps/plain.ts": step("acme/people/plain", "", "z.object({})", BAG),
-  "apps/desk/app.yaml": "title: Desk\nworker: acme/people\ngrants:\n  steps: [acme/people/answer, acme/people/whoami, acme/people/unlisted, acme/people/plain]\n",
+  "apps/desk/app.yaml": "title: Desk\nworker: acme/people\ngrants:\n  steps: [acme/people/answer, acme/people/whoami, acme/people/invited, acme/people/unlisted, acme/people/plain]\n",
   "apps/desk/src/App.tsx": "export default function App() { return <p>desk</p>; }\n",
 };
 
@@ -86,7 +88,7 @@ describe("provides.worker in strut.yaml", () => {
 
   it("names the package's own steps, read as their full types; a step it does not ship is refused", async () => {
     const info = await readPackage(await writeTree(join(root, "ok"), PEOPLE));
-    assert.deepEqual(info.workerSteps, ["acme/people/answer", "acme/people/whoami"]);
+    assert.deepEqual(info.workerSteps, ["acme/people/answer", "acme/people/invited", "acme/people/whoami"]);
     const bad = { ...PEOPLE, "strut.yaml": "package: acme/people\nversion: 0.1.0\nprovides:\n  worker: [answer, task/next]\n" };
     await assert.rejects(async () => readPackage(await writeTree(join(root, "bad"), bad)), /provides\.worker: "task\/next" is not a step of the package/);
   });
@@ -176,9 +178,32 @@ describe("a package's worker steps, through the public door", () => {
     assert.equal((await req("/public/apps/acme/people/drafts")).status, 404);
   });
 
+  it("after the move, an old web invite's person lands on the package's page and comes in by the invite there", async () => {
+    // A web invite staff made in strut's own Workers app before the move, never opened.
+    const made = await req("/tasks/invites", { method: "POST", headers: auth, body: JSON.stringify({ peel: false, name: "Ada" }) });
+    assert.ok(made.ok, await made.clone().text());
+    const { code, shortLink } = (await made.json()) as { code: string; shortLink: string };
+    const short = new URL(shortLink).pathname.split("/public/i/")[1]!;
+    // Its link opens Tasks with its code; the page the host loads for Tasks is the package's.
+    const open = await req(`/public/i/${short}`, { redirect: "manual" });
+    assert.equal(open.status, 302);
+    const at = new URL(open.headers.get("location")!);
+    assert.equal(at.searchParams.get("invite_code"), short);
+    const page = ((await (await req(`/public/apps/${at.searchParams.get("app")}`)).json()) as { name: string }).name;
+    assert.equal(page, APP);
+    // The browser signs in by the code, as the web host does: the invite's person, with its name.
+    const ada = await keySignIn(req, short);
+    // On the package's page, the package learns she came in by that invite: its work is hers to give.
+    const invited = await call(ada.token, "acme/people/invited");
+    assert.deepEqual(invited.result?.["invites"]?.map((i: { code: string; app: string }) => [i.code, i.app]), [[code, "strut/tasks"]], invited.error);
+    // Somebody else on the same page came in by none.
+    const bob = await keySignIn(req);
+    assert.deepEqual((await call(bob.token, "acme/people/invited")).result, { invites: [] });
+  });
+
   it("says which they are on GET /packages", async () => {
     const { packages } = (await (await req("/packages", { headers: auth })).json()) as { packages: InstalledPackage[] };
-    assert.deepEqual(packages.find((p) => p.package === "acme/people")!.provides?.worker, ["acme/people/answer", "acme/people/whoami"]);
+    assert.deepEqual(packages.find((p) => p.package === "acme/people")!.provides?.worker, ["acme/people/answer", "acme/people/invited", "acme/people/whoami"]);
   });
 
   it("a listed worker step runs with the server's services for a signed-in visitor: the wake, a run's files, the person's own doors", async () => {
