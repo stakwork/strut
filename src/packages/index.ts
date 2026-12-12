@@ -420,8 +420,9 @@ export interface PackageIndex {
   countInstall(ping: InstallPing): Promise<{ counted: boolean; reason?: string }>;
   /** A package's installs; zeros when none was counted. */
   installs(name: string): InstallStats;
-  /** Wait for the crawls under way (one started in the background writes
-   *  into the data folder), then close the installs file. */
+  /** Wait for the crawls in flight and the kept store's sends under way,
+   *  start none after, and close the installs file: nothing is written
+   *  under the index's folder once it returns. */
   close(): Promise<void>;
   /** The KEPT store (./index-kept.ts): the catalogs and tars publishers with
    *  a kept row send here, served at the address their row names. */
@@ -794,10 +795,13 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     await rename(tmp, liveFile(prefix));
     return state;
   };
+  // Set by close(): no crawl starts after it, the one a kept catalog's change starts included.
+  let closed = false;
   const liveInFlight = new Map<string, Promise<LiveState>>();
   const crawlLive = (prefix: string, row: IndexLiveRow): Promise<LiveState> => {
     const running = liveInFlight.get(prefix);
     if (running) return running;
+    if (closed) return Promise.resolve({ prefix, url: row.url, checkedAt: "" });
     const p = crawlLiveOne(prefix, row).finally(() => liveInFlight.delete(prefix));
     liveInFlight.set(prefix, p);
     return p;
@@ -819,25 +823,9 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
   const crawlPrefix = (prefix: string, row: IndexRow): Promise<CrawlState> => {
     const running = inFlight.get(prefix);
     if (running) return running;
+    if (closed) return Promise.resolve({ prefix, key: row.key });
     const p = crawlOne(prefix, row).finally(() => inFlight.delete(prefix));
     inFlight.set(prefix, p);
-    return p;
-  };
-  const crawlAll = async (filter: { key?: string; prefix?: string }): Promise<CrawlState[]> => {
-    const all = await rows();
-    const picked = Object.entries(all).filter(([prefix, row]) => (!filter.key || row.key === filter.key) && (!filter.prefix || prefix === filter.prefix));
-    // A live row has no key: read with the rest, never by a key's ping.
-    if (!filter.key) {
-      const live = Object.entries(await liveRows()).filter(([prefix]) => !filter.prefix || prefix === filter.prefix);
-      await Promise.all(live.map(([prefix, row]) => crawlLive(prefix, row).catch(() => undefined)));
-    }
-    return (await Promise.all(picked.map(([prefix, row]) => crawlPrefix(prefix, row)))).sort((a, b) => a.prefix.localeCompare(b.prefix));
-  };
-  // Every crawl() under way, from its first read: close() waits for them.
-  const crawling = new Set<Promise<unknown>>();
-  const tracked = <T>(p: Promise<T>): Promise<T> => {
-    crawling.add(p);
-    void p.finally(() => crawling.delete(p)).catch(() => undefined);
     return p;
   };
 
@@ -1074,7 +1062,16 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       return words ? searchSteps(items.map((i) => ({ type: i.name, description: [i.title, i.description, i.publisher].filter(Boolean).join(" "), i })), words).map((m) => m.i) : items;
     },
     catalog: (digest) => (digest ? cards.get(digest) : currentCard()),
-    crawl: (filter = {}) => tracked(crawlAll(filter)),
+    async crawl(filter = {}) {
+      const all = await rows();
+      const picked = Object.entries(all).filter(([prefix, row]) => (!filter.key || row.key === filter.key) && (!filter.prefix || prefix === filter.prefix));
+      // A live row has no key: read with the rest, never by a key's ping.
+      if (!filter.key) {
+        const live = Object.entries(await liveRows()).filter(([prefix]) => !filter.prefix || prefix === filter.prefix);
+        await Promise.all(live.map(([prefix, row]) => crawlLive(prefix, row).catch(() => undefined)));
+      }
+      return (await Promise.all(picked.map(([prefix, row]) => crawlPrefix(prefix, row)))).sort((a, b) => a.prefix.localeCompare(b.prefix));
+    },
     async search(q, limit = 100) {
       const hits = await hitsOf();
       const words = q.trim();
@@ -1161,7 +1158,10 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       return db ? db.stats(name, now()) : noInstalls();
     },
     async close() {
-      await Promise.allSettled([...crawling, ...inFlight.values()]);
+      closed = true;
+      // The kept store's sends first: one that makes a catalog current asks for a crawl, which no longer starts.
+      await kept.close();
+      while (inFlight.size || liveInFlight.size) await Promise.allSettled([...inFlight.values(), ...liveInFlight.values()]);
       installsDb?.close();
       installsDb = undefined;
     },
