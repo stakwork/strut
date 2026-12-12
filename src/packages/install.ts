@@ -1118,7 +1118,8 @@ async function checkSet(
   const typeProblems: string[] = [];
   out.types = await checkPackageTypes(
     deps.graph,
-    members.map((m) => ({ pkg: m.info.manifest.package, dir: m.info.dir, items: m.info.items, read: (path: string) => readFile(join(m.info.dir, path), "utf-8") })),
+    // An update's own types: what its installed release declared.
+    members.map((m) => ({ pkg: m.info.manifest.package, dir: m.info.dir, items: m.info.items, read: (path: string) => readFile(join(m.info.dir, path), "utf-8"), own: installed.get(m.info.manifest.package)?.graphTypes })),
     typeProblems,
     out.warnings,
   );
@@ -1126,7 +1127,7 @@ async function checkSet(
   // The domains a package keeps to itself: one package's, its own types alone.
   await checkPrivateDomains(
     deps.graph,
-    members.map((m) => ({ pkg: m.info.manifest.package, domains: m.info.manifest.private?.domains ?? [] })),
+    members.map((m) => ({ pkg: m.info.manifest.package, domains: m.info.manifest.private?.domains ?? [], kept: installed.get(m.info.manifest.package)?.privateDomains })),
     out.types,
     [...installed.values()].filter((p) => !inSet.has(p.package) && holdsItsOwn(p)),
     typeProblems,

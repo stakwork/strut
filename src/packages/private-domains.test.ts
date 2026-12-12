@@ -248,5 +248,44 @@ for (const tb of testBackends()) {
       assert.equal(taken.status, 409, JSON.stringify(taken.body));
       assert.match(taken.body.error!, /this graph's Ledger is in the domain books already and is not a type of the package/);
     });
+
+    it("an update that renames a field and drops a type of its own goes in, the old field optional", async () => {
+      // As a followed package updates (a subscription's door).
+      const follow = async (files: Record<string, string>, name: string) => {
+        try {
+          await strut.packages.install(`file:${await writeTree(join(scratch, "src", name), files)}`, { door: "distro" });
+          return { status: 201, body: {} as { error?: string } };
+        } catch (e) {
+          return { status: 409, body: { error: e instanceof Error ? e.message : String(e) } };
+        }
+      };
+      const shelf = (version: string, attributes: string, more: Record<string, string> = {}) => ({
+        "strut.yaml": `package: acme/shelf\nversion: ${version}\nprivate:\n  domains: [shelf]\n`,
+        "graph/Shelf.yaml": `domain: shelf\nattributes: ${attributes}\n`,
+        "steps/put.ts": step("acme/shelf/put", "z.object({ data: z.record(z.string(), z.string()) })", `return call(ctx, "graph/create-node", { node_type: "Shelf", node_data: cfg.data });`),
+        ...more,
+      });
+      const v1 = await follow(shelf("1.0.0", "{ name: string, kind: string }", { "graph/Bracket.yaml": "domain: shelf\nattributes: { name: string }\n" }), "shelf-1");
+      assert.equal(v1.status, 201, v1.body.error);
+      const old = await run("acme/shelf/put", { data: { name: "oak", kind: "wall" } });
+      assert.equal(old.output?.status, "Success", said(old));
+      // `kind` renamed `size`, and Bracket gone.
+      const v2 = await follow(shelf("2.0.0", "{ name: string, size: string }"), "shelf-2");
+      assert.equal(v2.status, 201, v2.body.error);
+      graph.schemas.invalidate();
+      const attributes = (await graph.schemas.schema("Shelf"))!.attributes;
+      assert.equal(attributes["kind"], "?string");
+      assert.equal(attributes["size"], "string");
+      const fresh = await run("acme/shelf/put", { data: { name: "pine", size: "large" } });
+      assert.equal(fresh.output?.status, "Success", said(fresh));
+      // The next update too: Bracket is still the package's own.
+      const v3 = await follow(shelf("3.0.0", "{ name: string, size: string }"), "shelf-3");
+      assert.equal(v3.status, 201, v3.body.error);
+      // A first install loosens nothing: the graph's type keeps what it requires.
+      await createNodeSchema(graph, graph.schemas, { type: "Crate", attributes: { name: "string", grade: "string" } });
+      const crate = await install({ "strut.yaml": "package: acme/crate\nversion: 1.0.0\n", "graph/Crate.yaml": "attributes: { name: string }\n", "steps/x.ts": step("acme/crate/x", "z.object({})", "return {};") }, "crate");
+      assert.equal(crate.status, 409, JSON.stringify(crate.body));
+      assert.match(crate.body.error!, /Crate requires grade \(string\) on every node, and this package does not declare it/);
+    });
   });
 }
