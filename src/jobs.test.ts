@@ -1063,6 +1063,55 @@ describe("jobs — over HTTP", () => {
     assert.equal(stale.updates.length, 3);
   });
 
+  it("a job's checklist settles when its run ends: all done on success; on a failure the step under way stops, nothing more is checked", async () => {
+    const { strut, api } = await boot();
+    const items = [
+      { text: "Read the repo", state: "done" },
+      { text: "Play one journey", state: "doing" },
+      { text: "Report", state: "todo" },
+    ];
+    await strut.workspace.publishWorkflow("halfway", "v1", { steps: [{ id: "s", type: "job/status", config: { title: "Playing one journey", items } }] });
+    await strut.workspace.publishWorkflow("halfway-fails", "v1", {
+      steps: [
+        { id: "s", type: "job/status", config: { title: "Playing one journey", items } },
+        { id: "boom", type: "fake/release", config: { podId: "p" }, depends: "s" },
+      ],
+    });
+    const settled = async (job: string, workflow: string) => {
+      const { runId } = (await api(`/workflows/${workflow}/run`, { body: { job, input: {} } })).json;
+      for (let i = 0; i < 100; i++) {
+        const status = (await api(`/workflows/${workflow}/runs/${runId}`)).json.status;
+        if (status === "success" || status === "error") break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      // The run's end hooks may come just after its summary: read until nothing is under way.
+      let statuses: any[] = [];
+      for (let i = 0; i < 40; i++) {
+        statuses = (await api(`/jobs/${job}/updates`)).json.updates.filter((u: any) => u.kind === "status" && u.runId === runId);
+        if (statuses.length && !statuses.some((u) => u.detail.items.some((it: any) => it.state === "doing"))) break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.equal(statuses.length, 1, "one status line per run, the settled one replacing the agent's");
+      return statuses[0].detail.items.map((i: any) => i.state);
+    };
+    assert.deepEqual(await settled("j-settle", "halfway"), ["done", "done", "done"]);
+    releaseFails = true;
+    try {
+      assert.deepEqual(await settled("j-settle-fails", "halfway-fails"), ["done", "todo", "todo"]);
+    } finally {
+      releaseFails = false;
+    }
+  });
+
+  it("settledItems: success checks every step; an error or a cancel only stops the one under way", async () => {
+    const { settledItems } = await import("./jobs.js");
+    const items = [{ text: "a", state: "done" }, { text: "b", state: "doing" }, { text: "c", state: "todo" }];
+    assert.deepEqual(settledItems(items, "success").map((i) => i.state), ["done", "done", "done"]);
+    assert.deepEqual(settledItems(items, "error").map((i) => i.state), ["done", "todo", "todo"]);
+    assert.deepEqual(settledItems(items, "cancelled").map((i) => i.state), ["done", "todo", "todo"]);
+    assert.equal(settledItems(items, "success")[0], items[0], "a step already where it ends is the same step");
+  });
+
   it("job/status says nothing on a run with no job", async () => {
     const jobStatus = (await import("./steps/lib/job/status.js")).default;
     const told: unknown[] = [];

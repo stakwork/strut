@@ -27,7 +27,7 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
@@ -730,6 +730,20 @@ describe("strut/jamie — the pure parts", () => {
       liveStrip([...updates, { kind: "pod", at, id: "p2", state: "held" }], "r1", [{ id: "p1", kind: "pod", note: "hive" }, { id: "p2", kind: "pod", note: "web" }]).tally,
       ["2 pods held: hive, web"],
     );
+  });
+
+  it("a job's checklist on its card: as sent while the turn runs; once it ended, all done on success, nothing under way on a failure or a stop", () => {
+    const items = [
+      { text: "Read the repo", state: "done" as const },
+      { text: "Play one journey", state: "doing" as const },
+      { text: "Report", state: "todo" as const },
+    ];
+    const states = (status: string | undefined) => settledChecklist(items, status).map((i) => i.state);
+    assert.deepEqual(states("running"), ["done", "doing", "todo"]);
+    assert.deepEqual(states("waiting"), ["done", "doing", "todo"]);
+    assert.deepEqual(states("success"), ["done", "done", "done"]);
+    assert.deepEqual(states("error"), ["done", "todo", "todo"]);
+    assert.deepEqual(states("cancelled"), ["done", "todo", "todo"]);
   });
 
   it("a job's card follows the job's newer turns once it is continued, on the job's newest card in the thread", () => {

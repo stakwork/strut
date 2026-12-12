@@ -757,6 +757,10 @@ export async function readJobUpdates(
  */
 export function notifyJob(root: string, job: string, input: JobUpdateInput): void {
   const update: JobUpdate = { event: "job.update", job, at: new Date().toISOString(), ...input };
+  if (input.kind === "status" && input.runId) {
+    if (Array.isArray(input.detail?.["items"])) checklists.set(input.runId, { root, job, update: input });
+    else checklists.delete(input.runId);
+  }
   jobFeed(root).push(update);
   const url = jobCallbackUrl(root);
   if (!url) return;
@@ -766,6 +770,35 @@ export function notifyJob(root: string, job: string, input: JobUpdateInput): voi
   box.pending.delete(key);
   box.pending.set(key, { url, update });
   if (!box.draining) void drainOutbox(root, box);
+}
+
+/** Per run (its id): the newest status with a checklist it sent its job,
+ *  until the run ends (`settleJobChecklist`). */
+const checklists = new Map<string, { root: string; job: string; update: JobUpdateInput }>();
+
+/** A checklist as a run that ended `status` leaves it: on success every
+ *  step is done, whether or not the agent said so before it answered; on
+ *  an error or a cancel the step under way stops (`todo` again) and what
+ *  was done stays done. */
+export function settledItems<T extends { state: string }>(items: readonly T[], status: "success" | "error" | "cancelled"): T[] {
+  return items.map((i) => (status === "success" ? (i.state === "done" ? i : { ...i, state: "done" }) : i.state === "doing" ? { ...i, state: "todo" } : i));
+}
+
+/**
+ * When a run ends (`services.onRunEnd`, not a park), its job's checklist
+ * settles (`settledItems`): the run's newest status is sent again with it,
+ * replacing the one in the feed and on the host's callback, so no card
+ * shows a step still under way, or left undone, after the turn answered.
+ * Nothing when the run sent no checklist, or its list is settled already.
+ */
+export function settleJobChecklist(runId: string, status: "success" | "error" | "cancelled"): void {
+  const open = checklists.get(runId);
+  if (!open) return;
+  const items = open.update.detail!["items"] as Array<{ state: string }>;
+  const settled = settledItems(items, status);
+  if (settled.some((s, i) => s !== items[i])) notifyJob(open.root, open.job, { ...open.update, detail: { ...open.update.detail, items: settled } });
+  // After the notify, which keeps what it sends as the run's newest.
+  checklists.delete(runId);
 }
 
 async function drainOutbox(root: string, box: { pending: Map<string, { url: string; update: JobUpdate }>; draining: boolean }): Promise<void> {
