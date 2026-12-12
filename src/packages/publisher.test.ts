@@ -416,11 +416,19 @@ describe("publishing packages from this strut", () => {
     assert.equal(again.name, "acme");
     const ok = await publish({ version: "1.0.0", channel: "stable" });
     assert.equal(ok.status, 201, JSON.stringify(ok.body));
-    const other = await publish({ version: "1.0.0", package: "other/linear" });
-    assert.equal(other.status, 400);
-    assert.match(other.body.error!, /^package_build_refused: other\/linear is not under this strut server's publisher acme/);
+    // Another name is kept here too (package-homes Decided 36), and never goes on the store.
+    await ws.publishStep("other/linear/fetch", STEP("other/linear/fetch", "o"));
+    await ws.publishWorkflow("other/linear/sync", "v1", "name: other/linear/sync\nsteps:\n  - { id: s, type: other/linear/fetch }\n");
+    const other = await publish({ version: "1.0.0", package: "other/linear", workflows: ["other/linear/sync"], channel: "stable" });
+    assert.equal(other.status, 201, JSON.stringify(other.body));
     const { text } = await catalog();
-    assert.equal(Object.keys((JSON.parse(text) as Catalog).packages).join(), "acme/linear", "nothing was added for the refused one");
+    assert.deepEqual(Object.keys((JSON.parse(text) as Catalog).packages).sort(), ["acme/linear", "other/linear"]);
+    const store = await req("/packages/channels/public", json({ package: "other/linear", digest: other.body.digest, public: true }, "PUT"));
+    assert.equal(store.status, 409);
+    assert.match(((await store.json()) as { error: string }).error, /^catalog_name_not_held: other\/linear is not under this server's publisher name, acme/);
+    const onStore = await publish({ version: "1.0.1", package: "other/linear", workflows: ["other/linear/sync"], channel: "public", public: true });
+    assert.equal(onStore.status, 409, "nor straight onto it");
+    assert.equal((await req("/packages/channels/public", json({ package: "acme/linear", digest: ok.body.digest, public: true }, "PUT"))).status, 200, "its own name's goes on");
   });
 
   it("refuses a publish whose build is refused, and leaves the catalog as it was", async () => {

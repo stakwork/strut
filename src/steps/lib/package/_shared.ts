@@ -10,10 +10,7 @@ export const PUSH_REPLACES = "Replaces the team's change to";
  *  step, so an agent finds the way to git (Move to a repo) and takes no other.
  *  A FOLLOWED one (a subscription keeps it up to date) is never moved: its
  *  change is a code change in the repository it follows. */
-export function notOpened(pkg: string, here: { door?: string; version?: string; source?: string; follows?: string; team?: string; edited: Array<{ name: string }> } | undefined, publisher?: string): string {
-  if (!here && publisher && pkg.split("/")[0] !== publisher) {
-    return `${pkg} is not under this server's publisher name, ${publisher}, so it is not kept here and nothing commits it here: a package kept here is named ${publisher}/<name>. To put ${pkg} in git instead, propose package/create-repo (an EMPTY repository, the items to carry; an admin accepts), or an admin uses Create repo on its page (Packages).`;
-  }
+export function notOpened(pkg: string, here: { door?: string; version?: string; source?: string; follows?: string; team?: string; edited: Array<{ name: string }> } | undefined): string {
   if (!here) return `${pkg} is neither installed nor opened here as a repo, and nothing here is under its name, so there is nothing to commit. A package starts here as itself: make its first item under ${pkg}/, then package/commit releases it here. To put it in git instead, propose package/create-repo (an EMPTY repository, the items to carry; an admin accepts), or an admin uses Create repo on its page (Packages).`;
   if (here.team) {
     return `${pkg} is the team's, followed here from the peer ${here.team}: it is not opened as a repo. A change made here goes back to ${here.team} with package/commit { package: "${pkg}" }, which the person accepts on a card.`;
