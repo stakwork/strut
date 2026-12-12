@@ -173,11 +173,11 @@ describe("a box that takes its members' pushes", () => {
     // A strut's shared peer key is not a person: the gate keeps it off.
     const asPeer = await fetch(`${boxUrl}/packages/releases`, { method: "POST", headers: { authorization: `Bearer ${PEER_KEY}` }, body: v1.tar });
     assert.equal(asPeer.status, 403);
-    // Under another publisher's name.
+    // Under another publisher's name: kept here too (package-homes Decided 36).
     const other = await build("other/thing", "1.0.0", "x");
     const out = await push(other.tar);
-    assert.equal(out.status, 400);
-    assert.match(out.body.error!, /^release_refused: other\/thing is not under this strut server's publisher acme/);
+    assert.equal(out.status, 201, JSON.stringify(out.body));
+    assert.equal((await catalog()).channels?.["main"]?.["other/thing"], other.digest);
     // Not a tar.
     const junk = await push(Buffer.from("not a tar at all"));
     assert.equal(junk.status, 400);

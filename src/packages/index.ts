@@ -420,7 +420,9 @@ export interface PackageIndex {
   countInstall(ping: InstallPing): Promise<{ counted: boolean; reason?: string }>;
   /** A package's installs; zeros when none was counted. */
   installs(name: string): InstallStats;
-  /** Wait for the crawls in flight, start no more, and close the installs file. */
+  /** Wait for the crawls in flight and the kept store's sends under way,
+   *  start none after, and close the installs file: nothing is written
+   *  under the index's folder once it returns. */
   close(): Promise<void>;
   /** The KEPT store (./index-kept.ts): the catalogs and tars publishers with
    *  a kept row send here, served at the address their row names. */
@@ -793,13 +795,13 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     await rename(tmp, liveFile(prefix));
     return state;
   };
-  // Set by `close`, which waits for the crawls in flight: none starts after.
+  // Set by close(): no crawl starts after it, the one a kept catalog's change starts included.
   let closed = false;
   const liveInFlight = new Map<string, Promise<LiveState>>();
   const crawlLive = (prefix: string, row: IndexLiveRow): Promise<LiveState> => {
-    if (closed) return Promise.reject(new Error("index_closed: the index is closing"));
     const running = liveInFlight.get(prefix);
     if (running) return running;
+    if (closed) return Promise.resolve({ prefix, url: row.url, checkedAt: "" });
     const p = crawlLiveOne(prefix, row).finally(() => liveInFlight.delete(prefix));
     liveInFlight.set(prefix, p);
     return p;
@@ -819,9 +821,9 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
   // One crawl of a prefix at a time; a second call joins it.
   const inFlight = new Map<string, Promise<CrawlState>>();
   const crawlPrefix = (prefix: string, row: IndexRow): Promise<CrawlState> => {
-    if (closed) return Promise.reject(new Error("index_closed: the index is closing"));
     const running = inFlight.get(prefix);
     if (running) return running;
+    if (closed) return Promise.resolve({ prefix, key: row.key });
     const p = crawlOne(prefix, row).finally(() => inFlight.delete(prefix));
     inFlight.set(prefix, p);
     return p;
@@ -1157,7 +1159,9 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     },
     async close() {
       closed = true;
-      await Promise.allSettled([...inFlight.values(), ...liveInFlight.values()]);
+      // The kept store's sends first: one that makes a catalog current asks for a crawl, which no longer starts.
+      await kept.close();
+      while (inFlight.size || liveInFlight.size) await Promise.allSettled([...inFlight.values(), ...liveInFlight.values()]);
       installsDb?.close();
       installsDb = undefined;
     },

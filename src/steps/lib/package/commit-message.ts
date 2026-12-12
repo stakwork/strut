@@ -43,7 +43,7 @@ export default defineStep({
     // A package installed here and not opened: the message is kept for the
     // first Commit once it is moved to a repo, and the answer says so.
     const here = repo || kept ? undefined : await packages.installed?.(cfg.package);
-    if (!repo && !kept && !here) throw new Error(`package_repo_not_open: ${notOpened(cfg.package, undefined, await packages.publisherName?.().catch(() => undefined))}`);
+    if (!repo && !kept && !here) throw new Error(`package_repo_not_open: ${notOpened(cfg.package, undefined)}`);
     // The team's (followed from a linked server): the message waits for the
     // Commit… that sends it back there.
     const team = !!here?.team;
