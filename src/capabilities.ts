@@ -48,8 +48,8 @@ import type { LightningCapability } from "./payments/lightning.js";
 import type { SphinxCapability } from "./payments/sphinx-dm.js";
 import type { PlacesCapability } from "./people.js";
 import type { EarningsQuery, EarningsView } from "./payments/earnings.js";
-import type { PayCapability } from "./payments/package-pay.js";
-import type { InvitesCapability } from "./payments/package-invites.js";
+import type { PayCapability, PayDoor } from "./payments/package-pay.js";
+import type { InvitesCapability, InvitesDoor } from "./payments/package-invites.js";
 import type { HumanTasksCapability } from "./tasks/tasks.js";
 import type { HumanAsks } from "./human-provider.js";
 import type { TaskTypesCapability } from "./tasks/set-type.js";
@@ -798,6 +798,14 @@ export interface StrutCapabilities {
    *  shared bag. Making, listing and cancelling are an admin's call on the
    *  package's own page; taking is a person's. */
   invites?: InvitesCapability;
+  /** What a package's `pay` and `invites` are bound from: THIS server's
+   *  doors, over its own ledger and invites, on its own bag, so a journey's
+   *  copy (which runs the server's registry) books on the copy. Its fence
+   *  binds each to the package and the call; the fence takes both off every
+   *  package step's bag, and `holdStep` off every other custom step's.
+   *  Set by the standard server. */
+  payDoor?: PayDoor;
+  invitesDoor?: InvitesDoor;
   /** Another strut's public door (plans/paid-runs.md §10, src/remote.ts):
    *  what it sells, a run or a tool call there with the credit this strut
    *  holds — injected, never handed out — and the door an ACCEPTED
