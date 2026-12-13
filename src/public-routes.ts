@@ -35,6 +35,7 @@
 import { INVITE_PREVIEW_HEADERS, PEEL_ICON, PEEL_ICON_PATH, invitePreviewPage } from "./invite-preview.js";
 import type { Context, Hono } from "hono";
 import type { Flow, RunEvent, StepRegistry } from "./core.js";
+import { RunArchiveError } from "./run-archive.js";
 import type { RunStore } from "./store.js";
 import { summarizeFromEvents } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
@@ -818,6 +819,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
       return c.body(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 200, deps.fileHeaders(relPath));
     } catch (err: any) {
       if (err?.code === "ENOENT" || err?.code === "EISDIR") return c.json({ error: `file not found: ${relPath}` }, 404);
+      // In the bucket, which did not give it back: its name is not a visitor's to read.
+      if (err instanceof RunArchiveError) return c.json({ error: "this file cannot be read just now" }, 503);
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   });

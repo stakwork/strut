@@ -46,6 +46,7 @@ import { inviteOf, principalRequired } from "./auth.js";
 import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
+import { archivedArtifacts, type ArchivedArtifacts } from "./artifacts-archive.js";
 import type { ArtifactsCapability, HttpCapability, SecretsCapability, StrutCapabilities } from "./capabilities.js";
 import { PAYMENTS_FILE } from "./payments/settings.js";
 import { createPayments, type Payments } from "./payments/wallet.js";
@@ -1981,6 +1982,18 @@ export async function createStrut<TServices = unknown>(
     sandboxFor = sandboxRule(launcher, settings, { ready: swept });
     sandboxedCustomSteps = sandboxedSteps({ sandboxFor, cacheDir: join(dataDir, "steps", "_definitions") });
   }
+  // A run's files (docs/engine.md "Artifacts"): with the archive bucket,
+  // each file a step writes goes there too, and leaves this disk an hour
+  // later while its run is not running (src/artifacts-archive.ts).
+  const runFiles: ArchivedArtifacts | undefined = archive
+    ? archivedArtifacts({
+        root: join(dataDir, "artifacts"),
+        index: join(dataDir, "artifacts-index"),
+        archive,
+        live: (runId) => controllersByRunId.has(runId),
+        ready: () => resumeSettled,
+      })
+    : undefined;
   const services = {
     ...(standardServices({ secretStore, actorSecretStore: actorSecrets, dataDir, gitSecret, gitLocal }) as unknown as Record<
       string,
@@ -1988,7 +2001,7 @@ export async function createStrut<TServices = unknown>(
     >),
     // Per-run artifact files, rooted in the local data dir. A consumer bag
     // can override with its own ArtifactsCapability (spread below wins).
-    artifacts: fileArtifactsCapability(join(dataDir, "artifacts")),
+    artifacts: runFiles ?? fileArtifactsCapability(join(dataDir, "artifacts")),
     // A person's one write to the deployment's secrets, from an app: fill
     // a blank, never overwrite (`secret/add`, plans/member-rights.md) —
     // or an actor's own blank, what `ssh/keygen` keeps a person's key in.
@@ -2287,7 +2300,7 @@ export async function createStrut<TServices = unknown>(
     // started from a handed-in one gets copies of its files, in order.
     removeAttachments: async (t, paths) => {
       if (!artifacts) return;
-      await removeAnswerFiles(await artifacts.dir(t.runId), t.id, paths);
+      await removeAnswerFiles(artifacts, t.runId, t.id, paths);
     },
     copyAttachments: async (from, to, files) => {
       if (!artifacts) throw new Error("this server keeps no run artifacts: a worker's files have nowhere to go");
@@ -5265,6 +5278,8 @@ export async function createStrut<TServices = unknown>(
       if (err?.code === "ENOENT" || err?.code === "EISDIR") {
         return c.json({ error: `artifact not found: ${relPath}` }, 404);
       }
+      // In the bucket, which did not give it back.
+      if (err instanceof RunArchiveError) return c.json({ error: err.message }, 503);
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   });
@@ -11831,6 +11846,8 @@ export async function createStrut<TServices = unknown>(
   if (opts.scheduler === undefined ? bootEnv()["STRUT_SCHEDULER"] !== "0" : opts.scheduler) {
     automations.start();
     retention.start();
+    // Only when the server's own run files are the ones in use (a host's bag may bring its own).
+    if (runFiles && artifacts === runFiles) runFiles.start();
   }
 
   // Re-verify a finished run (plans/claims.md §4): after claims or checks
@@ -14017,6 +14034,7 @@ export async function createStrut<TServices = unknown>(
     await history?.close();
     automations.stop();
     retention.stop();
+    runFiles?.stop();
     // Every feed read still waiting answers now (plans/live-feeds.md).
     graphChanges?.close();
     proposalChanges.close();

@@ -39,9 +39,39 @@ services bag can override it, same as `http`/`secrets`).
   eviction (`src/retention.ts`) removes a run's event log and run directory
   only, never `<workspace>/artifacts/<runId>/`, and skips a run whose
   artifacts another run's input or output names (`artifacts/<runId>` in its
-  summary), so no link a run handed out can break. The archive tier (below,
-  "The archive tier for run logs") moves run LOGS to a bucket; artifacts are
-  not archived yet (plans/run-archive.md, phase 2).
+  summary), so no link a run handed out can break. With no archive bucket
+  every artifact stays on this disk for good.
+- **With the archive bucket** (`STRUT_ARCHIVE_S3_BUCKET`, or
+  `createStrut({ archive })`; `src/artifacts-archive.ts`), a run's files
+  leave this disk one by one as they come, not with their run: a scan's run
+  waits for days while its workers add pages. Each file a step writes
+  (`write`) is uploaded to `<prefix>/artifacts/<runId>/<path>` by a sweep
+  every 10 minutes (`FILES_SWEEP_MS`), and its copy here goes once it is an
+  hour old (`FILES_LOCAL_MS`) and its run is not running (parked or
+  finished: no controller). A box so keeps about an hour of what its runs
+  write. Through the capability nothing changes: `read` takes a file that
+  left from the bucket (into memory, never back onto the disk; a bucket that
+  cannot give it back is a `RunArchiveError`, 503 on the file routes), and
+  `list` names it. `dir` hands a PROGRAM the folder (`exec`, an agent's
+  cwd, a human step's `files`, an attachment's path), so it first brings
+  back every file of the run that left, with its time, and the sweep takes
+  them off again once the run stops running, with no second upload.
+  `remove` (optional on the interface) takes a file off the disk and out of
+  the bucket: a kept task's page a worker took away (`removeAnswerFiles`).
+  Only what `write` wrote leaves: what a program made in the folder (a
+  checkout, a script's output) stays, as does a file written before this.
+  A file `write` wrote that a program then deleted is forgotten, its copy in
+  the bucket left. Each run's index is a log beside the folders,
+  `<dataDir>/artifacts-index/<runId>.jsonl` (written, uploaded, gone, back,
+  removed); the sweep reads them all once at boot, after boot's resume
+  (whose runs have no controller yet), then only the runs written to. The
+  sweep never deletes an object; the bucket's own rules keep them (on a
+  fleet box, under the box's instance, gone with the box after its backup
+  window). A bucket that fails moves nothing (one line:
+  `[archive] the bucket failed, so this sweep moves no more run files: …`);
+  a sweep that moved files says `[archive] run files: N uploaded (X MB), M
+  taken off this disk`. The sweep runs with the scheduler, and only when the
+  server's own capability is the one in use.
 - **HTTP:** `GET /artifacts/:runId` lists (recursive relative paths) and
   mints the run's **file token** (`token`, when there is a secret to sign
   it: `STRUT_API_KEY`, else `STRUT_SECRET_KEY` — never its dev default);
@@ -850,6 +880,10 @@ RunStore interface (writes + reads + tail) + FileRunStore + MemoryRunStore + tai
 ### `src/run-archive.ts`
 
 the archive tier's transport (plans/run-archive.md): `archiveFromEnv` (STRUT_ARCHIVE_S3_* → a `RunArchive`: an object store, a prefix, a label), `uploadLog` / `downloadLog` (a log file gzipped to an object and back, each checked by size), `checkArchive` (the probe), `forgetLogs`, `RunArchiveError`
+
+### `src/artifacts-archive.ts`
+
+a run's files and the archive bucket (`archivedArtifacts`: the artifacts capability over the run folders, the per-run index, and the sweep that uploads and takes files off this disk; `FILES_LOCAL_MS`, `FILES_SWEEP_MS`): "Artifacts" above
 
 ### `src/object-store.ts`
 
