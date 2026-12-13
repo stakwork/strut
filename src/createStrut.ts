@@ -156,7 +156,7 @@ import { carryRenamedRecords, retireRenamedApps } from "./apps/renamed-boot.js";
 import { seedKnowledgeApp } from "./apps/knowledge-seed.js";
 import { seedEarningsApp } from "./apps/earnings-seed.js";
 import { seedSellingApp } from "./apps/selling-seed.js";
-import { mayBeWorkersApp, moveAppState, takeCustomers, takesWorkersPlace, WORKERS_APP, workersAppOf } from "./apps/workers-app.js";
+import { mayBeWorkersApp, moveAppState, takeCustomers, takesOverFrom, takesWorkersPlace, WORKERS_APP, workersAppOf } from "./apps/workers-app.js";
 import { seedTasksApp, TASKS_APP, tasksStandIn } from "./apps/tasks-seed.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
@@ -2896,11 +2896,18 @@ export async function createStrut<TServices = unknown>(
   /** A package's Workers app, published by its install
    *  (src/apps/workers-app.ts): with no database of its own yet, it takes
    *  strut/workers' database and viewers' state before its migrations run,
-   *  and strut/workers goes. */
+   *  and strut/workers goes. On a box with none of strut/workers', it takes
+   *  them from the box's Workers app of now — another package's — when it
+   *  comes before that one by name, so it is the Workers app from this
+   *  publish on (`takesOverFrom`). That app stays installed, with no
+   *  database: an uninstall is a person's act. */
   const takeWorkersPlace = async (name: string, manifest: AppManifest, o: AppPublishOptions): Promise<void> => {
     if (!takesWorkersPlace(name, manifest, o.upstream)) return;
-    const moved = [...((await appDb.move(WORKERS_APP, name)) ? ["its database"] : []), ...((await moveAppState(dataDir, WORKERS_APP, name)) ? ["its viewers' state"] : [])];
+    const moveFrom = async (from: string) => [...((await appDb.move(from, name)) ? ["its database"] : []), ...((await moveAppState(dataDir, from, name)) ? ["its viewers' state"] : [])];
+    let moved = await moveFrom(WORKERS_APP);
     if (moved.length) console.log(`[workers] ${name} takes the place of ${WORKERS_APP}: ${moved.join(" and ")} moved`);
+    const before = moved.length ? null : takesOverFrom(name, await workersApp());
+    if (before && (moved = await moveFrom(before)).length) console.log(`[workers] ${name} takes the place of ${before} as this server's Workers app: ${moved.join(" and ")} moved; uninstall ${before}'s package once nothing else needs it`);
     if (await workspace.getApp(WORKERS_APP).catch(() => null)) {
       await apps.delete(WORKERS_APP);
       console.log(`[workers] ${WORKERS_APP} deleted: ${name} is this server's Workers app`);

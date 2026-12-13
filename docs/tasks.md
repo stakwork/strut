@@ -893,7 +893,11 @@ Peel) open that package's worker page (docs/apps.md, `tasksStandIn`).
   manifest says `workers: true`. On a box that ran strut's own
   `strut/workers` (until 2026-12), a boot deletes that app's record alone,
   and the package's install moves its database (Support's tables) and
-  viewers' state into the package's app before its own migrations run. The
+  viewers' state into the package's app before its own migrations run.
+  The same holds from one package's Workers app to another's: the install
+  of one that comes first by name takes the database (Support's history,
+  the customers) and viewers' state of the Workers app it replaces, and
+  the old package is then uninstalled by hand (docs/apps.md). The
   daemon's push names `strut/staff` (its name before 2026-11-25) or
   `strut/workers`; the host door's `host.app` (createStrut `hostAppName`)
   maps either to the Workers app. THE WELCOME

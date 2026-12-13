@@ -13,7 +13,7 @@
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,7 +33,7 @@ import type { AppManifest } from "./manifest.js";
 import { appStateFile, readAppState, updateAppState } from "./state.js";
 import { STEP_RUN_TOOL } from "./tools.js";
 import { seedBundledApp } from "./views-seed.js";
-import { mayBeWorkersApp, takeCustomers, takesWorkersPlace, WORKERS_APP, workersAppOf } from "./workers-app.js";
+import { mayBeWorkersApp, takeCustomers, takesOverFrom, takesWorkersPlace, WORKERS_APP, workersAppOf } from "./workers-app.js";
 
 const HELLO = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "hello");
 const APP_DB = join(WORKERS_PACKAGE_DIR, "apps", "workers");
@@ -69,6 +69,13 @@ describe("which app is the box's Workers app", () => {
     assert.ok(!takesWorkersPlace("acme/staff/workers", workers(), undefined), "a publish made here");
     assert.ok(!takesWorkersPlace("other/app", workers(), upstream), "outside the package's prefix");
     assert.ok(!takesWorkersPlace("acme/staff/workers", workers({ workers: false }), upstream));
+  });
+
+  it("another package's Workers app is taken over by one that comes before it by name, and by nothing else", () => {
+    assert.equal(takesOverFrom("acme/new/workers", "acme/staff/workers"), "acme/staff/workers");
+    assert.equal(takesOverFrom("zeta/hr/workers", "acme/staff/workers"), null, "it comes after: the Workers app stays");
+    assert.equal(takesOverFrom("acme/staff/workers", "acme/staff/workers"), null, "a release of the Workers app itself");
+    assert.equal(takesOverFrom("acme/staff/workers", null), null, "no Workers app yet");
   });
 });
 
@@ -286,4 +293,36 @@ describe("a box that ran strut/workers, once a package's app takes its place", (
     assert.equal(await strut.workspace.getApp(WORKERS_APP).catch(() => null), null, "and no strut/workers comes back");
     assert.ok((await readFile(tasksPath(dataDir))).byteLength > 0, "strut's own tables stay");
   });
+
+  it("another package's Workers app that comes first by name takes Support over, history and all; one that comes after does not", async () => {
+    const history = await texts(PACKAGE_WORKERS_APP);
+    const dbOf = (app: string) => join(dataDir, "apps", ...app.split("/"), "data.db");
+    await installCopy("zeta/hr");
+    assert.deepEqual((await listed()).filter((a) => a.workers).map((a) => a.name), [PACKAGE_WORKERS_APP], "it comes after: nothing moves");
+    assert.deepEqual(await texts(PACKAGE_WORKERS_APP), history);
+    await installCopy("acme/new");
+    const NEW = "acme/new/workers";
+    assert.deepEqual((await listed()).filter((a) => a.workers).map((a) => a.name), [NEW]);
+    assert.deepEqual(await texts(NEW), history, "Support's history came along");
+    assert.deepEqual(await customersIn(NEW), [{ id: "acme-corp" }], "and the customers");
+    assert.deepEqual(await readAppState(dataDir, NEW, "ada-admin"), { tab: "support" });
+    assert.ok(!existsSync(dbOf(PACKAGE_WORKERS_APP)), "the old app keeps no copy");
+    assert.ok(await strut.workspace.getApp(PACKAGE_WORKERS_APP), "and stays installed: an uninstall is a person's");
+    const db = await strut.services.appDb!.open(NEW);
+    assert.deepEqual(rowsOf(db, "SELECT name FROM _strut_migrations ORDER BY name").map((r) => r["name"]), ["001-support.sql", "002-customers.sql"], "its own copies of the files were applied already");
+    const r = await host(WORKERS_APP, "support/receive", { records: [said(5, ADA, "after the move")] });
+    assert.equal(r.status, 200, JSON.stringify(r.value));
+    assert.deepEqual((await texts(NEW)).slice(-1), ["after the move"], "the daemon's push reaches it");
+  });
+
+  /** The test package again under another name (`acme/staff` → `pkg`), installed. */
+  const installCopy = async (pkg: string) => {
+    const dir = join(root, pkg.replace("/", "-"));
+    await cp(WORKERS_PACKAGE_DIR, dir, { recursive: true });
+    for (const f of ["strut.yaml", join("steps", "peek.ts"), join("apps", "workers", "app.yaml")]) {
+      await writeFile(join(dir, f), (await readFile(join(dir, f), "utf8")).replaceAll("acme/staff", pkg));
+    }
+    const res = await strut.app.request("/packages/install", { method: "POST", headers: { authorization: `Bearer ${KEY}`, ...json }, body: JSON.stringify({ ref: `file:${dir}` }) });
+    assert.equal(res.status, 201, await res.clone().text());
+  };
 });
