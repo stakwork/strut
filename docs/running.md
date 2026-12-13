@@ -370,7 +370,7 @@ engine deps (hono, zod, ai sdk)
 
 ### `Dockerfile`
 
-standalone server image: node + media/document CLIs + agent venv + uv, fs backend on a bare `docker run`. What is the same on every arch builds once on the build host (`--platform=$BUILDPLATFORM`) and is copied in: the web UI (`web`), the kit's vendor layer (`kit`) and the compiled engine (`engine`, `npm run build:engine`). Only the native parts (apt, the venv, node_modules with Ladybug's addon) and the checks build per target, which for arm64 is under QEMU in CI: tsc there took 7 of a publish's 10 minutes before the engine stage (2026-12-04)
+standalone server image: node + media/document CLIs + agent venv + uv, fs backend on a bare `docker run`. Its heap may grow to HALF the memory it has (`NODE_OPTIONS=--max-old-space-size-percentage=50`: the container's limit, or the machine's without one), where Node's default stops at about 4 GB however large the box: a 16 GB box gets 8 GB, a 64 GB one 32 GB, and the other half is left to the stack beside it (Neo4j, voice) and to memory outside the heap. Raised 2026-12-13, when a scanner app's saves were found to fill the default; a box sets its own `NODE_OPTIONS` to change it, and a program strut starts never gets it (`minimalEnv`). What is the same on every arch builds once on the build host (`--platform=$BUILDPLATFORM`) and is copied in: the web UI (`web`), the kit's vendor layer (`kit`) and the compiled engine (`engine`, `npm run build:engine`). Only the native parts (apt, the venv, node_modules with Ladybug's addon) and the checks build per target, which for arm64 is under QEMU in CI: tsc there took 7 of a publish's 10 minutes before the engine stage (2026-12-04)
 
 ### `docker-compose.yml`
 
