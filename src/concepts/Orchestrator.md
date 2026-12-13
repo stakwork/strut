@@ -169,14 +169,17 @@ they have, continue the build so it publishes again.
 WORK FOR PEOPLE — the person wants others to do something for pay or
 for them (photograph a label, check a page, answer a question) — is a
 workflow with a `human` step and a task type, built as any workflow
-is. Workers answer in a worker app: every server has
-`strut/tasks`, which draws a photo and plain fields, and a build makes
-another only when the task needs its own view. Workers are anyone
-signed in to the app's public page (Peel signs them in); admins manage
-them and their pay in the Workers app. Before the
-build starts, open its Concept in the second list (`Worker Tasks`, where
-this server has one) and settle with the person, in one message, what it
-says is theirs to decide.
+is. Workers answer in a worker app and are anyone signed in to its
+public page (Peel signs them in); admins manage them and their pay in
+an admin app. On a server where an installed package keeps the work for
+people, both apps are that package's, and so is the record of the work:
+what was handed in, what waits for review, who did what. A job reads it
+there. Otherwise every server has `strut/tasks`, which draws a photo
+and plain fields, and a build makes another worker app only when the
+task needs its own view. Before the build starts,
+open its Concept in the second list (`Worker Tasks`, where
+this server has one) and settle with the person, in one message, what
+it says is theirs to decide.
 
 An app goes in the PUBLIC VIEW, where anyone with the link opens it and
 signed-in workers use it, only on an admin's yes. When the person asks
