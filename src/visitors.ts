@@ -309,18 +309,13 @@ export const DEFAULT_VISITOR_LIMITS: Readonly<VisitorLimits> = { writesPerDay: 1
 export function visitorLimits(surface: Pick<PublicSurface, "visitors">): VisitorLimits {
   return { ...DEFAULT_VISITOR_LIMITS, ...(surface.visitors?.limits ?? {}) };
 }
-/** What every signed-in visitor from ONE address may do in a UTC day,
- *  together — on top of each one's limits, whatever `limits` says: a key
- *  costs nothing to make. Ten visitors' defaults (a school, a café). */
-export const ADDRESS_VISITOR_LIMITS: Readonly<VisitorLimits> = { writesPerDay: 10_000, launchesPerDay: 1_000 };
-
 export type BudgetKind = "write" | "launch";
 
 export interface VisitorBudget {
-  /** Why one more `kind` by this actor from this address is refused today, or null. */
-  check(kind: BudgetKind, actor: string, address: string, limits: VisitorLimits): string | null;
+  /** Why one more `kind` by this actor is refused today, or null. */
+  check(kind: BudgetKind, actor: string, limits: VisitorLimits): string | null;
   /** Count one. */
-  spend(kind: BudgetKind, actor: string, address: string): void;
+  spend(kind: BudgetKind, actor: string): void;
 }
 
 /** The counts, in memory: a restart forgets the day's. */
@@ -337,17 +332,16 @@ export function createVisitorBudget(now: () => number = Date.now): VisitorBudget
   const field = (kind: BudgetKind) => (kind === "write" ? "writesPerDay" : "launchesPerDay");
   const words = (kind: BudgetKind) => (kind === "write" ? "writes" : "launches");
   return {
-    check(kind, actor, address, limits) {
+    check(kind, actor, limits) {
       today();
-      const mine = counts.get(`${kind}|a|${actor}`) ?? 0;
+      const mine = counts.get(`${kind}|${actor}`) ?? 0;
       if (mine >= limits[field(kind)]) return `visitor_limit: ${limits[field(kind)]} ${words(kind)} a day for one visitor — this one has used them; try again tomorrow (UTC)`;
-      const theirs = counts.get(`${kind}|ip|${address}`) ?? 0;
-      if (theirs >= ADDRESS_VISITOR_LIMITS[field(kind)]) return `visitor_limit: ${ADDRESS_VISITOR_LIMITS[field(kind)]} ${words(kind)} a day from one address, for every visitor on it together; try again tomorrow (UTC)`;
       return null;
     },
-    spend(kind, actor, address) {
+    spend(kind, actor) {
       today();
-      for (const k of [`${kind}|a|${actor}`, `${kind}|ip|${address}`]) counts.set(k, (counts.get(k) ?? 0) + 1);
+      const k = `${kind}|${actor}`;
+      counts.set(k, (counts.get(k) ?? 0) + 1);
     },
   };
 }
