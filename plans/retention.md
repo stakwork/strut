@@ -10,6 +10,11 @@
 > plans/run-archive.md is the record of that first part: the bucket, the
 > object store, the sweep's budget, restore on read. This plan is
 > everything after it.
+>
+> **2026-12-12: a run's files, built another way than §6 planned** (§7.2;
+> Evan's go the same day, after a review of scanner apps at a few hundred
+> workers at once): one file at a time as it is written, not the run's
+> folder as one part once the run is at rest.
 
 ## Why
 
@@ -195,8 +200,17 @@ Bucket keys: `<prefix>/<kind>/<group>/<id>/<part>`:
 By what each frees, each a kind or a part added to the one sweep:
 
 1. **A run's log.** Built (#693, #698, #705).
-2. **A run's artifacts (51 GB)**: the `artifacts` part, the streaming tar,
-   restore in the artifacts capability and route.
+2. **A run's artifacts (51 GB)**: built 2026-12-12 (`src/artifacts-archive.ts`,
+   docs/engine.md "Artifacts"), not as planned in §6. A run that waits for
+   days filled the disk before it was ever at rest: a scan is one run,
+   parked while its workers send pages, about 20 GB an hour at 300 people.
+   So each file a step writes is uploaded by a sweep every 10 minutes and
+   leaves the disk an hour after it was written while its run is not
+   running (parked or finished), with a per-run index beside the folders,
+   no tar and no `parts.artifacts` on the summary. `read` takes a file from
+   the bucket without putting it back, `list` names it, `dir` (a program's
+   folder) brings the run's files back until the run stops running. Only
+   what `write` wrote leaves, and only with a bucket (§8.1 holds).
 3. **Jobs (22 GB)**: the `job` kind (`files` part), and `sweepJobs` moves
    onto the hourly sweep with `STRUT_COPY_TTL` for its working copies.
 4. **`step:` and `check:` runs (14 GB)**: the sweep walks every run key,

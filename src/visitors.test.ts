@@ -29,7 +29,7 @@ import { testBackends } from "./graph/test-util.js";
 import { seedStrutDomain } from "./graph/schema-seed.js";
 import type { GraphBackend } from "./graph/backend.js";
 import {
-  ADDRESS_VISITOR_LIMITS, DEFAULT_VISITOR_LIMITS, VERIFIERS, createLnurlLogins, createVisitorBudget, hostOfRequest, lnurlLogin, nostrSigner,
+  DEFAULT_VISITOR_LIMITS, VERIFIERS, createLnurlLogins, createVisitorBudget, hostOfRequest, lnurlLogin, nostrSigner,
   offeredMethods, signedInRefusal, visitorLimits, visitorWrite,
 } from "./visitors.js";
 
@@ -156,28 +156,26 @@ describe("the seam (plans/app-repos.md §5.2)", () => {
     assert.match(lnurl, /^LNURL1[02-9AC-HJ-NP-Z]+$/);
   });
 
-  it("limits: per visitor per day, the public view's over strut's defaults, and the address's on top whatever they say", () => {
+  it("limits: per visitor per day, the public view's over strut's defaults; visitors who share an address are counted apart", () => {
     assert.deepEqual(visitorLimits(emptySurface()), DEFAULT_VISITOR_LIMITS);
     const limits = visitorLimits({ visitors: { signIn: ["key"], limits: { writesPerDay: 2 } } });
     assert.deepEqual(limits, { writesPerDay: 2, launchesPerDay: DEFAULT_VISITOR_LIMITS.launchesPerDay });
     let now = Date.parse("2026-11-10T12:00:00Z");
     const budget = createVisitorBudget(() => now);
     for (let i = 0; i < 2; i++) {
-      assert.equal(budget.check("write", "a", "1.2.3.4", limits), null);
-      budget.spend("write", "a", "1.2.3.4");
+      assert.equal(budget.check("write", "a", limits), null);
+      budget.spend("write", "a");
     }
-    assert.match(budget.check("write", "a", "1.2.3.4", limits) ?? "", /^visitor_limit: 2 writes a day for one visitor/);
-    assert.equal(budget.check("write", "b", "1.2.3.4", limits), null, "another visitor has its own");
-    assert.equal(budget.check("launch", "a", "1.2.3.4", limits), null, "launches are counted apart");
-    // The address: every visitor on it together, whatever `limits` says.
+    assert.match(budget.check("write", "a", limits) ?? "", /^visitor_limit: 2 writes a day for one visitor/);
+    assert.equal(budget.check("write", "b", limits), null, "another visitor has its own");
+    assert.equal(budget.check("launch", "a", limits), null, "launches are counted apart");
+    // However many visitors share an address (a room on one Wi-Fi), each has its own.
     const generous = { writesPerDay: 1_000_000, launchesPerDay: 1_000_000 };
-    for (let i = 0; i < ADDRESS_VISITOR_LIMITS.writesPerDay; i++) budget.spend("write", `v${i % 50}`, "5.6.7.8");
-    assert.match(budget.check("write", "a-new-key", "5.6.7.8", generous) ?? "", /a day from one address/);
-    assert.equal(budget.check("write", "a-new-key", "9.9.9.9", generous), null);
+    for (let i = 0; i < 20_000; i++) budget.spend("write", `v${i % 50}`);
+    assert.equal(budget.check("write", "a-new-key", generous), null);
     // A new UTC day starts over.
     now += 86_400_000;
-    assert.equal(budget.check("write", "a", "1.2.3.4", limits), null);
-    assert.equal(budget.check("write", "a-new-key", "5.6.7.8", generous), null);
+    assert.equal(budget.check("write", "a", limits), null);
     assert.equal(visitorWrite("app/state", {}), false, "a read of the state is no write");
     assert.equal(visitorWrite("app/state", { set: { a: 1 } }), true);
     assert.equal(visitorWrite("graph/create-node", {}), true);

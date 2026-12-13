@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 
 import type { RunSummary } from "./core.js";
 import { createStrut, type Strut } from "./createStrut.js";
-import { boxHumanProvider, humanProviderProblems, humanTarget, humanTargetOf } from "./human-provider.js";
+import { boxHumanProvider, firstAsk, humanProviderProblems, humanTarget, humanTargetOf } from "./human-provider.js";
 import { readPackage } from "./packages/format.js";
 import type { InstalledPackage } from "./packages/installed.js";
 import { runSingleStep } from "./run-step.js";
@@ -87,8 +87,15 @@ const ANSWER = step("acme/people/answer", "z.object({ id: z.string(), answer: z.
     return { ok: true };
   `);
 
+/** Work a person starts, as the package's own page would ask for it. */
+const BEGIN = step("acme/people/begin", "z.object({ workflow: z.string(), task: z.string(), key: z.string().optional() })", `
+    if (cfg.workflow === "?bag") return { humanStart: !!ctx.services.humanStart, humanStarts: !!ctx.services.humanStarts };
+    if (!ctx.services.humanStart) return { none: true };
+    return await ctx.services.humanStart.start(cfg);
+  `);
+
 const MANIFEST = "package: acme/people\nversion: 0.1.0\nprovides:\n  human:\n    ask: ask\n    settled: settled\n    cancel: cancel\n";
-const PEOPLE: Record<string, string> = { "strut.yaml": MANIFEST, "steps/ask.ts": ASK, "steps/settled.ts": SETTLED, "steps/cancel.ts": CANCEL, "steps/answer.ts": ANSWER };
+const PEOPLE: Record<string, string> = { "strut.yaml": MANIFEST, "steps/ask.ts": ASK, "steps/settled.ts": SETTLED, "steps/cancel.ts": CANCEL, "steps/answer.ts": ANSWER, "steps/begin.ts": BEGIN };
 
 async function writeTree(dir: string, files: Record<string, string>): Promise<string> {
   for (const [rel, text] of Object.entries(files)) {
@@ -439,5 +446,97 @@ describe("a run that may not ask a package's people", () => {
       await strut.close().catch(() => {});
       await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     }
+  });
+});
+
+describe("work a person starts", () => {
+  const flow = (steps: Array<Record<string, unknown>>) => ({ name: "scan", steps: steps.map((s) => ({ config: {}, ...s })) as never });
+  const ask = { id: "scan", type: "human", config: { task: "match" } };
+
+  it("begins with the human step of that work, and everything else waits on it", () => {
+    assert.equal(firstAsk(flow([ask, { id: "title", type: "pack" }, { id: "save", type: "pack" }]), "match"), "scan/scan");
+    // Branches after it, each waiting on it or on a step that does.
+    assert.equal(firstAsk(flow([ask, { id: "a", type: "pack", depends: ["scan"] }, { id: "b", type: "pack", depends: "scan" }, { id: "c", type: "pack", depends: ["a", "b"] }]), "match"), "scan/scan");
+    assert.equal(firstAsk(flow([ask]), "match"), "scan/scan");
+  });
+
+  it("is not one where anything runs before a person takes it up, or that asks for other work", () => {
+    assert.equal(firstAsk(flow([ask, { id: "early", type: "pack", depends: [] }]), "match"), undefined);
+    assert.equal(firstAsk(flow([{ id: "prep", type: "pack" }, ask]), "match"), undefined);
+    assert.equal(firstAsk(flow([{ ...ask, depends: ["prep"] }, { id: "prep", type: "pack", depends: [] }]), "match"), undefined);
+    assert.equal(firstAsk(flow([ask, { id: "a", type: "pack", depends: ["b"] }, { id: "b", type: "pack", depends: [] }]), "match"), undefined);
+    assert.equal(firstAsk(flow([ask]), "other"), undefined);
+    assert.equal(firstAsk(flow([]), "match"), undefined);
+  });
+
+  let dir = "";
+  let strut: Strut;
+  let workspace: WorkspaceManager;
+  before(async () => {
+    dir = join(tmpdir(), `strut-human-start-${randomUUID()}`);
+    ({ strut, workspace } = await makeServer(join(dir, "ws")));
+    assert.equal((await install(strut, join(dir, "src", "people"))).status, 201);
+    await workspace.publishWorkflow("scan", "v1", {
+      steps: [
+        { id: "scan", type: "human", config: { task: "match" } },
+        { id: "done", type: "pack", config: { got: "{{ scan.answer }}" } },
+      ],
+    });
+    await workspace.setWorkflowOwner("scan", "olga");
+    await workspace.publishWorkflow("busy", "v1", {
+      steps: [
+        { id: "scan", type: "human", config: { task: "match" } },
+        { id: "early", type: "pack", config: { x: 1 }, depends: [] },
+      ],
+    });
+  });
+  after(async () => {
+    await strut?.close().catch(() => {});
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  });
+  const begin = async (config: Record<string, unknown>, actor?: string) =>
+    runSingleStep("acme/people/begin", strut.getRegistry(), strut.services, { config, literalConfig: true, ...(actor ? { actor, principal: actor } : {}) });
+
+  it("a person's call starts the run as the workflow's owner, and answers the ask it makes", async () => {
+    const r = await begin({ workflow: "scan", task: "match" }, "wendy");
+    assert.equal(r.status, "success", r.error?.message);
+    const started = r.output as { workflow: string; runId: string; path: string };
+    assert.equal(started.workflow, "scan");
+    assert.equal(started.path, "scan/scan");
+    const s = await waiting(strut, "scan", started.runId);
+    // Its owner's run, who pays: never the person who started it.
+    assert.deepEqual([s.actor, s.principal], ["olga", "olga"]);
+    const made = (await storeOf(strut)).asks.filter((a) => a.runId === started.runId);
+    assert.deepEqual(made.map((a) => [a.workflow, a.path, a.task]), [["scan", started.path, "match"]]);
+    await answer(strut, made[0]!.id, { pages: 3 });
+    assert.deepEqual((await ended(strut, "scan", started.runId)).output, { got: { pages: 3 } });
+  });
+
+  it("many people at once each start their own", async () => {
+    const all = await Promise.all(Array.from({ length: 20 }, (_, i) => begin({ workflow: "scan", task: "match" }, `w${i}`)));
+    const ids = all.map((r) => (assert.equal(r.status, "success", r.error?.message), (r.output as { runId: string }).runId));
+    assert.equal(new Set(ids).size, 20);
+    for (const id of ids) await waiting(strut, "scan", id);
+  });
+
+  it("is refused with no person, for a workflow that runs anything first, and for one that is not here", async () => {
+    assert.match((await begin({ workflow: "scan", task: "match" })).error?.message ?? "", /human_start_fenced: work is started for the person who takes it up/);
+    assert.match((await begin({ workflow: "busy", task: "match" }, "wendy")).error?.message ?? "", /not_started_by_a_person: busy does not begin by asking for match/);
+    assert.match((await begin({ workflow: "scan", task: "other" }, "wendy")).error?.message ?? "", /not_started_by_a_person/);
+    assert.match((await begin({ workflow: "nope", task: "match" }, "wendy")).error?.message ?? "", /unknown_workflow: no workflow nope here/);
+  });
+
+  it("a package that does not answer the human step has none", async () => {
+    const other: Record<string, string> = {
+      "strut.yaml": "package: acme/other\nversion: 0.1.0\n",
+      "steps/begin.ts": BEGIN.replaceAll("acme/people", "acme/other"),
+    };
+    assert.equal((await install(strut, join(dir, "src", "other"), other)).status, 201);
+    const r = await runSingleStep("acme/other/begin", strut.getRegistry(), strut.services, { config: { workflow: "scan", task: "match" }, literalConfig: true, actor: "wendy", principal: "wendy" });
+    assert.deepEqual(r.output, { none: true });
+    // Neither package holds the server's own starter: the one that answers holds it bound.
+    const bag = async (type: string) => (await runSingleStep(type, strut.getRegistry(), strut.services, { config: { workflow: "?bag", task: "match" }, literalConfig: true, actor: "wendy", principal: "wendy" })).output;
+    assert.deepEqual(await bag("acme/people/begin"), { humanStart: true, humanStarts: false });
+    assert.deepEqual(await bag("acme/other/begin"), { humanStart: false, humanStarts: false });
   });
 });

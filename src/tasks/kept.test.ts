@@ -84,7 +84,7 @@ for (const impl of ["SQLite", "memory"] as const) {
         runId: () => `run-${++runs}`,
         saveAttachments: (t, files) => saveAnswerAttachments(artifacts, t.runId, t.id, files),
         removeAttachments: (t, paths) => {
-          const p = artifacts.dir(t.runId).then((root) => removeAnswerFiles(root, t.id, paths));
+          const p = removeAnswerFiles(artifacts, t.runId, t.id, paths);
           removing.push(p);
           return p;
         },

@@ -1,7 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { boxesOf, capNote, DAILY_CAP_SHARE, checkedOf, emptyRecord, mergeNeeds, needsTick, removeRow, reserveUsd, rowsOf, runHints, setAttachments, setBox, setDomains, setPrice, setResults, setSignIn, setVisitorKey, setVisitorLimit, shownDomains, shownNumber, typedDomains, DEFAULT_SIGN_IN, visitorsOf, SIGN_IN_METHODS, typedNumber, usd, visitorAppLink, VISITOR_DEFAULT_LIMITS } from "./public-view.js";
-import { DAILY_CAP_SHARE as SERVER_DAILY_CAP_SHARE } from "../../src/public-runnable.js";
+import { boxesOf, checkedOf, emptyRecord, mergeNeeds, needsTick, removeRow, reserveUsd, rowsOf, runHints, setAttachments, setBox, setDomains, setPrice, setResults, setSignIn, setVisitorKey, setVisitorLimit, shownDomains, shownNumber, typedDomains, DEFAULT_SIGN_IN, visitorsOf, SIGN_IN_METHODS, typedNumber, usd, visitorAppLink, VISITOR_DEFAULT_LIMITS } from "./public-view.js";
 import { DEFAULT_SIGN_IN as SERVER_DEFAULT_SIGN_IN, normalizeSurface, VISITOR_METHOD_NAMES } from "../../src/public-surface.js";
 import { DEFAULT_VISITOR_LIMITS } from "../../src/visitors.js";
 import { withNeeds as serverWithNeeds } from "../../src/public-view.js";
@@ -152,17 +151,6 @@ describe("a workflow or step row's three boxes", () => {
     assert.deepEqual(runHints({ ...wf, dailyCapUsd: 5 }, { ...spends, owner: "tom-1" }), []);
     assert.match(runHints({ ...wf }, { ...spends, principal: "public-runs" }).join(" "), /set a daily cap/);
     assert.deepEqual(runHints({ ...wf, base: 1 }, { ...spends, owner: "tom-1" }), [], "a priced item needs no daily cap");
-  });
-
-  it("a daily cap with no per-run cap runs ten at once, as the server admits them, and the note beside the caps says so", () => {
-    assert.equal(DAILY_CAP_SHARE, SERVER_DAILY_CAP_SHARE, "the dialog says the server's number");
-    const note = capNote({ ...wf, dailyCapUsd: 5 });
-    assert.match(note ?? "", /up to \$0\.50/);
-    assert.match(note ?? "", /10 can run at once/);
-    assert.equal(capNote({ ...wf, dailyCapUsd: 5, capUsd: 1 }), undefined, "a per-run cap under the daily cap lets several run");
-    assert.match(capNote({ ...wf, dailyCapUsd: 5, capUsd: 5 }) ?? "", /one run at a time/, "a per-run cap at the daily cap: one");
-    assert.equal(capNote({ ...wf }), undefined, "no daily cap, nothing to say");
-    assert.equal(capNote({ kind: "step", name: "s", dailyCapUsd: 5 }), undefined);
   });
 
   it("something that acts or runs code needs a tick when it is newly runnable", () => {

@@ -46,6 +46,7 @@ import { inviteOf, principalRequired } from "./auth.js";
 import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
+import { archivedArtifacts, type ArchivedArtifacts } from "./artifacts-archive.js";
 import type { ArtifactsCapability, HttpCapability, SecretsCapability, StrutCapabilities } from "./capabilities.js";
 import { PAYMENTS_FILE } from "./payments/settings.js";
 import { createPayments, type Payments } from "./payments/wallet.js";
@@ -197,7 +198,7 @@ import {
 } from "./packages/install.js";
 import { holdsItsOwn, imagesOf, listInstalledPackages, withMissing, type InstalledPackage, type PackageHome } from "./packages/installed.js";
 import { boxGitHosts, gitSecretOf, STRUT_GIT_HOSTS, type GitHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
-import { boxHumanProvider, humanTargetOf, HUMAN_PARK_PREFIX, type HumanAsks, type HumanProvider } from "./human-provider.js";
+import { boxHumanProvider, firstAsk, humanTargetOf, HUMAN_PARK_PREFIX, type HumanAsks, type HumanProvider, type HumanStarts } from "./human-provider.js";
 import { createInstallTracker, type InstallTracker } from "./packages/progress.js";
 import { checkBootPackages, installBootPackages, parseBootPackagesEnv, type BootPackage, type BootPackageOutcome } from "./packages/boot.js";
 import { createServe, lucideIconSvg, SERVE_FILE, SERVE_IMAGE_PATH, SERVE_POLL_MINUTES, serveRefOf, servedHtml, type ServeRef, type ServeService } from "./packages/serve.js";
@@ -1981,6 +1982,18 @@ export async function createStrut<TServices = unknown>(
     sandboxFor = sandboxRule(launcher, settings, { ready: swept });
     sandboxedCustomSteps = sandboxedSteps({ sandboxFor, cacheDir: join(dataDir, "steps", "_definitions") });
   }
+  // A run's files (docs/engine.md "Artifacts"): with the archive bucket,
+  // each file a step writes goes there too, and leaves this disk an hour
+  // later while its run is not running (src/artifacts-archive.ts).
+  const runFiles: ArchivedArtifacts | undefined = archive
+    ? archivedArtifacts({
+        root: join(dataDir, "artifacts"),
+        index: join(dataDir, "artifacts-index"),
+        archive,
+        live: (runId) => controllersByRunId.has(runId),
+        ready: () => resumeSettled,
+      })
+    : undefined;
   const services = {
     ...(standardServices({ secretStore, actorSecretStore: actorSecrets, dataDir, gitSecret, gitLocal }) as unknown as Record<
       string,
@@ -1988,7 +2001,7 @@ export async function createStrut<TServices = unknown>(
     >),
     // Per-run artifact files, rooted in the local data dir. A consumer bag
     // can override with its own ArtifactsCapability (spread below wins).
-    artifacts: fileArtifactsCapability(join(dataDir, "artifacts")),
+    artifacts: runFiles ?? fileArtifactsCapability(join(dataDir, "artifacts")),
     // A person's one write to the deployment's secrets, from an app: fill
     // a blank, never overwrite (`secret/add`, plans/member-rights.md) —
     // or an actor's own blank, what `ssh/keygen` keeps a person's key in.
@@ -2068,6 +2081,28 @@ export async function createStrut<TServices = unknown>(
           ? "a run anyone may start, a run another strut launched without a person's credential, or a run either started does not ask a package's people"
           : undefined,
     } satisfies HumanAsks,
+    // Work a person starts (src/human-provider.ts): the package that answers
+    // `human` starts, for the person who takes it up, a run of a workflow
+    // whose first step asks them for it, as the workflow's owner. On this
+    // server's own bag, so a journey's copy (which runs the server's
+    // registry) starts it on the copy; the fence hands a package its bound
+    // `humanStart` and takes this off its bag.
+    humanStarts: {
+      async start(pkg, caller, q) {
+        if (humanProvider?.package !== pkg) throw new Error(`human_start_fenced: ${pkg} does not answer the human step here, so it starts no work for a person`);
+        if (!caller.actor) throw new Error("human_start_fenced: work is started for the person who takes it up, and this call has none");
+        const flow = await workspace.getWorkflow(q.workflow).catch(() => null);
+        if (!flow || flow.sealed) throw new Error(`unknown_workflow: no workflow ${q.workflow} here`);
+        const path = firstAsk(flow, q.task);
+        if (!path) throw new Error(`not_started_by_a_person: ${q.workflow} does not begin by asking for ${q.task} with every other step after it`);
+        const ready = await launchable(q.workflow);
+        if ("problem" in ready) throw new Error(`start_refused: ${ready.problem}`);
+        // As its owner, who pays for what it does, never the person who started it.
+        const owner = await standingPayer(q.workflow);
+        const launched = await runsCap.launch({ workflow: q.workflow, ...(q.key ? { key: q.key } : {}) }, owner ? { actor: owner, principal: owner } : {});
+        return { workflow: q.workflow, runId: launched.runId, path, ...(launched.existing ? { existing: true as const } : {}) };
+      },
+    } satisfies HumanStarts,
     ...(localAgents ? { localAgents } : {}),
     ...(solo ? { solo } : {}),
     // Files on a node: strut's own folder here; a package's step gets its
@@ -2265,7 +2300,7 @@ export async function createStrut<TServices = unknown>(
     // started from a handed-in one gets copies of its files, in order.
     removeAttachments: async (t, paths) => {
       if (!artifacts) return;
-      await removeAnswerFiles(await artifacts.dir(t.runId), t.id, paths);
+      await removeAnswerFiles(artifacts, t.runId, t.id, paths);
     },
     copyAttachments: async (from, to, files) => {
       if (!artifacts) throw new Error("this server keeps no run artifacts: a worker's files have nowhere to go");
@@ -5244,6 +5279,8 @@ export async function createStrut<TServices = unknown>(
       if (err?.code === "ENOENT" || err?.code === "EISDIR") {
         return c.json({ error: `artifact not found: ${relPath}` }, 404);
       }
+      // In the bucket, which did not give it back.
+      if (err instanceof RunArchiveError) return c.json({ error: err.message }, 503);
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
   });
@@ -11810,6 +11847,8 @@ export async function createStrut<TServices = unknown>(
   if (opts.scheduler === undefined ? bootEnv()["STRUT_SCHEDULER"] !== "0" : opts.scheduler) {
     automations.start();
     retention.start();
+    // Only when the server's own run files are the ones in use (a host's bag may bring its own).
+    if (runFiles && artifacts === runFiles) runFiles.start();
   }
 
   // Re-verify a finished run (plans/claims.md §4): after claims or checks
@@ -13380,7 +13419,7 @@ export async function createStrut<TServices = unknown>(
       /** Count a launch against the visitor's limits once it went. */
       const counted = async <T,>(go: () => Promise<T>, went: (r: T) => boolean): Promise<T> => {
         const r = await go();
-        if (signedIn && went(r)) visitorBudget.spend("launch", signedIn, who);
+        if (signedIn && went(r)) visitorBudget.spend("launch", signedIn);
         return r;
       };
       const inner = bag["runs"] as (Parameters<typeof visitorRuns>[0] & RunsCapability) | undefined;
@@ -13496,10 +13535,10 @@ export async function createStrut<TServices = unknown>(
             });
             if (no) return no;
             const limits = visitorLimits(surface);
-            if (type === "run/launch") return visitorBudget.check("launch", signedIn, who, limits);
+            if (type === "run/launch") return visitorBudget.check("launch", signedIn, limits);
             if (!visitorWrite(type, cfg)) return null;
-            const over = visitorBudget.check("write", signedIn, who, limits);
-            if (!over) visitorBudget.spend("write", signedIn, who);
+            const over = visitorBudget.check("write", signedIn, limits);
+            if (!over) visitorBudget.spend("write", signedIn);
             return over;
           },
           viewer: signedIn ?? `visitor ${who}`,
@@ -13996,6 +14035,7 @@ export async function createStrut<TServices = unknown>(
     await history?.close();
     automations.stop();
     retention.stop();
+    runFiles?.stop();
     // Every feed read still waiting answers now (plans/live-feeds.md).
     graphChanges?.close();
     proposalChanges.close();

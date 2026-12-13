@@ -30,7 +30,7 @@ import type { LlmGrants, ModelCatalog } from "./llm.js";
  * their own typed services bag.
  */
 
-import { mkdir, readFile, writeFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, writeFile, readdir, rm } from "node:fs/promises";
 import {
   dirname as pathDirname,
   join as pathJoin,
@@ -51,7 +51,7 @@ import type { EarningsQuery, EarningsView } from "./payments/earnings.js";
 import type { PayCapability, PayDoor } from "./payments/package-pay.js";
 import type { InvitesCapability, InvitesDoor } from "./payments/package-invites.js";
 import type { HumanTasksCapability } from "./tasks/tasks.js";
-import type { HumanAsks } from "./human-provider.js";
+import type { HumanAsks, HumanStart, HumanStarts } from "./human-provider.js";
 import type { TaskTypesCapability } from "./tasks/set-type.js";
 import type { PublicViewCapability } from "./public-view.js";
 import type { RemoteCapability } from "./remote.js";
@@ -532,6 +532,11 @@ export interface ArtifactsCapability {
   /** Relative paths of every file under the run's dir (recursive, sorted).
    *  `[]` when the run has no artifacts. */
   list(runId: string): Promise<string[]>;
+  /** Take the file at `relPath` off the run's files: off this disk and, where
+   *  it was uploaded, out of the bucket (src/artifacts-archive.ts). A file
+   *  that is not there is not an error. Optional: a host's own capability
+   *  may lack it, and a caller then removes the file under `dir`. */
+  remove?(runId: string, relPath: string): Promise<void>;
 }
 
 /** Reject run ids / relative paths that could escape the RUN's directory
@@ -539,7 +544,7 @@ export interface ArtifactsCapability {
  *  absolute path when safe. The run's own link (`/artifacts/<runId>/<path>`,
  *  what `GET /artifacts/:runId` serves) is taken as `<path>`: callers hand
  *  it back as the path; another run's link still escapes. */
-function artifactPath(root: string, runId: string, relPath = ""): string {
+export function artifactPath(root: string, runId: string, relPath = ""): string {
   if (!runId || /[/\\]|\.\./.test(runId)) {
     throw new Error(`artifacts: invalid runId "${runId}"`);
   }
@@ -597,6 +602,9 @@ export function fileArtifactsCapability(root: string): ArtifactsCapability {
       };
       await walk(d);
       return out.sort();
+    },
+    async remove(runId, relPath) {
+      await rm(pathInside(artifactPath(root, runId), artifactPath(root, runId, relPath)), { force: true });
     },
   };
 }
@@ -827,6 +835,15 @@ export interface StrutCapabilities {
    *  `human` step reads before it asks strut's own task store. Set by the
    *  standard server. */
   humanAsks?: HumanAsks;
+  /** WORK A PERSON STARTS (src/human-provider.ts): on the bag of the package
+   *  that answers `human` alone, from its fence, bound to the call's person:
+   *  start a run of a workflow whose first step asks them for that work, as
+   *  the workflow's owner. */
+  humanStart?: HumanStart;
+  /** What that is bound from: this server's own starter, on the shared bag
+   *  (so a journey's copy starts work on the copy) and taken off every
+   *  package step's by its fence. Set by the standard server. */
+  humanStarts?: HumanStarts;
   /** The TASK TYPES (plans/human-steps.md §9.2, §9.8, src/tasks/set-type.ts):
    *  `list()` — each type with its open tasks, how many workers hold it and
    *  its answers in the last week — the card's reads, and `save`, which
