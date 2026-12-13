@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import {
   AppWindow, AudioLines, BookOpenText, Braces, CalendarClock, Clapperboard, ExternalLink, File, FileCode, FileDiff, FileSpreadsheet, FileText,
-  Film, GitPullRequest, Globe, Image as ImageIcon, Network, ScrollText, Table2, X, type LucideIcon,
+  Film, GitPullRequest, Globe, Image as ImageIcon, ScrollText, Table2, X,
 } from "lucide-react";
+import { ConceptNodeIcon } from "./ConceptNodeIcon";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   parseTimeline, productView, sourcesOf, useHost, useStrutClient, useWorkProducts,
@@ -53,11 +54,12 @@ export interface WorkProductsProps {
   className?: string;
 }
 
-const ICON: Record<string, LucideIcon> = {
+const ICON: Record<string, ComponentType<{ className?: string }>> = {
   markdown: FileText, html: Globe, docx: FileText, redline: FileDiff, diff: FileDiff,
   sheet: FileSpreadsheet, table: Table2, timeline: CalendarClock,
   image: ImageIcon, video: Film, audio: AudioLines, pdf: BookOpenText, walkthrough: Clapperboard,
   code: FileCode, json: Braces, log: ScrollText, pull_request: GitPullRequest, app: AppWindow, url: ExternalLink,
+  concept: ConceptNodeIcon,
 };
 
 const KIND_LABEL: Record<string, string> = {
@@ -205,7 +207,7 @@ function ProductCard({ product: p, nodes, active, onOpen }: { product: WorkProdu
         <span className="truncate">by {madeBy(p)}</span>
         {draws && (
           <span className="flex items-center gap-1">
-            <Network className="size-3" />
+            <ConceptNodeIcon aria-hidden className="size-3 shrink-0" />
             {draws}
           </span>
         )}
@@ -308,7 +310,11 @@ function MadeFrom({ from, nodes, onOpenNode }: { from: string[]; nodes: Nodes; o
         const node = n && !("error" in n) ? n : undefined;
         const chip = (
           <>
-            <span className="inline-block size-2 shrink-0 rounded-full" style={{ backgroundColor: node ? nodeColor(node.node_type) : "currentColor" }} />
+            {node?.node_type === "Concept" ? (
+              <ConceptNodeIcon aria-hidden className="size-3 shrink-0" style={{ color: nodeColor("Concept") }} />
+            ) : (
+              <span className="inline-block size-2 shrink-0 rounded-full" style={{ backgroundColor: node ? nodeColor(node.node_type) : "currentColor" }} />
+            )}
             <span className="max-w-48 truncate">{node?.name || ref.slice(0, 8)}</span>
             {node && <span className="text-muted-foreground">{node.node_type}</span>}
           </>

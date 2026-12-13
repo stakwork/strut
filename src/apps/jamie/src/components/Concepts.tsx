@@ -5,8 +5,9 @@
 // new tab (lib/jobs.ts `conceptLink` with `open: "tab"`). What each run read is strut's, folded
 // off its log (`concepts` on a turn and on each run of `job/get`).
 import { Fragment, useState, type ReactNode } from "react";
-import { BookOpen, ChevronRight, Circle, CircleCheck, LoaderCircle } from "lucide-react";
+import { ChevronRight, Circle, CircleCheck, LoaderCircle } from "lucide-react";
 import { useHost } from "@strut/kit";
+import { ConceptNodeIcon } from "strut/views";
 import { cn } from "@/lib/utils";
 import { conceptLink, type LiveItem } from "../lib/jobs";
 import type { PlanStep } from "../lib/trace";
@@ -47,7 +48,7 @@ export function ConceptGroup({ who, concepts, defaultOpen = false, className }: 
   return (
     <div className={cn("min-w-0", className)} data-testid="concept-group" data-who={who}>
       <Fold open={shown} onToggle={() => setOpen(!shown)}>
-        <BookOpen aria-hidden className="size-3.5 shrink-0" />
+        <ConceptNodeIcon aria-hidden className="size-3.5 shrink-0" />
         <span className="font-medium text-foreground/80">Concepts: {who}</span>
         <span className="tabular-nums">{concepts.length}</span>
       </Fold>
@@ -80,7 +81,7 @@ function PlanRow({ step, running }: { step: PlanStep; running: boolean }) {
       <span className={cn("min-w-0 flex-1", step.state === "done" ? "text-muted-foreground line-through" : step.state === "doing" ? "font-medium text-foreground" : "text-muted-foreground")}>{step.text}</span>
       {n > 0 && (
         <span className="ml-2 inline-flex shrink-0 items-center gap-1 text-muted-foreground" data-testid="step-concepts-count">
-          <BookOpen aria-hidden className="size-3" />
+          <ConceptNodeIcon aria-hidden className="size-3" />
           {plural(n)}
           <ChevronRight aria-hidden className={cn("size-3 transition-transform", shown && "rotate-90")} />
         </span>

@@ -13,8 +13,8 @@
 // A member sees neither button, and the server refuses their writes
 // (src/apps/tools.ts `knowledgeAdminPage`).
 import { useMemo, useState } from "react";
-import { AlertCircle, ArrowLeft, BookOpen, History, Loader2, Maximize2, Minimize2, Pencil, Trash2, X } from "lucide-react";
-import { ConceptDiff, readableLabel, readableText, readableValue, useNode } from "strut/views";
+import { AlertCircle, ArrowLeft, History, Loader2, Maximize2, Minimize2, Pencil, Trash2, X } from "lucide-react";
+import { ConceptDiff, ConceptNodeIcon, readableLabel, readableText, readableValue, useNode } from "strut/views";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useDeleteNode, useEditNode, useLinks } from "../lib/read";
@@ -171,7 +171,7 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
             title="Read its text under each of its parents', from the root down"
             data-testid="concept-parents-toggle"
           >
-            <BookOpen className="size-3.5" />
+            <ConceptNodeIcon className="size-3.5" />
             With parents
           </button>
         )}

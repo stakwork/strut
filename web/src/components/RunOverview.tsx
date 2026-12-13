@@ -6,7 +6,7 @@ import { Who } from "./Who";
 import { artifactKind, isArtifactPath } from "@strut/kit/folds";
 import { formatTokens } from "../context-meter";
 import { foldRunOverview, friendlyError, type OverviewRow, type RowKind } from "@strut/kit/folds";
-import { AgentIcon, DownloadIcon, ExternalIcon, EyeIcon, FileIcon, ImageIcon, LoopIcon, RunLinkIcon, SparkIcon, StepIcon, SubflowIcon } from "../icons";
+import { AgentIcon, ConceptNodeIcon, DownloadIcon, ExternalIcon, EyeIcon, FileIcon, ImageIcon, LoopIcon, RunLinkIcon, SparkIcon, StepIcon, SubflowIcon } from "../icons";
 import { ArtifactViewer } from "./ArtifactViewer";
 import { ProposalList } from "./ProposalList";
 import { fmtCost, fmtTime, linkOf, peerArtifactNote } from "./JobTimeline";
@@ -295,7 +295,7 @@ export function RunOverview(props: {
           {artifacts.map((a) => {
             const link = linkOf(a);
             const viewable = !!link && isArtifactPath(link);
-            const Icon = a.kind === "image" ? ImageIcon : FileIcon;
+            const Icon = a.kind === "image" ? ImageIcon : a.kind === "concept" ? ConceptNodeIcon : FileIcon;
             return (
               <button key={a.id} class="ov-art" onClick={() => openArtifact(a)} title={a.peer ? peerArtifactNote(a) : a.summary ?? a.title}>
                 <Icon size={14} />

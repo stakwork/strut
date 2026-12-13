@@ -50,7 +50,7 @@ import { SoloApp } from "./components/SoloApp";
 import { Store } from "./components/Store";
 import { INSTALL_LINK_PARAMS, parseInstallLink, type InstallLink } from "./store-links";
 import { ArtifactViewer } from "./components/ArtifactViewer";
-import { AppGlyph, SidebarIcon } from "./icons";
+import { AppGlyph, ConceptNodeIcon, SidebarIcon } from "./icons";
 import { appKey, appMessage, appPageAddress, appToolInput } from "./app-links";
 import { workersAppOf } from "./waiting";
 import { pickPage, type PageSession, type ServedBox } from "./page";
@@ -1855,7 +1855,7 @@ function Shell() {
               {matchedApps.map((a) => (
                 <div key={appKey(a)} class={`list-item ${selectedApp === appKey(a) ? "is-active" : ""}`} title={a.description ? `${appKey(a)} — ${a.description}` : appKey(a)}
                   onClick={() => selectApp(appKey(a))}>
-                  <span class="app-icon" aria-hidden="true"><AppGlyph /></span>
+                  <span class="app-icon" aria-hidden="true">{a.name === "strut/knowledge" ? <ConceptNodeIcon size={14} /> : <AppGlyph />}</span>
                   <span class="list-item-name">{a.title}</span>
                   {!!a.warnings && <span class="usage-dot" title={`${a.warnings} warning${a.warnings === 1 ? "" : "s"} on ${a.activeVersion}: its pages cost the server too much — open its Usage`} />}
                   {a.peer && <span class="badge" title={`Lives on the peer ${a.peer}: it runs there, as you`}>@{a.peer}</span>}

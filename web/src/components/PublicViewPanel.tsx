@@ -5,7 +5,7 @@ import { CopyButton } from "./CopyButton";
 import { EarningsLine, useEarnings } from "./EarningsLine";
 import { ListingLines } from "./ListingLines";
 import { canWords } from "../store-links";
-import { AppGlyph, CheckIcon, ChevronRightIcon, CloseIcon, FileIcon, SearchIcon, StepIcon, SubflowIcon } from "../icons";
+import { AppGlyph, CheckIcon, ChevronRightIcon, CloseIcon, ConceptNodeIcon, FileIcon, SearchIcon, StepIcon, SubflowIcon } from "../icons";
 import {
   boxesOf,
   checkedOf,
@@ -587,7 +587,7 @@ export function PublicViewPanel(props: { onDirty?: (dirty: boolean) => void }) {
             {draft.concepts.map((c) => (
               <div class="share-card" key={`concept:${c}`}>
                 <div class="share-card-head">
-                  <span class="share-card-icon is-concept"><FileIcon size={14} /></span>
+                  <span class="share-card-icon is-concept"><ConceptNodeIcon size={14} /></span>
                   <span class="share-card-name">{c} {gone(`concept:${c}`)}</span>
                   <span class="auto-hint">the root and every page under it, live</span>
                   <button type="button" class="share-card-x" title="Stop sharing it" aria-label={`Stop sharing ${c}`} onClick={() => edit((r) => { r.concepts = r.concepts.filter((x) => x !== c); })}><CloseIcon size={12} /></button>

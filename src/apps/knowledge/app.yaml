@@ -13,7 +13,7 @@ description: >-
   here; and, for an admin, what the dream learned, cycle by cycle: what
   people said, the claims, and what each cycle's run changed. Strut ships
   it and seeds it on every server; it acts as its viewer.
-icon: network
+icon: concept-node
 grants:
   workflows: []
   steps:
