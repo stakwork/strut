@@ -471,8 +471,8 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     assert.deepEqual(rightEdgeTypes, ["PARENT_OF"]);
     const accessedLane = layout.lanes.find((l) => l.edgeType === "ACCESSED")!;
     assert.equal(accessedLane.totalCount, 50);
-    assert.equal(accessedLane.shownCount, 6);
-    assert.equal(accessedLane.hiddenCount, 44);
+    assert.equal(accessedLane.shownCount, DEFAULT_GROUP_LIMIT);
+    assert.equal(accessedLane.hiddenCount, 50 - DEFAULT_GROUP_LIMIT);
   });
 });
 
