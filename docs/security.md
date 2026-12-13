@@ -768,7 +768,9 @@ instead of baked into env at deploy time.
   src/graph/scope.ts): the graph domains its package keeps to itself
   (`private.domains`) are its to read and write through strut's graph
   steps, and every other package's are hidden from it and refuse its
-  writes, as they do everyone's (docs/graph.md "Private domains").
+  writes, as they do everyone's (docs/graph.md "Private domains"). Its own
+  Cypher writes name their types, as a member's step's do (`checkedGraph`,
+  docs/graph.md "Raw writes name their types").
   A package's STEP starts work only as its own run's person
   (`heldToItsRun`, src/packages/fence.ts): `runs.launch` takes the run's own
   caller, `authoring.runWorkflow` / `resumeRun` / `controlRun`,
