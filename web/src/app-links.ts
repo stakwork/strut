@@ -47,6 +47,26 @@ export function appToolInput(input: string | null | undefined): Record<string, s
   return Object.keys(out).length ? out : undefined;
 }
 
+/** This strut UI's base address — `href`'s origin and pathname, with every
+ *  query param and fragment dropped — handed to signed-in apps as `strut/ui`
+ *  so they can build standalone links to strut artifacts and apps. */
+export function uiBaseAddress(href: string): string {
+  const url = new URL(href);
+  return new URL(url.pathname, url.origin).href;
+}
+
+/** The standalone URL for one served file artifact: this UI's origin and
+ *  pathname with `?artifact=<path>&solo=1` (plus `&title=` when set), opening
+ *  the artifact alone without the sidebar or chat. */
+export function artifactSoloAddress(href: string, path: string, title?: string): string {
+  const url = new URL(href);
+  const page = new URL(url.pathname, url.origin);
+  page.searchParams.set("artifact", path);
+  if (title?.trim()) page.searchParams.set("title", title.trim());
+  page.searchParams.set("solo", "1");
+  return page.href;
+}
+
 /** The address a person opens app `key` on in this UI — `href`'s page
  *  (origin and path) with `?app=<key>` alone, every other param dropped —
  *  which the app builds its links to paste on (`strut/page`, @strut/kit

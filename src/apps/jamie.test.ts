@@ -26,7 +26,7 @@ import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
-import { appKey, artifactDownloadLink, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
+import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, nextTurn, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
@@ -546,6 +546,43 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(downloadableFile({ id: "u", kind: "url", title: "Web", url: "https://example.com/clip.mp4" }), null);
     assert.equal(downloadableFile({ id: "c", kind: "markdown", title: "Inline", content: "# Hi" }), null);
     assert.equal(downloadableFile({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }), null);
+  });
+
+  it("artifactShareUrl: builds standalone solo URLs for served files, walkthroughs, folders, peer files and apps; keeps external URLs; omits non-shareable items", () => {
+    const ui = "https://strut.test/lab/";
+    assert.equal(
+      artifactShareUrl({ id: "m", kind: "markdown", title: "Plan", url: "/jobs/j1/files/plan.md?t=tok" }, ui),
+      "https://strut.test/lab/?artifact=%2Fjobs%2Fj1%2Ffiles%2Fplan.md&title=Plan&solo=1",
+    );
+    assert.equal(
+      artifactShareUrl({ id: "v", kind: "video", title: "Clip", url: "/jobs/j1/files/clip.mp4" }, ui),
+      "https://strut.test/lab/?artifact=%2Fjobs%2Fj1%2Ffiles%2Fclip.mp4&title=Clip&solo=1",
+    );
+    assert.equal(
+      artifactShareUrl({ id: "w", kind: "walkthrough", title: "Flow", url: "/jobs/j1/files/walkthroughs/001/walkthrough.json" }, ui),
+      "https://strut.test/lab/?artifact=%2Fjobs%2Fj1%2Ffiles%2Fwalkthroughs%2F001%2Fwalkthrough.json&title=Flow&solo=1",
+    );
+    assert.equal(
+      artifactShareUrl({ id: "d", kind: "directory", title: "Out", url: "/jobs/j1/files/out/" }, ui),
+      "https://strut.test/lab/?artifact=%2Fjobs%2Fj1%2Ffiles%2Fout%2F&title=Out&solo=1",
+    );
+    assert.equal(
+      artifactShareUrl({ id: "p", kind: "pdf", title: "Peer PDF", peer: "acme", job: "j2", path: "report.pdf" }, ui),
+      "https://strut.test/lab/?artifact=%2Fpeers%2Facme%2Fjobs%2Fj2%2Ffiles%2Freport.pdf&title=Peer+PDF&solo=1",
+    );
+    assert.equal(
+      artifactShareUrl({ id: "a", kind: "app", title: "Dash", app: { name: "acme/dash", version: "v2", input: { tab: "runs" } } }, ui),
+      "https://strut.test/lab/?app=acme%2Fdash%40v2&input=tab%3Druns&solo=1",
+    );
+    assert.equal(
+      artifactShareUrl({ id: "u", kind: "url", title: "Sheet", url: "https://docs.google.com/spreadsheets/d/abc123/edit" }, ui),
+      "https://docs.google.com/spreadsheets/d/abc123/edit",
+    );
+    assert.equal(artifactShareUrl({ id: "m", kind: "markdown", title: "Plan", url: "/jobs/j1/files/plan.md" }), null, "no uiBase: no strut link");
+    assert.equal(artifactShareUrl({ id: "u", kind: "url", title: "Web", url: "https://example.com/doc" }), "https://example.com/doc", "external URL needs no uiBase");
+    assert.equal(artifactShareUrl({ id: "c", kind: "markdown", title: "Inline", content: "# Hi" }, ui), null);
+    assert.equal(artifactShareUrl({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }, ui), null);
+    assert.equal(artifactShareUrl({ id: "k", kind: "claims", title: "Claims", app: { name: "x" } }, ui), null);
   });
 
   it("an app named only by its document's link is still an app; an entry that opens nothing is no card", () => {

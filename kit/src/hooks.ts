@@ -9,7 +9,7 @@ import {
 import { StrutError, fileLinkUrl, FILE_LINK_PREFIX, isPublicView, paymentRequiredOf, publicRunnableItems, serverName, workerPackage, type AppIdentity, type PublicResults, type StrutClient } from "./client.js";
 import { workerSteps, type WorkerSteps } from "./folds/worker-steps.js";
 import { hostWalletOf, type DisplayMode, type HostState, type Theme } from "./host.js";
-import { appLink, pageOf, shareLink, type AppLinkInput } from "./links.js";
+import { appLink, pageOf, shareLink, uiOf, type AppLinkInput } from "./links.js";
 import { useStrutClient, useStrutHost } from "./provider.js";
 import { foldWorkProducts, type WorkProduct, type WorkProductEvent } from "./folds/work-products.js";
 import { formats, wordsFor, type Formats, type LocalText, type Words } from "./folds/words.js";
@@ -2234,6 +2234,12 @@ export function useAppLink(): (input?: AppLinkInput) => string {
 export function useShareLink(): ((input?: AppLinkInput) => string) | undefined {
   const page = pageOf(useHostState().context);
   return useMemo(() => (page ? (input?: AppLinkInput) => shareLink(page, input) : undefined), [page]);
+}
+
+/** Strut's own UI base address (`strut/ui` in the host context), for building
+ *  standalone artifact or app links (`?artifact=…&solo=1`, `?app=…&solo=1`). */
+export function useUiBase(): string | undefined {
+  return uiOf(useHostState().context);
 }
 
 export interface UseHost {

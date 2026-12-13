@@ -31,7 +31,7 @@ export * from "./image/index.js";
 export { useLiveVideo, LiveVideo, type UseLiveVideo, type LiveVideoProps, type LiveVideoFit, type LiveVideoFacing, type LiveVideoState, type LiveVideoStatus } from "./live-video-hooks.js";
 export {
   RUN_STEPS, JOB_STEPS, LIVE_INTERVAL_MS, RUN_WAIT_MS, RUN_EVENTS_MAX, runKeys, isInFlight, anyInFlight, eventsSettled, fileData, filesData, FILE_PART_BYTES, APP_UPLOAD_STEP,
-  useRuns, useRun, useRunEvents, useWorkProducts, useTranscript, useTranscripts, useRunFile, useRunFileUrl, runFileBlob, useLaunch, useUpload, useCancel, useWorkflow, useStep, useToolInput, useAppLink, useShareLink, useHost, useApp, useLocale, useSetLocale, useWords, useFormats,
+  useRuns, useRun, useRunEvents, useWorkProducts, useTranscript, useTranscripts, useRunFile, useRunFileUrl, runFileBlob, useLaunch, useUpload, useCancel, useWorkflow, useStep, useToolInput, useAppLink, useShareLink, useUiBase, useHost, useApp, useLocale, useSetLocale, useWords, useFormats,
   useNames, PEOPLE_NAMES_STEP,
   useSql, useSqlMutation, SQL_STEPS, type SqlRows, type SqlStatement, type UseSqlOptions, type UseSqlMutation,
   useAssistant, assistantJobs, ASSISTANT_WORKFLOW,
@@ -48,7 +48,7 @@ export {
   ErrorBoundary, createErrorReporter, installWindowErrorReporting, toErrorReport,
   type ErrorBoundaryProps, type ErrorReport, type ErrorReporter,
 } from "./error-boundary.js";
-export { appLink, shareLink, PAGE_CONTEXT, type AppLinkInput, type AppLinkOptions } from "./links.js";
+export { appLink, shareLink, PAGE_CONTEXT, UI_CONTEXT, type AppLinkInput, type AppLinkOptions } from "./links.js";
 export { appFileUrl } from "./files.js";
 export { applyHostContext } from "./apply-host-context.js";
 export * from "./folds/index.js";

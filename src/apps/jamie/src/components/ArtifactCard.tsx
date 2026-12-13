@@ -9,18 +9,18 @@
 // opens beside the chat from under it.
 import { useRef, useState, type ComponentType } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AppWindow, ChevronDown, ChevronRight, Download, ExternalLink, FileCode, FileText, Film, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Table2, TriangleAlert, Video } from "lucide-react";
-import { artifactKind, useHost, useStrutClient } from "@strut/kit";
+import { AppWindow, Check, ChevronDown, ChevronRight, Download, ExternalLink, FileCode, FileText, Film, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Share2, Table2, TriangleAlert, Video } from "lucide-react";
+import { artifactKind, useHost, useStrutClient, useUiBase } from "@strut/kit";
 import { ArtifactView, ConceptNodeIcon, DocumentView, SheetView } from "strut/views";
 import { cn } from "@/lib/utils";
-import { appKey, artifactDownloadLink, artifactLink, cardWord, downloadableFile, placeArtifact, servedFile, type ArtifactPlace, type FileRun } from "../lib/artifacts";
+import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord, downloadableFile, placeArtifact, servedFile, type ArtifactPlace, type FileRun } from "../lib/artifacts";
 import type { ArtifactRef, JobView } from "../lib/types";
 import { CaptchaCard } from "./CaptchaCard";
 import { RequirementsCard } from "./RequirementsCard";
 import { AppClaims } from "./AppClaims";
 import { PullRequestCard } from "./PullRequestCard";
 import { prOf } from "../lib/pr";
-import { Notice, reveal } from "./bits";
+import { copyText, Notice, reveal } from "./bits";
 
 export interface TurnRuns {
   byJob: ReadonlyMap<string, FileRun>;
@@ -45,12 +45,37 @@ export function useJobRun(job: string | undefined, url?: string) {
   });
 }
 
+/** Icon button that copies an artifact's standalone URL and briefly shows a check. */
+export function ShareArtifactButton({ url, title, className, iconClassName = "size-3.5" }: { url: string; title: string; className?: string; iconClassName?: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = () => {
+    void copyText(url).then((ok) => {
+      if (!ok) return;
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
+  };
+  return (
+    <button
+      type="button"
+      onClick={copy}
+      title={copied ? "Link copied" : `Copy link to ${title}`}
+      aria-label={copied ? "Link copied" : `Share ${title}`}
+      data-testid="artifact-share"
+      className={className}
+    >
+      {copied ? <Check className={iconClassName} /> : <Share2 className={iconClassName} />}
+    </button>
+  );
+}
+
 /** `job`: the job it came from, when known (a pull request's Fix asks it).
  *  `bare`: what draws inline, drawn alone with no card around it (the
  *  artifacts panel, whose bar already names it); the rest is its card. */
 export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = false, bare = false }: { artifact: ArtifactRef; runs: TurnRuns; conversation?: string; job?: string; defaultOpen?: boolean; bare?: boolean }) {
   const place = placeArtifact(artifact, runs);
   const host = useHost();
+  const uiBase = useUiBase();
   const served = artifact.url && servedFile(artifact.url) ? artifact.url.split(/[?#]/, 1)[0]! : undefined;
   const [open, setOpen] = useState(defaultOpen || place.show === "captcha");
   const box = useRef<HTMLDivElement>(null);
@@ -62,6 +87,8 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
   const Icon = iconOf(artifact, place);
   const word = wordOf(artifact, place);
   const downloadPath = downloadableFile(artifact);
+  const shareUrl = artifactShareUrl(artifact, uiBase);
+  const hasActions = !!(shareUrl || downloadPath);
   // A served file drawn in place in the thread also opens beside the chat,
   // whole; inside the artifacts panel (`bare`) it is already beside the chat.
   const beside = !bare && inline && served ? artifactLink(served, artifact.title) : undefined;
@@ -126,13 +153,23 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
             title={place.show === "link" ? (place.external ? "Open in a new tab" : "Open beside the chat") : undefined}
             className={cn(
               "block min-w-0 flex-1 cursor-pointer px-3 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              open ? (downloadPath ? "rounded-tl-lg" : "rounded-t-lg") : (downloadPath ? "rounded-l-lg" : "rounded-lg"),
+              open ? (hasActions ? "rounded-tl-lg" : "rounded-t-lg") : (hasActions ? "rounded-l-lg" : "rounded-lg"),
             )}
           >
             {head}
           </button>
         ) : (
           <div className="min-w-0 flex-1 px-3 py-2">{head}</div>
+        )}
+        {shareUrl && (
+          <ShareArtifactButton
+            url={shareUrl}
+            title={artifact.title}
+            className={cn(
+              "flex shrink-0 cursor-pointer items-center self-stretch px-2.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              !downloadPath && (open ? "rounded-tr-lg" : "rounded-r-lg"),
+            )}
+          />
         )}
         {downloadPath && (
           <button
