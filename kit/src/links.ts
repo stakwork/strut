@@ -40,6 +40,13 @@ export function appLink(name: string, input?: AppLinkInput, options?: AppLinkOpt
  *  person in (strut `specs/API.md` §14.3), so an app may take it as it is. */
 export const PAGE_CONTEXT = "strut/page";
 
+/** The host context key a strut UI puts its own base address under (origin and
+ *  mount path, e.g. `https://strut.example/` or `https://swarm.example/lab/`,
+ *  no query or hash), so a signed-in app can build standalone links to strut
+ *  artifacts (`?artifact=<path>&solo=1`) and apps (`?app=<key>&solo=1`) even
+ *  when framed in another host whose `strut/page` is that host's own URL. */
+export const UI_CONTEXT = "strut/ui";
+
 /** The address a person can paste to open the app at `input`: the host's
  *  `page` with `input` as its one query param, in place of any it had.
  *  Without `input`, the page itself. */
@@ -55,10 +62,18 @@ export function shareLink(page: string, input?: AppLinkInput): string {
 
 /** A host's page address out of its context: an http(s) URL, else none. */
 export function pageOf(context: Record<string, unknown> | undefined): string | undefined {
-  const page = context?.[PAGE_CONTEXT];
-  if (typeof page !== "string") return undefined;
+  return httpUrlOf(context?.[PAGE_CONTEXT]);
+}
+
+/** Strut's own UI base address out of the host context: an http(s) URL, else none. */
+export function uiOf(context: Record<string, unknown> | undefined): string | undefined {
+  return httpUrlOf(context?.[UI_CONTEXT]);
+}
+
+function httpUrlOf(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
   try {
-    const url = new URL(page);
+    const url = new URL(value);
     return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
   } catch {
     return undefined;

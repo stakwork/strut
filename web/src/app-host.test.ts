@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen } from "./app-links";
+import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, artifactSoloAddress, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen, uiBaseAddress } from "./app-links";
 import { workerSteps } from "../../kit/src/folds/worker-steps";
 import { appLink } from "../../kit/src/links";
 
@@ -53,6 +53,19 @@ describe("the app host", () => {
   it("an app's page address is this UI's page with ?app=<key> alone", () => {
     assert.equal(appPageAddress("https://strut.test/?app=strut%2Fjamie&input=session%3Dx&lang=es#top", "strut/jamie"), "https://strut.test/?app=strut%2Fjamie");
     assert.equal(appPageAddress("https://swarm.test/lab/?wf=bench", "@peer/bench"), "https://swarm.test/lab/?app=%40peer%2Fbench");
+  });
+
+  it("uiBaseAddress and artifactSoloAddress build standalone artifact URLs on this UI's origin and mount", () => {
+    assert.equal(uiBaseAddress("https://strut.test/?app=strut%2Fjamie&solo=1&embed_page=https%3A%2F%2Fstadeum.test%2F#x"), "https://strut.test/");
+    assert.equal(uiBaseAddress("https://swarm.test/lab/?wf=bench&run=1"), "https://swarm.test/lab/");
+    assert.equal(
+      artifactSoloAddress("https://strut.test/?app=strut%2Fjamie&input=session%3Dx", "/jobs/j1/files/plan.md", "My Plan"),
+      "https://strut.test/?artifact=%2Fjobs%2Fj1%2Ffiles%2Fplan.md&title=My+Plan&solo=1",
+    );
+    assert.equal(
+      artifactSoloAddress("https://swarm.test/lab/?wf=job", "/peers/acme/jobs/j2/files/out.html"),
+      "https://swarm.test/lab/?artifact=%2Fpeers%2Facme%2Fjobs%2Fj2%2Ffiles%2Fout.html&solo=1",
+    );
   });
 
   it("a side panel app's new-tab address opens it solo, keeping its version, input and theme and dropping the rest", () => {

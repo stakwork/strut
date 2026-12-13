@@ -7,6 +7,7 @@ import { ArrowLeftIcon, ArrowRightIcon, CloseIcon, ExternalIcon, ReloadIcon } fr
 import { useListedApp } from "../use-listed-app";
 import { AppHost, type HostedApp } from "./AppHost";
 import { ArtifactViewer } from "./ArtifactViewer";
+import { ShareLinkButton } from "./CopyButton";
 import { WidthResizer } from "./FlyoutResizer";
 
 // ── An app's page with a side panel beside it (plans/jamie-app.md §4) ──────
@@ -294,6 +295,7 @@ function PanelApp(props: {
           <span class="app-panel-sub">{app ? `${app.peer ? `@${app.peer} · ` : ""}${app.name} ${app.version}` : ""}</span>
         )}
         <span class="app-panel-actions">
+          <ShareLinkButton url={panelAppTabAddress(location.href, props.target)} label={`Share ${title}`} size={12} />
           <a
             class="copy-btn"
             href={tabHref}
