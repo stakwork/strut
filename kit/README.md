@@ -245,6 +245,13 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   its data URL and anything else goes to the real `fetch`. `appFileUrl(path)`
   (`/x`, `x` or `./x`; a query or hash ignored) is the data URL for what does
   not fetch.
+- **`src/pdf.ts`** (`@strut/kit/pdf`, an app's only: the vendor layer has it,
+  the npm build does not) — `openPdf(file)` → `{ count, page(n), close() }`, a
+  PDF's pages as JPEG `File`s drawn in the page one at a time, so a document
+  scanned elsewhere arrives like photos. pdf.js's `legacy` build runs on the
+  page's thread (the frame may start no Worker) and its WebAssembly decoders
+  are imported, so the app build inlines them; `src/pdf-modules.d.ts` types
+  those imports. Only an app that imports it carries it (~2.2 MB).
 - **`src/links.ts`** — `appLink(name, input?, options?)`: a deep link to an app,
   `?app=<name>&input=<input as a query string>` (plans/apps.md §7.1). A host
   follows it and hands `input` back as `tool-input`, flat strings. Strut's
