@@ -128,16 +128,17 @@ export async function saveAnswerAttachments(artifacts: ArtifactsCapability, runI
   }
 }
 
-/** Files of a task's answer taken off the disk (a kept task's, docs/tasks.md
- *  "Kept tasks"): each `path` under `root`, the task's run's artifacts, and
- *  only inside the task's own folder — anything else is left alone. One
- *  already gone is no failure. */
-export async function removeAnswerFiles(root: string, task: string, paths: readonly string[]): Promise<void> {
-  const dir = resolve(root, answerFilesDir(task));
+/** Files of a task's answer taken away (a kept task's, docs/tasks.md
+ *  "Kept tasks"): each `path` of the task's run's artifacts, and only inside
+ *  the task's own folder — anything else is left alone. Off the disk and out
+ *  of the bucket the run's files go to (`remove`); through the run's folder
+ *  for a capability without it. One already gone is no failure. */
+export async function removeAnswerFiles(artifacts: ArtifactsCapability, runId: string, task: string, paths: readonly string[]): Promise<void> {
+  const dir = resolve("/", answerFilesDir(task));
   for (const p of paths) {
-    const abs = resolve(root, p);
-    if (!abs.startsWith(dir + sep)) continue;
-    await rm(abs, { force: true });
+    if (!resolve("/", p).startsWith(dir + sep)) continue;
+    if (artifacts.remove) await artifacts.remove(runId, p);
+    else await rm(resolve(await artifacts.dir(runId), p), { force: true });
   }
 }
 

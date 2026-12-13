@@ -461,7 +461,8 @@ Peel) open that package's worker page (docs/apps.md, `tasksStandIn`).
   write: `keptFiles` takes `remove` off, puts each `add` at its `at` or
   the end, and refuses the lot past the rule's `max` (`full`); what was
   written and not listed, and what was removed, is deleted
-  (`deps.removeAttachments`, `removeAnswerFiles`, never waited on). The
+  (`deps.removeAttachments`, `removeAnswerFiles` through the run files'
+  `remove`, so out of the archive bucket too; never waited on). The
   saved answer is any JSON object; the schema is held to at the hand-in.
   `submit` on a kept lease takes the saved answer when none is given,
   saves any files sent with it as `save` would, holds the rule's `min` to
