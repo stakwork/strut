@@ -53,7 +53,8 @@ applies two lines:
 > **A copy unused past its TTL is deleted.**
 
 **With no bucket, nothing new leaves.** A workflow run's log is deleted
-past its window, as it has been since #693, and every other part stays on
+past its window, as it has been since #693, and with it the run's
+artifacts (since 2026-12-13, §8.1); every other part stays on
 the disk (ruled 2026-11-17 for artifacts, §8; "no bucket, no change" was
 #705's ruling of 2026-11-15). Retention is about this disk, never about
 the record: with a bucket nothing is lost, and without one strut deletes
@@ -229,6 +230,11 @@ Ruled by Evan, 2026-11-17:
    with a bucket"). Read here as §1's rule for every part this plan adds:
    with no bucket a job's files, a chat's parts and the `step:` / `check:`
    runs stay too, and only a workflow run's log is deleted, as before.
+   **Changed 2026-12-13 for a workflow run's artifacts** (reported: runs
+   retention removed left their artifacts behind, filling the disk): with
+   no bucket, a run retention evicts loses its `artifacts/<runId>/` with
+   its log, unless it is kept or another run's summary names its files.
+   Jobs, chats and `step:` / `check:` runs are as ruled above.
 
 To rule:
 

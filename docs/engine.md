@@ -35,12 +35,16 @@ services bag can override it, same as `http`/`secrets`).
   never enters a link (docs/security.md "Links"). `exec` writes its script,
   and takes a relative `cwd`, under the same rule.
 - **Retention:** artifacts survive the run (they're part of its record);
-  `onRunEnd` does not touch them, and neither does run retention (below):
-  eviction (`src/retention.ts`) removes a run's event log and run directory
-  only, never `<workspace>/artifacts/<runId>/`, and skips a run whose
-  artifacts another run's input or output names (`artifacts/<runId>` in its
-  summary), so no link a run handed out can break. With no archive bucket
-  every artifact stays on this disk for good.
+  `onRunEnd` does not touch them. Run retention (below) does: with no
+  archive bucket, a run it evicts loses `<workspace>/artifacts/<runId>/`
+  with its log, for good (`ArtifactsCapability.removeRun`, optional: a
+  host's own capability without it keeps its files), and so does a run
+  whose log an older strut evicted without them. It skips a kept run and a
+  run whose artifacts another run's input or output names
+  (`artifacts/<runId>` in its summary), so no link a run handed out, and no
+  deliverable a later turn still shows, can break. A job run's files are the
+  job's directory, never touched here. With the bucket, files leave this
+  disk one by one instead (next bullet), and retention leaves them alone.
 - **With the archive bucket** (`STRUT_ARCHIVE_S3_BUCKET`, or
   `createStrut({ archive })`; `src/artifacts-archive.ts`), a run's files
   leave this disk one by one as they come, not with their run: a scan's run
@@ -341,7 +345,10 @@ edited and run again in real sandboxes, as uid 1000).
   bad value. Meaning: a FINISHED run past the window (by `finishedAt`), or
   beyond the newest N finished runs of that workflow, is EVICTED: its
   `events.jsonl` and everything else in its run directory go
-  (`RunStore.evictRun`, File + Memory), and `run.json` stays, rewritten with
+  (`RunStore.evictRun`, File + Memory), with no archive its files
+  (`artifacts/<runId>/`, the `removeFiles` dep createStrut wires to
+  `artifacts.removeRun`; a failure is warned, `[retention] could not remove
+  the files of run <id>: …`, and tried again next sweep), and `run.json` stays, rewritten with
   `parts.log.evictedAt` (`RunSummary.parts`: where each part of the run is;
   `logEvicted(s)` and `withPart` in `core.ts`), so the run still lists (the
   UI badges it "log evicted"; its view says the log is gone). A summary an
