@@ -92,20 +92,17 @@ import { readPackage } from "./format.js";
 import { nodeFilesAs, type NodeFilesCapability } from "../node-files.js";
 import type { PayDoor } from "../payments/package-pay.js";
 import type { InvitesDoor } from "../payments/package-invites.js";
-import type { HumanStart } from "../human-provider.js";
+import type { HumanStart, HumanStarts } from "../human-provider.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { ownedBy } from "../graph/scope.js";
 
 export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "invites" | "sphinx" | "provides" | "graphTypes">;
 
 /** What strut hands the fence for a package's steps alone, never the shared
- *  bag: `pay` and `invites`, each for a package that holds its grant; and
- *  `humanStart`, for a package that answers `human` (src/human-provider.ts),
- *  bound to it and to the call's person. */
+ *  bag: `pay` and `invites`, each for a package that holds its grant. */
 export interface FenceDoors {
   pay?: PayDoor;
   invites?: InvitesDoor;
-  humanStart?: (pkg: string, caller: { actor?: string }) => HumanStart;
 }
 
 /** The fence of every custom step whose ACTIVE version came from a package,
@@ -319,9 +316,9 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
   // doors and Support's `sphinx` an admin's page call carries
   // (src/apps/tools.ts): strut's own `staff/*`, `earnings/*` and
   // `support/*` steps use them for the page, a package's code never — but
-  // `sphinx` for a package that asked for it, on its own app. And any `pay`,
-  // `invites` or `humanStart` on the bag: a package's is its own, from
-  // `doors`, or none.
+  // `sphinx` for a package that asked for it, on its own app. And any `pay`
+  // or `invites` on the bag: a package's is its own, from `doors`, or none;
+  // and strut's `humanStarts`, which a package holds bound (`humanStart`).
   const {
     secretBlanks: _blanks,
     automations: _automations,
@@ -333,6 +330,7 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     pay: _pay,
     invites: _invites,
     humanStart: _humanStart,
+    humanStarts: _humanStarts,
     ...rest
   } = services;
   return {
@@ -362,9 +360,16 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     ...(fence.invites && doors.invites
       ? { invites: doors.invites(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.app ? { app: ctx.app } : {}), ...(ctx.agentTool ? { agentTool: true } : {}) }) }
       : {}),
-    // Work a person starts (src/human-provider.ts), for a package that answers `human`.
-    ...(fence.provides?.human && doors.humanStart ? { humanStart: doors.humanStart(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}) }) } : {}),
+    // Work a person starts (src/human-provider.ts): the bag's own starter (the
+    // server this call is on), bound to this package and this call's person.
+    ...(fence.provides?.human && services["humanStarts"] ? { humanStart: boundStart(services["humanStarts"] as HumanStarts, fence.package, ctx.actor) } : {}),
   };
+}
+
+/** The server's starter of work a person starts, as a package holds it:
+ *  for that package and the call's person alone. */
+function boundStart(starts: HumanStarts, pkg: string, actor: string | undefined): HumanStart {
+  return Object.freeze({ start: (q: Parameters<HumanStart["start"]>[0]) => starts.start(pkg, { ...(actor ? { actor } : {}) }, q) });
 }
 
 /**

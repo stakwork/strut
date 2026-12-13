@@ -89,6 +89,7 @@ const ANSWER = step("acme/people/answer", "z.object({ id: z.string(), answer: z.
 
 /** Work a person starts, as the package's own page would ask for it. */
 const BEGIN = step("acme/people/begin", "z.object({ workflow: z.string(), task: z.string(), key: z.string().optional() })", `
+    if (cfg.workflow === "?bag") return { humanStart: !!ctx.services.humanStart, humanStarts: !!ctx.services.humanStarts };
     if (!ctx.services.humanStart) return { none: true };
     return await ctx.services.humanStart.start(cfg);
   `);
@@ -533,5 +534,9 @@ describe("work a person starts", () => {
     assert.equal((await install(strut, join(dir, "src", "other"), other)).status, 201);
     const r = await runSingleStep("acme/other/begin", strut.getRegistry(), strut.services, { config: { workflow: "scan", task: "match" }, literalConfig: true, actor: "wendy", principal: "wendy" });
     assert.deepEqual(r.output, { none: true });
+    // Neither package holds the server's own starter: the one that answers holds it bound.
+    const bag = async (type: string) => (await runSingleStep(type, strut.getRegistry(), strut.services, { config: { workflow: "?bag", task: "match" }, literalConfig: true, actor: "wendy", principal: "wendy" })).output;
+    assert.deepEqual(await bag("acme/people/begin"), { humanStart: true, humanStarts: false });
+    assert.deepEqual(await bag("acme/other/begin"), { humanStart: false, humanStarts: false });
   });
 });

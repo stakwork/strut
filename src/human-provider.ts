@@ -189,6 +189,13 @@ export interface HumanStarted {
   existing?: true;
 }
 
+/** The server's own starter (`ctx.services.humanStarts`, never on a
+ *  package step's bag): `pkg` must answer `human` here and `caller` name a
+ *  person. A package's fence binds it into the package's `humanStart`. */
+export interface HumanStarts {
+  start(pkg: string, caller: { actor?: string }, q: { workflow: string; task: string; key?: string }): Promise<HumanStarted>;
+}
+
 /** Work a person starts (`ctx.services.humanStart`): held by the package
  *  that answers `human` here, in a call with a person (the module comment). */
 export interface HumanStart {
