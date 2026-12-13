@@ -155,9 +155,9 @@ export function AppHost(props: {
   const withdrawalRef = useRef(withdrawal);
   withdrawalRef.current = withdrawal;
   /** The photo the page asked for (@strut/kit/camera), and where it goes.
-   *  `ask` counts the page's asks; `waiting`: a photo handed over at once
-   *  (`review: false`), the sheet left up for the next ask (../camera-pile). */
-  const [camera, setCamera] = useState<(CameraCapture & { app: string; ask: number; waiting?: boolean; done: (p: CameraPhoto | CameraActionResult | CameraScanResult | null) => void }) | null>(null);
+   *  `ask` counts the page's asks; a photo handed over at once (`review:
+   *  false`) leaves the sheet up for the next ask (../camera-pile). */
+  const [camera, setCamera] = useState<(CameraCapture & { app: string; ask: number; done: (p: CameraPhoto | CameraActionResult | CameraScanResult | null) => void }) | null>(null);
   const cameraRef = useRef(camera);
   cameraRef.current = camera;
   const cameraAsks = useRef(0);
@@ -311,8 +311,8 @@ export function AppHost(props: {
                   done: (p) => {
                     resolve(p);
                     if (!staysOpen(params, p)) return close();
-                    // Up with the shutter off; Cancel, the page going away or no ask in time closes it.
-                    setCamera((c) => (c?.ask === ask ? { ...c, waiting: true, done: close } : c));
+                    // Up, the next shots waiting in it for the next ask; Cancel, the page going away or no ask in time closes it.
+                    setCamera((c) => (c?.ask === ask ? { ...c, done: close } : c));
                     cameraLinger.current = setTimeout(close, CAMERA_KEEP_OPEN_MS);
                   },
                 });
@@ -558,7 +558,6 @@ export function AppHost(props: {
           pile={camera.pile}
           haptics={camera.haptics}
           ask={camera.ask}
-          waiting={!!camera.waiting}
           {...(camera.actions ? { actions: camera.actions } : {})}
           {...(camera.scan ? { scan: camera.scan } : {})}
           onDone={camera.done}
