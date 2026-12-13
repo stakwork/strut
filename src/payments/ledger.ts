@@ -672,6 +672,10 @@ export interface ReservePayoutInput {
   address: string;
   msat: number;
   maxFeeMsat: number;
+  /** `maxFeeMsat` is the cap at any amount (`OWN_LSP_FEE_MSAT`: a keysend
+   *  inside the wallet's own LSP), so the most the worker could ask is
+   *  counted with it; else with `defaultMaxFeeMsat` of each amount. */
+  flatFee?: boolean;
   /** Now, epoch ms: what is held is read at it, and the day's caps by it. */
   at: number;
 }
@@ -735,13 +739,16 @@ export interface PayoutsToday {
 /** The most one withdrawal may ask now (plans/human-steps.md §8.2): the
  *  least of the largest amount whose fee cap still fits beside it in what is
  *  withdrawable, the worker's day left and the server's day left; 0 when
- *  that is under the minimum. */
-export function payoutMaxMsat(o: { withdrawableMsat: number; workerLeftMsat: number; serverLeftMsat: number; minMsat: number }): number {
+ *  that is under the minimum. The fee cap is `defaultMaxFeeMsat` of the
+ *  amount, or `flatFeeMsat` at any amount when one is given (a keysend inside
+ *  the wallet's own LSP). */
+export function payoutMaxMsat(o: { withdrawableMsat: number; workerLeftMsat: number; serverLeftMsat: number; minMsat: number; flatFeeMsat?: number }): number {
+  const fee = (msat: number) => o.flatFeeMsat ?? defaultMaxFeeMsat(msat);
   let lo = 0;
   let hi = Math.max(0, o.withdrawableMsat);
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (mid + defaultMaxFeeMsat(mid) <= o.withdrawableMsat) lo = mid;
+    if (mid + fee(mid) <= o.withdrawableMsat) lo = mid;
     else hi = mid - 1;
   }
   const max = Math.min(lo, Math.max(0, o.workerLeftMsat), Math.max(0, o.serverLeftMsat));
@@ -775,6 +782,8 @@ export function payoutRefusal(o: {
   settings: PayoutSettings;
   msat: number;
   maxFeeMsat: number;
+  /** `maxFeeMsat` holds at any amount (`ReservePayoutInput.flatFee`). */
+  flatFee?: boolean;
   out: Payout | undefined;
   withdrawableMsat: number;
   workerTodayMsat: number;
@@ -784,7 +793,7 @@ export function payoutRefusal(o: {
   const minMsat = s.minSats * 1000;
   const workerLeftMsat = s.workerDaySats * 1000 - o.workerTodayMsat;
   const serverLeftMsat = s.serverDaySats * 1000 - o.serverTodayMsat;
-  const maxMsat = !s.on || o.out ? 0 : payoutMaxMsat({ withdrawableMsat: o.withdrawableMsat, workerLeftMsat, serverLeftMsat, minMsat });
+  const maxMsat = !s.on || o.out ? 0 : payoutMaxMsat({ withdrawableMsat: o.withdrawableMsat, workerLeftMsat, serverLeftMsat, minMsat, ...(o.flatFee ? { flatFeeMsat: o.maxFeeMsat } : {}) });
   const reason: PayoutRefusal | undefined = !s.on
     ? "payouts_off"
     : o.msat < minMsat
@@ -813,6 +822,7 @@ export function reserveInputOf(input: ReservePayoutInput): ReservePayoutInput {
   for (const k of ["worker", "address"] as const) if (typeof input[k] !== "string" || !input[k]) throw new RangeError(`${k} is required`);
   positiveInt("msat", input.msat);
   int("maxFeeMsat", input.maxFeeMsat);
+  if (input.flatFee !== undefined && typeof input.flatFee !== "boolean") throw new RangeError("flatFee is true or false");
   int("at", input.at);
   return input;
 }
