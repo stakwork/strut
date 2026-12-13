@@ -124,20 +124,39 @@ const VERDICTS: Array<[state: string, word: string]> = [
   ["planned", "waiting on a look"],
 ];
 
+/** Is `u` from a run the turn `runId` started — a workflow it ran under
+ *  the job (`journeys`, `browser-explore`), or a check one of those ran (a
+ *  journey's play)? Each reports as its own run. Run ids are millisecond
+ *  timestamps: one from the turn's start until the job's next turn
+ *  (`until`) is the turn's. */
+function launchedBy(u: LiveUpdate, runId: string, until?: string): boolean {
+  const id = Number(u.runId);
+  return Number.isFinite(id) && id >= Number(runId) && (until === undefined || id < Number(until));
+}
+
 /** What the live strip says under a running job: its own line of what it
  *  is doing and its checklist (`status`, the newest, and its `items`), and
  *  how many of each other thing — recordings, shots, what it holds, the
  *  checks' verdicts — never a list of them. Only updates of the run in
- *  flight (`runId`) when it is known. `holds` (`job/get`'s) name what it
+ *  flight (`runId`) when it is known: its line and checklist its own, the
+ *  other things its own or of the runs it started (`launchedBy`, before
+ *  `until`, the job's next turn), so a journey's frames show while the
+ *  `journeys` run it started plays them. `holds` (`job/get`'s) name what it
  *  holds: "pod held: <workspace>". */
-export function liveStrip(updates: readonly LiveUpdate[], runId?: string, holds?: readonly JobHold[]): { status?: string; items: LiveItem[]; tally: string[]; shot?: LiveUpdate } {
-  const mine = runId ? updates.filter((u) => !u.runId || u.runId === runId) : updates;
+export function liveStrip(
+  updates: readonly LiveUpdate[],
+  runId?: string,
+  holds?: readonly JobHold[],
+  until?: string,
+): { status?: string; items: LiveItem[]; tally: string[]; shot?: LiveUpdate } {
+  const own = runId ? updates.filter((u) => !u.runId || u.runId === runId) : updates;
+  const mine = runId ? updates.filter((u) => !u.runId || u.runId === runId || (u.kind !== "status" && launchedBy(u, runId, until))) : updates;
   let status: string | undefined;
   let items: LiveItem[] = [];
-  for (let i = mine.length - 1; i >= 0; i--) {
-    if (mine[i]!.kind === "status" && mine[i]!.title) {
-      status = mine[i]!.title;
-      items = checklist(mine[i]!);
+  for (let i = own.length - 1; i >= 0; i--) {
+    if (own[i]!.kind === "status" && own[i]!.title) {
+      status = own[i]!.title;
+      items = checklist(own[i]!);
       break;
     }
   }
@@ -370,6 +389,14 @@ export function cardTurn(
 ): { workflow?: string; runId: string } {
   const newest = follows ? runs?.find((r) => !r.parentRunId) : undefined;
   return newest && Number(newest.runId) > Number(own.runId) ? { workflow: newest.workflow, runId: newest.runId } : own;
+}
+
+/** The job's next turn after `runId` (`job/get`'s `runs`), if it took one:
+ *  where what `runId` started ends (`liveStrip`'s `until`). */
+export function nextTurn(runs: ReadonlyArray<{ runId: string; parentRunId?: string }> | undefined, runId: string): string | undefined {
+  let next: string | undefined;
+  for (const r of runs ?? []) if (!r.parentRunId && Number(r.runId) > Number(runId) && (next === undefined || Number(r.runId) < Number(next))) next = r.runId;
+  return next;
 }
 
 /** Has the job taken a turn since it delivered the artifact at `url` (using
