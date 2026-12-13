@@ -44,12 +44,13 @@
  *
  * And a LOG of the calls themselves (plans/app-calls.md): per app and
  * viewer, each call's start, version, type, status, time, the door's time
- * before it, size, error and config (redacted and cut), for `app/calls` —
+ * before it, size, error and config (redacted, a file in it as its size,
+ * and cut), for `app/calls` —
  * what a person's open page did, in any host, read back by that person's
  * own runs. In memory only, for an hour, `APP_CALL_LOG`'s caps; it counts
  * nothing, and an anonymous visitor's calls (`log: false`) are not in it.
  */
-import { createHash } from "node:crypto";
+import { createHash, type Hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { appendFile, mkdir, readdir, rm, unlink } from "node:fs/promises";
 import { join } from "node:path";
@@ -97,7 +98,8 @@ export interface AppLoggedCall {
   doorMs?: number;
   bytes: number;
   error?: string;
-  /** The config, its step's `redact` fields hidden, cut to `configChars`. */
+  /** The config, its step's `redact` fields hidden and a long string (a
+   *  photo, a file) as its size, cut to `configChars`. */
   config?: string;
 }
 
@@ -263,10 +265,25 @@ const addType = (map: Map<string, AppUsageTotals>, type: string, c: AppUsageTota
   if (!into) map.set(type, (into = zero()));
   add(into, c);
 };
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
-const configText = (config: unknown): string => {
+/** `s` cut to `n` chars and an ellipsis, as a string of its own. V8 keeps a
+ *  slice of 13 chars or more as a view of the whole string, so an excerpt in
+ *  the log held its whole config for the log's hour: 300 of a camera page's
+ *  saves held 172 MB (2026-12-12). */
+const cut = (s: string, n: number) => Buffer.from(s.length > n ? `${s.slice(0, n)}…` : s, "utf16le").toString("utf16le");
+/** A string longer than this in a config is a file (a photo as base64, a
+ *  data URL), never shown: the log and a warning's example show its size. */
+const LONG_TEXT = 10_000;
+/** A config as the log and a warning's example show it, each long string as
+ *  its size (`"[586 KB]"`), in one pass. Each long string goes into `hash`
+ *  whole, so "the same call, config and all" still tells two photos apart. */
+const configText = (config: unknown, hash?: Hash): string => {
   try {
-    return JSON.stringify(config ?? {}) ?? "{}";
+    const text = JSON.stringify(config ?? {}, (_key, v: unknown) => {
+      if (typeof v !== "string" || v.length <= LONG_TEXT) return v;
+      hash?.update(v);
+      return `[${formatBytes(v.length)}]`;
+    });
+    return text ?? "{}";
   } catch {
     return String(config);
   }
@@ -586,7 +603,7 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
   // least recently is dropped first.
   const C = APP_CALL_LOG;
   const logs = new Map<string, Map<string, Logged[]>>();
-  const logCall = (call: AppCall, at: number) => {
+  const logCall = (call: AppCall, at: number, text: string) => {
     if (call.log === false) return;
     let viewers = logs.get(call.app);
     if (!viewers) logs.set(call.app, (viewers = new Map()));
@@ -594,7 +611,7 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
     const list = viewers.get(who) ?? [];
     viewers.delete(who);
     viewers.set(who, list);
-    const config = call.config === undefined ? undefined : cut(configText(call.config), C.configChars);
+    const config = call.config === undefined ? undefined : cut(text, C.configChars);
     list.push({
       at: at - call.ms,
       version: call.version,
@@ -676,7 +693,11 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
   return {
     record(call) {
       const at = now();
-      logCall(call, at);
+      // The config's text and its hash, once a call: the log's, the rules'.
+      const sha = createHash("sha1");
+      const text = configText(call.config, sha);
+      const hash = sha.update(text).digest("base64url");
+      logCall(call, at, text);
       const s = stateOf(call.app, at);
       s.lastCallAt = at;
       const failed = call.status !== "ok" ? 1 : 0;
@@ -693,8 +714,6 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
       // The rules.
       const v = call.version;
       const caller = [v, call.viewer ?? "", call.type].join("\0");
-      const text = configText(call.config);
-      const hash = createHash("sha1").update(text).digest("base64url");
 
       roll(s.tenSec, at, L.fanout.windowMs);
       let burst = s.tenSec.keys.get(caller);
