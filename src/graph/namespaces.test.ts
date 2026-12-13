@@ -15,6 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openGraphBackend, type LadybugBackend } from "./backend.js";
 import { GraphValidationError } from "./node-writer.js";
+import { seedStrutDomain } from "./schema-seed.js";
 import { ladybugConfigFromEnv } from "./wiring.js";
 import { rawNode, rawWrite, testBackends } from "./test-util.js";
 
@@ -168,6 +169,7 @@ describe("namespaces on Neo4j stay jarvis's", { skip: neo4j?.skip ?? "STRUT_TEST
   before(async () => {
     b = await neo4j!.open();
     await neo4j!.wipe(b);
+    await seedStrutDomain(b);
   });
   after(async () => {
     await neo4j!.close(b);
