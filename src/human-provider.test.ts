@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
+import { buildRegistryTools } from "./agent-tools.js";
 import type { RunSummary } from "./core.js";
 import { createStrut, type Strut } from "./createStrut.js";
 import { boxHumanProvider, firstAsk, humanProviderProblems, humanTarget, humanTargetOf } from "./human-provider.js";
@@ -253,6 +254,15 @@ describe("a package answers the human step", () => {
   it("says so on GET /packages, its steps by their full types", async () => {
     const { packages } = (await (await strut.app.request("/packages")).json()) as { packages: InstalledPackage[] };
     assert.deepEqual(packages.find((p) => p.package === "acme/people")!.provides, { human: { ask: "acme/people/ask", settled: "acme/people/settled", cancel: "acme/people/cancel" } });
+  });
+
+  it("an agent is not offered strut's own task store's steps (task/*): the work by people is the package's", () => {
+    const offered = (services: unknown) =>
+      Object.keys(buildRegistryTools(["task/types", "task/report", "task/grant", "task/*", "job/list"], strut.getRegistry(), { runId: "r", path: "orchestrator/turn", scope: {}, input: undefined, emit: async () => {}, services } as never, (d: unknown) => d));
+    assert.deepEqual(offered(strut.services), ["job_list"]);
+    // A box where no package answers `human`: strut's store is where the work is.
+    const none = offered({ humanAsks: { provider: () => undefined } });
+    for (const t of ["task_types", "task_report", "task_grant", "task_set_type", "job_list"]) assert.ok(none.includes(t), `${t} in ${none.join()}`);
   });
 
   it("a second package that answers is refused at install", async () => {

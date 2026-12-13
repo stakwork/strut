@@ -129,7 +129,14 @@ export function buildRegistryTools(
   if (!names?.length || !registry) return out;
   // A Ladybug workspace graph adds each step's `graphNotes.ladybug`; a Neo4j one sees the description alone.
   const ladybug = (ctx?.services as { graph?: { kind?: unknown } } | undefined)?.graph?.kind === "ladybug";
+  // Where a package answers the `human` step (src/human-provider.ts), the
+  // work by people is that package's: its skills, tasks and workers, in its
+  // own apps. Strut's own task store's steps (`task/*`) would read the store
+  // the box moved off (its types left there switched off), so an agent is
+  // not offered them: asked about the work, it looks where the work is.
+  const packageKeepsWork = !!(ctx?.services as { humanAsks?: { provider(): unknown } } | undefined)?.humanAsks?.provider();
   for (const stepType of expandAgentTools(names, registry, ctx?.package)) {
+    if (packageKeepsWork && stepType.startsWith("task/")) continue;
     const def = registry[stepType];
     if (!def) {
       // A system workflow's tools are its guard rails (tidy-memory without

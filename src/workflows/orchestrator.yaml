@@ -447,7 +447,9 @@ params:
     # inside the turn, and a worker given a type's work on an admin's yes
     # (task/grant is a proposal, below) — never an app built for any of it.
     # A CUSTOMER (a member whose account an admin opened) sees their own
-    # types alone, and reads what pays for them (task/account).
+    # types alone, and reads what pays for them (task/account). Not offered
+    # where a package answers `human`: the work is that package's there
+    # (src/agent-tools.ts).
     - task/types
     - task/report
     - task/account
