@@ -174,7 +174,14 @@ Peel) open that package's worker page (docs/apps.md, `tasksStandIn`).
   is not in the public view the panel offers "Put Tasks online"
   (`staff/tasks-online`, `POST /tasks/online`: createStrut's `tasksOnline`,
   `publicViewNeeds` + `withNeeds` through `savePublicView`, as the Public
-  view tab saves it with nothing unticked, in the admin's name). That is
+  view tab saves it with nothing unticked, in the admin's name). Once the
+  box's work has moved to a package and its worker page stands in for Tasks
+  (docs/apps.md, `tasksStandIn`), Tasks counts as online: `staff/types`'
+  `tasks` share says so (the public view door's `share` asks the stand-in)
+  and `POST /tasks/online` answers the same and writes nothing, so a Workers
+  page made before the move never offers the button that would put Tasks
+  back and end the stand-in (stakwork.stadeum.ai, 2026-12-13: tapped twice
+  the morning after the move). That is
   the one app the page puts online: strut ships it and it calls only the
   worker's `task/*` steps; work answered in another app that is not online
   says so (approve its card, or the Public view).

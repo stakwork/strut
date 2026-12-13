@@ -5638,6 +5638,7 @@ export async function createStrut<TServices = unknown>(
         proposal: (id) => readProposal(proposalsRoot(dataDir), id),
         save: savePublicView,
         base: () => lastBase,
+        standIn: async (name) => (name === TASKS_APP ? tasksPage() : null),
       }),
     );
   }
@@ -9328,6 +9329,10 @@ export async function createStrut<TServices = unknown>(
     // itself, as the Public view tab saves it with nothing unticked —
     // strut's own seed, calling only the worker's task/* steps.
     tasksOnline: async (actor) => {
+      // Tasks out of the public view with the box's worker page standing in
+      // is online already: its links open that page. Writing Tasks back in
+      // would end the stand-in, so nothing is written.
+      if (await tasksPage().catch(() => null)) return { app: TASKS_APP, public: true as const };
       const needs = await publicViewNeeds(publicViewDeps, { app: TASKS_APP });
       if ("error" in needs) throw new TaskError("refused", needs.error);
       const out = await savePublicView(withNeeds(await publicSurface.get(), needs), actor ? { actor } : {});
