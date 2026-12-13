@@ -82,7 +82,7 @@ export function peerAppLink(params: Record<string, string>, peer: string): Recor
   const artifact = params["artifact"];
   if (artifact) {
     return isServedFilePath(artifact)
-      ? { artifact: `/peers/${encodeURIComponent(peer)}${artifact}`, ...(params["title"] ? { title: params["title"] } : {}) }
+      ? { artifact: `/peers/${encodeURIComponent(peer)}${artifact}`, ...(params["title"] ? { title: params["title"] } : {}), ...(params["open"] ? { open: params["open"] } : {}) }
       : null;
   }
   const app = params["app"];
@@ -109,7 +109,7 @@ export type PanelTarget = { artifact: string; title?: string } | { app: string; 
  *  strut does not serve. `params` as `strutLink` reads them, a peer's
  *  page's mapped first (`peerAppLink`, which keeps no job). */
 export function panelTarget(params: Record<string, string>, onScreen: { name: string; version: string; peer?: string }[]): PanelTarget | null {
-  if (tabOpen(params)) return null;
+  if (tabOpen(params) || artifactDownload(params)) return null;
   const artifact = params["artifact"];
   if (artifact && isServedFilePath(artifact)) return { artifact, ...(params["title"] ? { title: params["title"] } : {}) };
   const job = params["job"];
@@ -226,6 +226,13 @@ export function pageOpen(params: Record<string, string>): { app: string; input?:
  *  `appLink(name, input, { open: "tab" })`). */
 export function tabOpen(params: Record<string, string>): boolean {
   return params["open"] === "tab";
+}
+
+/** A link that asks to DOWNLOAD a served file directly
+ *  (`?artifact=<path>&open=download`) rather than opening it beside the app. */
+export function artifactDownload(params: Record<string, string>): string | null {
+  const artifact = params["artifact"];
+  return params["open"] === "download" && artifact && isServedFilePath(artifact) ? artifact : null;
 }
 
 /** Where the page alone (./components/SoloApp) goes for app `to` as the

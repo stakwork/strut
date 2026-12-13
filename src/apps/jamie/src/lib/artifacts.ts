@@ -185,6 +185,23 @@ export const artifactLink = (servedPath: string, title?: string) => {
   if (title?.trim()) q.set("title", title.trim());
   return `?${q}`;
 };
+/** A deep link the host follows (`ui/open-link`) to download a served file directly. */
+export const artifactDownloadLink = (servedPath: string) =>
+  `?${new URLSearchParams({ artifact: servedPath, open: "download" })}`;
+
+/** The served file path to download for `ref`, or null for non-file artifacts
+ *  (apps, links out, claims, PRs, inline-only words, folders, recordings). */
+export function downloadableFile(ref: ArtifactRef): string | null {
+  if (ref.kind === "app" || ref.app || ref.kind === "claims" || ref.kind === "captcha" || ref.kind === "prd" || ref.kind === "directory" || ref.kind === "walkthrough" || prOf(ref)) return null;
+  if (ref.peer) {
+    const through = peerArtifactPath(ref);
+    return through && !through.endsWith("/") && artifactKind(through) !== "walkthrough" ? through : null;
+  }
+  if (!ref.url) return null;
+  const served = servedFile(ref.url);
+  if (!served || served.rel.endsWith("/") || artifactKind(served.rel) === "walkthrough") return null;
+  return pathOf(ref.url);
+}
 /** The same link @strut/kit's `appLink` builds (kit/src/links.ts): `input`
  *  as a query string the host hands the app as its tool-input. */
 export function appLink(key: string, input?: Record<string, string>): string {

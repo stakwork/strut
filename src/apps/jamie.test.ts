@@ -26,7 +26,7 @@ import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
-import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
+import { appKey, artifactDownloadLink, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, nextTurn, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
@@ -530,6 +530,22 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(evidenceOf({ url: "/jobs/j1/files/out.html" }), { show: "link", href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Fout.html", external: false });
     assert.deepEqual(evidenceOf({ url: "https://pod.example/settings" }), { show: "link", href: "https://pod.example/settings", external: true });
     assert.equal(evidenceOf(undefined), null);
+  });
+
+  it("downloadableFile: served files (videos, images, documents, peer files) get a direct download link; apps, links out, folders and recordings do not", () => {
+    assert.equal(downloadableFile({ id: "v", kind: "video", title: "Clip", url: "/jobs/j1/files/clip.mp4?t=tok" }), "/jobs/j1/files/clip.mp4");
+    assert.equal(downloadableFile({ id: "s", kind: "image", title: "Shot", url: "/jobs/j1/files/shots/001.png" }), "/jobs/j1/files/shots/001.png");
+    assert.equal(downloadableFile({ id: "p", kind: "pdf", title: "Report", url: "/artifacts/17/report.pdf" }), "/artifacts/17/report.pdf");
+    assert.equal(downloadableFile({ id: "d", kind: "docx", title: "Doc", url: "/jobs/j1/files/doc.docx", render: "/jobs/j1/files/doc.html" }), "/jobs/j1/files/doc.docx");
+    assert.equal(downloadableFile({ id: "f", kind: "video", title: "Peer clip", peer: "acme", job: "j2", path: "clip.mp4" }), "/peers/acme/jobs/j2/files/clip.mp4");
+    assert.equal(artifactDownloadLink("/jobs/j1/files/clip.mp4"), "?artifact=%2Fjobs%2Fj1%2Ffiles%2Fclip.mp4&open=download");
+    assert.equal(downloadableFile({ id: "w", kind: "walkthrough", title: "Flow", url: "/jobs/j1/files/walkthroughs/001/walkthrough.json" }), null);
+    assert.equal(downloadableFile({ id: "w2", kind: "url", title: "Flow", url: "/jobs/j1/files/walkthroughs/001/walkthrough.json" }), null);
+    assert.equal(downloadableFile({ id: "dir", kind: "directory", title: "Dir", url: "/jobs/j1/files/out/" }), null);
+    assert.equal(downloadableFile({ id: "a", kind: "app", title: "App", url: "/apps/x/v1/files/dist/index.html" }), null);
+    assert.equal(downloadableFile({ id: "u", kind: "url", title: "Web", url: "https://example.com/clip.mp4" }), null);
+    assert.equal(downloadableFile({ id: "c", kind: "markdown", title: "Inline", content: "# Hi" }), null);
+    assert.equal(downloadableFile({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }), null);
   });
 
   it("an app named only by its document's link is still an app; an entry that opens nothing is no card", () => {
