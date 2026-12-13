@@ -254,7 +254,8 @@ function claimsRun(runs: JobView["runs"], runId: string, workflow?: string): { w
  *  workspace, linked to its Concept page when it has one), since when, and
  *  a button for each of its addresses — beside the chat (the host reads the
  *  address from the job) — and its own in a tab, the way that always works.
- *  Before it has an address, "starting…". */
+ *  Before it has an address, "starting…". On a narrow card the buttons
+ *  wrap below what it is, never over it. */
 function HoldRow({ hold }: { hold: HoldView }) {
   const host = useHost();
   const page = useConceptPage(hold.page);
@@ -263,8 +264,8 @@ function HoldRow({ hold }: { hold: HoldView }) {
   const main = hold.links[0];
   const button = "inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground";
   return (
-    <div className="flex items-center gap-1 border-t px-3 py-1.5" data-testid="job-hold" data-kind={hold.kind} data-hold={hold.id}>
-      <div className="flex min-w-0 flex-1 items-center gap-1.5 text-sm">
+    <div className="flex flex-wrap items-center gap-x-1 gap-y-0.5 border-t px-3 py-1.5" data-testid="job-hold" data-kind={hold.kind} data-hold={hold.id}>
+      <div className="flex min-w-0 grow items-center gap-1.5 text-sm">
         <Monitor className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="shrink-0 capitalize">{hold.kind}</span>
         {name && <span className="shrink-0 text-muted-foreground">·</span>}
@@ -284,7 +285,7 @@ function HoldRow({ hold }: { hold: HoldView }) {
       {!main ? (
         <span className="shrink-0 text-xs text-muted-foreground" data-testid="job-hold-starting">starting…</span>
       ) : (
-        <>
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
           {hold.links.map((l) => (
             <button key={l.kind} type="button" onClick={() => void host.openLink(l.beside)} title={l.hint ?? "Open beside the chat"} className={button} data-link={l.kind}>
               {l.label}
@@ -294,7 +295,7 @@ function HoldRow({ hold }: { hold: HoldView }) {
             <ExternalLink className="size-3" />
             Tab
           </button>
-        </>
+        </div>
       )}
     </div>
   );
