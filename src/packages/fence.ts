@@ -88,6 +88,7 @@ import type { PayDoor } from "../payments/package-pay.js";
 import type { InvitesDoor } from "../payments/package-invites.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { ownedBy } from "../graph/scope.js";
+import { checkedGraph } from "../graph/raw-writes.js";
 
 export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "invites" | "sphinx" | "provides" | "graphTypes">;
 
@@ -188,7 +189,8 @@ export function graphTypesResolver(cache: Pick<PackageCache, "dirOf">): (u: Pick
  * A custom step no package shipped, behind what it may not hold: the
  * trials (an admin's page, or a budgeted job's `knowledge/*` steps, start
  * them) and the node claims as anyone's own (bound to its context, as a
- * model's: stamped `ai`, never sealed). Who runs it never widens that.
+ * model's: stamped `ai`, never sealed). Who runs it never widens that. Its
+ * raw graph writes name their types (src/graph/raw-writes.ts).
  */
 export function holdStep(def: AnyStepDef): AnyStepDef {
   const out: Record<string, unknown> = { ...def };
@@ -201,10 +203,14 @@ export function holdStep(def: AnyStepDef): AnyStepDef {
 
 function heldContext(ctx: StepContext<any> | undefined): StepContext<any> {
   const services = ctx?.services as Record<string, unknown> | undefined;
-  if (!ctx || !services || typeof services !== "object" || (!("trials" in services) && !("nodeClaims" in services))) return ctx as StepContext<any>;
+  if (!ctx || !services || typeof services !== "object" || (!("trials" in services) && !("nodeClaims" in services) && !services["graph"])) return ctx as StepContext<any>;
   const { trials: _trials, nodeClaims, ...rest } = services;
   const held = { ...ctx, frame: undefined, app: undefined, agentTool: true } as StepContext<any>;
-  const view = { ...rest, ...(nodeClaims ? { nodeClaims: boundNodeClaims(nodeClaims as NodeClaimsCapability, held) } : {}) };
+  const view = {
+    ...rest,
+    ...(nodeClaims ? { nodeClaims: boundNodeClaims(nodeClaims as NodeClaimsCapability, held) } : {}),
+    ...(services["graph"] ? { graph: checkedGraph(services["graph"] as GraphBackend, ctx) } : {}),
+  };
   UNFENCED.set(view, unfencedServicesOf(services));
   return { ...ctx, services: view };
 }
@@ -335,8 +341,9 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
       : {}),
     ...heldToItsRun(services, ctx, type, fence),
     // The graph as its package: its own private domains are its to read and
-    // write through every graph door it calls (src/graph/scope.ts).
-    ...(services["graph"] ? { graph: ownedBy(services["graph"] as GraphBackend, fence.package) } : {}),
+    // write through every graph door it calls (src/graph/scope.ts); its own
+    // raw writes name their types (src/graph/raw-writes.ts).
+    ...(services["graph"] ? { graph: checkedGraph(ownedBy(services["graph"] as GraphBackend, fence.package), ctx) } : {}),
     ...(services["sphinx"] && keepsSphinx(ctx, fence) ? { sphinx: services["sphinx"] } : {}),
     // Its node files are its package's folder (src/node-files.ts).
     ...(services["nodeFiles"] ? { nodeFiles: nodeFilesAs(services["nodeFiles"] as NodeFilesCapability, fence.package) } : {}),

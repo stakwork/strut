@@ -8,6 +8,8 @@ export interface TypeSchema {
   description: string;
   attributes: Record<string, string>;
   inherited_attributes?: Record<string, string>;
+  /** The package that keeps this type to itself: shown to an admin, written by nobody here. */
+  keptBy?: string;
 }
 
 export interface AttributeField {

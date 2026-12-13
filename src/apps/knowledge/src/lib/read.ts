@@ -72,7 +72,7 @@ export interface OntologyData {
 /** The ontology: every domain type `graph/get-ontology` names (with attributes), counted with `graph/find`. */
 export async function readOntology(client: StrutClient): Promise<OntologyData> {
   const o = answer<{
-    node_types?: Record<string, Array<{ type: string; description?: string; attributes?: Record<string, string>; inherited_attributes?: Record<string, string> }>>;
+    node_types?: Record<string, Array<{ type: string; description?: string; attributes?: Record<string, string>; inherited_attributes?: Record<string, string>; kept_by?: string }>>;
   }>("graph/get-ontology", await client.run("graph/get-ontology", { include_attributes: true }));
   const raw = Object.values(o.node_types ?? {})
     .flat()
@@ -89,6 +89,7 @@ export async function readOntology(client: StrutClient): Promise<OntologyData> {
         description: typeDescription(t.description),
         attributes: attrs,
         ...(t.inherited_attributes ? { inherited_attributes: t.inherited_attributes } : {}),
+        ...(t.kept_by ? { keptBy: t.kept_by } : {}),
       };
     })
     .sort((a, b) => (a.type === TREE_TYPE ? -1 : b.type === TREE_TYPE ? 1 : a.type.localeCompare(b.type)));

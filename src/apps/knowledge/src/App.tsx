@@ -112,6 +112,8 @@ function Knowledge() {
   const ontology = useOntology();
   const types = ontology.data?.types ?? [];
   const schemas = ontology.data?.schemas ?? [];
+  /** The types a node may be made in: not one another package keeps to itself. */
+  const creatable = schemas.filter((s) => !s.keptBy);
   // The learning loop: the dream's changes waiting on a person, and the claims not held.
   const proposed = useChanges();
   const claimed = useClaimed();
@@ -268,7 +270,7 @@ function Knowledge() {
         {total > 0 && <span className="text-xs tabular-nums text-muted-foreground">{total.toLocaleString()} nodes</span>}
         <span className="flex-1" />
         {(q.isFetching || ontology.isFetching) && tree && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
-        {admin && schemas.length > 0 && (
+        {admin && creatable.length > 0 && (
           <button
             type="button"
             onClick={() => {
@@ -489,7 +491,7 @@ function Knowledge() {
               </div>
             )}
 
-            {!changes && !dreams && creating && admin && schemas.length > 0 && (
+            {!changes && !dreams && creating && admin && creatable.length > 0 && (
               <section
                 className={cn(
                   "absolute z-40 flex flex-col overflow-hidden bg-background",
@@ -498,7 +500,7 @@ function Knowledge() {
                 data-testid="create-pane"
               >
                 <CreateNodePanel
-                  schemas={schemas}
+                  schemas={creatable}
                   defaultType={openType ?? undefined}
                   onCreated={(n) => {
                     setCreating(false);

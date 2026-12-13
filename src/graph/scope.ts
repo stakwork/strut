@@ -54,6 +54,9 @@ export interface ReaderList {
    *  below): hidden from this reader as `exclude_domains` are. Set by the
    *  views here, never by a host, and they never turn raw queries off. */
   private_domains?: string[];
+  /** Other packages' private domains this reader SEES but may not write:
+   *  Knowledge's admin page (`readsPrivate`). Set by the views here alone. */
+  read_only_domains?: string[];
 }
 
 /**
@@ -67,10 +70,15 @@ export interface ReaderList {
  * typed read leaves them out, as a host's `exclude_domains` does, and a
  * write that names one, or a node of one, is refused.
  *
+ * One reader sees them, read-only: strut's own Knowledge page shown to an
+ * admin, in its own calls (`readsPrivate`). Its writes are refused as
+ * anyone else's are.
+ *
  * What it does not hold: a raw read-only query (`graph/query`), whose rows
  * carry nothing to filter by, still reads them (ruled 2026-12-10: raw
- * queries stay open); and code that takes the backend off the bag itself
- * (`ctx.services.graph.nodes`, a member's own step) is not a door.
+ * queries stay open). Step code strut does not ship gets a graph whose
+ * typed writers are guarded the same way and whose raw writes name their
+ * types (./raw-writes.ts `checkedGraph`).
  *
  * `all()` is the box's map as the last package write left it: lowercase
  * domain → the package that keeps it.
@@ -125,7 +133,7 @@ export function listFor(readers: GraphReaders | undefined, kind: ReaderKind): Re
 export interface ReaderCtx {
   agentTool?: boolean;
   aiAuthored?: boolean;
-  app?: { firstParty?: true };
+  app?: { firstParty?: true; name?: string; admin?: true };
   /** Started from inside another run (`StepContext.nested`): never a page's own call. */
   nested?: true;
   workflow?: string;
@@ -140,6 +148,18 @@ export interface ReaderCtx {
  *  here as text since this file imports nothing at runtime; scope.test.ts holds the two equal. A page's own
  *  call is that run with an app, never one started from inside another (`nested`, src/run-step.ts `pageCall`). */
 export const PAGE_CALL = "__run_step__";
+
+/** Strut's own Knowledge page (`KNOWLEDGE_APP`, src/apps/knowledge-seed.ts), as text for the same reason. */
+export const KNOWLEDGE_PAGE = "strut/knowledge";
+
+/** Knowledge's page shown to an admin, in a call of its own (as
+ *  src/apps/tools.ts `knowledgeAdminPage` reads the page): it reads every
+ *  package's private domains, and writes none of them. Never a run the page
+ *  launches. */
+export function readsPrivate(ctx: ReaderCtx | undefined): boolean {
+  const run = ctx?.workflow ?? ctx?.path?.split("/")[0];
+  return ctx?.app?.name === KNOWLEDGE_PAGE && ctx.app.firstParty === true && ctx.app.admin === true && run === PAGE_CALL && !ctx.nested;
+}
 
 export function readerKindOf(ctx: ReaderCtx | undefined, readers: GraphReaders | undefined): ReaderKind {
   const run = ctx?.workflow ?? ctx?.path?.split("/")[0];
@@ -362,10 +382,14 @@ function hiddenFrom(privates: PrivateDomains | undefined, owner: string | undefi
   return out.sort();
 }
 
-/** A list with the private domains its reader may not see. */
-function withHidden(list: ReaderList | undefined, hidden: string[]): ReaderList | undefined {
-  return hidden.length ? { ...(list ?? { namespaces: [ALL_NAMESPACES] }), private_domains: hidden } : list;
+/** A list with the private domains its reader may not see, or (`readOnly`)
+ *  may see and not write. */
+function withHidden(list: ReaderList | undefined, hidden: string[], readOnly = false): ReaderList | undefined {
+  return hidden.length ? { ...(list ?? { namespaces: [ALL_NAMESPACES] }), [readOnly ? "read_only_domains" : "private_domains"]: hidden } : list;
 }
+
+/** Every domain a list may not write: the hidden and the read-only. */
+const unwritable = (list: ReaderList | undefined): string[] => [...(list?.private_domains ?? []), ...(list?.read_only_domains ?? [])];
 
 /** The writer under a guard, so a view made from a guarded one wraps the
  *  writer itself and never another reader's guard. */
@@ -459,7 +483,7 @@ export function scopedBackend<B extends GraphBackend>(b: B, list: ReaderList | u
   const out = {
     ...b,
     // Another package's private domains: not written through this view.
-    ...(list?.private_domains?.length ? guardedWriters(b, reader, list.private_domains, info?.privates) : {}),
+    ...(unwritable(list).length ? guardedWriters(b, reader, unwritable(list), info?.privates) : {}),
     reader: scope ? reader.withScope!(scope) : reader,
     async query(cypher: string, params?: Params): Promise<Row[]> {
       if (branch) throw new BranchRawQueryRefused();
@@ -544,6 +568,21 @@ export function withoutPrivate<S extends { type: string; domain?: unknown }, E e
   return gone.size ? { schemas: data.schemas.filter((s) => !gone.has(s.type)), edges: data.edges.filter((e) => !gone.has(e.source_type) && !gone.has(e.target_type)) } : data;
 }
 
+/** The types among `schemas` this view reads but may not write (its
+ *  `read_only_domains`: Knowledge's admin page), each with the package that
+ *  keeps it. Empty for every other view. */
+export function keptTypes(b: unknown, schemas: ReadonlyArray<{ type: string; domain?: unknown }>): Map<string, string> {
+  const info = infoOf(b);
+  const ro = new Set(info?.list?.read_only_domains ?? []);
+  const out = new Map<string, string>();
+  if (!ro.size) return out;
+  for (const s of schemas) {
+    const d = typeof s.domain === "string" ? s.domain.toLowerCase() : undefined;
+    if (d && ro.has(d)) out.set(s.type, info?.privates?.all().get(d) ?? d);
+  }
+  return out;
+}
+
 /** A view pinned to one reader (the builder's tools, an app's), from a
  *  wired view, held to what that reader may see, the private domains
  *  among it (`pkg`: the package the reader is, an app's own);
@@ -558,12 +597,43 @@ export function pinnedTo<B extends GraphBackend>(g: B | undefined, kind: ReaderK
  *  domains of every package but the caller's own. A backend that is no
  *  view (no `graphReaders` and no private domains, or one handed in as it
  *  is) is held only to the asks. */
-export function graphFor<B extends GraphBackend>(g: B, ctx: ReaderCtx | undefined, ask: Narrowing = {}): B {
+export function graphFor<B extends GraphBackend>(given: B, ctx: ReaderCtx | undefined, ask: Narrowing = {}): B {
+  // A step strut ships runs its own Cypher: never held to the raw-write check
+  // a package's or a member's step code is (./raw-writes.ts), only to this view.
+  const g = unchecked(given);
   const n: Narrowing = { ...(ask.exclude_domains?.length ? { exclude_domains: ask.exclude_domains } : {}), ...(ask.namespace && g.kind === "ladybug" ? { namespace: ask.namespace } : {}) };
   const info = infoOf(g);
   const base = info?.readers ? listFor(info.readers, info.kind ?? readerKindOf(ctx, info.readers)) : undefined;
-  const list = withHidden(narrowed(base, n), hiddenFrom(info?.privates, info?.owner ?? ctx?.package));
+  const list = withHidden(narrowed(base, n), hiddenFrom(info?.privates, info?.owner ?? ctx?.package), readsPrivate(ctx));
   return list ? scopedBackend(g, list) : g;
+}
+
+/** Where a raw-write-checked graph (./raw-writes.ts `checkedGraph`) keeps
+ *  the graph it was made from. Not registered: no step reaches it by name. */
+export const UNCHECKED = Symbol("strut.graph.unchecked");
+
+/** The graph a raw-write-checked one was made from; any other as it is. */
+export function unchecked<B>(g: B): B {
+  return ((g && typeof g === "object" ? (g as Record<symbol, unknown>)[UNCHECKED] : undefined) as B | undefined) ?? g;
+}
+
+/** The private domains a step may not write on `g`'s box: every package's
+ *  but its own (the view's package, else the frame's). */
+export function unwritableFor(g: unknown, ctx: ReaderCtx | undefined): string[] {
+  const info = infoOf(g);
+  return hiddenFrom(info?.privates, info?.owner ?? ctx?.package);
+}
+
+/** The package that keeps `domain` on `g`'s box, if any. */
+export function keeperOf(g: unknown, domain: string): string | undefined {
+  return infoOf(g)?.privates?.all().get(domain.toLowerCase());
+}
+
+/** `g`'s writers refusing any write into `hidden`, as every door's view's
+ *  are (`guardedWriters`). */
+export function writersGuarded<B extends GraphBackend>(g: B, hidden: readonly string[]): Pick<B, "nodes" | "edges"> {
+  const info = infoOf(g);
+  return guardedWriters(g, info?.reader ?? g.reader, hidden, info?.privates);
 }
 
 /** The reader for one kind on a host's backend (the `/graph/*` routes). */

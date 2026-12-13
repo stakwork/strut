@@ -4448,8 +4448,26 @@ in one of its workflows or apps. For anyone else:
 | `graph/delete-node` on a node of one | `NOT_FOUND` (the node is not there to this caller) |
 | `graph/create-schema` of a type in the domain, or on a type in it | refused: `the domain "<d>" is <package>'s own` |
 
+One page reads them: strut's own Knowledge page (`strut/knowledge`) shown
+to an admin, in its own calls. Its reads answer as the package's do, and
+`graph/get-ontology` marks each type in the domain `kept_by: "<package>"`;
+its writes are refused as in the table (a delete too, with the refusal).
+
 A raw read-only query (`graph/query`) still reads them: its rows carry
-nothing to filter by. The install is `409 package_conflict` when a domain
+nothing to filter by.
+
+**Raw writes name their types.** A step strut does not ship (a package's,
+one a member or the builder wrote) may run Cypher through
+`ctx.services.graph.query` and `tx`. A write runs only when every node it
+deletes, sets, removes, makes or links comes from a pattern that names its
+type (`(n:Type)` on Neo4j, `(n:Node {node_type: 'Type'})` on a LadybugDB
+file), and no type it names is in another package's private domain; else it
+throws `raw graph write refused: <why>`. Label expressions, procedure calls,
+`apoc`, `LOAD`, and schema and admin statements are refused in a write, but
+a Neo4j index or constraint. That step's `graph.nodes` and `graph.edges`
+refuse another package's private nodes, as the table says.
+
+The install is `409 package_conflict` when a domain
 is another package's already, when no graph type of the package is in it,
 or when a type that is not the package's is in it (in the set, or on this
 graph already). `GET /packages` lists them as `privateDomains`.

@@ -77,6 +77,8 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
   const [note, setNote] = useState<string | null>(null);
   const n = q.data;
   const schema = useMemo(() => (n ? schemas.find((s) => s.type === n.node_type) : undefined), [schemas, n]);
+  /** An admin writes it, unless another package keeps its type to itself. */
+  const writes = admin && !schema?.keptBy;
   const fields = useMemo(() => (n ? editableFields(schema, n.properties, "edit") : []), [schema, n]);
   const attrs = useMemo(() => (n ? displayAttributes(n.properties, schema) : []), [n, schema]);
 
@@ -173,7 +175,12 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
             With parents
           </button>
         )}
-        {admin && (
+        {admin && schema?.keptBy && (
+          <span className="whitespace-nowrap px-1.5 text-xs text-muted-foreground" title={`Kept by ${schema.keptBy}`} data-testid="read-only-node">
+            Read-only
+          </span>
+        )}
+        {writes && (
           <button
             type="button"
             onClick={() => (editing ? setEditing(false) : startEdit())}
@@ -187,7 +194,7 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
             {wide && "Edit"}
           </button>
         )}
-        {admin && (
+        {writes && (
           <button
             type="button"
             onClick={() => {

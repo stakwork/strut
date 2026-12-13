@@ -4,12 +4,12 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import { graphCtx, errText } from "./_shared.js";
 import { THING_TYPE } from "../../../graph/strut-schemas.js";
 import { untypedOut } from "../../../graph/search.js";
-import { withoutPrivate } from "../../../graph/scope.js";
+import { keptTypes, withoutPrivate } from "../../../graph/scope.js";
 /** Same reduction as jarvis/get-ontology: filter "*"/deleted schemas, group
  *  node types by (lowercased) domain ("ungrouped" for null), derive the
  *  sorted domains list, and optionally append deduped compact edge triples
  *  sorted by edge_type. */
-function buildOntologyPayload(schemaData: any, includeEdges: boolean, includeAttributes: boolean) {
+function buildOntologyPayload(schemaData: any, includeEdges: boolean, includeAttributes: boolean, kept: ReadonlyMap<string, string> = new Map()) {
   const schemas: any[] = schemaData?.schemas ?? [];
   const rawEdges: any[] = schemaData?.edges ?? [];
   // The types a search must name (or name the domain of) to find: their own
@@ -27,6 +27,8 @@ function buildOntologyPayload(schemaData: any, includeEdges: boolean, includeAtt
         _domain: s.domain ? (s.domain as string).toLowerCase() : null,
         description: td.trim() !== "" ? td : desc,
         ...(named.has(s.type) ? { untyped_search: false } : {}),
+        // Another package's private type this caller reads and may not write.
+        ...(kept.has(s.type) ? { kept_by: kept.get(s.type) } : {}),
         ...(includeAttributes && {
           attributes: (s.attributes ?? {}) as Record<string, string>,
           inherited_attributes: (s.inherited_attributes ?? {}) as Record<string, string>,
@@ -107,7 +109,7 @@ export default defineStep({
       const domains = cfg.domains?.split(",").map((d) => d.trim()).filter(Boolean);
       // Another package's private domains are not this caller's to see (src/graph/scope.ts).
       const data = withoutPrivate(b, await b.reader.listSchemas(domains && domains.length ? { domains } : {}));
-      return buildOntologyPayload(data, cfg.include_edges ?? false, cfg.include_attributes ?? false);
+      return buildOntologyPayload(data, cfg.include_edges ?? false, cfg.include_attributes ?? false, keptTypes(b, data.schemas));
     } catch (e) {
       return errText("graph/get-ontology", e);
     }

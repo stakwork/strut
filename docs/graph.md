@@ -155,15 +155,26 @@ show: a task store's leases, verdicts and test answers.
   A write by ref_id costs one read of the node, only on a box that has a
   private domain. `graph/create-schema` refuses a type declared into the
   domain, and an extension of one in it (`privateTo`).
+- **Knowledge's admin page reads them, and writes none.** A call of strut's
+  own Knowledge page shown to an admin (`readsPrivate`: `strut/knowledge`,
+  first-party, `admin`, the page's own call, never a run it launches)
+  carries the other packages' domains as `ReaderList.read_only_domains`
+  instead: its reads see them, its writers are guarded as anyone's are.
+  `graph/get-ontology` marks each such type `kept_by: <package>`
+  (`keptTypes`), and the page offers no New, Edit or Delete on it. A
+  member's Knowledge page, every other page and every agent see nothing.
 - **The map** is the box's installed packages, read after every package
   write as the git hosts are (createStrut's `privateDomains`); every door
   asks it at each call, so an install takes effect at once.
+- **Step code that is not strut's own** (a package's step, a step a member
+  or the builder wrote) gets a graph whose typed writers refuse another
+  package's private nodes, and whose raw writes name their types (below).
 - **What it does not hold.** A raw read-only query (`graph/query`, the
-  builder's `graph_query`) still reads the nodes: its rows carry nothing to
-  filter by, and a private domain never turns raw queries off (ruled
-  2026-12-10; a host's own `exclude_domains` still does). Code that takes
-  the backend off the bag itself (`ctx.services.graph.nodes`, a step a
-  member wrote) is no door. The change feed still lists a private node's
+  builder's `graph_query`, a step's own `graph.query`) still reads the
+  nodes: its rows carry nothing to filter by, and a private domain never
+  turns raw queries off (ruled 2026-12-10; a host's own `exclude_domains`
+  still does). The engine's own handles on the bag (`graph.bolt`, the
+  node and edge engines) are no door. The change feed still lists a private node's
   id, type and time. An app in the public view shows the types it
   declares, whoever keeps them. A package that is uninstalled keeps
   nothing: its nodes stay, open to every reader.
@@ -172,6 +183,43 @@ show: a task store's leases, verdicts and test answers.
   package ships, and holds no type that is not its own, in the set or on
   this graph already. Each refusal is a `409`.
 - Tests: `src/packages/private-domains.test.ts`, on both engines.
+
+## Raw writes name their types
+
+Code strut does not ship runs its own Cypher through `ctx.services.graph`:
+`query`, and `run` inside `tx` (`checkedGraph` in `src/graph/raw-writes.ts`,
+handed out by the fence to a package's step and by `holdStep` to a step a
+member or the builder wrote). A read runs as it is. A write runs only when
+every node it deletes, sets, removes, makes or links comes from a pattern
+that names its type, and no type it names is in another package's private
+domain. `MATCH (n:Initiative {status: 'old'}) DETACH DELETE n` runs;
+`MATCH (n) WHERE n.updated_at < $t DETACH DELETE n` is refused (`raw graph
+write refused: …`, a `ScopeRefused`).
+
+- **A type** is a label on Neo4j (`Node`, `Data_Bank` and `Domain_*` name
+  none), and on a LadybugDB file the pattern's `node_type`:
+  `(n:Node {node_type: 'Initiative'})`, as `dialect.node` writes it. A
+  variable a typed pattern bound earlier in the same part of the query is
+  typed when named again, through `WITH n` and `WITH n AS m`; so is one an
+  `UNWIND` or `FOREACH` takes from `collect(n)` of a typed `n`. A
+  relationship is written when one of its ends is typed. Each side of a
+  `UNION`, each statement, and each subquery body has its own variables.
+- **Refused besides**: label expressions (`:A|B`, `:!A`, `:%`, a label in a
+  parameter), procedure calls and `apoc`, `LOAD`, and schema and admin
+  statements, but a Neo4j index or constraint (`CREATE`/`DROP INDEX`,
+  `CONSTRAINT`), which a package manages (neo4j-optimiser).
+- **It reads the text**: it stops a write that forgot its types (the
+  cleanup that matches every node, the walk to whatever is linked), not
+  code set on getting around it. What it cannot follow it refuses: a
+  node reached through a relationship, a renamed value, a path's nodes.
+- **Strut's own steps are not held to it**: `graphFor` takes the graph a
+  checked one was made from (`UNCHECKED`), so `graph/*` and every lib step
+  a package calls with its context run their own Cypher, under the view's
+  guard as before. The typed writers' own statements are strut's too
+  (`inWriter`).
+- Tests: `src/graph/raw-writes.test.ts` (the reading), and
+  `src/packages/private-domains.test.ts` (a package's step, the owner's, a
+  member's, on both engines).
 
 ## Types an untyped search leaves out
 
