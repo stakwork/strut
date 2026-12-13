@@ -259,6 +259,7 @@ export const SCHEMA_COLUMNS: Readonly<Record<string, ColumnType>> = {
   embed: "BOOL",
   untyped_search: "BOOL",
   erase_on_delete: "BOOL",
+  find_by: "STRING[]",
   exact_key: "BOOL",
   attributes: "STRING",
   aliases: "STRING[]",

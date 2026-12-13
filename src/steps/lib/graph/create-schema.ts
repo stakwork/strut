@@ -28,7 +28,7 @@ export default defineStep({
     "values in a namespace are the same node (`node_key` is accepted as its old name). `index` (default: the key_spec attributes) lists the searchable attributes. " +
     "`title_key` names the attribute a node's title comes from, or a template like '{first} {last}' (default 'name'). " +
     "If the type ALREADY EXISTS this is add-only: attributes it lacks are added, nothing existing changes, and " +
-    "parent/key_spec/index are left alone (status 'Warning' with `added_attributes`) — except the rules role, identifiers, embed, untyped_search, erase_on_delete and key, which are set when given. Strut's own types (StrutRun, " +
+    "parent/key_spec/index are left alone (status 'Warning' with `added_attributes`) — except the rules role, identifiers, embed, untyped_search, erase_on_delete, find_by and key, which are set when given. Strut's own types (StrutRun, " +
     "StrutWorkflow, …) are a closed registry and cannot be created or extended. A type name or alias names ONE type: a name " +
     "that is already another type's name or alias is refused. On a LadybugDB file every attribute is a real column, so an " +
     "attribute name another type already holds with a different type (say `score` as int vs float) is refused. Edge types between node types are NOT " +
@@ -65,6 +65,10 @@ export default defineStep({
       .boolean()
       .optional()
       .describe("true: deleting a node of the type removes it, its edges and its vector for good, instead of hiding it; nothing is left to restore. For nodes copied from somewhere else that can be made again (an index of code). Inherited by subtypes. Default false."),
+    find_by: z
+      .array(z.string())
+      .optional()
+      .describe("The fields its nodes are looked up by with graph/find (e.g. ['status', 'owner']): each gets an index, so a lookup reads the nodes that match instead of every node of the type. One-value attributes of the type. Not inherited."),
     key: z
       .string()
       .optional()
@@ -115,6 +119,7 @@ export default defineStep({
         embed: cfg.embed,
         untyped_search: cfg.untyped_search,
         erase_on_delete: cfg.erase_on_delete,
+        find_by: cfg.find_by,
         key: cfg.key,
       });
       // No provenance marker: a Schema node is ontology, not data (not a

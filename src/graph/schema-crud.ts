@@ -32,7 +32,10 @@
  * search that names no type and no domain (search.ts `untypedOut`). One is
  * read by a delete: `erase_on_delete: true` removes a node of the type, its
  * edges and its vector, where any other type's is hidden
- * (`NodeWriter.deleteNode`). An edge type's
+ * (`NodeWriter.deleteNode`). One is read by nobody but the database:
+ * `find_by` lists the fields the type's nodes are looked up by, and on
+ * Neo4j each gets an index (`ensureFindIndexes`), so a `graph/find` on one
+ * reads the nodes that match, not every node of the type. An edge type's
  * `temporal` and `cardinality` are rules on its edge rules
  * (`SchemaResolver.createEdgeSchema`), never on a node type.
  *
@@ -42,7 +45,7 @@
  * `key_spec`, `index`) are never touched. That is what lets a workflow add
  * `verdict` to a jarvis-seeded `Claim` without editing the ontology by hand.
  * The rules are the exception: a `role`, `embed`, `identifiers`,
- * `untyped_search` or `erase_on_delete` given is set, and a `key` given re-keys every node of the type. Both check the
+ * `untyped_search`, `erase_on_delete` or `find_by` given is set, and a `key` given re-keys every node of the type. Both check the
  * stored nodes first — two live nodes sharing an identifier value, or two
  * nodes the new key would give one key, refuse the change, and nothing is
  * written.
@@ -60,7 +63,8 @@
  */
 import { randomUUID } from "node:crypto";
 import type { EngineLike, GraphEngine, GraphKind } from "./engine.js";
-import { asEngine } from "./neo4j-engine.js";
+import type { Bolt } from "./bolt.js";
+import { asEngine, storedName } from "./neo4j-engine.js";
 import { GraphValidationError, composeNodeKey, keyedByRef, refNodeKey } from "./node-writer.js";
 import { NODE_ROLES, isNodeRole, type NodeSchema, type SchemaResolver } from "./schema-resolver.js";
 import { SEARCH_TEXT_INDEX, domainSearchTextIndexDdl, schemaStatement } from "./schema-seed.js";
@@ -138,6 +142,10 @@ export interface NodeSchemaInput {
    *  for good, instead of hiding it; nothing is left to restore. For nodes
    *  copied from somewhere else, which can be made again. Inherited (false). */
   erase_on_delete?: boolean;
+  /** The fields its nodes are looked up by (`graph/find`'s `where`): on
+   *  Neo4j each gets an index. Scalar attributes of the type. Not inherited:
+   *  a subtype names its own. */
+  find_by?: string[];
   /** The type's key: `-`-joined attribute tokens like `key_spec`, or
    *  `ref_id` (every write a new node). Unlike `key_spec`, on an existing
    *  type a different key re-keys its nodes. */
@@ -171,8 +179,8 @@ export interface NodeSchemaResult {
   /** Full effective attribute map after the write (inherited included). */
   attributes: Record<string, string>;
   /** The rules an existing schema had changed (`role`, `embed`,
-   *  `untyped_search`, `erase_on_delete`, `identifiers`, `key_spec`); empty
-   *  on create. */
+   *  `untyped_search`, `erase_on_delete`, `identifiers`, `find_by`,
+   *  `key_spec`); empty on create. */
   changed: string[];
   /** Nodes given a new key by a change of `key`. */
   rekeyed: number;
@@ -290,8 +298,8 @@ export function planNodeSchema(input: NodeSchemaInput, kind?: GraphKind, known: 
 const REF_KEY = "ref_id";
 
 /** The node rules an input sets, checked: a known role, a boolean embed,
- *  untyped_search and erase_on_delete, identifiers that are scalar
- *  attributes of the type. */
+ *  untyped_search and erase_on_delete, identifiers and find_by that are
+ *  scalar attributes of the type. */
 function planRules(type: string, input: NodeSchemaInput, typeOf: (attr: string) => string | undefined): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (input.role !== undefined) {
@@ -320,7 +328,34 @@ function planRules(type: string, input: NodeSchemaInput, typeOf: (attr: string) 
     }
     out["identifiers"] = ids;
   }
+  if (input.find_by !== undefined) {
+    if (!Array.isArray(input.find_by)) throw new GraphValidationError("WRONG_TYPE", type, "find_by is a list of attribute names", "find_by");
+    const fields = [...new Set(input.find_by.map((x) => String(x).trim()).filter(Boolean))].sort();
+    for (const f of fields) {
+      const t = typeOf(f);
+      if (!t) throw new GraphValidationError("UNKNOWN_ATTRIBUTE", type, `find_by field ${f} is not a declared attribute`, "find_by");
+      if (/^\??(list|complex)$/.test(t)) throw new GraphValidationError("WRONG_TYPE", type, `find_by field ${f} is a ${t}: a lookup compares one value`, "find_by");
+    }
+    out["find_by"] = fields;
+  }
   return out;
+}
+
+/**
+ * On Neo4j, an index for each field a type is looked up by (`find_by`), on
+ * the type's own label: what `graph/find` and a package's own query match
+ * on. Each is `IF NOT EXISTS`, so a type registered again (a package's
+ * update) makes only what is missing, and one a box lost comes back. An
+ * index is never dropped: a field taken off the list keeps its index, as a
+ * type keeps an attribute. A LadybugDB file keeps no index but its key's,
+ * so there the list is only recorded.
+ */
+export async function ensureFindIndexes(bolt: Bolt, schema: Pick<NodeSchema, "type" | "attributes">, fields: readonly string[]): Promise<void> {
+  if (!TYPE_LABEL.test(schema.type)) return;
+  for (const f of fields) {
+    if (!IDENT.test(f)) continue;
+    await schemaStatement(bolt, `CREATE INDEX IF NOT EXISTS FOR (n:\`${schema.type}\`) ON (n.\`${storedName(schema, f)}\`)`);
+  }
 }
 
 /**
@@ -417,6 +452,10 @@ export async function createNodeSchema(e: EngineLike, resolver: SchemaResolver, 
 
   resolver.invalidate();
   const schema = await resolver.schema(result.type);
+  // The lookups' indexes whenever the list is given, new or not: a type
+  // registered again makes what is missing.
+  const findBy = plan.flat["find_by"];
+  if (bolt && schema && Array.isArray(findBy) && findBy.length) await ensureFindIndexes(bolt, schema, findBy as string[]);
   return {
     created: result.created,
     ref_id: result.ref_id,
@@ -431,7 +470,7 @@ export async function createNodeSchema(e: EngineLike, resolver: SchemaResolver, 
 }
 
 /** The rules an extend may change (`key_spec` through `key`, `planRekey`). */
-const RULE_KEYS = ["role", "embed", "untyped_search", "erase_on_delete", "identifiers"] as const;
+const RULE_KEYS = ["role", "embed", "untyped_search", "erase_on_delete", "identifiers", "find_by"] as const;
 
 /** Refuse identifiers two live nodes of the type share in one namespace. */
 function refuseSharedIdentifiers(engine: GraphEngine, schema: NodeSchema, ids: string[], nodes: Array<{ ref_id: string; props: Record<string, unknown> }>): void {

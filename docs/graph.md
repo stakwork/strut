@@ -81,7 +81,7 @@ the edge rules (closed Strut registry for Strut sources, the resolver's edge sch
 
 ### `src/graph/schema-crud.ts`
 
-createNodeSchema(): register a non-Strut node type like jarvis POST /v2/schema (its rules `role`, `embed`, `identifiers`, `key`, `untyped_search` and `erase_on_delete`, each set on an existing type when given) (parent, attribute grammar, node_key, CHILD_OF, constraint) or add-only extend an existing one, on both engines (on Ladybug a new attribute is a new column); on Ladybug a name or `aliases` entry that is already another type's name or alias is refused, and a `managed_by` type only takes its owner (plans/memory-in-workspace-graph.md decision 9; `SchemaSource.typesNamed`, Ladybug's — Neo4j keeps jarvis's rules)
+createNodeSchema(): register a non-Strut node type like jarvis POST /v2/schema (its rules `role`, `embed`, `identifiers`, `key`, `untyped_search`, `erase_on_delete` and `find_by`, each set on an existing type when given; `ensureFindIndexes`, below) (parent, attribute grammar, node_key, CHILD_OF, constraint) or add-only extend an existing one, on both engines (on Ladybug a new attribute is a new column); on Ladybug a name or `aliases` entry that is already another type's name or alias is refused, and a `managed_by` type only takes its owner (plans/memory-in-workspace-graph.md decision 9; `SchemaSource.typesNamed`, Ladybug's — Neo4j keeps jarvis's rules)
 
 ### `src/graph/exact-key-migration.ts`
 
@@ -300,3 +300,36 @@ after every lookup.
 - Turning it on erases nothing already deleted: a node hidden before stays
   hidden until something removes it. strut's own types (a closed registry)
   do not take it. A graph where no type says it deletes exactly as before.
+
+## Types looked up by a field
+
+A type may say `find_by: [field, …]` (`graph/create-schema`, a package's
+`graph/<Type>.yaml`): the fields its nodes are looked up by, with
+`graph/find`'s `where` or a package's own query. On Neo4j each gets an index
+on the type's label, so such a lookup reads the nodes that match instead of
+every node of the type. Without one, a package whose records grow with use
+(the Stakwork package's turns at tasks, one per worker per task, ever) gets
+slower at every lookup as its history grows.
+
+- **Stored** on the Schema, as `untyped_search` is: a list property on
+  Neo4j, a `find_by STRING[]` column on a LadybugDB file (added at open), in
+  `SCHEMA_CORE_PROPERTIES`. Each field is a one-value attribute of the type,
+  its own or inherited (not a `list` or `complex`). Not inherited: a
+  subtype's nodes carry its own label, so it names its own. Setting it on an
+  existing type is a rule change (`changed: ["find_by"]`); a type file or a
+  create-schema without the line leaves it as it is.
+- **The indexes** (`ensureFindIndexes`, schema-crud.ts): one range index per
+  field, `CREATE INDEX IF NOT EXISTS FOR (n:<Type>) ON (n.<field>)`, made
+  whenever the list is given, on a new type or one that exists, so a
+  package's every install and update makes what is missing. Neo4j builds an
+  index in the background; lookups read every node until it is online. An
+  index is never dropped: a field taken off the list keeps its index, as a
+  type keeps an attribute.
+- **A LadybugDB file** keeps no index but a table's key (0.21.2: "HASH
+  indexes are currently supported only on node primary keys"), so there the
+  list is only recorded, and a lookup scans the type's column.
+- **A lookup by key**: `getNodeByKey` (graph/get by `node_type` + `name`)
+  matches on the type's label, whose `node_key` index finds the node. Until
+  2026-12-12 it matched on `Data_Bank`, which has no `node_key` index, and
+  read every node in the graph.
+- Tests: `src/graph/find-by.test.ts`, on both engines.
