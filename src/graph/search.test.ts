@@ -246,6 +246,10 @@ describe("search helpers (pure)", () => {
       serializeNode({ labels: ["Concept"], properties: { ref_id: "c", key: "k", search_text: "x", created_at: 7, title: "T", name: "n" } }),
       { ref_id: "c", node_type: "Concept", created_at: 7, date_added_to_graph: 7, properties: { title: "T", name: "n" } },
     );
+    assert.deepEqual(
+      serializeNode({ labels: ["Concept"], properties: { ref_id: "c2", key: "k2", search_text: "x", created_at: 7, updated_at: 12, created_by: "ada", title: "T", name: "n" } }),
+      { ref_id: "c2", node_type: "Concept", created_at: 7, updated_at: 12, created_by: "ada", date_added_to_graph: 7, properties: { created_by: "ada", title: "T", name: "n" } },
+    );
     // A jarvis Concept on Neo4j: its own created_at is a field, the core stamp is date_added_to_graph.
     const own = serializeNode({ labels: ["Concept", "Data_Bank"], properties: { ref_id: "c", date_added_to_graph: 9, created_at: "2024-01-01" } });
     assert.equal(own.created_at, 9);

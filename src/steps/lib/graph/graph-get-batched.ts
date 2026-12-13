@@ -46,7 +46,16 @@ export default defineStep({
         } catch {
           // best effort — edges stays {}
         }
-        return { ref_id: raw.ref_id, node_type: raw.node_type, name: deriveNodeName(raw, properties), properties: raw.properties, edges };
+        return {
+          ref_id: raw.ref_id,
+          node_type: raw.node_type,
+          name: deriveNodeName(raw, properties),
+          ...(raw.created_at ? { created_at: raw.created_at } : {}),
+          ...(raw.updated_at ? { updated_at: raw.updated_at } : {}),
+          ...(raw.created_by ? { created_by: raw.created_by } : {}),
+          properties: raw.properties,
+          edges,
+        };
       } catch (err: any) {
         return { ref_id, error: `graph-get failed: ${err?.message ?? String(err)}` };
       }
