@@ -40,7 +40,7 @@ import type { RunStore } from "./store.js";
 import { summarizeFromEvents } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
 import type { ArtifactsCapability } from "./capabilities.js";
-import type { BuildInfo } from "./apps/build.js";
+import { withFileLinks, type BuildInfo } from "./apps/build.js";
 import { artifactIdOf } from "./artifact-refs.js";
 import type { PublicSurfaceService } from "./public-surface.js";
 import type { ListedRunnable, PublicSales } from "./public-runnable.js";
@@ -49,7 +49,8 @@ import { runsPage } from "./runs.js";
 import { searchWorkflows } from "./search.js";
 import { resolveStep } from "./steps/registry.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
-import { isPublicRunToken, presentedRunToken, publicRunToken, VISITOR_HEADER, visitorOf } from "./auth.js";
+import { fileLinkOf, FILE_LINK_PREFIX, isPublicRunToken, presentedRunToken, publicRunToken, VISITOR_HEADER, visitorOf } from "./auth.js";
+import { smallPicture } from "./file-links.js";
 import { isPriced, runnableReserve } from "./public-runnable.js";
 import { parseAuthorization, tokenRefusal, type VerifiedToken } from "./l402.js";
 import { CREDIT_PURCHASE_MAX_USD, CREDIT_PURCHASE_MIN_USD, type Credit, type CreditRefusal } from "./public-credit.js";
@@ -319,6 +320,10 @@ export const PUBLIC_REQUESTS_PER_MINUTE = 1200;
 /** Tool calls one visitor address may make in a minute (beside launches'
  *  60): a call answers at once, and a priced one's 402 round trip counts. */
 export const PUBLIC_TOOL_CALLS_PER_MINUTE = 120;
+/** Reads of one run's files by link (`/public/files/`) in a minute, all
+ *  links together: their own budget, never a visitor's or a worker's, so a
+ *  scan's 600 thumbnails cost the worker none of their calls. */
+export const FILE_LINK_READS_PER_MINUTE = 2400;
 
 /** A credit refusal as the route answers it: its status, `code`, and a
  *  `Retry-After` when it says one. A 401 names the scheme. */
@@ -404,8 +409,10 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     // Reads, a visitor's page calling its app (`POST /public/mcp`), and a
     // launch and its cancel (plans/paid-runs.md §3).
     if (method !== "GET" && method !== "HEAD" && !(method === "POST" && PUBLIC_POST.test(c.req.path))) return next();
-    // An active worker's own budget (a key no address can be), else the address's.
-    const own = deps.budgetKey?.(c);
+    // A file link's read counts against its run's link budget; an active
+    // worker's against their own (a key no address can be), else the address's.
+    const linked = fileLinkOf(c);
+    const own = linked ? { key: `files:${linked.runId}`, limit: FILE_LINK_READS_PER_MINUTE } : deps.budgetKey?.(c);
     if (own ? overRequestBudget(`\0${own.key}`, own.limit) : overRequestBudget(visitorAddress(c))) {
       return c.json({ error: `too many requests: ${own?.limit ?? limit} a minute` }, 429, { "access-control-allow-origin": "*", "retry-after": "60" });
     }
@@ -630,7 +637,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     if (!deps.apps || !(await surface.get()).apps.some((a) => a.name === name)) return notPublic(c, `app "${name}"`);
     const doc = await deps.apps.document(name).catch(() => null);
     if (!doc) return notPublic(c, `app "${name}"`);
-    return c.body(doc.html, 200, { ...(deps.documentHeaders?.("dist/index.html") ?? { "content-type": "text/html; charset=utf-8" }), "cache-control": "no-cache" });
+    // Its pictures by link (src/file-links.ts), from the server it came from.
+    return c.body(withFileLinks(doc.html, baseOf(c)), 200, { ...(deps.documentHeaders?.("dist/index.html") ?? { "content-type": "text/html; charset=utf-8" }), "cache-control": "no-cache" });
   });
 
   app.get("/public/apps/:name{.+}", async (c) => {
@@ -823,6 +831,28 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
       if (err instanceof RunArchiveError) return c.json({ error: "this file cannot be read just now" }, 503);
       return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
     }
+  });
+
+  // A file link (auth.ts `fileLink`, src/file-links.ts): the one file of a
+  // run its token opens, until it runs out, with no key and no sign-in — a
+  // worker's page photo in their page's `<img>`. Kept by the phone until the
+  // link runs out. `?size=small`: a picture's small copy.
+  app.get(`${FILE_LINK_PREFIX}*`, async (c) => {
+    const linked = fileLinkOf(c);
+    if (!linked || !deps.artifacts) return c.json({ error: "this link opens no file: it may have run out" }, 404);
+    let bytes: Uint8Array;
+    try {
+      bytes = await deps.artifacts.read(linked.runId, linked.path);
+    } catch (err: any) {
+      if (err?.code === "ENOENT" || err?.code === "EISDIR") return c.json({ error: "that file is no longer there" }, 404);
+      if (err instanceof RunArchiveError) return c.json({ error: "this file cannot be read just now" }, 503);
+      return c.json({ error: "that file cannot be read" }, 400);
+    }
+    const left = Math.max(0, Number(c.req.query("u")) - Math.floor(Date.now() / 1000));
+    const kept = { "cache-control": `private, max-age=${left}` };
+    const small = c.req.query("size") === "small" ? await smallPicture(bytes) : null;
+    if (small) return c.body(new Uint8Array(small), 200, { ...deps.fileHeaders("small.jpg"), ...kept });
+    return c.body(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 200, { ...deps.fileHeaders(linked.path), ...kept });
   });
 
   // ── Launching (plans/paid-runs.md §3) ───────────────────────────────────
