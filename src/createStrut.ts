@@ -197,7 +197,7 @@ import {
 } from "./packages/install.js";
 import { holdsItsOwn, imagesOf, listInstalledPackages, withMissing, type InstalledPackage, type PackageHome } from "./packages/installed.js";
 import { boxGitHosts, gitSecretOf, STRUT_GIT_HOSTS, type GitHost, type GitHostsCapability, type GitSecretOf } from "./git-hosts.js";
-import { boxHumanProvider, humanTargetOf, HUMAN_PARK_PREFIX, type HumanAsks, type HumanProvider } from "./human-provider.js";
+import { boxHumanProvider, firstAsk, humanTargetOf, HUMAN_PARK_PREFIX, type HumanAsks, type HumanProvider } from "./human-provider.js";
 import { createInstallTracker, type InstallTracker } from "./packages/progress.js";
 import { checkBootPackages, installBootPackages, parseBootPackagesEnv, type BootPackage, type BootPackageOutcome } from "./packages/boot.js";
 import { createServe, lucideIconSvg, SERVE_FILE, SERVE_IMAGE_PATH, SERVE_POLL_MINUTES, serveRefOf, servedHtml, type ServeRef, type ServeService } from "./packages/serve.js";
@@ -2892,6 +2892,25 @@ export async function createStrut<TServices = unknown>(
       customer: isCustomer,
       // Strut's own invites count as the package's that answers `human` here.
       humanProvider: () => humanProvider?.package,
+    }),
+    // Work a person starts (src/human-provider.ts): the package that answers
+    // `human` starts, for the person who takes it up, a run of a workflow
+    // whose first step asks them for it, as the workflow's owner.
+    humanStart: (pkg, caller) => ({
+      async start(q) {
+        if (humanProvider?.package !== pkg) throw new Error(`human_start_fenced: ${pkg} does not answer the human step here, so it starts no work for a person`);
+        if (!caller.actor) throw new Error("human_start_fenced: work is started for the person who takes it up, and this call has none");
+        const flow = await workspace.getWorkflow(q.workflow).catch(() => null);
+        if (!flow || flow.sealed) throw new Error(`unknown_workflow: no workflow ${q.workflow} here`);
+        const path = firstAsk(flow, q.task);
+        if (!path) throw new Error(`not_started_by_a_person: ${q.workflow} does not begin by asking for ${q.task} with every other step after it`);
+        const ready = await launchable(q.workflow);
+        if ("problem" in ready) throw new Error(`start_refused: ${ready.problem}`);
+        // As its owner, who pays for what it does, never the person who started it.
+        const owner = await standingPayer(q.workflow);
+        const launched = await runsCap.launch({ workflow: q.workflow, ...(q.key ? { key: q.key } : {}) }, owner ? { actor: owner, principal: owner } : {});
+        return { workflow: q.workflow, runId: launched.runId, path, ...(launched.existing ? { existing: true as const } : {}) };
+      },
     }),
   };
   /** The workspace's registry: core, lib and its custom steps, a step a

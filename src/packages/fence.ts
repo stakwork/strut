@@ -61,6 +61,12 @@
  * lists and cancels only its own invites, on an admin's call from its own
  * page, and learns which of them a person came in by.
  *
+ * And WORK A PERSON STARTS (src/human-provider.ts): the package that
+ * answers `human` here has `ctx.services.humanStart`, bound to the call's
+ * person, to start a run of a workflow whose first step asks them for that
+ * work, as the workflow's owner. Strut checks, at each call, that the
+ * package still answers `human` and the workflow runs nothing before it asks.
+ *
  * And the graph: its `graph` is the bag's view as ITS package (`ownedBy`,
  * src/graph/scope.ts), so the graph domains its package keeps to itself
  * (`private.domains`) are its to read and write, and every other
@@ -86,16 +92,20 @@ import { readPackage } from "./format.js";
 import { nodeFilesAs, type NodeFilesCapability } from "../node-files.js";
 import type { PayDoor } from "../payments/package-pay.js";
 import type { InvitesDoor } from "../payments/package-invites.js";
+import type { HumanStart } from "../human-provider.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { ownedBy } from "../graph/scope.js";
 
 export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "invites" | "sphinx" | "provides" | "graphTypes">;
 
 /** What strut hands the fence for a package's steps alone, never the shared
- *  bag: `pay` and `invites`, each for a package that holds its grant. */
+ *  bag: `pay` and `invites`, each for a package that holds its grant; and
+ *  `humanStart`, for a package that answers `human` (src/human-provider.ts),
+ *  bound to it and to the call's person. */
 export interface FenceDoors {
   pay?: PayDoor;
   invites?: InvitesDoor;
+  humanStart?: (pkg: string, caller: { actor?: string }) => HumanStart;
 }
 
 /** The fence of every custom step whose ACTIVE version came from a package,
@@ -309,8 +319,9 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
   // doors and Support's `sphinx` an admin's page call carries
   // (src/apps/tools.ts): strut's own `staff/*`, `earnings/*` and
   // `support/*` steps use them for the page, a package's code never — but
-  // `sphinx` for a package that asked for it, on its own app. And any `pay`
-  // or `invites` on the bag: a package's is its own, from `doors`, or none.
+  // `sphinx` for a package that asked for it, on its own app. And any `pay`,
+  // `invites` or `humanStart` on the bag: a package's is its own, from
+  // `doors`, or none.
   const {
     secretBlanks: _blanks,
     automations: _automations,
@@ -321,6 +332,7 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     sphinx: _sphinx,
     pay: _pay,
     invites: _invites,
+    humanStart: _humanStart,
     ...rest
   } = services;
   return {
@@ -350,6 +362,8 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     ...(fence.invites && doors.invites
       ? { invites: doors.invites(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.app ? { app: ctx.app } : {}), ...(ctx.agentTool ? { agentTool: true } : {}) }) }
       : {}),
+    // Work a person starts (src/human-provider.ts), for a package that answers `human`.
+    ...(fence.provides?.human && doors.humanStart ? { humanStart: doors.humanStart(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}) }) } : {}),
   };
 }
 

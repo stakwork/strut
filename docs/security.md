@@ -713,7 +713,12 @@ instead of baked into env at deploy time.
   sats, so it is made only on an admin's call from one of the package's own
   pages (`ctx.app.admin`, the app under the package's name), or a
   customer's there, whose account pays its sats; never an agent's tool, and
-  a package lists, cancels and takes only its own (a customer only theirs). And an
+  a package lists, cancels and takes only its own (a customer only theirs).
+  The one door that starts a run as someone other than the step's person is
+  `humanStart` (src/human-provider.ts, docs/tasks.md "Work a person
+  starts"): only the package that answers `human` here holds it, only in a
+  call with a person, and it starts only a workflow whose first step asks
+  for that work and runs nothing before it, as the workflow's owner. And an
   admin's app (`admin: true`, strut's or a package's) answers an admin
   alone: a page's call of one without `AppRef.admin` — a member holding
   its token — is refused before its grants (`is an admin's app`,

@@ -72,6 +72,25 @@ Peel) open that package's worker page (docs/apps.md, `tasksStandIn`).
   against what it set aside. Not built yet: the package's own task types
   on a paid public run, and the UI's link from a run waiting on
   `human:…` to the package's app.
+- **Work a person starts** (`HumanStart`, `firstAsk`, src/human-provider.ts;
+  2026-12-12). Some work begins with the worker (a document in front of
+  them to scan), and its workflow's first step asks them for it. The
+  package that answers `human` holds `ctx.services.humanStart` behind its
+  fence (a `FenceDoors` door, bound to the call's person), and its step
+  called by that person starts a run of such a workflow with
+  `start({ workflow, task, key? })`, AS THE WORKFLOW'S OWNER (actor and
+  principal: its owner, else the publisher of its active version, as
+  strut's own standing launches bill), never the worker. Only a workflow
+  whose first step is the `human` step of `task`, waiting on nothing, with
+  every other step waiting on it (`firstAsk`): a person's call starts
+  nothing but the ask they answer, and pays for nothing before they hand
+  it in. It answers `{ workflow, runId, path }`, the ask the run will
+  make, so the package hands that task to the person who started it; `key`
+  dedupes in flight as `run/launch`'s does. Refused (`human_start_fenced:`)
+  for a package that no longer answers `human` here and a call with no
+  person; `not_started_by_a_person:` for any other workflow. Before it, a
+  package kept one task of such work waiting, started by the admin, each
+  taken one putting out the next a second later: one person at a time.
 - **Tests, grading and standing** (`plans/human-steps.md` §7, item 4a;
   `task-tests.ts`, `test-files.ts`, `grade-step.ts`). A task type with
   `tests` mixes TESTS — staff's, the expected answer in a sealed `tests`
@@ -1023,7 +1042,7 @@ the TASK STORE (plans/human-steps.md §4, item 2a; the `human` step that parks o
 
 ### `src/human-provider.ts`
 
-WHO ANSWERS THE `human` STEP ("A package answers `human`" above): the contract of `provides.human` — `HumanProvider` (the package and its `ask`, `settled`, `cancel`, `declare` steps by full type), `HumanAsk` (what `ask` is handed), `HumanDeclare` and `humanDeclared` (what `declare` is handed and answers), `humanAnswer` (what it answers, checked: `open` with an id of letters, digits, `.`, `_`, `:` and `-`, `settled` with the `human` step's output, `none`), `humanTarget` / `humanTargetOf` (`human:<package>:<id>`), `boxHumanProvider` and `humanProviderProblems` (one a box), `askProvider` (the `human` step's call: the provider's step from the run's registry, with the run's own bag behind the provider's fence, as `callForgeStep` runs a forge's), and `HumanAsks`, what the step reads off the bag (`ctx.services.humanAsks`: `provider()`, `refusal(control)`). createStrut keeps the provider (`syncGitHosts`), puts `humanAsks` on the bag and registers the `human` park source, whose `settled` and `cancelled` run the provider's steps through `runSingleStep` (`package` set, `literalConfig`). human-provider.test.ts: the manifest (own steps only, `ask` and `settled` required), one provider a box and the install's refusal, and a strut with a test package — the ask handed over and the run parked on its id, the package's wake and the output, a wake before the answer, a type the package does not hold answered by the task store, the package's throw with and without `onError`, a waiting run's cancel, a single-step run refused, a peer's launch never reaching the package, and an ask settled while no strut ran woken at the next boot.
+WHO ANSWERS THE `human` STEP ("A package answers `human`" above): the contract of `provides.human` — `HumanProvider` (the package and its `ask`, `settled`, `cancel`, `declare` steps by full type), `HumanAsk` (what `ask` is handed), `HumanDeclare` and `humanDeclared` (what `declare` is handed and answers), `humanAnswer` (what it answers, checked: `open` with an id of letters, digits, `.`, `_`, `:` and `-`, `settled` with the `human` step's output, `none`), `humanTarget` / `humanTargetOf` (`human:<package>:<id>`), `boxHumanProvider` and `humanProviderProblems` (one a box), `askProvider` (the `human` step's call: the provider's step from the run's registry, with the run's own bag behind the provider's fence, as `callForgeStep` runs a forge's), and `HumanAsks`, what the step reads off the bag (`ctx.services.humanAsks`: `provider()`, `refusal(control)`), and `HumanStart` / `HumanStarted` / `firstAsk` ("Work a person starts" above; the door is createStrut's `fenceDoors.humanStart`). createStrut keeps the provider (`syncGitHosts`), puts `humanAsks` on the bag and registers the `human` park source, whose `settled` and `cancelled` run the provider's steps through `runSingleStep` (`package` set, `literalConfig`). human-provider.test.ts: the manifest (own steps only, `ask` and `settled` required), one provider a box and the install's refusal, and a strut with a test package — the ask handed over and the run parked on its id, the package's wake and the output, a wake before the answer, a type the package does not hold answered by the task store, the package's throw with and without `onError`, a waiting run's cancel, a single-step run refused, a peer's launch never reaching the package, and an ask settled while no strut ran woken at the next boot.
 
 ### `src/steps/lib/support/`
 

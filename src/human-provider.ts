@@ -44,9 +44,21 @@
  *
  * A run parks on `human:<package>:<id>`. One package answers on a box: a
  * second that names `provides.human` is refused at install.
+ *
+ * WORK A PERSON STARTS (`ctx.services.humanStart`, `HumanStart`): some work
+ * begins with the worker (a document in front of them to scan), and its
+ * workflow's first step asks them for it. That package's step, called by
+ * the person who takes the work up, starts a run of such a workflow, as the
+ * workflow's owner, who pays for what it does, never the worker: only a
+ * workflow whose first step is the `human` step of that work and that runs
+ * nothing before it (`firstAsk`), so a person's tap starts nothing but the
+ * ask they answer. It answers the ask the run will make (`workflow`,
+ * `runId`, `path`), so the package hands that task to the person who
+ * started it. Only the package that answers `human` here holds it
+ * (src/packages/fence.ts), and only in a call with a person.
  */
 import { z } from "zod";
-import type { AnyStepDef, StepContext } from "./core.js";
+import type { AnyStepDef, Flow, StepContext } from "./core.js";
 import { unfencedServicesOf } from "./packages/fence.js";
 import type { RunControl } from "./run-control.js";
 
@@ -165,4 +177,54 @@ export async function askProvider(ctx: StepContext<any>, provider: HumanProvider
     throw new Error(`human: ${provider.ask} answered something that is not an ask's answer — ${parsed.error.issues.map((i) => `${i.path.join(".") || "answer"}: ${i.message}`).join("; ")}`);
   }
   return parsed.data;
+}
+
+/** What `humanStart.start` answers: the ask the run it started will make,
+ *  as the package's `ask` will be handed it. `existing`: a run started
+ *  under the same `key` was still running, and that one is answered. */
+export interface HumanStarted {
+  workflow: string;
+  runId: string;
+  path: string;
+  existing?: true;
+}
+
+/** Work a person starts (`ctx.services.humanStart`): held by the package
+ *  that answers `human` here, in a call with a person (the module comment). */
+export interface HumanStart {
+  /** Start a run of `workflow`, whose first step asks for `task`, as its
+   *  owner. `key`: a run started under the same key and still running is
+   *  answered instead of a second. */
+  start(q: { workflow: string; task: string; key?: string }): Promise<HumanStarted>;
+}
+
+/**
+ * The path of `flow`'s first step when it is the `human` step of `task`,
+ * waiting on nothing, and every other step waits on it, directly or through
+ * steps that do: nothing in the run happens before a person takes the work
+ * up. Undefined otherwise. As the runner reads `depends`: a step without it
+ * follows the step before it.
+ */
+export function firstAsk(flow: Pick<Flow, "name" | "steps">, task: string): string | undefined {
+  const steps = flow.steps;
+  const first = steps[0];
+  if (!first || first.type !== "human" || first.config?.["task"] !== task) return undefined;
+  const depsOf = (i: number): string[] => {
+    const d = steps[i]!.depends;
+    return d != null ? [d].flat() : i > 0 ? [steps[i - 1]!.id] : [];
+  };
+  if (depsOf(0).length) return undefined;
+  const index = new Map(steps.map((s, i) => [s.id, i]));
+  const waits = new Map<number, boolean>([[0, true]]);
+  const waitsOnFirst = (i: number, seen: Set<number>): boolean => {
+    const known = waits.get(i);
+    if (known !== undefined) return known;
+    if (seen.has(i)) return false;
+    seen.add(i);
+    const out = depsOf(i).some((id) => index.has(id) && waitsOnFirst(index.get(id)!, seen));
+    waits.set(i, out);
+    return out;
+  };
+  for (let i = 1; i < steps.length; i++) if (!waitsOnFirst(i, new Set())) return undefined;
+  return `${flow.name}/${first.id}`;
 }

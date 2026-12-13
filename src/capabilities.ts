@@ -51,7 +51,7 @@ import type { EarningsQuery, EarningsView } from "./payments/earnings.js";
 import type { PayCapability } from "./payments/package-pay.js";
 import type { InvitesCapability } from "./payments/package-invites.js";
 import type { HumanTasksCapability } from "./tasks/tasks.js";
-import type { HumanAsks } from "./human-provider.js";
+import type { HumanAsks, HumanStart } from "./human-provider.js";
 import type { TaskTypesCapability } from "./tasks/set-type.js";
 import type { PublicViewCapability } from "./public-view.js";
 import type { RemoteCapability } from "./remote.js";
@@ -819,6 +819,11 @@ export interface StrutCapabilities {
    *  `human` step reads before it asks strut's own task store. Set by the
    *  standard server. */
   humanAsks?: HumanAsks;
+  /** WORK A PERSON STARTS (src/human-provider.ts): on the bag of the package
+   *  that answers `human` alone, from its fence, bound to the call's person:
+   *  start a run of a workflow whose first step asks them for that work, as
+   *  the workflow's owner. Never on the shared bag. */
+  humanStart?: HumanStart;
   /** The TASK TYPES (plans/human-steps.md §9.2, §9.8, src/tasks/set-type.ts):
    *  `list()` — each type with its open tasks, how many workers hold it and
    *  its answers in the last week — the card's reads, and `save`, which
