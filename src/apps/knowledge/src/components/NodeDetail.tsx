@@ -14,7 +14,7 @@
 // (src/apps/tools.ts `knowledgeAdminPage`).
 import { useMemo, useState } from "react";
 import { AlertCircle, ArrowLeft, History, Loader2, Maximize2, Minimize2, Pencil, Trash2, X } from "lucide-react";
-import { ConceptDiff, ConceptNodeIcon, readableLabel, readableText, readableValue, useNode } from "strut/views";
+import { ConceptDiff, ConceptNodeIcon, displayActor, readableLabel, readableText, readableValue, useNode } from "strut/views";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useDeleteNode, useEditNode, useLinks } from "../lib/read";
@@ -23,8 +23,10 @@ import { TREE_TYPE, type ConceptTree } from "../lib/tree";
 import {
   attrLabel,
   buildEditPayload,
+  conceptMeta,
   displayAttributes,
   editableFields,
+  formatConceptTime,
   initialDraft,
   type TypeSchema,
 } from "../lib/attributes";
@@ -90,6 +92,8 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
   const above = path && path.length > 1 ? path.slice(0, -1).map((p) => readableLabel(tree?.nodes[p]?.name ?? p)).join(" › ") : null;
   /** A Concept's text is written through `knowledge/use` (./ConceptText `EditText`); any other node's attributes here. */
   const concept = n.node_type === TREE_TYPE;
+  const meta = concept ? conceptMeta(n) : {};
+  const hasMeta = Boolean(meta.createdBy || meta.createdAt || meta.updatedAt);
 
   const startEdit = () => {
     if (!concept) setDraft(initialDraft(fields, n.properties));
@@ -341,6 +345,41 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
               {above && <p className="truncate text-xs text-muted-foreground">{above}</p>}
               <h1 className={cn("break-words font-semibold tracking-tight", wide ? "text-xl" : "text-base")}>{displayName}</h1>
               {displayDesc && !history && !parents && !editing && <p className="text-sm leading-relaxed text-muted-foreground">{displayDesc}</p>}
+              {concept && !history && !parents && !editing && hasMeta && (
+                <div className={cn("flex pt-1 text-xs text-muted-foreground", wide ? "flex-wrap items-center gap-x-2 gap-y-0.5" : "flex-col gap-0.5")} data-testid="concept-meta">
+                  {(meta.createdBy || meta.createdAt) && (
+                    <span data-testid="concept-added">
+                      Added
+                      {meta.createdBy && (
+                        <>
+                          {" by "}
+                          <span className="text-foreground/80" title={meta.createdBy}>
+                            {displayActor(meta.createdBy)}
+                          </span>
+                        </>
+                      )}
+                      {meta.createdBy && meta.createdAt && <span aria-hidden="true"> · </span>}
+                      {meta.createdAt && (
+                        <>
+                          {!meta.createdBy && " "}
+                          <time dateTime={new Date(meta.createdAt).toISOString()} title={new Date(meta.createdAt).toLocaleString()}>
+                            {formatConceptTime(meta.createdAt)}
+                          </time>
+                        </>
+                      )}
+                    </span>
+                  )}
+                  {wide && (meta.createdBy || meta.createdAt) && meta.updatedAt && <span aria-hidden="true">·</span>}
+                  {meta.updatedAt && (
+                    <span data-testid="concept-edited">
+                      Edited{" "}
+                      <time dateTime={new Date(meta.updatedAt).toISOString()} title={new Date(meta.updatedAt).toLocaleString()}>
+                        {formatConceptTime(meta.updatedAt)}
+                      </time>
+                    </span>
+                  )}
+                </div>
+              )}
             </header>
 
             {history && <ConceptDiff page={{ name: n.name }} />}

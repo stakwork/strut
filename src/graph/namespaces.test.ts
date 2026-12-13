@@ -183,6 +183,10 @@ describe("namespaces on Neo4j stay jarvis's", { skip: neo4j?.skip ?? "STRUT_TEST
     assert.deepEqual([wf["namespace"], wf["created_by"]], ["default", undefined]);
     const job = await b.nodes.write({ type: "StrutJob", data: { job_id: "j-1", title: "Landing page", started_at: 1 }, created_by: "ann" }, "upsert");
     assert.equal((await rawNode(b, job.ref_id))!.props["created_by"], "ann");
+    const c = await b.nodes.write({ type: "Concept", data: { name: "Lighthouse" }, created_by: "tom" });
+    assert.equal((await rawNode(b, c.ref_id))!.props["created_by"], "tom");
+    await b.nodes.write({ type: "Concept", data: { name: "Lighthouse", description: "lit" }, created_by: "someone-else" }, "upsert");
+    assert.equal((await rawNode(b, c.ref_id))!.props["created_by"], "tom", "who added the Concept is preserved on upsert");
   });
 
   // 2026-11-29: a run registered `default` and its task's namespace in two

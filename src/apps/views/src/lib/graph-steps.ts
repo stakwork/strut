@@ -21,6 +21,9 @@ export interface GraphNode {
   ref_id: string;
   node_type: string;
   name: string;
+  created_at?: number;
+  updated_at?: number;
+  created_by?: string;
   properties: Record<string, unknown>;
   /** `{ EDGE_TYPE: count }`. */
   edges: Record<string, number>;
