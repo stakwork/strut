@@ -1050,6 +1050,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
   const cap: TrialsCapability = {
     async checks(concept, opts = {}) {
+      // Snapshot running batches before reading verdicts so a batch that finishes
+      // mid-read cannot report `running: []` alongside pre-completion verdicts.
+      const running = [...batches.values()].filter((b) => b.concept === concept).map((b) => ({ ...b, errors: [...b.errors] }));
       const page = await pageOf(concept);
       if (!page) return null;
       const sealed = opts.includeSealed ? { includeSealed: true } : {};
@@ -1146,7 +1149,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
             tried: o.page === 1 ? "page" : "change",
           };
         }),
-        running: [...batches.values()].filter((b) => b.concept === concept).map((b) => ({ ...b, errors: [...b.errors] })),
+        running,
         ...(problem ? { problem: problem.line, ...(problem.unopened ? { unopened: problem.unopened } : {}) } : {}),
       };
     },
