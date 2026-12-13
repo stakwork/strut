@@ -284,7 +284,9 @@ export interface PublicViewCapability {
   addApp(name: string, version: string, o: { proposal: string; actor?: string }): Promise<MadePublic>;
   /** Whether the app is in the public view, and its share links
    *  (`publicAppLinks`) when it is and this server has seen where it is
-   *  reached: what the Workers app hands a task type's workers. A read. */
+   *  reached: what the Workers app hands a task type's workers. An app
+   *  another page stands in for (Tasks, once the box's work has moved to a
+   *  package) counts as in it. A read. */
   share(name: string): Promise<AppShare>;
   /** The names of the apps in the public view: what `app/public-files`
    *  reads (plans/support-ai.md §2.2). A read. Optional: a host's own
@@ -317,6 +319,10 @@ export interface PublicViewDoorDeps {
   /** Where people reach this server (an origin plus any mount path), for
    *  the share links; undefined when not known yet. */
   base?(): string | undefined;
+  /** The app that opens in place of `name` while `name` is out of the
+   *  public view (for Tasks, the box's worker page: tasks-seed.ts
+   *  `tasksStandIn`), or none. */
+  standIn?(name: string): Promise<string | null | undefined>;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -343,7 +349,8 @@ export function createPublicViewDoor(deps: PublicViewDoorDeps): PublicViewCapabi
     },
 
     async share(name) {
-      const listed = (await deps.view()).apps.some((a) => a.name === name);
+      // An app another page stands in for is online too: its links open that page.
+      const listed = (await deps.view()).apps.some((a) => a.name === name) || !!(await deps.standIn?.(name).catch(() => null));
       const base = listed ? deps.base?.() : undefined;
       return { public: listed, ...(base ? publicAppLinks(base, name) : {}) };
     },

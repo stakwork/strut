@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RunSummary } from "../core.js";
 import { createStrut, type Strut } from "../createStrut.js";
+import type { PublicViewCapability } from "../public-view.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { keySignIn, publicAppToken, setEnv, stepCall } from "../test-util/public-door.js";
 import { WorkspaceManager } from "../workspace.js";
@@ -176,6 +177,23 @@ describe("a package's worker steps, through the public door", () => {
     assert.equal(new URL(open.headers.get("location")!).searchParams.get("app"), "strut/tasks");
     // Nothing else stands in for anything.
     assert.equal((await req("/public/apps/acme/people/drafts")).status, 404);
+  });
+
+  it("with the package's page standing in, Tasks counts as online: an old Workers page offers no Put Tasks online, and one pressed writes nothing", async () => {
+    const publicApps = async () => ((await (await req("/public-view", { headers: auth })).json()) as { surface: { apps: Array<{ name: string }> } }).surface.apps.map((a) => a.name);
+    const before = await publicApps();
+    // The Workers app's Tasks share (`staff/types`' `tasks`): online, so the page draws no button.
+    const door = (strut.services as unknown as { publicView: PublicViewCapability }).publicView;
+    assert.equal((await door.share("strut/tasks")).public, true);
+    assert.equal((await door.share("acme/people/drafts")).public, false, "nothing else stands in for anything");
+    // A page from before this change still presses it: the same answer, and Tasks is not written back.
+    const online = await req("/tasks/online", { method: "POST", headers: auth });
+    assert.equal(online.status, 200, await online.clone().text());
+    assert.deepEqual(await online.json(), { app: "strut/tasks", public: true });
+    assert.deepEqual(await publicApps(), before);
+    assert.ok(!before.includes("strut/tasks"));
+    // So the stand-in stays: a saved Tasks link still opens the package's page.
+    assert.equal(((await (await req("/public/apps/strut/tasks")).json()) as { name: string }).name, APP);
   });
 
   it("after the move, an old web invite's person lands on the package's page and comes in by the invite there", async () => {
