@@ -11,6 +11,7 @@ import {
 } from "./views/src/lib/node-graph-filter.js";
 import {
   columnForNeighbor,
+  DEFAULT_GROUP_LIMIT,
   DEFAULT_MAX_NODES,
   expandNeighborhood,
   layoutSwimlanes,
@@ -249,6 +250,83 @@ describe("NodeGraph edge-grouped swimlane layout", () => {
     assert.equal(col2[0]!.parentId, "a");
     assert.equal(col2[1]!.parentId, "z");
     assert.ok(col2[0]!.y < col2[1]!.y);
+  });
+
+  it("caps groups at 5 items by default, merges same-edge outer-column items, and marks tall expanded lanes scrollable", () => {
+    assert.equal(DEFAULT_GROUP_LIMIT, 5);
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "root", node_type: "Concept", name: "Root", degree: 12, col: 0 },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        ref_id: `run-${i}`,
+        node_type: "StrutRun",
+        name: `Run ${String(i).padStart(2, "0")}`,
+        degree: 2,
+        from: "root",
+        col: -1,
+        edgeType: "ACCESSED",
+      })),
+      ...Array.from({ length: 12 }, (_, i) => ({
+        ref_id: `sess-${i}`,
+        node_type: "StrutAgentSession",
+        name: `Session ${String(i).padStart(2, "0")}`,
+        degree: 1,
+        from: `run-${i}`,
+        col: -2,
+        edgeType: "IN_SESSION",
+      })),
+    ];
+    const links: GraphLink[] = [
+      ...Array.from({ length: 12 }, (_, i) => ({ source: `run-${i}`, target: "root", type: "ACCESSED" })),
+      ...Array.from({ length: 12 }, (_, i) => ({ source: `sess-${i}`, target: `run-${i}`, type: "IN_SESSION" })),
+    ];
+
+    const collapsedView = layoutSwimlanes({ rootId: "root", nodes, links, maxExpandedHeight: 460 });
+    const col1 = collapsedView.lanes.filter((l) => l.col === -1);
+    const col2 = collapsedView.lanes.filter((l) => l.col === -2);
+    assert.equal(col1.length, 1);
+    assert.equal(col1[0]!.shownCount, 5);
+    assert.equal(col1[0]!.hiddenCount, 7);
+    assert.equal(col1[0]!.scrollable, false);
+
+    // Outer column items sharing IN_SESSION merge into one swimlane (not 5 separate 1-item boxes).
+    assert.equal(col2.length, 1);
+    assert.equal(col2[0]!.edgeType, "IN_SESSION");
+    assert.equal(col2[0]!.totalCount, 5);
+    assert.equal(col2[0]!.shownCount, 5);
+
+    // Expanding col1 with maxExpandedHeight=460 caps height and enables scrolling.
+    const expandedScroll = layoutSwimlanes({
+      rootId: "root",
+      nodes,
+      links,
+      expandedGroups: new Set([col1[0]!.groupKey]),
+      maxExpandedHeight: 460,
+    });
+    const expLane = expandedScroll.lanes.find((l) => l.col === -1)!;
+    assert.equal(expLane.shownCount, 12);
+    assert.equal(expLane.hiddenCount, 0);
+    assert.equal(expLane.height, 460);
+    assert.equal(expLane.scrollable, true);
+
+    // With plenty of vertical space, expanded lane fits all 12 items without a scrollbar.
+    const expandedFit = layoutSwimlanes({
+      rootId: "root",
+      nodes,
+      links,
+      expandedGroups: new Set([col1[0]!.groupKey]),
+      maxExpandedHeight: 1200,
+    });
+    const fitLane = expandedFit.lanes.find((l) => l.col === -1)!;
+    assert.equal(fitLane.shownCount, 12);
+    assert.equal(fitLane.scrollable, false);
+    assert.ok(fitLane.height > 460);
+
+    // Outer column now has all 12 IN_SESSION items merged into one lane, capped at 5.
+    const expCol2 = expandedFit.lanes.filter((l) => l.col === -2);
+    assert.equal(expCol2.length, 1);
+    assert.equal(expCol2[0]!.totalCount, 12);
+    assert.equal(expCol2[0]!.shownCount, 5);
+    assert.equal(expCol2[0]!.hiddenCount, 7);
   });
 });
 

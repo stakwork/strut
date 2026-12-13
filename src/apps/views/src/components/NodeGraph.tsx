@@ -110,20 +110,6 @@ type Link = GraphLink;
 
 const MENU_WIDTH = 240;
 
-interface SwimlaneNodeData extends Record<string, unknown> {
-  groupKey: string;
-  edgeType: string;
-  side: "incoming" | "outgoing";
-  totalCount: number;
-  hiddenCount: number;
-  collapsed: boolean;
-  expandedAll: boolean;
-  width: number;
-  height: number;
-  onToggleCollapse: (groupKey: string) => void;
-  onToggleMore: (groupKey: string) => void;
-}
-
 interface CardNodeData extends Record<string, unknown> {
   refId: string;
   name: string;
@@ -139,79 +125,34 @@ interface CardNodeData extends Record<string, unknown> {
   filterSummary: { shown: number; total: number } | null;
   onToggleExpand: (refId: string, canFold: boolean) => void;
   onOpenFilter: (refId: string, clientX: number, clientY: number) => void;
+  onSelectNode?: (node: { ref_id: string; node_type: string; name: string }) => void;
 }
 
-function SwimlaneNode({ data }: NodeProps<Node<SwimlaneNodeData>>) {
-  const color = edgeColor(data.edgeType);
-  const showFooter = !data.collapsed && (data.hiddenCount > 0 || (data.expandedAll && data.totalCount > DEFAULT_GROUP_LIMIT));
-  return (
-    <div
-      data-testid={`swimlane-${data.edgeType}`}
-      style={{
-        width: data.width,
-        height: data.height,
-        background: `color-mix(in oklab, ${color} 6%, var(--card))`,
-        borderColor: `color-mix(in oklab, ${color} 32%, var(--border))`,
-      }}
-      className="relative flex flex-col justify-between rounded-xl border shadow-xs"
-    >
-      <Handle type="target" position={Position.Left} id="left" className="!border-0 !bg-transparent" />
-      <Handle type="source" position={Position.Right} id="right" className="!border-0 !bg-transparent" />
-      <button
-        type="button"
-        data-testid="swimlane-header"
-        style={{ height: LANE_HEADER_HEIGHT }}
-        onClick={(e) => {
-          e.stopPropagation();
-          data.onToggleCollapse(data.groupKey);
-        }}
-        title={data.collapsed ? `Expand ${data.edgeType} (${data.totalCount})` : `Collapse ${data.edgeType}`}
-        className="nodrag nopan flex w-full items-center gap-1.5 rounded-t-xl px-2.5 text-left transition-colors hover:bg-muted/40"
-      >
-        {data.collapsed ? (
-          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-        ) : (
-          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-        )}
-        <span className="size-2 shrink-0 rounded-full" style={{ background: color }} />
-        <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-semibold tracking-tight text-foreground">
-          {data.edgeType}
-        </span>
-        <span
-          className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums"
-          style={{
-            background: `color-mix(in oklab, ${color} 15%, transparent)`,
-            color,
-          }}
-        >
-          {data.totalCount}
-        </span>
-      </button>
-      {showFooter && (
-        <button
-          type="button"
-          data-testid="swimlane-more"
-          onClick={(e) => {
-            e.stopPropagation();
-            data.onToggleMore(data.groupKey);
-          }}
-          style={{ color }}
-          className="nodrag nopan mx-2 mb-1.5 flex h-6 items-center justify-center rounded-md text-[11px] font-medium transition-colors hover:bg-muted/60"
-        >
-          {data.hiddenCount > 0 ? `+${data.hiddenCount} more` : "Show less"}
-        </button>
-      )}
-    </div>
-  );
+interface SwimlaneNodeData extends Record<string, unknown> {
+  groupKey: string;
+  edgeType: string;
+  side: "incoming" | "outgoing";
+  totalCount: number;
+  hiddenCount: number;
+  collapsed: boolean;
+  expandedAll: boolean;
+  scrollable: boolean;
+  width: number;
+  height: number;
+  items: CardNodeData[];
+  onToggleCollapse: (groupKey: string) => void;
+  onToggleMore: (groupKey: string) => void;
 }
 
-function CardNode({ data }: NodeProps<Node<CardNodeData>>) {
+function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolean }) {
   const color = nodeColor(data.nodeType);
   const label = readableLabel(data.name) || data.refId.slice(0, 8);
   return (
     <div
+      data-testid={inLane ? "swimlane-card" : "center-card"}
+      data-node-id={data.refId}
       style={{
-        width: data.width,
+        width: inLane ? "100%" : data.width,
         height: data.height,
         borderColor: data.isCenter ? color : `color-mix(in oklab, ${color} 35%, var(--border))`,
         borderWidth: data.isCenter ? 2 : 1,
@@ -220,10 +161,34 @@ function CardNode({ data }: NodeProps<Node<CardNodeData>>) {
         opacity: data.isLoading ? 0.6 : 1,
         ...(data.isSelected ? { boxShadow: `0 0 0 3px color-mix(in oklab, ${color} 28%, transparent)` } : {}),
       }}
-      className="relative flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 shadow-xs transition-shadow hover:shadow-sm"
+      onClick={
+        inLane
+          ? (e) => {
+              e.stopPropagation();
+              data.onSelectNode?.({ ref_id: data.refId, node_type: data.nodeType, name: data.name });
+            }
+          : undefined
+      }
+      onContextMenu={
+        inLane
+          ? (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              data.onOpenFilter(data.refId, e.clientX, e.clientY);
+            }
+          : undefined
+      }
+      className={cn(
+        "relative flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-1.5 shadow-xs transition-shadow hover:shadow-sm",
+        inLane && "cursor-pointer",
+      )}
     >
-      <Handle type="target" position={Position.Left} id="left" className="!border-0 !bg-transparent" />
-      <Handle type="source" position={Position.Right} id="right" className="!border-0 !bg-transparent" />
+      {!inLane && (
+        <>
+          <Handle type="target" position={Position.Left} id="left" className="!border-0 !bg-transparent" />
+          <Handle type="source" position={Position.Right} id="right" className="!border-0 !bg-transparent" />
+        </>
+      )}
       {data.filterSummary && (
         <button
           type="button"
@@ -274,6 +239,88 @@ function CardNode({ data }: NodeProps<Node<CardNodeData>>) {
       )}
     </div>
   );
+}
+
+function SwimlaneNode({ data }: NodeProps<Node<SwimlaneNodeData>>) {
+  const color = edgeColor(data.edgeType);
+  const showFooter = !data.collapsed && (data.hiddenCount > 0 || (data.expandedAll && data.totalCount > DEFAULT_GROUP_LIMIT));
+  return (
+    <div
+      data-testid={`swimlane-${data.edgeType}`}
+      data-scrollable={data.scrollable ? "true" : undefined}
+      style={{
+        width: data.width,
+        height: data.height,
+        background: `color-mix(in oklab, ${color} 6%, var(--card))`,
+        borderColor: `color-mix(in oklab, ${color} 32%, var(--border))`,
+      }}
+      className="relative flex flex-col rounded-xl border shadow-xs"
+    >
+      <Handle type="target" position={Position.Left} id="left" className="!border-0 !bg-transparent" />
+      <Handle type="source" position={Position.Right} id="right" className="!border-0 !bg-transparent" />
+      <button
+        type="button"
+        data-testid="swimlane-header"
+        style={{ height: LANE_HEADER_HEIGHT }}
+        onClick={(e) => {
+          e.stopPropagation();
+          data.onToggleCollapse(data.groupKey);
+        }}
+        title={data.collapsed ? `Expand ${data.edgeType} (${data.totalCount})` : `Collapse ${data.edgeType}`}
+        className="nodrag nopan flex w-full shrink-0 items-center gap-1.5 rounded-t-xl px-2.5 text-left transition-colors hover:bg-muted/40"
+      >
+        {data.collapsed ? (
+          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+        )}
+        <span className="size-2 shrink-0 rounded-full" style={{ background: color }} />
+        <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-semibold tracking-tight text-foreground">
+          {data.edgeType}
+        </span>
+        <span
+          className="shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-medium tabular-nums"
+          style={{
+            background: `color-mix(in oklab, ${color} 15%, transparent)`,
+            color,
+          }}
+        >
+          {data.totalCount}
+        </span>
+      </button>
+      {!data.collapsed && (
+        <div
+          data-testid="swimlane-items"
+          className={cn(
+            "flex min-h-0 flex-1 flex-col gap-2 px-3",
+            data.scrollable ? "nowheel nodrag nopan overflow-y-auto py-1" : "pb-2",
+          )}
+        >
+          {data.items.map((item) => (
+            <NodeCardContent key={item.refId} data={item} inLane />
+          ))}
+        </div>
+      )}
+      {showFooter && (
+        <button
+          type="button"
+          data-testid="swimlane-more"
+          onClick={(e) => {
+            e.stopPropagation();
+            data.onToggleMore(data.groupKey);
+          }}
+          style={{ color }}
+          className="nodrag nopan mx-2 mb-1.5 flex h-6 shrink-0 items-center justify-center rounded-md text-[11px] font-medium transition-colors hover:bg-muted/60"
+        >
+          {data.hiddenCount > 0 ? `View more (${data.hiddenCount})` : "Show less"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function CardNode({ data }: NodeProps<Node<CardNodeData>>) {
+  return <NodeCardContent data={data} />;
 }
 
 const NODE_TYPES: NodeTypes = {
@@ -530,6 +577,14 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
     [collapse, expand, placed],
   );
 
+  const handleSelectNode = useCallback(
+    (node: { ref_id: string; node_type: string; name: string }) => {
+      setContextMenu(null);
+      onSelect?.(node);
+    },
+    [onSelect],
+  );
+
   const layout = useMemo(() => {
     const reachableNodes = [...visible.values()].filter((p) => reachable.has(p.ref_id));
     return layoutSwimlanes({
@@ -539,8 +594,9 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
       collapsedGroups,
       expandedGroups,
       expandedNodes: expanded,
+      maxExpandedHeight: Math.max(360, Math.floor(height - 80)),
     });
-  }, [refId, visible, reachable, shown, collapsedGroups, expandedGroups, expanded]);
+  }, [refId, visible, reachable, shown, collapsedGroups, expandedGroups, expanded, height]);
 
   const flowNodes = useMemo<Node[]>(() => {
     const drawn = new Map<string, number>();
@@ -549,9 +605,36 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
       drawn.set(e.target, (drawn.get(e.target) ?? 0) + 1);
     }
 
+    const toCardData = (p: { ref_id: string; name: string; node_type: string; width: number; height: number; degree: number; from?: string }): CardNodeData => {
+      const open = expanded.has(p.ref_id);
+      const more = p.degree - (drawn.get(p.ref_id) ?? 0);
+      const canFold = open && [...placed.values()].some((q) => q.from === p.ref_id);
+      const showToggle = canFold || (!open && more > 0);
+      const hiddenForNode = hiddenEdgeTypes.get(p.ref_id);
+      const edgeCounts = hiddenForNode?.size ? edgeTypesForNode(p.ref_id, links.values(), visibleIds, p.from) : null;
+      const shownTypeCount = edgeCounts ? edgeCounts.filter((c) => !hiddenForNode!.has(c.type)).length : 0;
+      return {
+        refId: p.ref_id,
+        name: p.name,
+        nodeType: p.node_type,
+        width: p.width,
+        height: p.height,
+        isCenter: p.ref_id === refId,
+        isSelected: p.ref_id === selected,
+        isLoading: loading === p.ref_id,
+        canFold,
+        more,
+        showToggle,
+        filterSummary: edgeCounts && edgeCounts.length > 0 ? { shown: shownTypeCount, total: edgeCounts.length } : null,
+        onToggleExpand: handleToggleExpand,
+        onOpenFilter: openMenuAt,
+        onSelectNode: handleSelectNode,
+      };
+    };
+
     const out: Node[] = [];
 
-    // 1. Swimlane containers (behind cards)
+    // 1. Swimlane containers (cards render inside so expanded lanes can scroll vertically)
     for (const lane of layout.lanes) {
       out.push({
         id: lane.id,
@@ -568,46 +651,26 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
           hiddenCount: lane.hiddenCount,
           collapsed: lane.collapsed,
           expandedAll: lane.expandedAll,
+          scrollable: lane.scrollable,
           width: lane.width,
           height: lane.height,
+          items: lane.nodes.map(toCardData),
           onToggleCollapse: toggleGroupCollapse,
           onToggleMore: toggleGroupMore,
         } satisfies SwimlaneNodeData,
       });
     }
 
-    // 2. Node cards (centre + visible swimlane items)
-    for (const p of layout.nodePositions.values()) {
-      const open = expanded.has(p.ref_id);
-      const more = p.degree - (drawn.get(p.ref_id) ?? 0);
-      const canFold = open && [...placed.values()].some((q) => q.from === p.ref_id);
-      const showToggle = canFold || (!open && more > 0);
-      const hiddenForNode = hiddenEdgeTypes.get(p.ref_id);
-      const edgeCounts = hiddenForNode?.size ? edgeTypesForNode(p.ref_id, links.values(), visibleIds, p.from) : null;
-      const shownTypeCount = edgeCounts ? edgeCounts.filter((c) => !hiddenForNode!.has(c.type)).length : 0;
-
+    // 2. Centre node card
+    if (layout.center) {
+      const p = layout.center;
       out.push({
         id: p.ref_id,
         type: "card",
         position: { x: p.x, y: p.y },
         draggable: false,
         zIndex: 10,
-        data: {
-          refId: p.ref_id,
-          name: p.name,
-          nodeType: p.node_type,
-          width: p.width,
-          height: p.height,
-          isCenter: p.ref_id === refId,
-          isSelected: p.ref_id === selected,
-          isLoading: loading === p.ref_id,
-          canFold,
-          more,
-          showToggle,
-          filterSummary: edgeCounts && edgeCounts.length > 0 ? { shown: shownTypeCount, total: edgeCounts.length } : null,
-          onToggleExpand: handleToggleExpand,
-          onOpenFilter: openMenuAt,
-        } satisfies CardNodeData,
+        data: toCardData(p),
       });
     }
 
@@ -627,10 +690,18 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
     toggleGroupMore,
     handleToggleExpand,
     openMenuAt,
+    handleSelectNode,
   ]);
 
   const flowEdges = useMemo<Edge[]>(() => {
     const out: Edge[] = [];
+
+    // Map each visible node id to its React Flow node id (the centre card or its containing swimlane).
+    const nodeToFlowId = new Map<string, string>();
+    if (layout.center) nodeToFlowId.set(layout.center.ref_id, layout.center.ref_id);
+    for (const lane of layout.lanes) {
+      for (const n of lane.nodes) nodeToFlowId.set(n.ref_id, lane.id);
+    }
 
     // Trunk edges: smooth coloured cubic Beziers from centre/parent to each swimlane
     for (const t of layout.trunkEdges) {
@@ -653,13 +724,20 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
     }
 
     // Secondary cross-links between already-placed nodes: subtle dashed floating edges
+    const seenCross = new Set<string>();
     for (const e of layout.crossEdges) {
+      const source = nodeToFlowId.get(e.source);
+      const target = nodeToFlowId.get(e.target);
+      if (!source || !target || source === target) continue;
+      const key = `${source}|${e.type}|${target}`;
+      if (seenCross.has(key)) continue;
+      seenCross.add(key);
       const color = edgeColor(e.type);
       out.push({
-        id: `cross:${e.source}|${e.type}|${e.target}`,
+        id: `cross:${key}`,
         type: "floating",
-        source: e.source,
-        target: e.target,
+        source,
+        target,
         label: e.type,
         markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color },
         style: {

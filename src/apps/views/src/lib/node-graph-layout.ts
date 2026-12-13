@@ -1,6 +1,7 @@
 import type { GraphLink } from "./node-graph-filter";
 
-export const DEFAULT_GROUP_LIMIT = 6;
+export const DEFAULT_GROUP_LIMIT = 5;
+export const DEFAULT_MAX_LANE_HEIGHT = 520;
 export const DEFAULT_MAX_NODES = 50;
 export const CENTER_WIDTH = 204;
 export const CENTER_HEIGHT = 64;
@@ -46,6 +47,7 @@ export interface PositionedLane {
   groupKey: string;
   col: number;
   parentId: string;
+  parentIds: string[];
   edgeType: string;
   side: "incoming" | "outgoing";
   x: number;
@@ -57,6 +59,7 @@ export interface PositionedLane {
   hiddenCount: number;
   collapsed: boolean;
   expandedAll: boolean;
+  scrollable: boolean;
   nodes: PositionedNode[];
 }
 
@@ -120,6 +123,7 @@ export function layoutSwimlanes(opts: {
   expandedGroups?: ReadonlySet<string>;
   expandedNodes?: ReadonlySet<string>;
   defaultLimit?: number;
+  maxExpandedHeight?: number;
 }): SwimlaneLayout {
   const {
     rootId,
@@ -129,9 +133,11 @@ export function layoutSwimlanes(opts: {
     expandedGroups = new Set<string>(),
     expandedNodes = new Set<string>(),
     defaultLimit = DEFAULT_GROUP_LIMIT,
+    maxExpandedHeight = DEFAULT_MAX_LANE_HEIGHT,
   } = opts;
 
   const nodePositions = new Map<string, PositionedNode>();
+  const nodeLane = new Map<string, string>();
   const lanes: PositionedLane[] = [];
   const trunkEdges: TrunkEdge[] = [];
   const byCol = new Map<number, LayoutNodeInput[]>();
@@ -168,33 +174,50 @@ export function layoutSwimlanes(opts: {
     if (!colNodes.length) continue;
     const side: "incoming" | "outgoing" = col < 0 ? "incoming" : "outgoing";
 
-    // Group within this column by (parentId, edgeType) so multi-hop expansions
-    // keep a clear trunk wire to the specific node that expanded them.
-    const groups = new Map<string, { parentId: string; edgeType: string; items: LayoutNodeInput[] }>();
+    // Group within this column by edgeType so items of the same type share one
+    // swimlane box (capped at defaultLimit with "View more") instead of stacking
+    // separate 1-item boxes per parent.
+    const groups = new Map<string, { parentIds: Set<string>; edgeType: string; items: LayoutNodeInput[] }>();
     for (const n of colNodes) {
       const parentId = n.from ?? rootId;
       const edgeType = n.edgeType ?? "RELATED";
-      const key = `${col}:${parentId}:${edgeType}`;
+      const key = `${col}:${edgeType}`;
       let g = groups.get(key);
-      if (!g) groups.set(key, (g = { parentId, edgeType, items: [] }));
+      if (!g) groups.set(key, (g = { parentIds: new Set(), edgeType, items: [] }));
+      g.parentIds.add(parentId);
       g.items.push(n);
     }
 
+    const minParentY = (parentIds: ReadonlySet<string>): number => {
+      let min = Infinity;
+      for (const pid of parentIds) {
+        const py = nodePositions.get(pid)?.y ?? 0;
+        if (py < min) min = py;
+      }
+      return Number.isFinite(min) ? min : 0;
+    };
+
     const orderedGroups = [...groups.entries()].sort(([, a], [, b]) => {
-      // In outer columns (|col| >= 2), order swimlanes by their parent's Y position first
+      // In outer columns (|col| >= 2), order swimlanes by their earliest parent's Y position first
       // so trunk wires between adjacent columns don't cross.
-      if (Math.abs(col) >= 2 && a.parentId !== b.parentId) {
-        const ay = nodePositions.get(a.parentId)?.y ?? 0;
-        const by = nodePositions.get(b.parentId)?.y ?? 0;
+      if (Math.abs(col) >= 2) {
+        const ay = minParentY(a.parentIds);
+        const by = minParentY(b.parentIds);
         if (ay !== by) return ay - by;
       }
-      const byEdge = compareEdgeTypes(a.edgeType, b.edgeType, a.items.length, b.items.length);
-      if (byEdge !== 0) return byEdge;
-      return a.parentId.localeCompare(b.parentId);
+      return compareEdgeTypes(a.edgeType, b.edgeType, a.items.length, b.items.length);
     });
+
+    const minExpandedHeight =
+      LANE_HEADER_HEIGHT +
+      defaultLimit * NODE_HEIGHT +
+      Math.max(0, defaultLimit - 1) * NODE_GAP +
+      LANE_FOOTER_HEIGHT +
+      LANE_PAD_BOTTOM;
 
     const laneSpecs = orderedGroups.map(([groupKey, g]) => {
       const sortedItems = [...g.items].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+      const parentIds = [...g.parentIds].sort((a, b) => (nodePositions.get(a)?.y ?? 0) - (nodePositions.get(b)?.y ?? 0));
       const collapsed = collapsedGroups.has(groupKey);
       const expandedAll = expandedGroups.has(groupKey);
 
@@ -225,23 +248,28 @@ export function layoutSwimlanes(opts: {
 
       const hiddenCount = collapsed ? sortedItems.length : Math.max(0, sortedItems.length - visibleItems.length);
       const hasFooter = !collapsed && (hiddenCount > 0 || (expandedAll && sortedItems.length > defaultLimit));
-      const height = collapsed
+      const naturalHeight = collapsed
         ? LANE_HEADER_HEIGHT
         : LANE_HEADER_HEIGHT +
           visibleItems.length * NODE_HEIGHT +
           Math.max(0, visibleItems.length - 1) * NODE_GAP +
           (hasFooter ? LANE_FOOTER_HEIGHT : 0) +
           LANE_PAD_BOTTOM;
+      const cap = expandedAll && Number.isFinite(maxExpandedHeight) ? Math.max(minExpandedHeight, maxExpandedHeight) : Infinity;
+      const height = Math.min(naturalHeight, cap);
+      const scrollable = expandedAll && naturalHeight > height;
 
       return {
         groupKey,
-        parentId: g.parentId,
+        parentId: parentIds[0] ?? rootId,
+        parentIds,
         edgeType: g.edgeType,
         totalCount: sortedItems.length,
         visibleItems,
         hiddenCount,
         collapsed,
         expandedAll,
+        scrollable,
         height,
       };
     });
@@ -266,8 +294,10 @@ export function layoutSwimlanes(opts: {
         };
         placedInLane.push(pos);
         nodePositions.set(item.ref_id, pos);
-        primaryEdges.add(`${spec.parentId}|${spec.edgeType}|${item.ref_id}`);
-        primaryEdges.add(`${item.ref_id}|${spec.edgeType}|${spec.parentId}`);
+        nodeLane.set(item.ref_id, laneId);
+        const itemParent = item.from ?? rootId;
+        primaryEdges.add(`${itemParent}|${spec.edgeType}|${item.ref_id}`);
+        primaryEdges.add(`${item.ref_id}|${spec.edgeType}|${itemParent}`);
       });
 
       lanes.push({
@@ -275,6 +305,7 @@ export function layoutSwimlanes(opts: {
         groupKey: spec.groupKey,
         col,
         parentId: spec.parentId,
+        parentIds: spec.parentIds,
         edgeType: spec.edgeType,
         side,
         x,
@@ -286,32 +317,40 @@ export function layoutSwimlanes(opts: {
         hiddenCount: spec.hiddenCount,
         collapsed: spec.collapsed,
         expandedAll: spec.expandedAll,
+        scrollable: spec.scrollable,
         nodes: placedInLane,
       });
 
-      // Trunk wire connects the swimlane to its parent node in the adjacent inner column.
-      if (side === "incoming") {
-        trunkEdges.push({
-          id: `trunk:${laneId}`,
-          source: laneId,
-          target: spec.parentId,
-          sourceHandle: "right",
-          targetHandle: "left",
-          edgeType: spec.edgeType,
-          side,
-          count: spec.totalCount,
-        });
-      } else {
-        trunkEdges.push({
-          id: `trunk:${laneId}`,
-          source: spec.parentId,
-          target: laneId,
-          sourceHandle: "right",
-          targetHandle: "left",
-          edgeType: spec.edgeType,
-          side,
-          count: spec.totalCount,
-        });
+      // Trunk wire connects the swimlane to each distinct parent anchor (centre node or parent lane).
+      const anchors = new Set<string>();
+      for (const pid of spec.parentIds) {
+        anchors.add(nodeLane.get(pid) ?? pid);
+      }
+      for (const anchor of anchors) {
+        const edgeId = anchors.size === 1 ? `trunk:${laneId}` : `trunk:${laneId}:${anchor}`;
+        if (side === "incoming") {
+          trunkEdges.push({
+            id: edgeId,
+            source: laneId,
+            target: anchor,
+            sourceHandle: "right",
+            targetHandle: "left",
+            edgeType: spec.edgeType,
+            side,
+            count: spec.totalCount,
+          });
+        } else {
+          trunkEdges.push({
+            id: edgeId,
+            source: anchor,
+            target: laneId,
+            sourceHandle: "right",
+            targetHandle: "left",
+            edgeType: spec.edgeType,
+            side,
+            count: spec.totalCount,
+          });
+        }
       }
 
       y += spec.height + LANE_GAP;
