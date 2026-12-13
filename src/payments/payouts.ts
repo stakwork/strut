@@ -26,6 +26,11 @@
  * goes through `withdraw`: kept on file, read, resolved, and booked through
  * the ledger's hooks. The worker pays the routing fee, at most its cap
  * (`defaultMaxFeeMsat`), so a payout leaves the wallet's cover as it was.
+ * When their address is on the LSP the wallet's own account is on
+ * (`Payer.lsp`, off the daemon's `GET /balance`), the keysend is paid inside
+ * that LSP's mixer, which charges no routing fee: the cap is 1 sat at any
+ * amount (`OWN_LSP_FEE_MSAT`), so they withdraw all but 1 sat, not all but
+ * 0.5%. A daemon that gives no address keeps the LSP's limit.
  *
  * TO AN INVOICE (plans/browser-workers.md, ruled 2026-12-03): a worker who
  * signed in with a browser's key has no Sphinx address. Their host page asks
@@ -51,7 +56,7 @@
 import { randomBytes } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Bolt11Error, decodeBolt11 } from "./bolt11.js";
-import { defaultMaxFeeMsat } from "./fee.js";
+import { defaultMaxFeeMsat, OWN_LSP_FEE_MSAT } from "./fee.js";
 import type { LightningCapability } from "./lightning.js";
 import {
   DEFAULT_PAYOUT_SETTINGS,
@@ -65,7 +70,7 @@ import {
   type PayoutSettings,
   type PayoutSettingsInput,
 } from "./ledger.js";
-import type { Payer } from "./payer.js";
+import { sphinxAddressLsp, type Payer } from "./payer.js";
 import { levelOf, type Level } from "./levels.js";
 import { KEYSEND_STALE_MS, WithdrawError, type WithdrawAnswer, type Withdrawals } from "./withdrawals.js";
 
@@ -268,6 +273,16 @@ export function payoutMessage(challenge: string, to: { invoice: string } | { add
 
 const sats = (msat: number) => `${(msat / 1000).toLocaleString("en-US", { maximumFractionDigits: 3 })} sats`;
 
+/** Whether `address`, a Sphinx address, is on the LSP the wallet's own
+ *  account is on (`Payer.lsp`), asked for at most `ms`: a keysend there is
+ *  paid inside its mixer, with no routing fee. Not known in time is no. */
+export async function inWalletsLsp(payer: Payer | null, address: string | undefined, ms: number): Promise<boolean> {
+  const theirs = address ? sphinxAddressLsp(address) : undefined;
+  if (!payer?.lsp || !theirs) return false;
+  const ours = await Promise.race([payer.lsp().catch(() => undefined), sleep(ms, undefined, { ref: false })]);
+  return ours === theirs;
+}
+
 /** The wallet's balance in msat, or undefined when it cannot be read in time. */
 export async function walletBalanceMsat(lightning: LightningCapability | null, ms: number): Promise<number | undefined> {
   if (!lightning) return undefined;
@@ -418,11 +433,13 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       // still out already named.
       if (invoice && ((await ledger.payoutOf(key)) || (await ledger.withdrawalOf(key)) || (await deps.withdrawals.pending()).some((p) => p.paymentHash === key))) throw used();
       // 4. The reserve: the switch again, the minimum, one on its way, the
-      // balance, the day's caps — and the payout is out of the balance.
-      const maxFeeMsat = defaultMaxFeeMsat(msat);
+      // balance, the day's caps — and the payout is out of the balance. A
+      // keysend inside the wallet's own LSP holds back 1 sat for its fee.
+      const flat = !invoice && (await inWalletsLsp(payer, address, balanceMs));
+      const maxFeeMsat = flat ? OWN_LSP_FEE_MSAT : defaultMaxFeeMsat(msat);
       let r;
       try {
-        r = await ledger.reservePayout({ key, worker: actor, address, msat, maxFeeMsat, at });
+        r = await ledger.reservePayout({ key, worker: actor, address, msat, maxFeeMsat, ...(flat ? { flatFee: true } : {}), at });
       } catch (err) {
         // Two workers sent one invoice at the same moment: the table's key.
         if (invoice && err instanceof Error && /UNIQUE constraint failed: payouts\.key/.test(err.message)) throw used();
@@ -459,7 +476,9 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const own = addressIsActors(actor, o.address);
       const lightning = !own && !!browserKeyOf(actor);
       const why: PayoutView["why"] = !own && !lightning ? "no_address" : !s.on ? "off" : !payer ? "no_wallet" : own && !payer.keysend ? "no_keysend" : undefined;
-      const maxMsat = !why && !out ? payoutMaxMsat({ withdrawableMsat: o.balance.withdrawableMsat, workerLeftMsat: dayLeftMsat, serverLeftMsat, minMsat }) : 0;
+      // To their own Sphinx address on the wallet's LSP: 1 sat for the fee.
+      const flat = !why && !out && own && (await inWalletsLsp(payer, o.address, RATE_WAIT_MS));
+      const maxMsat = !why && !out ? payoutMaxMsat({ withdrawableMsat: o.balance.withdrawableMsat, workerLeftMsat: dayLeftMsat, serverLeftMsat, minMsat, ...(flat ? { flatFeeMsat: OWN_LSP_FEE_MSAT } : {}) }) : 0;
       return { on: !why, ...(why ? { why } : {}), ...(lightning ? { to: "lightning" as const } : {}), minMsat, dayLeftMsat, maxMsat, ...(out ? { out } : {}) };
     },
 

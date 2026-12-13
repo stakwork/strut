@@ -18,3 +18,9 @@ export function lspFeeFloorMsat(msat: number): number {
 export function defaultMaxFeeMsat(msat: number): number {
   return lspFeeFloorMsat(msat);
 }
+
+/** The cap a worker's payout is keysent with when their Sphinx address is on
+ *  the wallet's own LSP: paid inside its mixer, which charges no routing
+ *  fee, so the daemon takes any cap (sphinx `wasm/daemon`, `POST /keysend`).
+ *  1 sat at any amount, where elsewhere it is `defaultMaxFeeMsat`. */
+export const OWN_LSP_FEE_MSAT = 1000;

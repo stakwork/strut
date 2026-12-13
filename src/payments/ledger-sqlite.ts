@@ -1159,7 +1159,7 @@ export class SqliteLedgerStore implements LedgerStore {
       const today = this.s.serverToday.get(day) as Row;
       const serverTodayMsat = Number(today.paid ?? 0) + Number(today.out ?? 0);
       const out = outRow ? payoutRow(outRow) : undefined;
-      const r = payoutRefusal({ settings, msat: i.msat, maxFeeMsat: i.maxFeeMsat, out, withdrawableMsat, workerTodayMsat, serverTodayMsat });
+      const r = payoutRefusal({ settings, msat: i.msat, maxFeeMsat: i.maxFeeMsat, ...(i.flatFee ? { flatFee: true } : {}), out, withdrawableMsat, workerTodayMsat, serverTodayMsat });
       if (r.reason) return { ok: false, reason: r.reason, maxMsat: r.maxMsat, ...(out ? { out } : {}), settings };
       this.s.insertPayout.run(i.key, i.worker, i.address, i.msat, i.maxFeeMsat, i.at, day);
       this.s.payeeOut.run(i.msat + i.maxFeeMsat, i.worker);

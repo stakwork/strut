@@ -811,7 +811,7 @@ export class MemoryLedgerStore implements LedgerStore {
     const out = this.payoutList.find((p) => p.worker === i.worker && p.state === "out");
     const withdrawableMsat = this.balanceOf(i.worker, i.at)?.withdrawableMsat ?? 0;
     const today = this.payoutDay(day, i.worker);
-    const r = payoutRefusal({ settings, msat: i.msat, maxFeeMsat: i.maxFeeMsat, out, withdrawableMsat, workerTodayMsat: today.workerMsat ?? 0, serverTodayMsat: today.paidMsat + today.outMsat });
+    const r = payoutRefusal({ settings, msat: i.msat, maxFeeMsat: i.maxFeeMsat, ...(i.flatFee ? { flatFee: true } : {}), out, withdrawableMsat, workerTodayMsat: today.workerMsat ?? 0, serverTodayMsat: today.paidMsat + today.outMsat });
     if (r.reason) return { ok: false, reason: r.reason, maxMsat: r.maxMsat, ...(out ? { out: { ...out } } : {}), settings };
     if (this.payoutByKey.has(i.key)) throw new Error(`UNIQUE constraint failed: payouts.key (${i.key})`);
     const p: Payout = { seq: this.payoutList.length + 1, key: i.key, worker: i.worker, address: i.address, msat: i.msat, maxFeeMsat: i.maxFeeMsat, state: "out", at: i.at, day };
