@@ -26,6 +26,10 @@ export default defineStep({
       .array(z.string())
       .optional()
       .describe('Filter neighbor nodes by type, e.g. ["StrutStep", "Concept"].'),
+    direction: z
+      .enum(["forward", "reverse"])
+      .optional()
+      .describe('Filter edges by direction: "forward" (outgoing from this node) or "reverse" (incoming to this node).'),
     namespace: z
       .string()
       .optional()
@@ -41,6 +45,7 @@ export default defineStep({
       const data = await b.reader.neighbors(cfg.ref_id, {
         edge_types: cfg.edge_type && cfg.edge_type.length > 0 ? cfg.edge_type : undefined,
         node_types: cfg.node_type && cfg.node_type.length > 0 ? cfg.node_type : undefined,
+        direction: cfg.direction,
         exclude_node_types: EXCLUDED_NODE_TYPES,
         limit: NEIGHBOR_CAP,
         namespace: cfg.namespace,

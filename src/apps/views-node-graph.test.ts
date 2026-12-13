@@ -12,7 +12,9 @@ import {
 import {
   columnForNeighbor,
   DEFAULT_MAX_NODES,
+  edgeGroupsFromCounts,
   expandNeighborhood,
+  fetchAllEdgeTypeNeighbors,
   layoutSwimlanes,
   type LayoutNodeInput,
   type NeighborRecord,
@@ -345,5 +347,122 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     });
     assert.equal(res.placed.size, 2);
     assert.ok(!res.placed.has("g1"));
+  });
+
+  it("keeps all direct neighbours of the focused root node across every edge type even past maxNodes", async () => {
+    const accessed: NeighborRecord[] = Array.from({ length: 50 }, (_, i) => ({
+      ref_id: `call-${i}`,
+      node_type: "StrutToolCall",
+      name: `job/work/${i}`,
+      edge_type: "ACCESSED",
+      direction: "reverse",
+      edges: { ACCESSED: 1 },
+    }));
+    const rootNeighbors: NeighborRecord[] = [
+      ...accessed,
+      { ref_id: "derived-1", node_type: "StrutArtifact", name: "How Packages Work", edge_type: "DERIVED_FROM", direction: "reverse", edges: { DERIVED_FROM: 1 } },
+      { ref_id: "job", node_type: "Concept", name: "Job", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 5 } },
+      { ref_id: "child-1", node_type: "Concept", name: "Publishing", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
+      { ref_id: "child-2", node_type: "Concept", name: "Installing", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 2 } },
+    ];
+
+    const res = await expandNeighborhood({
+      root: { ref_id: "packages", node_type: "Concept", name: "Packages", degree: rootNeighbors.length, col: 0 },
+      fetchNeighbors: async (id) => (id === "packages" ? rootNeighbors : []),
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+      maxNodes: 50,
+    });
+
+    assert.equal(res.placed.size, 55);
+    assert.ok(res.expanded.has("packages"));
+    assert.equal(res.placed.get("job")?.col, -1);
+    assert.equal(res.placed.get("child-1")?.col, 1);
+    assert.equal(res.placed.get("child-2")?.col, 1);
+    assert.equal(res.placed.get("derived-1")?.col, -1);
+    assert.equal(res.limitReached, true, "outer layers stop once layer 1 already exceeds maxNodes");
+
+    const layout = layoutSwimlanes({
+      rootId: "packages",
+      nodes: res.placed.values(),
+      links: res.links.values(),
+      expandedNodes: res.expanded,
+    });
+    const leftEdgeTypes = layout.lanes.filter((l) => l.side === "incoming").map((l) => l.edgeType);
+    const rightEdgeTypes = layout.lanes.filter((l) => l.side === "outgoing").map((l) => l.edgeType);
+    assert.deepEqual(leftEdgeTypes, ["PARENT_OF", "ACCESSED", "DERIVED_FROM"]);
+    assert.deepEqual(rightEdgeTypes, ["PARENT_OF"]);
+    const accessedLane = layout.lanes.find((l) => l.edgeType === "ACCESSED")!;
+    assert.equal(accessedLane.totalCount, 50);
+    assert.equal(accessedLane.shownCount, 6);
+    assert.equal(accessedLane.hiddenCount, 44);
+  });
+});
+
+describe("NodeGraph focused-node per-edge-type fetching", () => {
+  it("parses edge counts with PARENT_OF first and respects onlyEdgeTypes", () => {
+    const groups = edgeGroupsFromCounts({
+      "<-ACCESSED": 60,
+      "<-DERIVED_FROM": 2,
+      "<-PARENT_OF": 1,
+      PARENT_OF: 3,
+      ABOUT: 4,
+    });
+    assert.deepEqual(groups, [
+      { edgeType: "PARENT_OF", direction: "forward", count: 3 },
+      { edgeType: "PARENT_OF", direction: "reverse", count: 1 },
+      { edgeType: "ACCESSED", direction: "reverse", count: 60 },
+      { edgeType: "ABOUT", direction: "forward", count: 4 },
+      { edgeType: "DERIVED_FROM", direction: "reverse", count: 2 },
+    ]);
+
+    assert.deepEqual(
+      edgeGroupsFromCounts({ "<-PARENT_OF": 1, "<-ACCESSED": 10 }, ["PARENT_OF"]),
+      [{ edgeType: "PARENT_OF", direction: "reverse", count: 1 }],
+    );
+  });
+
+  it("uses a single fetch for small nodes under the cap", async () => {
+    const calls: Array<{ edgeTypes?: string[]; direction?: "forward" | "reverse" }> = [];
+    const out = await fetchAllEdgeTypeNeighbors({
+      edges: { "<-PARENT_OF": 1, PARENT_OF: 2, "<-ACCESSED": 5 },
+      fetch: async (filter) => {
+        calls.push(filter);
+        return [{ ref_id: "job", node_type: "Concept", name: "Job", edge_type: "PARENT_OF", direction: "reverse" }];
+      },
+    });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0], { edgeTypes: undefined });
+    assert.equal(out.length, 1);
+  });
+
+  it("fetches each (edgeType, direction) group for hub nodes so parent, child, and other edges are all returned", async () => {
+    const calls: Array<{ edgeTypes?: string[]; direction?: "forward" | "reverse" }> = [];
+    const byGroup: Record<string, NeighborRecord[]> = {
+      "PARENT_OF:reverse": [{ ref_id: "job", node_type: "Concept", name: "Job", edge_type: "PARENT_OF", direction: "reverse" }],
+      "PARENT_OF:forward": [{ ref_id: "sub", node_type: "Concept", name: "Sub", edge_type: "PARENT_OF", direction: "forward" }],
+      "ACCESSED:reverse": Array.from({ length: 50 }, (_, i) => ({
+        ref_id: `call-${i}`,
+        node_type: "StrutToolCall",
+        name: `call-${i}`,
+        edge_type: "ACCESSED",
+        direction: "reverse",
+      })),
+      "DERIVED_FROM:reverse": [{ ref_id: "art", node_type: "StrutArtifact", name: "Doc", edge_type: "DERIVED_FROM", direction: "reverse" }],
+    };
+
+    const out = await fetchAllEdgeTypeNeighbors({
+      edges: { "<-ACCESSED": 80, "<-DERIVED_FROM": 1, "<-PARENT_OF": 1, PARENT_OF: 1 },
+      fetch: async (filter) => {
+        calls.push(filter);
+        const key = `${filter.edgeTypes?.[0]}:${filter.direction}`;
+        return byGroup[key] ?? [];
+      },
+    });
+
+    assert.equal(calls.length, 4);
+    assert.equal(out.length, 53);
+    assert.ok(out.some((n) => n.ref_id === "job" && n.edge_type === "PARENT_OF" && n.direction === "reverse"));
+    assert.ok(out.some((n) => n.ref_id === "sub" && n.edge_type === "PARENT_OF" && n.direction === "forward"));
+    assert.ok(out.some((n) => n.ref_id === "art" && n.edge_type === "DERIVED_FROM" && n.direction === "reverse"));
   });
 });
