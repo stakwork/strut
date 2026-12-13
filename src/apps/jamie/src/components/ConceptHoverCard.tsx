@@ -2,9 +2,9 @@
 // hovered and shows its description, a docs excerpt, and quick actions to open
 // the full page in the panel or in Knowledge.
 import { useState, type ReactNode } from "react";
-import { ArrowUpRight, BookOpen, Loader2 } from "lucide-react";
+import { ArrowUpRight, Loader2 } from "lucide-react";
 import { useHost } from "@strut/kit";
-import { useNode } from "strut/views";
+import { ConceptNodeIcon, useNode } from "strut/views";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { cn } from "@/lib/utils";
 import { conceptLink } from "../lib/jobs";
@@ -49,7 +49,7 @@ export function ConceptHoverCard({
         <div className="flex flex-col gap-2">
           <div className="flex items-start justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
-              <BookOpen aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              <ConceptNodeIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="truncate text-xs font-medium text-foreground">{concept.name}</span>
             </div>
             {concept.peer && (

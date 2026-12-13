@@ -7,13 +7,13 @@
 // file opens there on the first click, whole. The whole card is the click:
 // open (or fold) in place, or hand over. A served file drawn in place also
 // opens beside the chat from under it.
-import { useRef, useState } from "react";
+import { useRef, useState, type ComponentType } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AppWindow, ChevronDown, ChevronRight, ExternalLink, FileCode, FileText, Film, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Table2, TriangleAlert, Video, type LucideIcon } from "lucide-react";
+import { AppWindow, ChevronDown, ChevronRight, ExternalLink, FileCode, FileText, Film, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Table2, TriangleAlert, Video } from "lucide-react";
 import { artifactKind, useHost, useStrutClient } from "@strut/kit";
-import { ArtifactView, DocumentView, SheetView } from "strut/views";
+import { ArtifactView, ConceptNodeIcon, DocumentView, SheetView } from "strut/views";
 import { cn } from "@/lib/utils";
-import { artifactLink, cardWord, placeArtifact, servedFile, type ArtifactPlace, type FileRun } from "../lib/artifacts";
+import { appKey, artifactLink, cardWord, placeArtifact, servedFile, type ArtifactPlace, type FileRun } from "../lib/artifacts";
 import type { ArtifactRef, JobView } from "../lib/types";
 import { CaptchaCard } from "./CaptchaCard";
 import { RequirementsCard } from "./RequirementsCard";
@@ -124,11 +124,13 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
   );
 }
 
+export type ArtifactIcon = ComponentType<{ className?: string }>;
+
 /** How an entry reads in a list (the artifacts panel's index and switcher):
  *  the card's icon, its word on the right, and `href` when a click hands it
  *  to the host (beside the chat, or a tab) as its card's does, rather than
  *  drawing it in the list's place. A pull request keeps its card. */
-export function artifactLook(artifact: ArtifactRef, runs: TurnRuns): { Icon: LucideIcon; word: string; href?: string; external?: boolean } {
+export function artifactLook(artifact: ArtifactRef, runs: TurnRuns): { Icon: ArtifactIcon; word: string; href?: string; external?: boolean } {
   if (prOf(artifact)) return { Icon: GitPullRequest, word: "Pull request" };
   const place = placeArtifact(artifact, runs);
   return {
@@ -144,16 +146,22 @@ function wordOf(artifact: ArtifactRef, place: ArtifactPlace): string {
 }
 
 /** The card's icon, by what the entry is. */
-function iconOf(artifact: ArtifactRef, place: ArtifactPlace): LucideIcon {
+function iconOf(artifact: ArtifactRef, place: ArtifactPlace): ArtifactIcon {
   if (place.show === "missing") return TriangleAlert;
   if (place.show === "claims" || place.show === "prd") return ListChecks;
-  if (place.show === "link" && (artifact.kind === "app" || artifact.app)) return AppWindow;
+  if (place.show === "link" && (artifact.kind === "app" || artifact.app)) {
+    const key = appKey(artifact)?.split("@", 1)[0];
+    if (key === "strut/knowledge" || key?.endsWith("/strut/knowledge")) return ConceptNodeIcon;
+    return AppWindow;
+  }
   if (place.show === "sheet" || (place.show === "file" && place.kind === "table") || artifact.kind === "table") return Table2;
   if (place.show === "link" && place.external) return Globe;
   // The declared kind says more than how the file draws (a log is drawn as text).
   const servedPath = artifact.url ? servedFile(artifact.url)?.rel : undefined;
   const kind = artifact.kind && artifact.kind !== "url" ? artifact.kind : place.show === "file" ? place.kind : servedPath ? (artifactKind(servedPath) ?? "") : "";
   switch (kind) {
+    case "concept":
+      return ConceptNodeIcon;
     case "image":
       return ImageIcon;
     case "walkthrough":

@@ -10,6 +10,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { cn } from "@/lib/utils";
 import { EFFORTS, agentPick, detectSlash, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type SlashTrigger } from "../lib/chat";
 import { isImageMediaType } from "../lib/attachments";
+import { ConceptNodeIcon } from "strut/views";
 import { useAgentModels, useAgents, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
 import type { AgentModelList } from "../lib/types";
 import { ImageThumbnail } from "./Attachments";
@@ -225,10 +226,11 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => pick(c.name)}
-                className={cn("block w-full px-3 py-1.5 text-left text-sm", i === slashAt && "bg-accent text-accent-foreground")}
+                className={cn("flex w-full items-center gap-1.5 px-3 py-1.5 text-left text-sm", i === slashAt && "bg-accent text-accent-foreground")}
               >
-                <span className="font-medium">{c.name}</span>
-                {c.description && <span className="ml-2 truncate text-xs text-muted-foreground">{c.description}</span>}
+                <ConceptNodeIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="shrink-0 font-medium">{c.name}</span>
+                {c.description && <span className="min-w-0 truncate text-xs text-muted-foreground">{c.description}</span>}
               </button>
             ))
           )}

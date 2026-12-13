@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowLeft, ArrowRight, ChevronRight, History, Loader2, Moon, PanelLeftClose, PanelLeftOpen, Plus, Search } from "lucide-react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
-import { MermaidDiagrams, NodeGraph, readableLabel } from "strut/views";
+import { ConceptNodeIcon, MermaidDiagrams, NodeGraph, readableLabel } from "strut/views";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useChanges, useClaimed, useConceptTree, useCycles, useOntology, useSearch } from "./lib/read";
@@ -266,6 +266,7 @@ function Knowledge() {
   const sidebar = (
     <aside className={cn("flex min-h-0 shrink-0 flex-col border-r", narrow ? "w-full" : "w-80")} data-testid="sidebar">
       <header className="flex h-12 shrink-0 items-center gap-2 border-b px-4">
+        <ConceptNodeIcon aria-hidden className="size-4 shrink-0 text-amber-500" />
         <h1 className="text-sm font-semibold">Knowledge</h1>
         {total > 0 && <span className="text-xs tabular-nums text-muted-foreground">{total.toLocaleString()} nodes</span>}
         <span className="flex-1" />

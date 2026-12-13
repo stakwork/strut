@@ -166,6 +166,11 @@ describe("serve.yaml", () => {
     const white = lucideIconSvg(await kitForTests(), "hand", "#fff") ?? "";
     assert.match(white, /<style>svg\{color:#fff\}<\/style><path d="M18 11V6/);
     assert.doesNotMatch(white, /prefers-color-scheme/);
+    // Built-in custom Concept Node icon (used by strut/knowledge).
+    const concept = lucideIconSvg(await kitForTests(), "concept-node") ?? "";
+    assert.match(concept, /stroke-width="1\.75".*<circle cx="12" cy="11\.5" r="3\.25"\/>/);
+    const conceptWhite = lucideIconSvg(await kitForTests(), "concept-node", "#fff") ?? "";
+    assert.match(conceptWhite, /<style>svg\{color:#fff\}<\/style><circle cx="12" cy="11\.5" r="3\.25"\/>/);
   });
 });
 

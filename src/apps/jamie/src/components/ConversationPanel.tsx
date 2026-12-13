@@ -7,12 +7,12 @@
 // card hands to the host (a page, markdown, text, a PDF, an app, a link) a
 // click hands there too, as in the thread, rather than opening here.
 import { useMemo, useState, type ReactNode } from "react";
-import { ArrowLeft, Bot, ChevronDown, Maximize2, Minimize2, X, type LucideIcon } from "lucide-react";
+import { ArrowLeft, Bot, ChevronDown, Maximize2, Minimize2, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useHost } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { groupDeliverables, type ConversationDeliverable } from "../lib/trace";
-import { ArtifactCard, artifactLook, type TurnRuns } from "./ArtifactCard";
+import { ArtifactCard, artifactLook, type ArtifactIcon, type TurnRuns } from "./ArtifactCard";
 import { IconButton } from "./bits";
 
 /** What the panel shows: its index, or one deliverable by its key. */
@@ -40,7 +40,7 @@ interface Entry {
   title: string;
   word: string;
   summary?: string;
-  Icon: LucideIcon;
+  Icon: ArtifactIcon;
   live?: boolean;
   /** A click hands it to the host (beside the chat, or a tab) instead. */
   href?: string;

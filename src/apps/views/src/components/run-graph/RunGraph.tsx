@@ -8,7 +8,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowRight,
-  BookOpen,
   ChevronRight,
   Crosshair,
   Eye,
@@ -19,6 +18,7 @@ import {
   PenLine,
   X,
 } from "lucide-react";
+import { ConceptNodeIcon } from "../ConceptNodeIcon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -332,7 +332,7 @@ function NodeTextSection({
         onClick={onOpen}
         data-testid="run-graph-node-read"
       >
-        <BookOpen className="h-3 w-3" />
+        <ConceptNodeIcon className="h-3 w-3" />
         Read
       </Button>
     </div>

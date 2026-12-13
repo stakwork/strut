@@ -6,6 +6,7 @@ import { nodeColor } from "../lib/colors";
 import { errorText } from "../lib/format";
 import { readableLabel, readableText } from "../lib/readable";
 import { useNode, type GraphNode } from "../lib/graph";
+import { ConceptNodeIcon } from "./ConceptNodeIcon";
 
 export interface NodeCardProps {
   /** Read the node (`graph/graph-get-batched`, the importing app's grant)… */
@@ -33,7 +34,11 @@ export function NodeCard({ refId, node: given, onOpen, className }: NodeCardProp
   const body = (
     <>
       <div className="flex items-start gap-2">
-        <span className="mt-1.5 inline-block size-2.5 shrink-0 rounded-full" style={{ backgroundColor: nodeColor(node.node_type) }} />
+        {node.node_type === "Concept" ? (
+          <ConceptNodeIcon aria-hidden className="mt-0.5 size-4 shrink-0" style={{ color: nodeColor(node.node_type) }} />
+        ) : (
+          <span className="mt-1.5 inline-block size-2.5 shrink-0 rounded-full" style={{ backgroundColor: nodeColor(node.node_type) }} />
+        )}
         <div className="min-w-0 flex-1">
           <div className="break-words font-medium">{title}</div>
           <div className="font-mono text-xs text-muted-foreground">{node.ref_id}</div>

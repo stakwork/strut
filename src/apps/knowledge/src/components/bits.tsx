@@ -1,7 +1,7 @@
 // The small pieces every part of the page draws a node with: its type's
 // dot, a section label, a chip to step to it, a row in a list.
 import type { ReactNode } from "react";
-import { nodeColor, readableLabel, readableText } from "strut/views";
+import { ConceptNodeIcon, nodeColor, readableLabel, readableText } from "strut/views";
 import { cn } from "@/lib/utils";
 
 export interface Picked {
@@ -10,9 +10,12 @@ export interface Picked {
   name: string;
 }
 
-export const Dot = ({ type, className }: { type: string; className?: string }) => (
-  <span className={cn("inline-block size-2 shrink-0 rounded-full", className)} style={{ backgroundColor: nodeColor(type) }} />
-);
+export const Dot = ({ type, className }: { type: string; className?: string }) =>
+  type === "Concept" ? (
+    <ConceptNodeIcon aria-hidden className={cn("size-3.5 shrink-0", className)} style={{ color: nodeColor(type) }} />
+  ) : (
+    <span className={cn("inline-block size-2 shrink-0 rounded-full", className)} style={{ backgroundColor: nodeColor(type) }} />
+  );
 
 export const SectionLabel = ({ children }: { children: ReactNode }) => (
   <p className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{children}</p>
