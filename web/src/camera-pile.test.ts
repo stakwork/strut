@@ -1,6 +1,102 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { cardCrop, flyFrom, staysOpen } from "./camera-pile";
+import { cardCrop, flyFrom, handover, staysOpen } from "./camera-pile";
+
+/** A page that takes what the sheet hands it, and asks again when told to. */
+function page() {
+  const got: string[] = [];
+  const failures: string[] = [];
+  const counts: number[] = [];
+  const waits = new Map<string, { resolve: () => void; reject: (e: Error) => void }>();
+  /** Each item is handed over once its `ready` is called, as a JPEG once it is made. */
+  const h = handover<string>(
+    (item) =>
+      new Promise<void>((resolve, reject) => waits.set(item, { resolve: () => (got.push(item), resolve()), reject })),
+    (err) => failures.push(err instanceof Error ? err.message : String(err)),
+    (n) => counts.push(n),
+  );
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  const ready = async (item: string) => {
+    await tick();
+    waits.get(item)!.resolve();
+    await tick();
+  };
+  const fail = async (item: string) => {
+    await tick();
+    waits.get(item)!.reject(new Error(`no ${item}`));
+    await tick();
+  };
+  return { h, got, failures, counts, ready, fail, tick, started: (item: string) => waits.has(item) };
+}
+
+describe("one tap a photo: the shutter never waits for the page", () => {
+  it("shots taken before the page asks again go to its next asks, one each, oldest first", async () => {
+    const p = page();
+    p.h.add("page 1");
+    p.h.add("page 2");
+    p.h.add("page 3");
+    assert.equal(p.h.waiting, 3, "all three on their way, the shutter free");
+    await p.ready("page 1");
+    assert.deepEqual(p.got, ["page 1"]);
+    // Page 2 is made, but the page has not asked again: it waits.
+    await p.tick();
+    assert.equal(p.started("page 2"), false, "nothing more goes to an answered ask");
+    p.h.asked();
+    await p.ready("page 2");
+    p.h.asked();
+    await p.ready("page 3");
+    assert.deepEqual(p.got, ["page 1", "page 2", "page 3"]);
+    assert.equal(p.h.waiting, 0);
+    assert.equal(p.counts.at(-1), 0);
+  });
+
+  it("an ask that comes before the next shot takes it at once", async () => {
+    const p = page();
+    p.h.asked();
+    assert.equal(p.h.idle, true);
+    p.h.add("page 1");
+    assert.equal(p.h.idle, false);
+    await p.ready("page 1");
+    assert.deepEqual(p.got, ["page 1"]);
+  });
+
+  it("an action tapped after the shots goes after them, at its own ask", async () => {
+    const p = page();
+    p.h.add("page 9");
+    p.h.add("done");
+    await p.ready("page 9");
+    await p.tick();
+    assert.equal(p.started("done"), false);
+    p.h.asked();
+    await p.ready("done");
+    assert.deepEqual(p.got, ["page 9", "done"]);
+  });
+
+  it("a shot that could not be made is dropped, and the next goes to the same ask", async () => {
+    const p = page();
+    p.h.add("page 4");
+    p.h.add("page 5");
+    await p.fail("page 4");
+    assert.deepEqual(p.failures, ["no page 4"]);
+    await p.ready("page 5");
+    assert.deepEqual(p.got, ["page 5"]);
+  });
+
+  it("a code read answers only an open ask with nothing waiting for it", async () => {
+    const p = page();
+    p.h.add("page 1");
+    assert.equal(p.h.claim(), false, "a shot got there first");
+    await p.ready("page 1");
+    assert.equal(p.h.claim(), false, "answered: the page has not asked again");
+    p.h.asked();
+    assert.equal(p.h.claim(), true);
+    assert.equal(p.h.idle, false);
+    // A shot taken after the code waits for the page's next ask.
+    p.h.add("page 2");
+    await p.tick();
+    assert.equal(p.started("page 2"), false);
+  });
+});
 
 describe("the shots taken, in sight", () => {
   it("the sheet stays up only after a photo the shutter handed over at once", () => {

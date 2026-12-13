@@ -4,7 +4,7 @@ import { pageHaptics } from "../app-host";
 import { codeReader, coverPoint, scanTarget, type Point } from "../code-reader";
 import { useHostWords } from "../use-host-words";
 import { sharedCamera } from "../camera-stream";
-import { CARD_HEIGHT, CARD_WIDTH, PILE_MAX, cardCrop, flyFrom } from "../camera-pile";
+import { CAMERA_SHOTS_AHEAD, CARD_HEIGHT, CARD_WIDTH, PILE_MAX, cardCrop, flyFrom, handover, type Handover } from "../camera-pile";
 
 // ── The host's camera (@strut/kit/camera) ──────────────────────────────────
 //
@@ -21,11 +21,15 @@ import { CARD_HEIGHT, CARD_WIDTH, PILE_MAX, cardCrop, flyFrom } from "../camera-
 // answers null. In the page's language (../words).
 //
 // ONE TAP A PHOTO keeps the sheet up (../camera-pile): AppHost leaves it open
-// a moment after each such photo (`waiting`, the shutter off) and the page's
-// next ask (`ask`) arms it again, so the camera never blinks between pages.
-// Each shot shrinks into a page-shaped card that flies to the bar's right,
-// where the last few lie in a pile: the person sees every page taken go
-// somewhere, where before it only blinked and seemed lost.
+// a moment after each such photo and the page's next ask (`ask`) takes it
+// over, so the camera never blinks between pages. The shutter never waits
+// for a photo to reach the page: each shot waits in `handover` while its
+// JPEG is made, and goes to the page's next ask, oldest first (an Android
+// phone takes seconds to make one, and the shutter stayed grey meanwhile).
+// An action tapped after them goes after them. Each shot shrinks into a
+// page-shaped card that flies to the bar's right, where the last few lie in
+// a pile: the person sees every page taken go somewhere, where before it
+// only blinked and seemed lost.
 //
 // The shot shows the moment it is taken: the video stops on that frame while
 // the JPEG is made behind it (a phone's web view takes seconds to encode one,
@@ -69,6 +73,8 @@ const base64Of = (blob: Blob) =>
   });
 
 type Size = { width: number; height: number };
+/** What goes to the page's ask: a shot (its JPEG still being made), or an action's tap. */
+type Shot = ({ jpeg: Promise<Blob | null> } & Size) | { action: string };
 
 /** The pause between two reads of the live picture, and how long a code read
  *  stays outlined before the sheet hands it over. */
@@ -91,11 +97,9 @@ export function CameraSheet(props: {
   pile?: boolean;
   /** A light buzz at each shot, a firmer one when a code reads (the page's `haptics`, on unless false). */
   haptics?: boolean;
-  /** Which of the page's asks this is: a new one, the sheet still up, arms the shutter again.
+  /** Which of the page's asks this is: a new one, the sheet still up, takes the next shot waiting.
    *  On the sheet as `data-ask`, where a journey's `shoot` sees the next ask take it over. */
   ask?: number;
-  /** Between asks: the photo is handed over and the next ask not in yet. */
-  waiting?: boolean;
   onDone: (photo: CameraPhoto | CameraActionResult | CameraScanResult | null) => void;
 }) {
   const words = useHostWords();
@@ -153,15 +157,16 @@ export function CameraSheet(props: {
     const tick = async (reader: Awaited<ReturnType<typeof codeReader>>) => {
       const v = video.current;
       if (stopped || !v) return;
-      // Not while a shot is looked at or handed over: the picture is still.
-      if (v.videoWidth && !v.paused && !handing.current) {
+      // Not while a shot is looked at or on its way: the code is for an ask nothing else answers.
+      if (v.videoWidth && !v.paused && shots.current!.idle) {
         const found = await reader.detect(v).catch(() => []);
         if (stopped) return;
         for (const f of found) {
           const code = scannedCode(f.format, f.value, asked);
           if (!code) continue;
+          // A shot taken meanwhile goes first; read again for the page's next ask.
+          if (!shots.current!.claim()) break;
           stopped = true;
-          handing.current = true;
           const box = v.getBoundingClientRect();
           if (props.haptics !== false) pageHaptics()?.play("heavy");
           setCaught({ value: code.code.value, outline: f.corners.map((p) => coverPoint(p, { width: v.videoWidth, height: v.videoHeight }, box)) });
@@ -179,31 +184,45 @@ export function CameraSheet(props: {
     };
   }, [formats, ready]);
 
-  // Set at the press, before any state renders, so a second tap is refused
-  // even in the frame before the buttons disable.
-  const handing = useRef(false);
-  // The page's next ask with the sheet still up (one tap a photo): the
-  // shutter is the person's again.
-  useEffect(() => {
-    handing.current = false;
-    setBusy(false);
-  }, [props.ask]);
-  const hand = async (jpeg: Promise<Blob | null>, size: Size) => {
-    if (handing.current) return;
-    handing.current = true;
-    setBusy(true);
-    try {
+  // What the sheet hands the page, one per ask (../camera-pile `handover`):
+  // each shot once its JPEG is made, and an action tapped after them. Kept
+  // outside state, so a second tap is counted even in the frame before the
+  // buttons change.
+  const latest = useRef(props);
+  latest.current = props;
+  const gone = useRef(false);
+  useEffect(() => () => void (gone.current = true), []);
+  const [ahead, setAhead] = useState(0);
+  const [finishing, setFinishing] = useState(false);
+  const shots = useRef<Handover<Shot> | null>(null);
+  shots.current ??= handover<Shot>(
+    async (s) => {
+      if (gone.current) return;
+      if ("action" in s) return latest.current.onDone({ action: s.action });
+      setBusy(true);
       // Let the loading state paint before the heavy part (waiting on the
       // JPEG, reading it to base64) can keep the main thread.
       await new Promise<void>((r) => requestAnimationFrame(() => r()));
-      const blob = await jpeg;
+      const blob = await s.jpeg;
       if (!blob) throw new Error("could not make the photo");
-      props.onDone({ name: "photo.jpg", mediaType: "image/jpeg", data: await base64Of(blob), width: size.width, height: size.height });
-    } catch (err) {
+      const data = await base64Of(blob);
+      if (!gone.current) latest.current.onDone({ name: "photo.jpg", mediaType: "image/jpeg", data, width: s.width, height: s.height });
+    },
+    (err) => {
       setError(err instanceof Error ? err.message : String(err));
-      handing.current = false;
       setBusy(false);
-    }
+    },
+    setAhead,
+  );
+  // The page's ask, and each next one with the sheet still up: the oldest shot waiting goes to it.
+  useEffect(() => {
+    setBusy(false);
+    shots.current!.asked();
+  }, [props.ask]);
+  /** The page's own button: after the shots on their way, and the last thing the sheet hands it. */
+  const act = (id: string) => {
+    setFinishing(true);
+    shots.current!.add({ action: id });
   };
   /** The shot, as a small card that flies from the middle of the viewfinder
    *  to the pile. Small enough to make at once, before the JPEG is. */
@@ -223,7 +242,7 @@ export function CameraSheet(props: {
 
   const take = () => {
     const v = video.current;
-    if (!v?.videoWidth || busy || shot || caught || props.waiting) return;
+    if (!v?.videoWidth || shot || caught || finishing || shots.current!.waiting >= CAMERA_SHOTS_AHEAD) return;
     setFlash((n) => n + 1);
     // Felt as well as seen, where the page can play one (Peel, a phone's browser).
     if (props.haptics !== false) pageHaptics()?.play("light");
@@ -235,7 +254,8 @@ export function CameraSheet(props: {
     const jpeg = new Promise<Blob | null>((resolve) => c.toBlob(resolve, "image/jpeg", 0.88));
     if (!props.review) {
       if (props.pile !== false) toPile(c);
-      return void hand(jpeg, size);
+      // On its way behind the shutter, which is free at once for the next page.
+      return shots.current!.add({ jpeg, ...size });
     }
     // The picture stops on the shot at once; the JPEG is made behind it.
     v.pause();
@@ -278,7 +298,7 @@ export function CameraSheet(props: {
         {shot ? (
           <>
             <button type="button" class="camera-btn" disabled={busy} onClick={retake}>{words.retake}</button>
-            <button type="button" class={`camera-btn is-primary${busy ? " is-busy" : ""}`} disabled={busy} aria-busy={busy} onClick={() => void hand(shot.jpeg, shot)}>
+            <button type="button" class={`camera-btn is-primary${busy ? " is-busy" : ""}`} disabled={busy} aria-busy={busy} onClick={() => void (shots.current!.waiting || shots.current!.add(shot))}>
               {busy && <span class="camera-spinner" aria-hidden="true" />}
               {words.usePhoto}
             </button>
@@ -287,10 +307,10 @@ export function CameraSheet(props: {
           <>
             <div class="camera-actions">
               {props.actions?.map((a) => (
-                <button type="button" key={a.id} class="camera-action" data-testid={`camera-action-${a.id}`} disabled={busy || props.waiting} onClick={() => props.onDone({ action: a.id })}>{a.label}</button>
+                <button type="button" key={a.id} class="camera-action" data-testid={`camera-action-${a.id}`} disabled={finishing} onClick={() => act(a.id)}>{a.label}</button>
               ))}
             </div>
-            <button type="button" class="camera-shutter" aria-label={words.takePhoto} disabled={!!error || !ready || busy || !!caught || props.waiting} onClick={take} />
+            <button type="button" class="camera-shutter" aria-label={words.takePhoto} disabled={!!error || !ready || !!caught || finishing || ahead >= CAMERA_SHOTS_AHEAD} onClick={take} />
             {props.review || props.pile === false ? (
               <div class="camera-actions-balance" aria-hidden="true" />
             ) : (
