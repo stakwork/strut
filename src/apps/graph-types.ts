@@ -79,6 +79,7 @@ export function appSchemaInputs(manifest: AppManifest, app?: string): NodeSchema
     }
     const key = Array.isArray(spec["key"]) && spec["key"].length ? spec["key"] : ["name"];
     const search = Array.isArray(spec["search"]) && spec["search"].length ? spec["search"] : key;
+    const findBy = Array.isArray(spec["find_by"]) ? spec["find_by"] : [];
     // The title a search hit shows: `name` when the type has one, else the key's first field.
     const title = "name" in attributes || key.includes("name") ? undefined : key[0];
     return {
@@ -86,6 +87,7 @@ export function appSchemaInputs(manifest: AppManifest, app?: string): NodeSchema
       attributes,
       key_spec: key.join("-"),
       index: [...search],
+      ...(findBy.length ? { find_by: [...findBy] } : {}),
       ...(title ? { title_key: title } : {}),
       ...(app ? { type_description: `Declared by the app ${app} (app.yaml data.graph).` } : {}),
     };

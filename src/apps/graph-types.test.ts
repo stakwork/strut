@@ -41,7 +41,7 @@ data:
   graph:
     types:
       Customer: { name: string, phone: string?, search: [name] }
-      Invoice: { number: string, amount: number, due: date, status: string, meta: json?, key: [number], search: [number, status] }
+      Invoice: { number: string, amount: number, due: date, status: string, meta: json?, key: [number], search: [number, status], find_by: [status, due] }
     edges:
       - [Invoice, BILLED_TO, Customer]
 `;
@@ -56,7 +56,7 @@ async function writeApp(dir: string, appYaml: string): Promise<string> {
 }
 
 describe("an app's graph types, as a declaration", () => {
-  it("map the app grammar onto jarvis's: number → float, date and json → string, `x?` → `?x`; key → key_spec, search → index, a title when there is no name", () => {
+  it("map the app grammar onto jarvis's: number → float, date and json → string, `x?` → `?x`; key → key_spec, search → index, find_by as it is, a title when there is no name", () => {
     assert.deepEqual(["string", "number?", "boolean", "date", "json?"].map(graphAttributeType), ["string", "?float", "boolean", "string", "?string"]);
     const [customer, invoice] = appSchemaInputs(manifest(INVOICES), "invoices");
     assert.deepEqual(customer, { type: "Customer", attributes: { name: "string", phone: "?string" }, key_spec: "name", index: ["name"], type_description: "Declared by the app invoices (app.yaml data.graph)." });
@@ -65,6 +65,7 @@ describe("an app's graph types, as a declaration", () => {
       attributes: { number: "string", amount: "float", due: "string", status: "string", meta: "?string" },
       key_spec: "number",
       index: ["number", "status"],
+      find_by: ["status", "due"],
       title_key: "number",
       type_description: "Declared by the app invoices (app.yaml data.graph).",
     });
@@ -80,8 +81,11 @@ describe("an app's graph types, as a declaration", () => {
     assert.match(bad("A: { x: string, key: [nope] }"), /key names "nope", which is not an attribute/);
     assert.match(bad("A: { x: string, key: [] }"), /key needs at least one attribute/);
     assert.match(bad("A: { key: string }"), /`key` is a list of attribute names/);
-    assert.match(bad("A: { x: [a] }"), /only `search` .* and `key` .* take a list/);
+    assert.match(bad("A: { x: [a] }"), /only `search` .*, `key` .* and `find_by` .* take a list/);
+    assert.match(bad("A: { x: string, find_by: [nope] }"), /find_by names "nope", which is not an attribute/);
+    assert.match(bad("A: { find_by: string }"), /`find_by` is a list of attribute names/);
     assert.ok(parseManifest("title: T\ndata:\n  graph:\n    types:\n      A: { x: string, key: [name, x] }\n").ok, "name needs no declaration");
+    assert.ok(parseManifest("title: T\ndata:\n  graph:\n    types:\n      A: { x: string, find_by: [name, x] }\n").ok, "nor in find_by");
   });
 
   it("strut's own types are reserved, whatever their casing", () => {
@@ -185,6 +189,12 @@ for (const tb of testBackends()) describe(`an app's graph types on ${tb.name}`, 
     assert.equal(invoice.attributes["amount"], "float");
     assert.equal(invoice.attributes["meta"], "?string");
     assert.ok(await b.schemas.edgeSchema("BILLED_TO", "Invoice", "Customer"));
+    // What a page's graph/find filters by, each kept in an index on Neo4j.
+    assert.deepEqual((await b.schemaSource.schemaRow("Invoice"))!.props["find_by"], ["due", "status"]);
+    if (b.kind === "neo4j") {
+      const rows = await b.query(`SHOW INDEXES YIELD type, labelsOrTypes, properties WHERE type = 'RANGE' AND labelsOrTypes = ['Invoice'] AND size(properties) = 1 RETURN properties[0] AS field`);
+      assert.deepEqual(rows.map((r) => r["field"]).sort(), ["due", "node_key", "status"]);
+    }
 
     const again = await publish("invoices", INVOICES);
     assert.ok(again.ok);

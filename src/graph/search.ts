@@ -1039,9 +1039,12 @@ export class Neo4jReader implements GraphReader {
    *  resolved schema type. */
   async getNodeByKey(type: string, key: string, namespace?: string): Promise<NodeEnvelope | null> {
     if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
+    // On the type's own label, whose node_key index finds it: on
+    // `Data_Bank`, which has none, this read every node in the graph.
+    if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(type)) return null;
     const rows = await this.bolt.run(
-      `MATCH (n:Data_Bank {node_key: $node_key})
-       WHERE $type IN labels(n) AND coalesce(n.namespace, $default_ns) = $ns AND ${visibility("n")}${this.sc("n")}
+      `MATCH (n:\`${type}\` {node_key: $node_key})
+       WHERE coalesce(n.namespace, $default_ns) = $ns AND ${visibility("n")}${this.sc("n")}
        RETURN n LIMIT 1`,
       { node_key: key, type, ns: branchedNamespace(this.scope, type, namespace, this.bolt.namespace) ?? this.bolt.namespace, blocked_statuses: BLOCKED_NODE_STATUSES, ...this.scParams, default_ns: DEFAULT_NAMESPACE },
     );

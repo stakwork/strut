@@ -2881,7 +2881,7 @@ data:
   graph:
     types:
       Customer: { name: string, phone: string?, search: [name] }
-      Invoice: { number: string, amount: number, due: date, status: string, meta: json?, key: [number] }
+      Invoice: { number: string, amount: number, due: date, status: string, meta: json?, key: [number], find_by: [status, due] }
     edges:
       - [Invoice, BILLED_TO, Customer]
 ```
@@ -2891,7 +2891,9 @@ optional; on the graph `number` is a `float`, `date` an ISO string (it
 compares as text) and `json` JSON text (a Neo4j property holds no map).
 `key` names the attributes that identify a node, which become its
 `node_key` (default `[name]`; every type has `name`); `search` the ones the
-graph indexes (default the key). Every build checks the declaration
+graph indexes for words and meaning (default the key); `find_by` the ones
+`graph/find` filters by, each kept in an index on Neo4j (the type's
+`find_by`, docs/graph.md "Types looked up by a field"). Every build checks the declaration
 against the graph, and a publish registers it (`createNodeSchema`, the
 shape of jarvis's `POST /v2/schema`, then each edge's schema) before the
 version is recorded. Registration is add-only: a type another app
