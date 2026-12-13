@@ -13379,7 +13379,7 @@ export async function createStrut<TServices = unknown>(
       /** Count a launch against the visitor's limits once it went. */
       const counted = async <T,>(go: () => Promise<T>, went: (r: T) => boolean): Promise<T> => {
         const r = await go();
-        if (signedIn && went(r)) visitorBudget.spend("launch", signedIn, who);
+        if (signedIn && went(r)) visitorBudget.spend("launch", signedIn);
         return r;
       };
       const inner = bag["runs"] as (Parameters<typeof visitorRuns>[0] & RunsCapability) | undefined;
@@ -13495,10 +13495,10 @@ export async function createStrut<TServices = unknown>(
             });
             if (no) return no;
             const limits = visitorLimits(surface);
-            if (type === "run/launch") return visitorBudget.check("launch", signedIn, who, limits);
+            if (type === "run/launch") return visitorBudget.check("launch", signedIn, limits);
             if (!visitorWrite(type, cfg)) return null;
-            const over = visitorBudget.check("write", signedIn, who, limits);
-            if (!over) visitorBudget.spend("write", signedIn, who);
+            const over = visitorBudget.check("write", signedIn, limits);
+            if (!over) visitorBudget.spend("write", signedIn);
             return over;
           },
           viewer: signedIn ?? `visitor ${who}`,

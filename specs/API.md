@@ -2015,9 +2015,9 @@ On `POST /public/mcp` a signed-in visitor's page (§17) may also:
 
 Everything else is the anonymous visitor's rule. **Limits**: each visitor's
 writes (state sets, graph writes, error reports) and launches per UTC day —
-1 000 and 100 by default, the public view's `visitors.limits` over them —
-and every visitor from one address together at most 10 000 and 1 000,
-whatever `limits` says. Past one, the call is refused `visitor_limit: …`.
+1 000 and 100 by default, the public view's `visitors.limits` over them.
+Visitors who share an address are counted apart. Past one, the call is
+refused `visitor_limit: …`.
 Counted in memory: a restart starts the day over.
 
 ```bash
@@ -5716,7 +5716,7 @@ anyone without its definition or its runs being shown. One pricing rule,
 | `kind`, `name` | `workflow` and its name, or `step` and its type |
 | `base` | dollars a run or call; 0 when absent |
 | `markup` | times what the run cost; 0 when absent (1 charges exactly the cost) |
-| `capUsd` | the most one run may spend, above 0; required with a markup. Left out on an item with a daily cap, a run may spend a tenth of the daily cap, so ten run at once |
+| `capUsd` | the most one run may spend, above 0; required with a markup. Left out on an item with a daily cap, a run may spend what is left of the day |
 | `dailyCapUsd` | the spend the owner carries per UTC day, above 0 |
 | `results` | a workflow's: what its launcher reads, `output` (the default) or the whole `run` |
 | `attachments` | a workflow's: `true` lets a launch carry files — `attachments: [{ name, mediaType?, data }]` (base64 or a data URL), the chat's caps (10 files, 5 MB an image), within the 15 MB of files a stranger's launch carries, inline or sent in parts (`PUBLIC_RUN_FILES_MAX_BYTES`) — saved under the run's artifacts as `attachments/<name>` and put on each agent step's prompt. Off when absent: a stranger's files are kept only where the owner said so |
@@ -5957,8 +5957,8 @@ aside, and waits for its workers: the launcher pays the people it asks.
 
 - The run reads `status: "waiting"` while a task is open: never `charged`,
   never `charge_pending`. `?wait=` holds across it. A waiting run holds no
-  slot of the server's public runs in flight and no room under a daily cap;
-  its hold stays open; the same credit token and `key` return it.
+  slot of the server's public runs in flight; its hold stays open; the
+  same credit token and `key` return it.
 - Before a task is made, its type's pay (in dollars at the rate then) is
   counted against the run's cap: the item's `capUsd`, or the launch's
   `budget`. One that does not fit fails its step `refused:` and makes
@@ -5989,13 +5989,12 @@ costs anything:
    `input:` block, is `409`.
 5. **The caps**, `429` with `Retry-After`: the server's limit on public runs
    in flight (`STRUT_PUBLIC_RUNS_MAX`, 10 by default; `Retry-After: 30`),
-   then the item's `dailyCapUsd`: today's cost of its public runs (UTC,
-   from the ledger) plus the cap of each of its runs in flight. A launch is
-   admitted while what is left of the day holds a run's full cap, never a
-   sliver of one the gateway would stop partway; past that, the last of the
-   day goes to one run at a time, with what is left as its cap. Otherwise a
-   `429` (`Retry-After` until midnight UTC when the day is spent, else 60). The check and counting the new run are one step, so
-   launches at once never pass the cap together. A `key` this caller sent
+   then the item's `dailyCapUsd`: once today's cost of its public runs (UTC,
+   from the ledger) reaches it, a `429` with `Retry-After` until midnight
+   UTC. Runs in flight are not counted against it, so as many start at once
+   as the server's limit lets, and the day may end over the cap by what
+   those still running spend. The check and counting the new run are one
+   step, so launches at once never pass the server's limit together. A `key` this caller sent
    for a run still in flight returns that run, before any cap: the caller
    is the credit token on a paid launch, else the signed-in visitor (below),
    else the address.
@@ -6038,11 +6037,9 @@ reads never show an actor (§17.2). A visitor's app page's `run/launch`
 a paid run's `public/<token id>/<id>` — whatever id its input names; a paid
 run's `run.start` names its token as `credit` (never shown to a visitor).
 It is verified like any other run. Its CAP is
-the smaller of the item's `capUsd` (none set and a daily cap: a tenth of
-the daily cap, so ten runs fit in the day's cap at once — a run in flight
-counts against it at its cap) and the workflow's own (`maxRunCostUsd`, else
-`STRUT_RUN_MAX_COST_USD`, else $100) — or, for the day's last run, what is
-left of the daily cap (step 5):
+the smallest of the item's `capUsd`, the workflow's own (`maxRunCostUsd`,
+else `STRUT_RUN_MAX_COST_USD`, else $100) and what is left of the daily cap
+(step 5):
 recorded on `run.start` as `maxCostUsd`, and carried by the Mothership's
 run link, so the gateway stops the run there (without a gateway nothing
 stops it mid-flight; the daily cap bounds the day). When it ends — success,
@@ -6358,11 +6355,9 @@ anything:
    `strut_capabilities` without `step:<type>`), `403 token_over_max_charge`.
 7. **The caps**, `429` with `Retry-After`: the address's share of the calls
    in flight (5), the server's limit (20), then the item's `dailyCapUsd`
-   when it sets one, by a launch's rule (§17.4): today's cost of its calls
-   plus the cap of each call in flight; a call is admitted while what is
-   left of the day holds its full cap, never a sliver, and past that the
-   last of the day goes to one call alone. A call's cap is the item's
-   `capUsd`, else a tenth of its daily cap, so ten run at once. A free step
+   when it sets one, by a launch's rule (§17.4): a spent day is a `429`
+   until midnight UTC, and calls in flight are not counted. A call's cap is
+   the item's `capUsd` or what is left of the day, the smaller. A free step
    needs no daily cap at the save: a runnable step cannot be one that
    spends.
 8. **The price**: as a launch's — no token, one past its end or replaced,
