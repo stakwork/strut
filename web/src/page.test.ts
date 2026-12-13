@@ -74,16 +74,35 @@ describe("pickPage", () => {
     }
   });
 
-  it("a served box is its app alone, as a visitor's page, whatever the address asks", () => {
+  it("a served box is its app alone, as a visitor's page, or another public app named by ?app= on the same origin", () => {
     const served = { app: "acme/moon/game", key: false };
     for (const s of [null, {}, admin, member]) {
-      for (const q of ["", "?wf=job", "?store=1", "?app=strut%2Fjamie&solo=1", "?shell=1&solo=1"]) {
+      for (const q of ["", "?wf=job", "?store=1", "?shell=1&solo=1", "?app=", "?app=%20"]) {
         if (q.startsWith("?shell=1") && s) continue;
         assert.deepEqual(pickPage(q, s, served), { kind: "app", app: "acme/moon/game", input: null, visitor: true }, q);
       }
+      // Same-origin downstream app hop (e.g. strut/tasks -> book-scanner&back=strut/tasks):
+      // always visitor: true so SoloApp validates via GET /public/apps/<app> and blocks non-public apps.
+      assert.deepEqual(
+        pickPage("?app=book-scanner&input=type%3Dbook-scan&back=acme%2Fmoon%2Fgame&theme=light", s, served),
+        { kind: "app", app: "book-scanner", input: "type=book-scan", visitor: true, theme: "light" },
+        "same-origin ?app= hop stays visitor",
+      );
+      assert.deepEqual(
+        pickPage("?app=strut%2Fjamie&solo=1", s, served),
+        { kind: "app", app: "strut/jamie", input: null, visitor: true },
+        "even ?solo=1 stays visitor so non-public apps are refused by /public/apps",
+      );
+      // ?from= is ignored on a served box so remote links never fall back to a local app of the same name.
+      assert.deepEqual(
+        pickPage("?app=book-scanner&from=https%3A%2F%2Fother.example", s, served),
+        { kind: "app", app: "acme/moon/game", input: null, visitor: true },
+        "?from= stays on served.app",
+      );
     }
     assert.deepEqual(pickPage("?input=level%3D3&theme=light", null, served), { kind: "app", app: "acme/moon/game", input: "level=3", visitor: true, theme: "light" }, "a deep link opens the app where it says");
     assert.deepEqual(pickPage("", null, { app: "", key: false }), { kind: "unserved" }, "nothing deployed yet");
+    assert.deepEqual(pickPage("?app=book-scanner", null, { app: "", key: false }), { kind: "unserved" }, "unserved domain ignores ?app=");
   });
 
   it("a served box's ?shell=1 is the operator's console, only with the key or a session", () => {
