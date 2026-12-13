@@ -185,6 +185,14 @@ ENV STRUT_WORKSPACE_BACKEND=fs \
     STRUT_MODEL_DIR=/data/models \
     NODE_ENV=production
 
+# strut's heap may grow to half the memory it has: the container's limit, or
+# the machine's without one. Node's own default is about 4 GB however large
+# the box (a 16 GB box: 4 GB, now 8; a 64 GB box: 4, now 32); the other half
+# is left to the stack beside it (Neo4j, voice) and to memory outside the heap.
+# A box sets its own NODE_OPTIONS to change it. A program strut starts gets
+# none of it: shell.ts hands a child PATH, HOME and the like alone.
+ENV NODE_OPTIONS=--max-old-space-size-percentage=50
+
 # The commit this image is built from (publish-image.yml passes it; unset,
 # package.json's version): `strut move` only moves between equal builds.
 # Last, so a new commit rebuilds no layer above.
