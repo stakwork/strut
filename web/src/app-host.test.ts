@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen } from "./app-links";
+import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen } from "./app-links";
 import { workerSteps } from "../../kit/src/folds/worker-steps";
 import { appLink } from "../../kit/src/links";
 
@@ -142,6 +142,20 @@ describe("the app host", () => {
     assert.equal(pageOpen(params), null);
     assert.equal(tabOpen({ app: "strut/knowledge" }), false);
     assert.equal(tabOpen({ app: "strut/knowledge", open: "page" }), false);
+  });
+
+  it("an artifact link with open=download downloads the served file directly, never opening the panel", () => {
+    const bench = { name: "bench", version: "v3" };
+    const params = strutLink("?artifact=%2Fjobs%2Fj1%2Ffiles%2Fclip.mp4&open=download", here)!;
+    assert.deepEqual(params, { artifact: "/jobs/j1/files/clip.mp4", open: "download" });
+    assert.equal(artifactDownload(params), "/jobs/j1/files/clip.mp4");
+    assert.equal(panelTarget(params, [bench]), null);
+    assert.equal(artifactDownload({ artifact: "/artifacts/17/out.pdf", open: "download" }), "/artifacts/17/out.pdf");
+    assert.equal(artifactDownload({ artifact: "/peers/acme/jobs/j1/files/clip.mp4", open: "download" }), "/peers/acme/jobs/j1/files/clip.mp4");
+    assert.equal(artifactDownload({ artifact: "/jobs/j1/files/clip.mp4" }), null);
+    assert.equal(artifactDownload({ artifact: "/secrets", open: "download" }), null, "not a served file");
+    assert.equal(artifactDownload({ artifact: "/jobs/j1/files/../../secrets", open: "download" }), null);
+    assert.deepEqual(peerAppLink({ artifact: "/jobs/j1/files/clip.mp4", open: "download" }, "acme"), { artifact: "/peers/acme/jobs/j1/files/clip.mp4", open: "download" });
   });
 
   it("alone with no host to ask, the page goes to that app's page itself", () => {

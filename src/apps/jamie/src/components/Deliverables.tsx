@@ -6,11 +6,11 @@
 // line, each name opening its file beside the chat, or the words it carries
 // under it.
 import { Fragment, useState, type ReactNode } from "react";
-import { Play, Video } from "lucide-react";
+import { Download, Play, Video } from "lucide-react";
 import { useHost, useRunFileUrl } from "@strut/kit";
 import { WalkthroughPlayer } from "strut/views";
 import { cn } from "@/lib/utils";
-import { placeArtifact, placementOf, type ArtifactPlace, type Shown } from "../lib/artifacts";
+import { artifactDownloadLink, downloadableFile, placeArtifact, placementOf, type ArtifactPlace, type Shown } from "../lib/artifacts";
 import { useJobRun, type TurnRuns } from "./ArtifactCard";
 import { reveal } from "./bits";
 
@@ -78,15 +78,31 @@ export function Deliverables({ items, runs, card }: { items: Shown[]; runs: Turn
 
 const TILE = "relative block h-[84px] w-[132px] shrink-0 overflow-hidden rounded-md border bg-muted/40";
 
-/** One thumbnail with its title under it. */
+/** One thumbnail with its title and a direct download link under it. */
 function Thumb({ laid, active, onOpen }: { laid: Laid; active: boolean; onOpen: () => void }) {
+  const host = useHost();
   const { shown, place } = laid;
+  const downloadPath = downloadableFile(shown.artifact);
   return (
     <div className="flex w-[132px] shrink-0 flex-col gap-0.5" data-testid="deliverable-thumb" data-kind={place.show === "file" ? place.kind : "video"}>
       <div className={cn("rounded-md", active && "ring-2 ring-ring")}>
         {place.show === "file" ? <FileThumb place={place} url={shown.artifact.url} title={shown.artifact.title} onOpen={onOpen} /> : place.show === "link" ? <VideoThumb href={place.href} title={shown.artifact.title} /> : null}
       </div>
-      <span className="truncate text-xs text-muted-foreground" title={shown.artifact.title}>{shown.artifact.title}</span>
+      <div className="flex items-center gap-1">
+        <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={shown.artifact.title}>{shown.artifact.title}</span>
+        {downloadPath && (
+          <button
+            type="button"
+            onClick={() => void host.openLink(artifactDownloadLink(downloadPath))}
+            title={`Download ${shown.artifact.title}`}
+            aria-label={`Download ${shown.artifact.title}`}
+            data-testid="artifact-download"
+            className="shrink-0 cursor-pointer rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Download className="size-3.5" />
+          </button>
+        )}
+      </div>
     </div>
   );
 }

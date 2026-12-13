@@ -3,7 +3,7 @@ import * as api from "../api";
 import { useFileScope } from "../use-artifact-url";
 import { connectAppHost, hostWallet, sellerOf, type AppHostConnection, type WithdrawAsk } from "../app-host";
 import { nativeWalletOf } from "@strut/kit/wallet";
-import { appToolInput, namesApp, peerAppLink } from "../app-links";
+import { appToolInput, artifactDownload, namesApp, peerAppLink } from "../app-links";
 import { frameAttributes, strangerFrameAttributes } from "../frame-permissions";
 import { nativeWalletApp, signInNote, type SignInAsk, type WalletAsk } from "../native-pay";
 import { strangerDocument } from "../remote-app";
@@ -401,11 +401,19 @@ export function AppHost(props: {
                 }
               : {}),
             ...(messages ? { onMessage: (text: string) => handlers.current.onMessage?.(text) } : {}),
-            ...(handlers.current.onNavigate ? {
+            ...(!visitor || handlers.current.onNavigate ? {
               onNavigate: (params: Record<string, string>) => {
                 const to = app.peer ? peerAppLink(params, app.peer) : params;
                 if (!to) return false;
-                const opened = handlers.current.onNavigate?.(to);
+                if (!visitor) {
+                  const download = artifactDownload(to);
+                  if (download) {
+                    void api.downloadArtifact(download).catch(() => {});
+                    return true;
+                  }
+                }
+                if (!handlers.current.onNavigate) return false;
+                const opened = handlers.current.onNavigate(to);
                 // A link to this page: its input goes to it now, even one
                 // equal to the last — the page may have moved since.
                 if (opened !== false && namesApp(to["app"], app)) {

@@ -9,11 +9,11 @@
 // opens beside the chat from under it.
 import { useRef, useState, type ComponentType } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AppWindow, ChevronDown, ChevronRight, ExternalLink, FileCode, FileText, Film, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Table2, TriangleAlert, Video } from "lucide-react";
+import { AppWindow, ChevronDown, ChevronRight, Download, ExternalLink, FileCode, FileText, Film, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Table2, TriangleAlert, Video } from "lucide-react";
 import { artifactKind, useHost, useStrutClient } from "@strut/kit";
 import { ArtifactView, ConceptNodeIcon, DocumentView, SheetView } from "strut/views";
 import { cn } from "@/lib/utils";
-import { appKey, artifactLink, cardWord, placeArtifact, servedFile, type ArtifactPlace, type FileRun } from "../lib/artifacts";
+import { appKey, artifactDownloadLink, artifactLink, cardWord, downloadableFile, placeArtifact, servedFile, type ArtifactPlace, type FileRun } from "../lib/artifacts";
 import type { ArtifactRef, JobView } from "../lib/types";
 import { CaptchaCard } from "./CaptchaCard";
 import { RequirementsCard } from "./RequirementsCard";
@@ -61,21 +61,37 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
   const inline = place.show === "file" || place.show === "content" || place.show === "sheet" || place.show === "claims";
   const Icon = iconOf(artifact, place);
   const word = wordOf(artifact, place);
+  const downloadPath = downloadableFile(artifact);
   // A served file drawn in place in the thread also opens beside the chat,
   // whole; inside the artifacts panel (`bare`) it is already beside the chat.
   const beside = !bare && inline && served ? artifactLink(served, artifact.title) : undefined;
   const body = (
     <>
       <Inline place={place} url={artifact.url} />
-      {beside && (
-        <button
-          type="button"
-          onClick={() => void host.openLink(beside)}
-          className="mt-2 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-        >
-          <ExternalLink className="size-3" />
-          Open beside the chat
-        </button>
+      {(beside || (bare && downloadPath)) && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          {beside && (
+            <button
+              type="button"
+              onClick={() => void host.openLink(beside)}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <ExternalLink className="size-3" />
+              Open beside the chat
+            </button>
+          )}
+          {bare && downloadPath && (
+            <button
+              type="button"
+              onClick={() => void host.openLink(artifactDownloadLink(downloadPath))}
+              data-testid="artifact-download"
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Download className="size-3" />
+              Download
+            </button>
+          )}
+        </div>
       )}
     </>
   );
@@ -101,22 +117,39 @@ export function ArtifactCard({ artifact, runs, conversation, job, defaultOpen = 
   );
   return (
     <div ref={box} className="rounded-lg border bg-card text-card-foreground" data-testid="artifact-card" data-show={place.show}>
-      {toggle ? (
-        <button
-          type="button"
-          onClick={toggle}
-          {...(inline ? { "aria-expanded": open } : {})}
-          title={place.show === "link" ? (place.external ? "Open in a new tab" : "Open beside the chat") : undefined}
-          className={cn(
-            "block w-full cursor-pointer px-3 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            open ? "rounded-t-lg" : "rounded-lg",
-          )}
-        >
-          {head}
-        </button>
-      ) : (
-        <div className="px-3 py-2">{head}</div>
-      )}
+      <div className="flex items-center">
+        {toggle ? (
+          <button
+            type="button"
+            onClick={toggle}
+            {...(inline ? { "aria-expanded": open } : {})}
+            title={place.show === "link" ? (place.external ? "Open in a new tab" : "Open beside the chat") : undefined}
+            className={cn(
+              "block min-w-0 flex-1 cursor-pointer px-3 py-2 text-left transition-colors hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              open ? (downloadPath ? "rounded-tl-lg" : "rounded-t-lg") : (downloadPath ? "rounded-l-lg" : "rounded-lg"),
+            )}
+          >
+            {head}
+          </button>
+        ) : (
+          <div className="min-w-0 flex-1 px-3 py-2">{head}</div>
+        )}
+        {downloadPath && (
+          <button
+            type="button"
+            onClick={() => void host.openLink(artifactDownloadLink(downloadPath))}
+            title={`Download ${artifact.title}`}
+            aria-label={`Download ${artifact.title}`}
+            data-testid="artifact-download"
+            className={cn(
+              "flex shrink-0 cursor-pointer items-center self-stretch px-2.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              open ? "rounded-tr-lg" : "rounded-r-lg",
+            )}
+          >
+            <Download className="size-3.5" />
+          </button>
+        )}
+      </div>
       {open && inline && (
         <div className="border-t px-3 py-2">{body}</div>
       )}
