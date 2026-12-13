@@ -204,7 +204,8 @@ React 19, Tailwind 4, shadcn/ui at `@/components/ui/<name>` and `cn` at
 three's addons by path (`three/addons/controls/OrbitControls.js`), Rapier
 physics (`@react-three/rapier`, `@dimforge/rapier3d-compat`,
 `@dimforge/rapier2d-compat`), `@react-three/postprocessing`,
-`three-mesh-bvh`, `leaflet` + `react-leaflet` (a map: see "Maps"). An
+`three-mesh-bvh`, `leaflet` + `react-leaflet` (a map: see "Maps"),
+`@strut/kit/pdf` (a PDF's pages as pictures: see "Files a person brings"). An
 import outside this set is a build error naming
 the set — ask for a workflow instead. A `.css` import of a kit stylesheet
 (`@xyflow/react/dist/style.css`, `leaflet/dist/leaflet.css`) is appended
@@ -969,6 +970,20 @@ and never read them yourself.
   holds it, one run at a time (`job_busy:`).
 - Grant `job/upload`, `job/delete-upload` and `job/get` (its `files` is
   what the job holds) in `grants.steps`.
+
+**A PDF as its pages** (a document scanned on someone else's machine, sent
+on like photos): `import { openPdf, isPdf } from "@strut/kit/pdf"`. Let the
+picker take PDFs (`accept="image/*,application/pdf"`), and for a file where
+`isPdf(file)`, `const pdf = await openPdf(file)` gives `pdf.count` and
+`pdf.page(n)`, page `n` (from 1) as a JPEG `File` with its long side
+`maxSide` (1600 px by default), named after the PDF (`thesis-p007.jpg`);
+`pdf.close()` when done. The page is drawn in the person's browser, a
+fraction of a second each, so show (or check) page 1 first, then send the
+rest one at a time as they come, with a count, so the person sees them
+arrive and need not wait for the whole PDF. A locked PDF throws an error
+whose `name` is `"PasswordException"`, and a file that is not one
+`"InvalidPDFException"`: say which. Only an app that imports it carries
+it: about 2 MB of the document.
 
 ## Payments: the viewer's wallet
 
