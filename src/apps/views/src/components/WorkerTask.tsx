@@ -995,7 +995,6 @@ export function WorkHome({
                   <TypeRow
                     type={t}
                     onStart={() => onStart(t.name)}
-                    blocked={!!holding && holding.type !== t.name}
                     seenIntro={Boolean(seenIntros?.[t.name])}
                     {...(elsewhere(t) ? { app: t.app } : {})}
                   />
@@ -1267,18 +1266,18 @@ function InHand({ holding, title, onContinue, onGone }: { holding: NonNullable<W
 }
 
 /** One kind of work: its name, then what an answer pays and whether there is
- *  work of it now (under the name, so a phone never cuts the name for them). `blocked` while a task of another kind is in their hand: the
- *  server hands out no other until it is answered or skipped. */
+ *  work of it now (under the name, so a phone never cuts the name for them).
+ *  Open while a task of another kind is in their hand: the package that
+ *  answers `human` holds one task of each kind at a time, and strut's own
+ *  store, which holds one in all, says so in words when it is asked. */
 function TypeRow({
   type,
   onStart,
-  blocked = false,
   seenIntro = false,
   app,
 }: {
   type: WorkerType;
   onStart: () => void;
-  blocked?: boolean;
   seenIntro?: boolean;
   app?: string;
 }) {
@@ -1294,20 +1293,18 @@ function TypeRow({
   // type opens there, which the ↗ shows; its name means nothing to a worker.
   const now = locked
     ? undefined
-    : blocked
-      ? w.finishFirst
-      : type.standing || type.phase === "practicing" || type.phase === "qualifying"
-        ? undefined
-        : waiting > 0
-          ? w.waiting(waiting)
-          : w.noneNow;
-  const ready = !blocked && !locked && waiting > 0;
+    : type.standing || type.phase === "practicing" || type.phase === "qualifying"
+      ? undefined
+      : waiting > 0
+        ? w.waiting(waiting)
+        : w.noneNow;
+  const ready = !locked && waiting > 0;
   return (
-    <div className={cn("flex w-full items-center rounded-2xl border bg-card shadow-sm", (blocked || locked) && "opacity-55")}>
+    <div className={cn("flex w-full items-center rounded-2xl border bg-card shadow-sm", locked && "opacity-55")}>
       <button
         type="button"
         onClick={onStart}
-        disabled={blocked || locked}
+        disabled={locked}
         className="flex min-w-0 flex-1 items-center gap-3 p-4 text-left active:bg-muted/60"
       >
         <div className="min-w-0 flex-1">
@@ -1334,7 +1331,7 @@ function TypeRow({
       <button
         type="button"
         onClick={onStart}
-        disabled={blocked || locked}
+        disabled={locked}
         aria-hidden
         tabIndex={-1}
         className="flex items-center self-stretch pr-4 pl-2 text-muted-foreground"
