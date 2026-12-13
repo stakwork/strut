@@ -45,19 +45,21 @@ export const MANIFEST_FILE = "app.yaml";
 const ATTR_RE = /^(string|number|boolean|date|json)\??$/;
 export const attributeType = z.string().regex(ATTR_RE, "an attribute is string | number | boolean | date | json, with ? for optional");
 
-/** The two keys of a type declaration that take a list of attribute names. */
-export const TYPE_LISTS = ["search", "key"] as const;
+/** The keys of a type declaration that take a list of attribute names. */
+export const TYPE_LISTS = ["search", "key", "find_by"] as const;
 
 /** One declared node type: its attributes, plus `search`, the fields the
- *  graph indexes, and `key`, the fields that identify a node — two nodes
- *  with the same key values are one node (default `[name]`; `name` is every
- *  type's, declared or not). */
+ *  graph indexes for words and meaning, `key`, the fields that identify a
+ *  node — two nodes with the same key values are one node (default
+ *  `[name]`; `name` is every type's, declared or not) — and `find_by`, the
+ *  fields `graph/find` filters it by, each kept in an index
+ *  (docs/graph.md "Types looked up by a field"). */
 export const graphTypeSchema = z
   .record(z.string(), z.union([attributeType, z.array(z.string())]))
   .superRefine((spec, ctx) => {
     for (const [k, v] of Object.entries(spec)) {
       if (Array.isArray(v) && !(TYPE_LISTS as readonly string[]).includes(k)) {
-        ctx.addIssue({ code: "custom", path: [k], message: "only `search` (the attributes the graph indexes) and `key` (the attributes that identify a node) take a list" });
+        ctx.addIssue({ code: "custom", path: [k], message: "only `search` (the attributes the graph indexes), `key` (the attributes that identify a node) and `find_by` (the attributes graph/find filters by) take a list" });
       }
       if (!Array.isArray(v) && (TYPE_LISTS as readonly string[]).includes(k)) {
         ctx.addIssue({ code: "custom", path: [k], message: `\`${k}\` is a list of attribute names, so it cannot be an attribute itself` });
@@ -67,7 +69,7 @@ export const graphTypeSchema = z
       const names = spec[list];
       if (!Array.isArray(names)) continue;
       for (const f of names) {
-        if (list === "key" && f === "name") continue;
+        if (list !== "search" && f === "name") continue;
         if (!(f in spec) || Array.isArray(spec[f])) ctx.addIssue({ code: "custom", path: [list], message: `${list} names "${f}", which is not an attribute of this type` });
       }
     }

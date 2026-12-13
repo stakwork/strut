@@ -1155,7 +1155,7 @@ data:
   graph:
     types:
       Customer: { name: string, phone: string?, search: [name] }
-      Invoice: { number: string, amount: number, due: date, status: string, meta: json?, key: [number] }
+      Invoice: { number: string, amount: number, due: date, status: string, meta: json?, key: [number], find_by: [status, due] }
     edges:
       - [Invoice, BILLED_TO, Customer]
 ```
@@ -1164,7 +1164,11 @@ An attribute is `string`, `number`, `boolean`, `date` or `json`, with `?`
 for optional. `key` lists the attributes that identify a node: the same key
 values are the same node, so a second create returns the first (default
 `[name]`, which every type has). `search` lists the ones the graph indexes
-(default the key). A `date` is an ISO string (`2026-11-01`) and compares as
+for words and meaning (default the key). `find_by` lists the ones a
+`graph/find` filters by (its `where`): the graph keeps a quick way to each,
+so the list stays fast as the type grows. Name every attribute your page's
+or workflow's `where` uses; without it, each find reads every node of the
+type. A `date` is an ISO string (`2026-11-01`) and compares as
 text. A `json` attribute is JSON text: `JSON.stringify` it when you write,
 `JSON.parse` it when you read.
 
