@@ -180,8 +180,11 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   group, `{ groups: true }` also their groups, `WorkerTaskGroup`, each with
   its answers, `ok`, `rejected`, `unreviewed` and the `status` staff set
   (`open` or `done`, with `statusAt` and `why`); grant `task/history`) and
-  `useTaskFile(task, path)` / `useTaskFileUrl` (`task/file`: one of
-  `task.files`, `run/files`' shape and a `blob:` URL); grant `task/next`,
+  `useTaskFile(task, path)` / `useTaskFileUrl(task, path, { small? })`
+  (`task/file`: one of `task.files`, `run/files`' shape; the URL is the
+  file's own link where the server hands them out — kept by the phone,
+  `small` a picture's 360 px copy, `fileLinkUrl(link)` for a link a step
+  handed out otherwise — else a `blob:` URL); grant `task/next`,
   `task/submit`, `task/skip`, `task/file`, `task/me`. SQL and automation
   hooks are later work items.
 - **`src/channel-hooks.ts`** — `useChannel(name, { onMessage?, enabled? })`

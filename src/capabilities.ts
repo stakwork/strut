@@ -7,6 +7,7 @@ import type { Channels } from "./channels.js";
 import type { AppDatabases } from "./apps/data.js";
 import type { PackagesCapability } from "./packages/indexes.js";
 import type { TurnDoorsCapability } from "./turn-doors.js";
+import type { FileLinksCapability } from "./file-links.js";
 // Type-only: the graph backend stays a lazy, opt-in dependency.
 import type { GraphBackend } from "./graph/backend.js";
 import type { StrutBrowser } from "./browser/service.js";
@@ -665,6 +666,9 @@ export interface StrutCapabilities {
   /** Per-run artifact files. Present on the standard server (rooted in the
    *  workspace); optional because a bare in-code bag may not carry one. */
   artifacts?: ArtifactsCapability;
+  /** A link that opens one of a run's files for a while, for a person's
+   *  page to show it by (src/file-links.ts). The standard server's. */
+  fileLinks?: FileLinksCapability;
   /** Subprocesses (the `exec` step, CLI-wrapping custom steps). Injected by
    *  `standardServices`; optional because a bare in-code bag may not carry
    *  one — the exec step falls back to a local `shellCapability()`. A run

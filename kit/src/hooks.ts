@@ -6,7 +6,7 @@ import {
   useMutation, useQueries, useQuery, useQueryClient,
   type QueryKey, type UseQueryResult,
 } from "@tanstack/react-query";
-import { StrutError, isPublicView, paymentRequiredOf, publicRunnableItems, serverName, workerPackage, type AppIdentity, type PublicResults, type StrutClient } from "./client.js";
+import { StrutError, fileLinkUrl, FILE_LINK_PREFIX, isPublicView, paymentRequiredOf, publicRunnableItems, serverName, workerPackage, type AppIdentity, type PublicResults, type StrutClient } from "./client.js";
 import { workerSteps, type WorkerSteps } from "./folds/worker-steps.js";
 import { hostWalletOf, type DisplayMode, type HostState, type Theme } from "./host.js";
 import { appLink, pageOf, shareLink, type AppLinkInput } from "./links.js";
@@ -1721,12 +1721,45 @@ export function useTaskFile(task: Pick<WorkerTask, "lease"> | null | undefined, 
   });
 }
 
-/** A task's file as a `blob:` URL (`task/file` → `runFileBlob`), for an
- *  `<img>`, a `<video>`, a viewer: let go of when the file changes or the
- *  component unmounts. A file cut short (past its cap) is an `error`. */
-export function useTaskFileUrl(task: Pick<WorkerTask, "lease"> | null | undefined, path: string | undefined, opts: { enabled?: boolean; all?: boolean } = {}): UseRunFileUrl {
-  const q = useTaskFile(task, path, opts);
-  return useBlobUrl(q.data, q.isLoading, q.error as Error | null, () => void q.refetch());
+/** How long a file link a page was handed is used before it asks again: a
+ *  link opens its file for 48 hours at least. */
+export const FILE_LINK_FRESH_MS = 12 * 3600_000;
+
+/** What `task/file { link: true }` answers where the server hands out file
+ *  links: the file's link, and a picture's small copy. */
+interface FileLinkAnswer {
+  path: string;
+  mediaType?: string;
+  url: string;
+  small?: string;
+}
+
+const isFileLink = (v: unknown): v is FileLinkAnswer => typeof (v as FileLinkAnswer | null)?.url === "string" && (v as FileLinkAnswer).url.startsWith(FILE_LINK_PREFIX);
+
+/** A task's file as a URL, for an `<img>`, a `<video>`, a viewer. Where the
+ *  server hands out file links, the file's own link (`task/file { link:
+ *  true }`): the phone keeps what it loaded, so a page opened again shows it
+ *  at once, and `small: true` is a picture's small copy (at most 360 px on
+ *  its longest side), for a thumbnail. Elsewhere a `blob:` URL of the file
+ *  read through the call (`task/file` → `runFileBlob`), let go of when the
+ *  file changes or the component unmounts; `file` is null for a link. A
+ *  file cut short (past its cap) is an `error`. */
+export function useTaskFileUrl(task: Pick<WorkerTask, "lease"> | null | undefined, path: string | undefined, opts: { enabled?: boolean; all?: boolean; small?: boolean } = {}): UseRunFileUrl {
+  const client = useStrutClient();
+  const lease = task?.lease;
+  // This page loads file links: its document says from where.
+  const links = fileLinkUrl(FILE_LINK_PREFIX) !== undefined;
+  const q = useQuery({
+    queryKey: ["strut", "task", "file", lease ?? "", path ?? "", !!opts.all, links ? "link" : "bytes"],
+    // A server or package from before links ignores `link` and answers the file.
+    queryFn: () => client.run<RunFile | FileLinkAnswer>(steps().file, { lease, path, ...(links ? { link: true } : {}), ...(opts.all ? { all: true } : {}) }),
+    enabled: (opts.enabled ?? true) && !!lease && !!path,
+    staleTime: links ? FILE_LINK_FRESH_MS : Infinity,
+  });
+  const refetch = () => void q.refetch();
+  const link = isFileLink(q.data) ? fileLinkUrl((opts.small && q.data.small) || q.data.url) : undefined;
+  const blob = useBlobUrl(link || isFileLink(q.data) ? undefined : (q.data as RunFile | undefined), q.isLoading, q.error as Error | null, refetch);
+  return link ? { url: link, file: null, pending: false, error: null, refetch } : blob;
 }
 
 /** The most a file sent INLINE in a call may be, and the most one call

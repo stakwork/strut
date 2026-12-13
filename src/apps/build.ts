@@ -324,6 +324,30 @@ export function withoutTokenMeta(html: string, name?: string): string {
   return html.replace(TOKEN_PLACEHOLDER, nameMeta(name));
 }
 
+/** The `<meta name>` naming where this server's file links are
+ *  (`<base>/public/files/`): the kit's `fileLinkUrl` makes a step's link
+ *  whole against it. */
+export const FILES_META = "strut-files";
+
+/** The document as served from `base` (where people reach the server): its `<img>`
+ *  may load this server's file links (src/file-links.ts) and nothing more,
+ *  and the meta tells the kit where they are. A document whose policy is
+ *  not one this build wrote stays as it is: the kit then reads files as
+ *  before. */
+export function withFileLinks(html: string, base: string): string {
+  let files: string;
+  try {
+    // Its mount path kept (mcp's `/lab`).
+    const u = new URL(base);
+    files = `${u.origin}${u.pathname.replace(/\/+$/, "")}/public/files/`;
+  } catch {
+    return html;
+  }
+  // Nothing in it that could end the policy's source list.
+  if (!/^https?:\/\/[a-z0-9.:[\]-]+(\/[a-z0-9._~-]+)*\/public\/files\/$/i.test(files)) return html;
+  return html.replace(/(<meta http-equiv="Content-Security-Policy" content="[^"]*?img-src data: blob:)([^"]*">)/, `$1 ${files}$2<meta name="${FILES_META}" content="${files}">`);
+}
+
 /** The `<meta name>` carrying a page's `worker:` (the package whose worker
  *  steps answer it) into its document: the kit's worker hooks and the host's
  *  account widget read it (@strut/kit's `WORKER_META`). */

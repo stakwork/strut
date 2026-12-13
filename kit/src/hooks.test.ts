@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient } from "@tanstack/react-query";
-import { PUBLIC_RUNNABLE_META, PUBLIC_VIEW_META, SERVER_NAME_META, StrutError, isPublicView, paymentRequiredOf, publicRunnable, serverName, type StrutClient } from "./client.js";
+import { FILES_META, PUBLIC_RUNNABLE_META, PUBLIC_VIEW_META, SERVER_NAME_META, StrutError, fileLinkUrl, isPublicView, paymentRequiredOf, publicRunnable, serverName, type StrutClient } from "./client.js";
 import { BridgeHost, HOST_WALLET_CONTEXT, createStaticHost, type BridgeApp, type StaticHost } from "./host.js";
 import { LOCALE_CAPABILITY, LOCALE_SET_METHOD } from "./folds/words.js";
 import { StrutProvider } from "./provider.js";
@@ -16,7 +16,7 @@ import {
   useAssistant, assistantJobs, useJobUpdates, useGraphChanges, FEED_WAIT_MS,
   useAppState, APP_STATE_STEP, APP_STATE_WRITE_MS,
   useRunFile, useRunFileUrl, runFileBlob, type RunFile,
-  useTask, useWorker, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, taskErrorCode, TASK_STEPS, TASK_WAIT_S, useWorkerSteps,
+  useTask, useWorker, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, useTaskFileUrl, taskErrorCode, TASK_STEPS, TASK_WAIT_S, useWorkerSteps,
 } from "./hooks.js";
 import { WORKER_META, workerSteps } from "./folds/worker-steps.js";
 import { workerPackage } from "./client.js";
@@ -1059,6 +1059,42 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     assert.deepEqual(calls.map((c) => c.type).sort(), ["task/file", "task/me"]);
     assert.deepEqual(calls.find((c) => c.type === "task/file")!.config, { lease: "l1", path: "found.jpg" });
     await h.unmount();
+  });
+
+  it("useTaskFileUrl: where the page loads file links, the file's own link (its small copy asked for); elsewhere, or from a server that answers the file, a blob: URL", async () => {
+    const LINK = "/public/files/run-1/tasks/t1/found.jpg?u=1&t=x";
+    const linked = fakeClient({ [TASK_STEPS.file]: (c) => ({ path: c.config?.path, mediaType: "image/jpeg", url: LINK, small: `${LINK}&size=small` }) });
+    const old = fakeClient({ [TASK_STEPS.file]: (c) => ({ path: c.config?.path, mediaType: "image/jpeg", bytes: 2, base64: "aGk=" }) });
+    // No meta: the page loads no link, so it asks for none.
+    assert.equal(fileLinkUrl(LINK), undefined);
+    const before = await renderHook(() => useTaskFileUrl(TASK, "found.jpg"), { client: old.client });
+    await until(() => before.result().url !== null, "a blob URL");
+    assert.match(before.result().url!, /^blob:/);
+    assert.deepEqual(old.calls[0]!.config, { lease: "l1", path: "found.jpg" });
+    await before.unmount();
+    const meta = document.createElement("meta");
+    meta.setAttribute("name", FILES_META);
+    meta.setAttribute("content", "https://box.example/lab/public/files/");
+    document.head.appendChild(meta);
+    try {
+      assert.equal(fileLinkUrl(LINK), "https://box.example/lab/public/files/run-1/tasks/t1/found.jpg?u=1&t=x");
+      assert.equal(fileLinkUrl("https://elsewhere.example/x.jpg"), undefined, "only a link strut handed out");
+      const h = await renderHook(() => ({ full: useTaskFileUrl(TASK, "found.jpg"), small: useTaskFileUrl(TASK, "found.jpg", { small: true }) }), { client: linked.client });
+      await until(() => h.result().full.url !== null && h.result().small.url !== null, "links");
+      assert.equal(h.result().full.url, "https://box.example/lab/public/files/run-1/tasks/t1/found.jpg?u=1&t=x");
+      assert.equal(h.result().small.url, "https://box.example/lab/public/files/run-1/tasks/t1/found.jpg?u=1&t=x&size=small");
+      assert.deepEqual(linked.calls[0]!.config, { lease: "l1", path: "found.jpg", link: true });
+      assert.equal(linked.calls.length, 1, "one ask, both sizes");
+      await h.unmount();
+      // A server or package from before links answers the file itself: shown as before.
+      const fallback = fakeClient({ [TASK_STEPS.file]: (c) => ({ path: c.config?.path, mediaType: "image/jpeg", bytes: 2, base64: "aGk=" }) });
+      const f = await renderHook(() => useTaskFileUrl(TASK, "found.jpg", { small: true }), { client: fallback.client });
+      await until(() => f.result().url !== null, "a blob URL");
+      assert.match(f.result().url!, /^blob:/);
+      await f.unmount();
+    } finally {
+      meta.remove();
+    }
   });
 
   it("a page whose app.yaml names a package (`worker:`, its document's meta) calls that package's worker steps, every hook alike; without one, strut's own task/*", async () => {

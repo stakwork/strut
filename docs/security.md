@@ -58,6 +58,14 @@ container in the compose (strut and any service that registers steps).
   gate (mcp's `/lab`) hand such reads through. A served page can read its
   own URL, so the key itself must never be in one; the token is worth the
   files the page already shows.
+  A person's page shows ONE run file — a worker's own page photo — by a
+  **file link** (`fileLink` / `fileLinkOf`, `auth.ts`; docs/public.md
+  "src/file-links.ts"): `/public/files/<runId>/<path>?u=<until>&t=…`, an
+  HMAC over that one file and its end under the run token's secret, handed
+  out by a step after its own check (`ctx.services.fileLinks`). Anyone who
+  holds it opens that file, and nothing else, for 48 to 96 hours (ruled
+  2026-12-12: a page's frame carries no sign-in, so the link is the
+  credential); no other route takes it.
   An outside coding agent's TURN (`acp/prompt`, plans/agent-containers.md
   §8) carries a **turn token** instead (`turnToken`, `auth.ts`): an HMAC
   over `mcp-turn:<id>` under the run token's secret (the API key, else

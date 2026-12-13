@@ -36,6 +36,25 @@ export function serverName(doc: Document | undefined = typeof document !== "unde
   return name || undefined;
 }
 
+/** The `<meta name>` naming where the server's file links are
+ *  (`<base>/public/files/`), written in as the document is served. */
+export const FILES_META = "strut-files";
+/** How a file link a step hands out starts. */
+export const FILE_LINK_PREFIX = "/public/files/";
+
+/**
+ * A file link a step handed out (`/public/files/…`: a worker's own page
+ * photo, its `url` or its `small` copy) made whole against the server this
+ * page came from: what an `<img src>` takes, and the phone keeps the
+ * picture until the link changes. Undefined where this page loads none (a
+ * server from before links): read the file through its step instead.
+ */
+export function fileLinkUrl(link: string | undefined, doc: Document | undefined = typeof document !== "undefined" ? document : undefined): string | undefined {
+  const base = doc?.querySelector(`meta[name="${FILES_META}"]`)?.getAttribute("content")?.trim();
+  if (!link || !base || !link.startsWith(FILE_LINK_PREFIX)) return undefined;
+  return base + link.slice(FILE_LINK_PREFIX.length);
+}
+
 /** The package whose worker steps answer this page (`worker:` in its
  *  app.yaml, `<meta name="strut-worker">`), when it names one: the kit's
  *  worker hooks call `<package>/<job>` (folds' `workerSteps`), else strut's

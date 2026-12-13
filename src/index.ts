@@ -266,6 +266,8 @@ export {
   type SinkEvent,
 } from "./events-sink.js";
 
+// A link that opens one run file for a while (`ctx.services.fileLinks`).
+export { fileLinks, SMALL_PX, type FileLinksCapability } from "./file-links.js";
 // Standard capabilities — the http + secrets + artifacts + shell services adapter steps build on.
 export {
   standardServices,

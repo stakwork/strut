@@ -47,6 +47,7 @@ import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, car
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
 import { archivedArtifacts, type ArchivedArtifacts } from "./artifacts-archive.js";
+import { fileLinks } from "./file-links.js";
 import type { ArtifactsCapability, HttpCapability, SecretsCapability, StrutCapabilities } from "./capabilities.js";
 import { PAYMENTS_FILE } from "./payments/settings.js";
 import { createPayments, type Payments } from "./payments/wallet.js";
@@ -160,7 +161,7 @@ import { seedTasksApp, TASKS_APP, tasksStandIn } from "./apps/tasks-seed.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
-import { DOCUMENT_FILE, readBuildInfo, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
+import { DOCUMENT_FILE, readBuildInfo, withFileLinks, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
 import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, readCapped, unpackZip } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
 import { buildPackage, type BuildRequest } from "./packages/build.js";
@@ -2002,6 +2003,9 @@ export async function createStrut<TServices = unknown>(
     // Per-run artifact files, rooted in the local data dir. A consumer bag
     // can override with its own ArtifactsCapability (spread below wins).
     artifacts: runFiles ?? fileArtifactsCapability(join(dataDir, "artifacts")),
+    // A link that opens one run file for a while (src/file-links.ts): what a
+    // step hands a person's page to show it by, a worker's own page photo.
+    fileLinks: fileLinks(),
     // A person's one write to the deployment's secrets, from an app: fill
     // a blank, never overwrite (`secret/add`, plans/member-rights.md) —
     // or an actor's own blank, what `ssh/keygen` keeps a person's key in.
@@ -5786,7 +5790,8 @@ export async function createStrut<TServices = unknown>(
       const signs = fileToken({ kind: "app", id: `${at.name}@${at.version}` }) !== undefined;
       const identity = tokenRead || !signs ? appIdentity(at.name, at.version) : undefined;
       const name = await serverName();
-      const served = identity ? withToken(html, identity, name) : withoutTokenMeta(html, name);
+      // Its pictures by link (src/file-links.ts), from this server.
+      const served = withFileLinks(identity ? withToken(html, identity, name) : withoutTokenMeta(html, name), baseOfRequest(c));
       // The same bytes every time a version is served (the identity is a
       // signature of it, not a nonce), so a host keeps them and asks again
       // with If-None-Match: a rebuild, a rotated key or another version

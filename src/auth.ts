@@ -427,6 +427,62 @@ export function isTurnToken(id: string, got: string | undefined): boolean {
   return typeof got === "string" && got.length === expected.length && timingSafeEqual(Buffer.from(expected), Buffer.from(got));
 }
 
+// ── A file link (docs/public.md "File links") ────────────────────────────
+//
+// How a person's page shows ONE run file — a worker's own page photo — by
+// `<img src>`: an app's frame carries no key and no sign-in, so the link
+// is the credential. An HMAC over `file-link:<runId>/<path>@<until>` under
+// the run token's secret: it opens that one file, and only until `until`;
+// no other route takes its input. A step hands it out only after its own
+// check (the package's `file` step: the worker's own lease). Handed out in
+// 48-hour steps, each link opening its file until the end of the step after
+// it (48 to 96 hours): asked again within a step, a page gets the SAME
+// link, so the phone shows the picture it kept instead of loading it again.
+
+/** How often the link to a file changes. */
+export const FILE_LINK_STEP_MS = 48 * 3600_000;
+/** Where file links are served. */
+export const FILE_LINK_PREFIX = "/public/files/";
+
+/** When a link handed out at `now` stops opening its file, in seconds. */
+export function fileLinkUntil(now = Date.now()): number {
+  return ((Math.floor(now / FILE_LINK_STEP_MS) + 2) * FILE_LINK_STEP_MS) / 1000;
+}
+
+function fileLinkSignature(runId: string, path: string, until: number): string {
+  return createHmac("sha256", runTokenSecret()).update(`file-link:${runId}/${path}@${until}`).digest("base64url");
+}
+
+/** The link to one file of a run, relative to the server: `/public/files/<runId>/<path>?u=<until>&t=<token>`. */
+export function fileLink(runId: string, path: string, now = Date.now()): string {
+  const until = fileLinkUntil(now);
+  const enc = encodeURIComponent;
+  return `${FILE_LINK_PREFIX}${enc(runId)}/${path.split("/").map(enc).join("/")}?u=${until}&t=${fileLinkSignature(runId, path, until)}`;
+}
+
+/** The run and file a request's link opens — or undefined: not a file
+ *  link, run out, or a token strut cannot vouch for. */
+export function fileLinkOf(c: Context, now = Date.now()): { runId: string; path: string } | undefined {
+  if (c.req.method !== "GET" && c.req.method !== "HEAD") return undefined;
+  const raw = c.req.path;
+  if (!raw.startsWith(FILE_LINK_PREFIX)) return undefined;
+  let runId: string;
+  let path: string;
+  try {
+    const [first, ...rest] = raw.slice(FILE_LINK_PREFIX.length).split("/");
+    runId = decodeURIComponent(first ?? "");
+    path = rest.map(decodeURIComponent).join("/");
+  } catch {
+    return undefined;
+  }
+  const until = Number(c.req.query("u"));
+  const got = c.req.query("t");
+  if (!runId || !path || !Number.isInteger(until) || until * 1000 <= now || !got) return undefined;
+  const expected = fileLinkSignature(runId, path, until);
+  if (expected.length !== got.length || !timingSafeEqual(Buffer.from(expected), Buffer.from(got))) return undefined;
+  return { runId, path };
+}
+
 /** The run token a request presents: `?t=`, else `Authorization: Bearer`. */
 export function presentedRunToken(c: Context): string | undefined {
   const q = c.req.query("t")?.trim();
