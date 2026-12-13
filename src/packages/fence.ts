@@ -51,15 +51,19 @@
  *
  * And PAY (src/payments/package-pay.ts): a package whose `strut.yaml` says
  * `requires.pay: true`, which an install shows, has `ctx.services.pay`,
- * namespaced to it. The door is handed to the registry (`FenceDoors`),
- * never put on the shared bag, so no other step holds it; a `pay` a host
- * put on the bag comes off every package step's.
+ * namespaced to it. The fence binds it from the door on the bag the step is
+ * called with (`payDoor`, the server's own, over its own ledger), never from
+ * the registry: a journey's copy runs the server's registry, and books on
+ * the copy. The door itself comes off every package step's bag, and off
+ * every other custom step's (`holdStep`), so only strut's own steps hold it;
+ * a `pay` a host put on the bag comes off every package step's.
  *
  * And INVITES (src/payments/package-invites.ts) the same way: a package whose
  * `strut.yaml` says `requires.invites: true` has `ctx.services.invites`,
  * bound to the package and to the call (its person, its page), so it makes,
  * lists and cancels only its own invites, on an admin's call from its own
- * page, and learns which of them a person came in by.
+ * page, and learns which of them a person came in by. Bound from the bag's
+ * `invitesDoor` the same way, so a copy's invites are the copy's.
  *
  * And WORK A PERSON STARTS (src/human-provider.ts): the package that
  * answers `human` here has `ctx.services.humanStart`, bound to the call's
@@ -98,13 +102,6 @@ import { ownedBy } from "../graph/scope.js";
 import { checkedGraph } from "../graph/raw-writes.js";
 
 export type Fence = Pick<Upstream, "package" | "secrets" | "git" | "pay" | "invites" | "sphinx" | "provides" | "graphTypes">;
-
-/** What strut hands the fence for a package's steps alone, never the shared
- *  bag: `pay` and `invites`, each for a package that holds its grant. */
-export interface FenceDoors {
-  pay?: PayDoor;
-  invites?: InvitesDoor;
-}
 
 /** The fence of every custom step whose ACTIVE version came from a package,
  *  by type — what `buildRegistry` wraps. */
@@ -197,7 +194,9 @@ export function graphTypesResolver(cache: Pick<PackageCache, "dirOf">): (u: Pick
  * trials (an admin's page, or a budgeted job's `knowledge/*` steps, start
  * them) and the node claims as anyone's own (bound to its context, as a
  * model's: stamped `ai`, never sealed). Who runs it never widens that. Its
- * raw graph writes name their types (src/graph/raw-writes.ts).
+ * raw graph writes name their types (src/graph/raw-writes.ts). Nor the
+ * server's pay and invite doors (`payDoor`, `invitesDoor`): a package's
+ * step holds its own `pay` and `invites` through its fence, and no other.
  */
 export function holdStep(def: AnyStepDef): AnyStepDef {
   const out: Record<string, unknown> = { ...def };
@@ -210,8 +209,8 @@ export function holdStep(def: AnyStepDef): AnyStepDef {
 
 function heldContext(ctx: StepContext<any> | undefined): StepContext<any> {
   const services = ctx?.services as Record<string, unknown> | undefined;
-  if (!ctx || !services || typeof services !== "object" || (!("trials" in services) && !("nodeClaims" in services) && !services["graph"])) return ctx as StepContext<any>;
-  const { trials: _trials, nodeClaims, ...rest } = services;
+  if (!ctx || !services || typeof services !== "object" || (!("trials" in services) && !("nodeClaims" in services) && !services["graph"] && !("payDoor" in services) && !("invitesDoor" in services))) return ctx as StepContext<any>;
+  const { trials: _trials, nodeClaims, payDoor: _payDoor, invitesDoor: _invitesDoor, ...rest } = services;
   const held = { ...ctx, frame: undefined, app: undefined, agentTool: true } as StepContext<any>;
   const view = {
     ...rest,
@@ -276,11 +275,11 @@ function fencedScope(scope: SecretScope, type: string, fence: Fence, whose: stri
 export const STEP_FUNCTIONS = ["run", "describe", "applyEdits", "answerGated", "onReplay"] as const;
 
 /** The step, every function of it running behind its package's fence. */
-export function fenceStep(def: AnyStepDef, fence: Fence, doors: FenceDoors = {}): AnyStepDef {
+export function fenceStep(def: AnyStepDef, fence: Fence): AnyStepDef {
   const out: Record<string, unknown> = { ...def };
   for (const name of STEP_FUNCTIONS) {
     const fn = def[name] as ((cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => unknown) | undefined;
-    if (fn) out[name] = (cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => fn.call(def, cfg, fencedContext(ctx, def.type, fence, doors), ...rest);
+    if (fn) out[name] = (cfg: unknown, ctx: StepContext<any>, ...rest: unknown[]) => fn.call(def, cfg, fencedContext(ctx, def.type, fence), ...rest);
   }
   return out as unknown as AnyStepDef;
 }
@@ -305,15 +304,15 @@ export function unfencedServicesOf<T>(services: T): T {
   return (UNFENCED.get(services as object) as T | undefined) ?? services;
 }
 
-function fencedContext(ctx: StepContext<any> | undefined, type: string, fence: Fence, doors: FenceDoors): StepContext<any> {
+function fencedContext(ctx: StepContext<any> | undefined, type: string, fence: Fence): StepContext<any> {
   const services = ctx?.services as (Record<string, unknown> & { secrets?: SecretsCapability }) | undefined;
   if (!ctx || !services || typeof services !== "object") return ctx as StepContext<any>;
-  const fenced = fencedServices(services, ctx, type, fence, doors);
+  const fenced = fencedServices(services, ctx, type, fence);
   UNFENCED.set(fenced, unfencedServicesOf(services));
   return { ...ctx, services: fenced };
 }
 
-function fencedServices(services: Record<string, unknown> & { secrets?: SecretsCapability }, ctx: StepContext<any>, type: string, fence: Fence, doors: FenceDoors): Record<string, unknown> {
+function fencedServices(services: Record<string, unknown> & { secrets?: SecretsCapability }, ctx: StepContext<any>, type: string, fence: Fence): Record<string, unknown> {
   // Not a package step's: a blank of the deployment's to fill, the
   // scheduler's API (a package's schedules are its `schedules:`), trials
   // (an admin's page starts them), and the `on:` dispatch, which names a
@@ -323,8 +322,9 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
   // (src/apps/tools.ts): strut's own `staff/*`, `earnings/*` and
   // `support/*` steps use them for the page, a package's code never — but
   // `sphinx` for a package that asked for it, on its own app. And any `pay`
-  // or `invites` on the bag: a package's is its own, from `doors`, or none;
-  // and strut's `humanStarts`, which a package holds bound (`humanStart`).
+  // or `invites` on the bag: a package's is its own, bound below, or none;
+  // the server's doors they are bound from (`payDoor`, `invitesDoor`); and
+  // strut's `humanStarts`, which a package holds bound (`humanStart`).
   const {
     secretBlanks: _blanks,
     automations: _automations,
@@ -335,10 +335,18 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     sphinx: _sphinx,
     pay: _pay,
     invites: _invites,
+    payDoor: _payDoor,
+    invitesDoor: _invitesDoor,
     humanStart: _humanStart,
     humanStarts: _humanStarts,
     ...rest
   } = services;
+  // The doors of the server this call is on: the run's own bag's, behind
+  // whatever fence or hold handed this one on (a package's step called with
+  // another's context), so a copy on the server's registry books on itself.
+  const own = unfencedServicesOf(services) as Record<string, unknown>;
+  const payDoor = own["payDoor"] as PayDoor | undefined;
+  const invitesDoor = own["invitesDoor"] as InvitesDoor | undefined;
   return {
     ...rest,
     ...(services.secrets
@@ -360,12 +368,12 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     // Its node claims are fenced to the graph types its package declares (`graph/*.yaml`).
     ...(services["nodeClaims"] ? { nodeClaims: fencedNodeClaims(services["nodeClaims"] as NodeClaimsCapability, type, fence, ctx) } : {}),
     // What people earn, recorded as this package's rows (src/payments/package-pay.ts).
-    ...(fence.pay && doors.pay
-      ? { pay: doors.pay(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.workflow ? { workflow: ctx.workflow } : {}), runId: ctx.runId, path: ctx.path }) }
+    ...(fence.pay && payDoor
+      ? { pay: payDoor(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.workflow ? { workflow: ctx.workflow } : {}), runId: ctx.runId, path: ctx.path }) }
       : {}),
     // Its invites, bound to this call's person and page (src/payments/package-invites.ts).
-    ...(fence.invites && doors.invites
-      ? { invites: doors.invites(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.app ? { app: ctx.app } : {}), ...(ctx.agentTool ? { agentTool: true } : {}) }) }
+    ...(fence.invites && invitesDoor
+      ? { invites: invitesDoor(fence.package, { ...(ctx.actor ? { actor: ctx.actor } : {}), ...(ctx.app ? { app: ctx.app } : {}), ...(ctx.agentTool ? { agentTool: true } : {}) }) }
       : {}),
     // Work a person starts (src/human-provider.ts): the bag's own starter (the
     // server this call is on), bound to this package and this call's person.

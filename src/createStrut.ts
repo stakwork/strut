@@ -181,7 +181,7 @@ import { KEEP_DEFAULTS, KEPT_CATALOG_MAX_BYTES, KEPT_ERROR_STATUS, KEPT_SENDS_PE
 import { REPORTS_PER_MINUTE, REPORT_MAX_BYTES, TAKEDOWN_ERROR_STATUS, takedownDaysFromEnv, type Takedown } from "./packages/index-takedowns.js";
 import { LISTINGS_FILE, createPublisherListings } from "./packages/publisher-listings.js";
 import { packageCache } from "./packages/cache.js";
-import { graphTypesResolver, workspaceFences, type FenceDoors } from "./packages/fence.js";
+import { graphTypesResolver, workspaceFences } from "./packages/fence.js";
 import { payDoor } from "./payments/package-pay.js";
 import { PACKAGE_DIGEST, PACKAGE_NAME } from "./packages/format.js";
 import { latestFirst, type BeforeEdit, type ItemKind } from "./packages/latest-first.js";
@@ -2912,23 +2912,25 @@ export async function createStrut<TServices = unknown>(
 
   // What the AI may publish, when the host says (src/reach.ts).
   const reach = opts.builder ? opts.builder.reach : undefined;
-  /** The pay door (src/payments/package-pay.ts): what people earn, booked
-   *  by a package that holds `requires.pay`. Handed to the fence for those
-   *  packages' steps alone, never put on the shared bag. */
-  /** The invite door (src/payments/package-invites.ts): a package's own
-   *  invites, over the invites the staff's routes keep (made with the task
-   *  routes below), their links on where the last request reached this
-   *  server. Handed to the fence the same way. */
-  const fenceDoors: FenceDoors = {
-    pay: payDoor({ ledger, ledgerIfAny, ...(opts.tasks?.now ? { now: opts.tasks.now } : {}) }),
-    invites: invitesDoor({
+  // The pay door (src/payments/package-pay.ts): what people earn, booked by
+  // a package that holds `requires.pay`, on THIS server's ledger. And the
+  // invite door (src/payments/package-invites.ts): a package's own invites,
+  // over the invites the staff's routes keep (made with the task routes
+  // below), their links on where the last request reached this server. Both
+  // on this server's own bag, never the registry's: a journey's copy runs
+  // the server's registry, and books and invites on the copy. The fence
+  // binds each to a package that holds its grant, and takes both off every
+  // package step's bag (`holdStep` off every other custom step's).
+  Object.assign(services as Record<string, unknown>, {
+    payDoor: payDoor({ ledger, ledgerIfAny, ...(opts.tasks?.now ? { now: opts.tasks.now } : {}) }),
+    invitesDoor: invitesDoor({
       invites: () => inviteService,
       base: () => lastBase ?? (opts.publicUrl ? opts.publicUrl.replace(/\/+$/, "") : undefined),
       customer: isCustomer,
       // Strut's own invites count as the package's that answers `human` here.
       humanProvider: () => humanProvider?.package,
     }),
-  };
+  } satisfies Pick<StrutCapabilities, "payDoor" | "invitesDoor">);
   /** The workspace's registry: core, lib and its custom steps, a step a
    *  package installed behind that package's fence (src/packages/fence.ts). */
   /** The graph types each installed release declares (a release from before
@@ -2938,7 +2940,6 @@ export async function createStrut<TServices = unknown>(
     buildRegistry(await workspace.materializeCustomSteps(), {
       loadVersion: loadStepVersion,
       fences: await workspaceFences(workspace, graphTypesOf),
-      doors: fenceDoors,
       ...(sandboxedCustomSteps ? { sandboxed: sandboxedCustomSteps } : {}),
     });
   async function rebuildRegistry(): Promise<void> {

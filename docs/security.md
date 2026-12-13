@@ -704,7 +704,9 @@ instead of baked into env at deploy time.
   door a package's step may hold is `pay` (src/payments/package-pay.ts,
   docs/payments.md "The pay door"): only when its `strut.yaml` says
   `requires.pay: true`, which the install card shows as **Pays people:
-  yes**, handed to the fence by the registry and never on the shared bag;
+  yes**, bound by the fence from the server's door on the run's own bag
+  (`payDoor`, which no package or workspace step holds), never the
+  registry, so a journey's copy books on itself;
   it records what a person is owed as the package's own rows and sends
   nothing; it may charge it to a customer's account (`payer`, `hold`), which
   the card says. The invite door (src/payments/package-invites.ts, docs/payments.md
