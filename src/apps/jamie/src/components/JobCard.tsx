@@ -17,7 +17,7 @@ import { friendlyError } from "@strut/kit/folds";
 import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, runPeer, settledChecklist, sinceWords, type HoldView, type LiveUpdate } from "../lib/jobs";
+import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, nextTurn, runPeer, settledChecklist, sinceWords, type HoldView, type LiveUpdate } from "../lib/jobs";
 import { planConcepts } from "../lib/trace";
 import { jobViewQuery, useConceptPage, useStop } from "../hooks";
 import { inFlight } from "../lib/chat";
@@ -93,7 +93,7 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
   // the Concepts it read under the step under way then: watched appearing
   // while it runs, kept on the card once it ended.
   const { updates } = useJobUpdates(job, { live: running });
-  const strip = liveStrip(updates, runId, view.data?.holds);
+  const strip = liveStrip(updates, runId, view.data?.holds, nextTurn(view.data?.runs, runId));
   const plan = planConcepts(settledChecklist(strip.items, status), view.data?.runs.find((r) => r.runId === runId)?.concepts);
   const planned = (
     <>

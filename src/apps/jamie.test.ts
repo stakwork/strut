@@ -27,7 +27,7 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, cardWord, carded, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, nextTurn, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
@@ -820,6 +820,28 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(strip.status, "Writing the fix");
     assert.deepEqual(strip.items, [{ text: "Read the repo", state: "done" }, { text: "Write the fix", state: "doing" }], "an empty step or an unknown state is dropped");
     assert.deepEqual(liveStrip([{ kind: "status", at, runId: "r1", title: "x", detail: { items: "not a list" } }], "r1").items, []);
+  });
+
+  it("the live strip shows the frames of a run the turn started (a journey's play), never its line, nor an earlier or later turn's", () => {
+    const at = "2026-12-12T22:22:49Z";
+    const turn = "1797114169000";
+    const updates = [
+      { kind: "status", at, runId: turn, title: "Running the journeys", detail: { items: [{ text: "Run the tests", state: "doing" }] } },
+      { kind: "walkthrough", at, runId: "1797114100000", url: "/jobs/j/files/walkthroughs/001/walkthrough.json", state: "done" },
+      // The `journeys` run's check, playing a journey: a run of its own.
+      { kind: "walkthrough", at, runId: "1797114170084", url: "/jobs/j/files/walkthroughs/002/walkthrough.json", state: "recording" },
+      { kind: "status", at, runId: "1797114169484", title: "a child's own line" },
+    ];
+    const strip = liveStrip(updates, turn);
+    assert.equal(strip.shot?.url, "/jobs/j/files/walkthroughs/002/walkthrough.json");
+    assert.deepEqual(strip.tally, ["1 recording"], "the earlier turn's recording is not this turn's");
+    assert.equal(strip.status, "Running the journeys", "the checklist stays the turn's own");
+    // Once the job took another turn, what ran after it is that turn's.
+    const runs = [{ runId: "1797114200000" }, { runId: "1797114169484", parentRunId: turn }, { runId: turn }, { runId: "1797114100000" }];
+    assert.equal(nextTurn(runs, turn), "1797114200000");
+    assert.equal(nextTurn(runs, "1797114200000"), undefined);
+    const later = [...updates, { kind: "image", at, runId: "1797114200500", url: "/jobs/j/files/shots/009.png" }];
+    assert.equal(liveStrip(later, turn, undefined, nextTurn(runs, turn)).shot?.url, "/jobs/j/files/walkthroughs/002/walkthrough.json");
   });
 
   it("the live strip's tile: a shot is its own picture, a recording its newest frame; only the job's own files", () => {
