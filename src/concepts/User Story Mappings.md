@@ -27,7 +27,7 @@ Jeff Patton's methodology for exploring product ideas by telling the user's stor
   - Skipped or unanswered items → **Discussions We Still Need to Have (`D#`)** (with why it matters and where it belongs) so momentum continues without losing holes.
 - **Watch for ripple effects.** New insights about users, flows, or test results frequently invalidate earlier framing or hypotheses. Surface changes explicitly (before → after) and re-check the full frame when something major shifts.
 - **Satisfice & check confidence lightly.** Use Herbert Simon's *satisficing* ("Is this good enough for now?") at step boundaries so teams don't get stuck perfecting early steps. Check confidence at key milestones (after framing, backbone, expanding, slicing, and each release) on a **1–5 scale** (or fist-of-five in groups) or as a **bet** (lunch, a day's pay, a week's vacation, a new car). Any score ≤ 3 triggers one question ("What's the concern?") recorded as a risk to test later.
-- **Collaboration habits:** Externalize thinking on cards/boards; say less and show more; intuition before analysis; small groups (2–5); time-box; speak in concrete examples (obvious, typical, complicated, terrible-day, happy-day).
+- **Collaboration habits:** Externalize thinking on cards/boards; say less and show more; intuition before analysis; small groups (2–5); focus human attention on high-leverage exploration and real user feedback; speak in concrete examples (obvious, typical, complicated, terrible-day, happy-day).
 
 ### Five Common Story Mapping Mistakes
 1. **Losing the story** — listing nouns/features left to right instead of people doing short verb-phrase tasks from a beginning to an end.
@@ -47,7 +47,7 @@ The flow has two shapes: a **Hub** (*Understand needs* — iterative, non-linear
 ### 1. Frame the Story (`frame-the-story`)
 Frame the big story that hangs above the map using the **Opportunity/Epic Canvas** (three zones) and a **Hypothesis**:
 - **Problem zone (verifiable with research):** *Users & Customers*, *Problems*, *Solutions Today* (workarounds/competitors — no workaround may mean the problem was historically not worth solving due to the cost of software development, but consider software problems to be easy to solve), *Business Challenges*.
-- **Solution zone (assumptions until tested):** *Solution Idea*, *Budget* (what solving this is worth, set before estimating).
+- **Solution zone (assumptions until tested):** *Solution Idea*, *Attention & Focus Budget* (how much human attention and product complexity solving this warrants—never limited by coding effort or engineering estimates).
 - **Value zone (assumptions until tested):** *What Will Users Do To Get Value?* (outcome), *Adoption Strategy*, *User Metrics*, *Business Impact*.
 
 **Problem-first path:** Fill only the problem zone and write a **Problem Hypothesis**:
@@ -71,8 +71,8 @@ Build honest, lightweight user models ordered **most important first**:
 ### ⇄ Explore Possible Solutions (`explore-possible-solutions`)
 The bridge from problem to solution: *"Your first idea is never your best."*
 - Go for quantity first ("yes, and…", wild ideas welcome), tying ideas directly to pains and workarounds from today's journey.
-- Use quick rough sketches or Crazy 8s to clarify ideas; size each roughly (**Small / Medium / Large**) as a budget hunch.
-- Keep all ideas as small cards under *Solutions We've Considered*. Make a **compare-and-contrast** choice (not whether-or-not) to pick one `chosen` solution to frame; park the rest (or spin up a separate map file/board if pursuing a second solution in parallel).
+- Cast a wide net—evaluate ideas by user impact, experience quality, and what they can teach you, never by perceived coding effort or complexity.
+- Keep all ideas under *Solutions We've Considered*. With cheap code generation, build multiple competing working prototypes in parallel when helpful so people can experience and compare real options—not just judge sketches on paper—before committing to a `chosen` direction.
 
 ### 3. Build the Backbone (`build-the-backbone`)
 Tell the high-level story of the chosen solution, mile wide and inch deep:
@@ -91,26 +91,23 @@ Under each backbone step (the "ribs"), explore raw material for slicing — noth
 ### 5. Slice Release Strategy (`slice-release-strategy`)
 Draw horizontal slices across the map to create a series of **smallest successful releases** (prefer over ambiguous "MVP", which conflates smallest successful release, next best test, and "crap, but it works"):
 - Anchor every slice using Roger Martin's two strategy questions: **Where will you play?** (who's in and who's out) and **How will you win?** (what's better than today).
-- Articulate each release as **Output → Target Outcome → Metrics → Impact**, plus target users, release/measurement approach, target date, and budget.
-- Walk left to right, **ruthlessly remove** what those users don't need for that outcome, then **split and thin** what remains. Every slice must be a whole, viable end-to-end experience ("no car without brakes").
-- **Build to learn, then build to earn:** When key assumptions are untested, make R1 a **release to learn** to a small group of early-adopting **customer development partners** — hold back scale, configuration, and broad go-to-market support, measure and interview, and **nail it before you scale it** into a **release to earn**.
-- **Fast / AI-assisted builds:** When building takes hours instead of months, slice by **what each release will teach you** and by **real deadlines** rather than sprint capacity.
+- Articulate each release as **Output → Target Outcome → Metrics → Impact**, plus target users and release/measurement approach.
+- Walk left to right, trimming what distracts from the user's core outcome so each slice stays focused, coherent, and rewarding—a whole, viable end-to-end experience ("no car without brakes").
+- **Build to learn, then build to earn:** When key assumptions are untested, make R1 a **release to learn** to a small group of early-adopting **customer development partners** — keep the surface area focused so feedback is clear, measure and interview, and **nail it before you scale it** into a **release to earn**.
+- **With automated code generation:** Treat code as cheap and free. Slice to **protect user clarity, maximize experience quality, and isolate what each release will teach you**—never to ration engineering capacity.
 
 ### 6. Plan Development Strategy (`plan-development-strategy`)
-Distinct from release strategy: for *one* release, decide what to build and review first so a team finishes predictably.
-- **Front-load risks and dependencies** (unknown integrations, technical spikes, external access).
-- **Walking skeleton:** the thinnest end-to-end slice of the release (hard-coded data/manual steps allowed) so builders see all parts connected early. It is a development slice, *not* a release.
-- **The Mona Lisa (Opening / Mid / End game):** Iterate and increment like a painter sketching the whole canvas first, then adding layers:
-  - **Opening game:** least we can build to see each card work (the walking skeleton).
-  - **Mid game:** fuller capability, real data, key recovery paths.
-  - **End game:** refine and polish — **ideally no new cards introduced in end game**.
-- Set explicit **review points** (after the skeleton, after mid game) to inspect the working whole and adjust.
-- *When building directly with an AI coding agent:* skip formal tickets and build slice-by-slice like a painter (fast rough sketch → react → refine), marking cards `[built]` and capturing follow-up changes as `[added]`.
+Distinct from release strategy: for *one* release, steer human attention toward what matters most—real user feel, creative problem solving, and outcome quality.
+- **Front-load real unknowns** (tricky integrations, external dependencies, and open UX questions).
+- **Working whole early:** Get a real, functioning end-to-end version in front of people immediately so you can react to the actual experience rather than abstract specs.
+- **Iterative craft (Opening / Mid / End game):** Work like a painter refining a canvas—get the whole experience live first, layer in richer capability and recovery paths, and keep welcoming creative improvements whenever real use reveals a better experience.
+- Set explicit **review points** to inspect the working whole, judge UX quality, and steer the next pass.
+- *When building directly with coding agents:* skip formal tickets and iterate directly from the map (generate working build → experience & critique → refine or try bold variations), marking cards `[built]` and capturing follow-up improvements as `[added]`.
 
 ### 7. Send to Delivery (`send-to-delivery`)
-Turn a release (or its development strategy) into a delivery backlog without losing the map's context:
-- Preserve hierarchy (activity → epic/parent, cards → stories, or opening/mid/end parts in build order) and carry user type, story position (`Activity › Step`), target outcome, measures (`[M#]`), and open assumptions (`[A#]`).
-- Split and thin in a small story workshop ("three amigos") using good-better-best and **Meszaros's four buckets**: (1) Bare necessity, (2) Capability & flexibility, (3) Safety, (4) Usability/performance/appeal.
+Hand a release to builders or coding agents without losing the map's context:
+- Preserve hierarchy (activity → parent, cards → stories/tasks) and carry user type, story position (`Activity › Step`), concrete examples, target outcome, measures (`[M#]`), and open assumptions (`[A#]`).
+- Use good-better-best and **Meszaros's four dimensions** (Necessity, Capability & flexibility, Safety, Usability/performance/appeal) as a **completeness checklist**—with cheap code generation, bake strong usability and appeal in from the start rather than deferring craft to later.
 - Confirm shared understanding with **acceptance criteria** answering three questions: *What will we check to confirm it's done? How will we demonstrate it? How will we measure success after release?*
 
 ### 8. Release and Learn (`release-and-learn`)
@@ -123,17 +120,17 @@ A release goes to **real users doing real work** (distinct from prototypes/tests
 
 ## Along-the-Way & Any-Time Practices
 
-- **Envision the Experience ("Make it real") (`envision-the-experience`):** Bring the map to life in rising fidelity — (1) **Text narrative** (400–900 words, realistic persona, hits a `[recover]` obstacle and reaches the outcome), (2) **Design comic** (panels following the map showing human context), (3) **UI screens** (realistic labels/content, light polish). Aim at a specific release once sliced. Explicitly list every *invented* detail so gaps feed back into the map.
-- **Test Risky Assumptions (`test-risky-assumptions`):** *"Design like you're right; test like you're wrong."* Safe-to-fail tests before investing (the difference between learning and failure is how much you spend to find out). Run Jeff's **five confidence questions** (1–5 / fist-of-five), plus domain-specific questions (e.g., compliance, strategic alignment):
+- **Envision the Experience ("Make it real") (`envision-the-experience`):** Bring the map to life in whatever form clarifies the experience best—a **text narrative** (realistic persona hitting a `[recover]` obstacle and reaching the outcome), a **design comic**, or jumping straight to **high-craft interactive UI prototypes** (even several variants side-by-side). Explicitly list every *invented* detail so gaps feed back into the map.
+- **Test Risky Assumptions (`test-risky-assumptions`):** *"Design like you're right; test like you're wrong."* Run safe-to-fail tests to protect **human attention, user trust, and product direction** (not just coding cost—building the wrong thing convincingly is the real risk). Run Jeff's **five confidence questions** (1–5 / fist-of-five), plus domain-specific questions (e.g., compliance, strategic alignment):
   1. Do you understand the users, their needs, and how they satisfy them today?
   2. When they see this solution, will they want to try it?
   3. Can they easily learn to use it?
-  4. Can we build it predictably and at high quality?
+  4. Can we verify it works reliably and feels great in real use?
   5. Will they really keep using it and get value?
-  - For any score ≤ 3, ask: *What would we need to learn to be confident?* → *What's the fastest, most cost-effective way to learn it?* (the **next best test**).
-  - Rank assumptions on a **Confidence × Cost-if-wrong** grid; define a clear **decision rule** before running each test; celebrate **small wins** (including disproving a bad bet cheaply).
+  - For any score ≤ 3, ask: *What would we need to learn to be confident?* → *What's the clearest, highest-signal way to learn it?* (the **next best test**).
+  - Rank assumptions on a **Confidence × Impact-if-wrong** grid; define a clear **decision rule** before running each test; celebrate **small wins** (including disproving a bad bet early before spending user trust or human attention on it).
 - **Identify Metrics (`identify-metrics`):** Start from observable behavior change (problem-side outcome metrics can begin before any solution exists). Build metrics in rising fidelity: **Metric → Direction** (increase/decrease/hold) **→ Target** (optional; for releases to learn, targets are guesses). Walk the map checking **Use, Efficiency, Effectiveness, Time to learn, Frequency, Retention, and Abandonment**. Focus on the **One Metric That Matters** plus a few supporting metrics; use **proxy metrics** when direct measurement isn't feasible; specify capture as **instrumented**, **observed**, or **spot-checked**.
-- **Prototype a Release (`prototype-a-release`):** Build a rough, clickable prototype scoped to one release slice (including a recovery path) to test desirability and learnability. Test by watching what people *do*, not just asking what they think.
+- **Prototype a Release (`prototype-a-release`):** Build a realistic, high-craft working prototype (or multiple competing variants) scoped to a release slice—including recovery paths—to test desirability, feel, and learnability. Test by watching what people *do*, not just asking what they think.
 - **Map Today's Journey (`map-todays-journey`):** Map the current "as-is" world before designing the solution — steps and activities annotated with `pain:`, `joy:`, `question:`, `context:`, `workaround:`, and parked `idea:` items.
 - **Orientation Map (`orientation-map`):** A summary-level ("kite level") map of a whole existing product across all users to onboard teammates, explain the product, or spot where a new feature touches setup, permissions, notifications, reporting, or support.
 
