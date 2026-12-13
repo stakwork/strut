@@ -115,6 +115,10 @@ export interface NodeEnvelope {
   title?: string;
   /** When the node was created, epoch ms (Neo4j's `date_added_to_graph`). */
   created_at?: number;
+  /** When the node was last edited, epoch ms. */
+  updated_at?: number;
+  /** Who created the node (actor id), when recorded. */
+  created_by?: string;
   /** @deprecated `created_at` under its old name, kept for a release so
    *  readers of the old envelope (hive) keep working. */
   date_added_to_graph?: number;
@@ -770,10 +774,14 @@ export function serializeNode(n: HitNode, extra?: Record<string, unknown>): Node
   for (const [k, v] of Object.entries(props)) if (!RESPONSE_STRIPPED_NODE_PROPERTIES.has(k) || (ownCreatedAt && k === "created_at")) filtered[k] = v;
   if ("image_url" in filtered && typeof filtered["image_url"] !== "string") filtered["image_url"] = "";
   const created = Number(ownCreatedAt ? props["date_added_to_graph"] : props["created_at"]) || 0;
+  const updated = Number(props["updated_at"]) || 0;
+  const createdBy = typeof props["created_by"] === "string" && props["created_by"].trim() ? props["created_by"] : undefined;
   const out: NodeEnvelope = {
     ref_id: String(props["ref_id"]),
     node_type: type,
     created_at: created,
+    ...(updated > 0 ? { updated_at: updated } : {}),
+    ...(createdBy ? { created_by: createdBy } : {}),
     date_added_to_graph: created,
     properties: filtered,
   };
@@ -832,7 +840,7 @@ export const EDGE_TYPE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export function envelope(n: HitNode): NodeEnvelope {
   const p = n.properties;
   const env = serializeNode(n);
-  delete env.created_at;
+  if (!env.created_at) delete env.created_at;
   delete env.date_added_to_graph;
   const fallback = p["name"] ?? p["episode_title"] ?? p["show_title"] ?? p["search_text"] ?? p["Data_Bank"];
   // A Ladybug row's `title` is the writer's (or the type's own, read by its

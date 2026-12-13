@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { createPortal } from "preact/compat";
 import { artifactUrl, downloadArtifact, fetchArtifactBlob, fetchArtifactText, fileScopeOf } from "../api";
-import { artifactKind, artifactRel, directoryEntries, isPeerPath, parseWalkthrough, resolveArtifactLink, viewerKind, walkthroughManifest } from "@strut/kit/folds";
+import { artifactKind, artifactRel, directoryEntries, isPeerPath, isServedFilePath, parseWalkthrough, resolveArtifactLink, viewerKind, walkthroughManifest } from "@strut/kit/folds";
+import { artifactSoloAddress } from "../app-links";
 import { artifactTitle, pdfFilename, pdfModeOf } from "../artifact-pdf";
 import { ArrowLeftIcon, CloseIcon, PauseIcon, PlayIcon } from "../icons";
 import { useFileBlob, useFileScope } from "../use-artifact-url";
 import { Markdown, type MarkdownLink } from "./Markdown";
 import { AppHost, type HostedApp } from "./AppHost";
+import { ShareLinkButton } from "./CopyButton";
 
 // ── Artifact viewer ────────────────────────────────────────────────────────
 //
@@ -189,6 +191,12 @@ export function ArtifactViewer(props: {
         )}
         {scope && kind !== "directory" && (
           <button class="artifact-dialog-open" onClick={() => void downloadArtifact(file).catch(() => {})}>Download ↓</button>
+        )}
+        {!hosted && isServedFilePath(path) && (
+          <ShareLinkButton
+            url={artifactSoloAddress(location.href, path, path === props.path ? props.title : undefined)}
+            label={`Share ${displayTitle}`}
+          />
         )}
         {props.onClose && (
           <button class="copy-btn" onClick={props.onClose} aria-label="Close" title="Close"><CloseIcon /></button>

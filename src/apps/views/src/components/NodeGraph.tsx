@@ -39,6 +39,7 @@ import {
   DEFAULT_GROUP_LIMIT,
   DEFAULT_MAX_NODES,
   expandNeighborhood,
+  fetchAllEdgeTypeNeighbors,
   LANE_HEADER_HEIGHT,
   layoutSwimlanes,
   type LayoutNodeInput,
@@ -329,7 +330,10 @@ const NODE_TYPES: NodeTypes = {
 };
 
 const degreeOf = (edges: Record<string, number> | undefined, only?: string[]) =>
-  Object.entries(edges ?? {}).reduce((n, [t, c]) => (!only?.length || only.includes(t) ? n + c : n), 0);
+  Object.entries(edges ?? {}).reduce(
+    (n, [t, c]) => (!only?.length || only.includes(t.replace(/^<-/, "")) ? n + c : n),
+    0,
+  );
 
 /** `id` and every node its openings placed, down the `from` chain. */
 function placedUnder(placed: Map<string, Placed>, id: string): Set<string> {
@@ -490,7 +494,14 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
         setPlaced(new Map([[refId, root]]));
         const result = await expandNeighborhood({
           root,
-          fetchNeighbors: (id) => getNeighbors(client, id, { edgeTypes }),
+          fetchNeighbors: (id) =>
+            id === refId
+              ? fetchAllEdgeTypeNeighbors({
+                  edges: n.edges,
+                  onlyEdgeTypes: edgeTypes,
+                  fetch: (filter) => getNeighbors(client, id, filter),
+                })
+              : getNeighbors(client, id, { edgeTypes }),
           degreeOf: (e) => degreeOf(e, edgeTypes),
           maxNodes,
           maxLayers: multiLayer ? Infinity : 1,

@@ -25,7 +25,7 @@ export const PACKAGES = [
   "date-fns", "lodash", "zod", "react-hook-form", "@hookform/resolvers",
   "papaparse", "mathjs", "simple-statistics", "fuse.js",
   "react-markdown", "remark-gfm", "@mermaid-js/tiny",
-  "@modelcontextprotocol/ext-apps", "livekit-client",
+  "@modelcontextprotocol/ext-apps", "livekit-client", "pdfjs-dist",
 ];
 
 /** Bare specifiers → bundled as JS entries. Order is cosmetic. */
@@ -91,6 +91,9 @@ export const KIT_ENTRIES: Record<string, string> = {
   "@strut/kit": "src/index.ts",
   "@strut/kit/bootstrap": "src/bootstrap.ts",
   "@strut/kit/folds": "src/folds/index.ts",
+  // An app's only: a host's page has no use for it, so the npm build leaves
+  // it (and pdf.js) out.
+  "@strut/kit/pdf": "src/pdf.ts",
   "@/lib/utils": "src/lib/utils.ts",
   "@/hooks/use-mobile": "src/hooks/use-mobile.ts",
   "@/hooks/use-theme": "src/hooks/use-theme.ts",

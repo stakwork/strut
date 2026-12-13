@@ -7,11 +7,11 @@
 // under it.
 import { Fragment, useState, type ReactNode } from "react";
 import { Download, Play, Video } from "lucide-react";
-import { useHost, useRunFileUrl } from "@strut/kit";
+import { useHost, useRunFileUrl, useUiBase } from "@strut/kit";
 import { WalkthroughPlayer } from "strut/views";
 import { cn } from "@/lib/utils";
-import { artifactDownloadLink, downloadableFile, placeArtifact, placementOf, type ArtifactPlace, type Shown } from "../lib/artifacts";
-import { useJobRun, type TurnRuns } from "./ArtifactCard";
+import { artifactDownloadLink, artifactShareUrl, downloadableFile, placeArtifact, placementOf, type ArtifactPlace, type Shown } from "../lib/artifacts";
+import { ShareArtifactButton, useJobRun, type TurnRuns } from "./ArtifactCard";
 import { reveal } from "./bits";
 
 interface Laid {
@@ -78,11 +78,13 @@ export function Deliverables({ items, runs, card }: { items: Shown[]; runs: Turn
 
 const TILE = "relative block h-[84px] w-[132px] shrink-0 overflow-hidden rounded-md border bg-muted/40";
 
-/** One thumbnail with its title and a direct download link under it. */
+/** One thumbnail with its title and direct share/download links under it. */
 function Thumb({ laid, active, onOpen }: { laid: Laid; active: boolean; onOpen: () => void }) {
   const host = useHost();
+  const uiBase = useUiBase();
   const { shown, place } = laid;
   const downloadPath = downloadableFile(shown.artifact);
+  const shareUrl = artifactShareUrl(shown.artifact, uiBase);
   return (
     <div className="flex w-[132px] shrink-0 flex-col gap-0.5" data-testid="deliverable-thumb" data-kind={place.show === "file" ? place.kind : "video"}>
       <div className={cn("rounded-md", active && "ring-2 ring-ring")}>
@@ -90,6 +92,13 @@ function Thumb({ laid, active, onOpen }: { laid: Laid; active: boolean; onOpen: 
       </div>
       <div className="flex items-center gap-1">
         <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={shown.artifact.title}>{shown.artifact.title}</span>
+        {shareUrl && (
+          <ShareArtifactButton
+            url={shareUrl}
+            title={shown.artifact.title}
+            className="shrink-0 cursor-pointer rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          />
+        )}
         {downloadPath && (
           <button
             type="button"

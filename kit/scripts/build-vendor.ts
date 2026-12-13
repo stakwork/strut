@@ -211,6 +211,9 @@ const BUILD_OPTIONS = {
   // The modules are frozen as production reaches them (react's
   // `process.env.NODE_ENV` branch); the app build defines the same.
   define: { "process.env.NODE_ENV": '"production"' },
+  // A module may import a WebAssembly file (pdf.js's decoders, @strut/kit/pdf):
+  // it is copied like any module, and the app build makes it a data URL.
+  loader: { ".wasm": "dataurl" },
   logLevel: "silent",
 } satisfies BuildOptions;
 

@@ -35,7 +35,7 @@ import {
 } from "./knowledge/src/lib/history.js";
 import { groupLinks, isSystemType, linkLabel, orderTypes, textOf, typeDescription, typePlural } from "./knowledge/src/lib/ontology.js";
 import {
-  attrLabel, buildCreateData, buildEditPayload, displayAttributes, editableFields, formatAttrValue, initialDraft, isSystemAttribute, parseAttrValue,
+  attrLabel, buildCreateData, buildEditPayload, conceptMeta, displayAttributes, editableFields, formatAttrValue, formatConceptTime, initialDraft, isSystemAttribute, parseAttrValue,
 } from "./knowledge/src/lib/attributes.js";
 import { momentOf } from "./knowledge/src/lib/moments.js";
 import {
@@ -310,6 +310,21 @@ describe("strut/knowledge: editable attributes and CRUD payloads", () => {
       { name: "repo", value: "stakwork/strut" },
     ]);
     assert.equal(attrLabel("alt_names"), "Alt names");
+
+    // Concept metadata extraction and formatting.
+    assert.deepEqual(
+      conceptMeta({ created_by: "ada-7f3c", created_at: 1_700_000_000_000, updated_at: 1_700_000_100_000, properties: {} }),
+      { createdBy: "ada-7f3c", createdAt: 1_700_000_000_000, updatedAt: 1_700_000_100_000 },
+    );
+    assert.deepEqual(
+      conceptMeta({ properties: { created_by: "  tom  ", created_at: 1_700_000_000_000 } }),
+      { createdBy: "tom", createdAt: 1_700_000_000_000 },
+    );
+    assert.deepEqual(conceptMeta({ created_by: "  ", created_at: 0, updated_at: -1, properties: {} }), {});
+    const sameYear = formatConceptTime(Date.UTC(2026, 5, 10, 14, 30), Date.UTC(2026, 11, 1));
+    assert.ok(sameYear.length > 0 && !sameYear.includes("2026"), `omits current year: ${sameYear}`);
+    const priorYear = formatConceptTime(Date.UTC(2025, 5, 10, 14, 30), Date.UTC(2026, 11, 1));
+    assert.ok(priorYear.includes("2025"), `includes prior year: ${priorYear}`);
 
     // When get-ontology flattens `description: "?string"` onto the schema's `description` field,
     // editableFields still surfaces `description` (and edit mode surfaces existing non-system props).
@@ -815,6 +830,12 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
       node_data: { name: "TempNote", description: "Draft", docs: "# Draft" },
     });
     assert.equal(createdConcept.error, undefined, createdConcept.error);
+    const beforeEdit = (await admin("graph/graph-get-batched", { ref_ids: [createdConcept.result.ref_id] })).result.nodes[0];
+    assert.equal(beforeEdit.created_by, "ada", "Concept records who added it");
+    assert.equal(typeof beforeEdit.created_at, "number");
+    assert.ok(beforeEdit.created_at > 0);
+    assert.equal(beforeEdit.updated_at, beforeEdit.created_at);
+    await new Promise((r) => setTimeout(r, 10));
     const editedConcept = await admin("graph/edit-node", {
       ref_id: createdConcept.result.ref_id,
       node_data: { description: "Updated" },
@@ -824,6 +845,13 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     const updatedConcept = await b.reader.getNode(createdConcept.result.ref_id);
     assert.equal(updatedConcept?.properties["description"], "Updated");
     assert.equal(updatedConcept?.properties["docs"], "# Updated");
+    assert.equal(updatedConcept?.created_by, "ada", "edit preserves who added it");
+    assert.equal(updatedConcept?.created_at, beforeEdit.created_at, "edit preserves when it was added");
+    assert.ok(typeof updatedConcept?.updated_at === "number" && updatedConcept.updated_at >= beforeEdit.updated_at, "edit updates last-edited timestamp");
+    const afterEdit = (await admin("graph/graph-get-batched", { ref_ids: [createdConcept.result.ref_id] })).result.nodes[0];
+    assert.equal(afterEdit.created_by, "ada");
+    assert.equal(afterEdit.created_at, beforeEdit.created_at);
+    assert.equal(afterEdit.updated_at, updatedConcept?.updated_at);
 
     const deletedConcept = await admin("graph/delete-node", { ref_id: createdConcept.result.ref_id });
     assert.equal(deletedConcept.error, undefined, deletedConcept.error);

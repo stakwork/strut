@@ -248,6 +248,7 @@ class Neo4jNodes implements NodeEngine {
        ON CREATE SET node += row.on_create
        ON MATCH SET
          node += CASE WHEN $mode = 'upsert' OR restore THEN row.on_match ELSE {} END,
+         node.created_by = CASE WHEN ($mode = 'upsert' OR restore) AND row.created_by IS NOT NULL THEN coalesce(node.created_by, row.created_by) ELSE node.created_by END,
          node.updated_at = CASE WHEN restore OR ($mode = 'upsert' AND NOT same) THEN row.stamp ELSE node.updated_at END,
          node.deleted_at = CASE WHEN restore THEN null ELSE node.deleted_at END,
          node.is_deleted = CASE WHEN restore THEN null ELSE node.is_deleted END,
@@ -261,13 +262,14 @@ class Neo4jNodes implements NodeEngine {
           const onMatch: Record<string, unknown> = {};
           const attrs: Record<string, unknown> = {};
           for (const [k, v] of Object.entries(n.props)) {
-            if ((PRESERVED.has(k) && !(k in schema.attributes)) || k === "updated_at") continue;
+            if ((PRESERVED.has(k) && !(k in schema.attributes)) || k === "updated_at" || k === "created_by") continue;
             onMatch[k] = v;
             if (k in schema.attributes) attrs[k] = v;
           }
           return {
             node_key: n.key,
             stamp: int(n.props["updated_at"] as number),
+            created_by: typeof n.props["created_by"] === "string" ? n.props["created_by"] : null,
             on_create: {
               ...stored(schema, { ...n.props, ref_id: n.ref_id, key: n.key, namespace }),
               // jarvis's Check declares its own required `created_at`, in

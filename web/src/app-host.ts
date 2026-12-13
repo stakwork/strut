@@ -43,7 +43,7 @@ import { createHostWalletProbe, sellerOf as sellerBase, signInAsk, walletAsk, ty
 import { remoteAppLink, remoteHere } from "./remote-app";
 import { storePurse } from "./store-purse";
 import { CHANNELS_CAPABILITY, relayChannels } from "@strut/kit/channels";
-import { PAGE_CONTEXT } from "../../kit/src/links";
+import { PAGE_CONTEXT, UI_CONTEXT } from "../../kit/src/links";
 import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
 import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto, type CameraScanResult } from "@strut/kit/camera";
 import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHapticsPlayer, hapticsDeviceOf, parsePlayParams, type HapticsPlayer } from "@strut/kit/haptics";
@@ -185,6 +185,10 @@ export interface AppHostOptions {
    *  the app as `strut/page` in its host context, so it can give a link to
    *  paste (@strut/kit `useShareLink`). None: no link to give. */
   page?: string;
+  /** This strut UI's own base address (origin + pathname, no query), handed
+   *  to signed-in local apps as `strut/ui` (`UI_CONTEXT`) so they can build
+   *  standalone artifact/app share links (`?artifact=…&solo=1`). */
+  ui?: string;
 }
 
 /** What the host's withdraw sheet is asked: the amount the page named (when
@@ -364,7 +368,7 @@ export function createRelayClient(base = "", visitor = false, from?: string): { 
  *  address when it has one (`strut/page`, @strut/kit `PAGE_CONTEXT`), and
  *  the native host wallet's name when present (`strut/hostWallet`,
  *  @strut/kit `HOST_WALLET_CONTEXT`). */
-export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, page?: string, wallet?: string, locale?: string): McpUiHostContext {
+export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, page?: string, wallet?: string, locale?: string, ui?: string): McpUiHostContext {
   const theme = brand?.scheme ?? asked;
   // The spec types the variables as every standard name; the brand sets a
   // few, and the page reads a missing one as unset.
@@ -381,6 +385,7 @@ export function hostContextFor(asked: McpUiTheme, brand?: BrandStyles | null, pa
     userAgent: "strut-ui",
     platform: "web",
     ...(page ? { [PAGE_CONTEXT]: page } : {}),
+    ...(ui ? { [UI_CONTEXT]: ui } : {}),
     ...(wallet ? { [HOST_WALLET_CONTEXT]: wallet } : {}),
   };
 }
@@ -457,11 +462,11 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
         ...(liveVideoPublishOn ? { [LIVE_VIDEO_CAPABILITY]: { v: 1, publish: true, hosts: declaredHosts } } : {}),
       },
     },
-    { hostContext: hostContextFor(opts.theme, opts.brand, opts.page, walletName) },
+    { hostContext: hostContextFor(opts.theme, opts.brand, opts.page, walletName, undefined, opts.ui) },
   );
   let currentTheme = opts.theme;
   const stopLocale = subscribeHostLocale(() => {
-    void bridge.setHostContext(hostContextFor(currentTheme, opts.brand, opts.page, walletName, getHostLocale()));
+    void bridge.setHostContext(hostContextFor(currentTheme, opts.brand, opts.page, walletName, getHostLocale(), opts.ui));
   });
   bridge.setRequestHandler(LOCALE_SET_METHOD as never, { params: LOCALE_PASS_THROUGH } as never, (async (params: unknown) => {
     const parsed = parseSetLocaleParams(params);

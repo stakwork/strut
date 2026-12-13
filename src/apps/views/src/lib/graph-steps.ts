@@ -21,6 +21,9 @@ export interface GraphNode {
   ref_id: string;
   node_type: string;
   name: string;
+  created_at?: number;
+  updated_at?: number;
+  created_by?: string;
   properties: Record<string, unknown>;
   /** `{ EDGE_TYPE: count }`. */
   edges: Record<string, number>;
@@ -90,10 +93,15 @@ export async function getNodes(client: StrutClient, refIds: string[]): Promise<M
   return out;
 }
 
-export async function getNeighbors(client: StrutClient, refId: string, opts: { edgeTypes?: string[]; nodeTypes?: string[] } = {}): Promise<GraphNeighbor[]> {
+export async function getNeighbors(
+  client: StrutClient,
+  refId: string,
+  opts: { edgeTypes?: string[]; nodeTypes?: string[]; direction?: "forward" | "reverse" } = {},
+): Promise<GraphNeighbor[]> {
   const config: Record<string, unknown> = { ref_id: refId };
   if (opts.edgeTypes?.length) config["edge_type"] = opts.edgeTypes;
   if (opts.nodeTypes?.length) config["node_type"] = opts.nodeTypes;
+  if (opts.direction) config["direction"] = opts.direction;
   return answer<GraphNeighbor[]>(NEIGHBORS, await client.run(NEIGHBORS, config)) ?? [];
 }
 

@@ -10,7 +10,7 @@ import { LOCALE_CAPABILITY, LOCALE_SET_METHOD } from "./folds/words.js";
 import { StrutProvider } from "./provider.js";
 import {
   JOB_STEPS, RUN_EVENTS_MAX, RUN_STEPS, RUN_WAIT_MS, anyInFlight, eventsSettled, fileData, filesData, FILE_PART_BYTES, APP_UPLOAD_STEP, isInFlight,
-  useAppLink, useShareLink, useCancel, useHost, useLocale, useSetLocale, useLaunch, useRun, useRunEvents, useRuns, useStep, useToolInput, useTranscript, useTranscripts, useUpload, useWorkflow,
+  useAppLink, useShareLink, useUiBase, useCancel, useHost, useLocale, useSetLocale, useLaunch, useRun, useRunEvents, useRuns, useStep, useToolInput, useTranscript, useTranscripts, useUpload, useWorkflow,
   useNames, PEOPLE_NAMES_STEP,
   useSql, useSqlMutation, SQL_STEPS,
   useAssistant, assistantJobs, useJobUpdates, useGraphChanges, FEED_WAIT_MS,
@@ -20,7 +20,7 @@ import {
 } from "./hooks.js";
 import { WORKER_META, workerSteps } from "./folds/worker-steps.js";
 import { workerPackage } from "./client.js";
-import { PAGE_CONTEXT, appLink, shareLink } from "./links.js";
+import { PAGE_CONTEXT, UI_CONTEXT, appLink, shareLink } from "./links.js";
 
 useActEnvironment();
 
@@ -615,6 +615,18 @@ describe("the host hooks", () => {
     assert.equal(h.result()?.({ session: "s1" }), "https://box.example/?input=session%3Ds1");
     await act(async () => { host.update({ context: { [PAGE_CONTEXT]: "javascript:alert(1)" } }); });
     assert.equal(h.result(), undefined, "only an http(s) page");
+    await h.unmount();
+  });
+
+  it("useUiBase reads strut's UI base address from UI_CONTEXT, ignoring non-http(s) values", async () => {
+    const { client } = fakeClient();
+    const host = createStaticHost({});
+    const h = await renderHook(() => useUiBase(), { client, host });
+    assert.equal(h.result(), undefined);
+    await act(async () => { host.update({ context: { [UI_CONTEXT]: "https://strut.example/lab/" } }); });
+    assert.equal(h.result(), "https://strut.example/lab/");
+    await act(async () => { host.update({ context: { [UI_CONTEXT]: "javascript:alert(1)" } }); });
+    assert.equal(h.result(), undefined);
     await h.unmount();
   });
 

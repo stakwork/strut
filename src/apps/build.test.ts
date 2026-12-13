@@ -150,6 +150,24 @@ describe("the app build", () => {
     assert.ok(other.includes("connect-src data: blob:;"), "and it connects nowhere");
   });
 
+  it("an app that opens a PDF carries pdf.js and its WebAssembly decoders as data URLs; an app that does not carries none of it", async () => {
+    const pdf = await writeApp(fresh(), minimal('import { openPdf } from "@strut/kit/pdf";', using("openPdf")));
+    const r = await build(pdf);
+    assert.ok(r.ok, errorsOf(r).join("\n"));
+    assert.deepEqual(r.warnings, []);
+    const html = await readFile(join(pdf, "dist", "index.html"), "utf8");
+    assert.ok(html.includes("InvalidPDFException"), "pdf.js is in the document");
+    assert.ok(html.includes("WorkerMessageHandler"), "and its worker's code, run on the page's thread");
+    assert.equal(html.split("data:application/wasm;base64,").length - 1, 2, "JBIG2 + fax and JPEG 2000, in the document");
+    assert.ok(html.includes("connect-src data: blob:;"), "and still it connects nowhere");
+
+    const plain = await writeApp(fresh(), minimal());
+    const p = await build(plain);
+    assert.ok(p.ok, errorsOf(p).join("\n"));
+    const other = await readFile(join(plain, "dist", "index.html"), "utf8");
+    assert.ok(!other.includes("InvalidPDFException") && !other.includes("application/wasm"), "no @strut/kit/pdf, no pdf.js");
+  });
+
   it("an imported model, sound or texture is a data URL; three's addons import by path, under either prefix", async () => {
     const dir = await writeApp(fresh(), {
       "app.yaml": "title: Assets\n",

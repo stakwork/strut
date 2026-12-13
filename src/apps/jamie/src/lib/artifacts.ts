@@ -202,6 +202,52 @@ export function downloadableFile(ref: ArtifactRef): string | null {
   if (!served || served.rel.endsWith("/") || artifactKind(served.rel) === "walkthrough") return null;
   return pathOf(ref.url);
 }
+
+function soloArtifactUrl(uiBase: string | undefined, servedPath: string, title?: string): string | null {
+  if (!uiBase) return null;
+  try {
+    const url = new URL(uiBase);
+    const page = new URL(url.pathname, url.origin);
+    page.searchParams.set("artifact", servedPath);
+    if (title?.trim()) page.searchParams.set("title", title.trim());
+    page.searchParams.set("solo", "1");
+    return page.href;
+  } catch {
+    return null;
+  }
+}
+
+/** Standalone URL that opens just `ref` itself (without the sidebar or chat):
+ *  a served file (`?artifact=<path>&solo=1`), an app (`?app=<key>&solo=1`), or
+ *  an external http(s) URL; null when `ref` has no standalone URL or `uiBase`
+ *  is absent for strut-served items. */
+export function artifactShareUrl(ref: ArtifactRef, uiBase?: string): string | null {
+  if (ref.kind === "claims" || ref.kind === "captcha" || ref.kind === "prd" || prOf(ref)) return null;
+  if (ref.kind === "app" || ref.app) {
+    const key = appKey(ref);
+    if (!key || !uiBase) return null;
+    try {
+      const url = new URL(uiBase);
+      const page = new URL(url.pathname, url.origin);
+      page.searchParams.set("app", key);
+      const inner = new URLSearchParams(ref.app?.input).toString();
+      if (inner) page.searchParams.set("input", inner);
+      page.searchParams.set("solo", "1");
+      return page.href;
+    } catch {
+      return null;
+    }
+  }
+  if (ref.peer) {
+    const through = peerArtifactPath(ref);
+    if (through) return soloArtifactUrl(uiBase, through, ref.title);
+    return ref.url && /^https?:\/\//i.test(ref.url) ? ref.url : null;
+  }
+  if (!ref.url) return null;
+  if (/^https?:\/\//i.test(ref.url)) return ref.url;
+  if (!servedFile(ref.url)) return null;
+  return soloArtifactUrl(uiBase, pathOf(ref.url), ref.title);
+}
 /** The same link @strut/kit's `appLink` builds (kit/src/links.ts): `input`
  *  as a query string the host hands the app as its tool-input. */
 export function appLink(key: string, input?: Record<string, string>): string {

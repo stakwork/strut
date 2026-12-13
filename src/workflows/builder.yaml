@@ -245,7 +245,8 @@ params:
     # comes with a workflow. It grants no worker: a person does. A CUSTOMER
     # (a member whose account an admin opened) sees their own types alone
     # and makes their own with task/set-own-type, a proposal they accept
-    # (plans/task-owners.md).
+    # (plans/task-owners.md). Not offered where a package answers `human`:
+    # the work is that package's there (src/agent-tools.ts).
     - task/types
     - task/set-type
     - task/set-own-type

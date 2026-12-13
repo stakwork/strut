@@ -16,6 +16,10 @@ until 2026-11-25 (docs/apps.md, `src/apps/renamed.ts`). Once a package
 answers the work (`provides.human`, below) and an admin takes Tasks out of
 the public view, Tasks' links (an old invite's, the page a worker saved in
 Peel) open that package's worker page (docs/apps.md, `tasksStandIn`).
+Once a package answers the work, an agent (Jamie's turn, a job, the builder)
+is not offered the `task/*` steps it is granted: they read the store the box
+moved off, so it looks for the work in the package instead (`buildRegistryTools`,
+src/agent-tools.ts; docs/agent-step.md).
 
 ## Key concepts
 

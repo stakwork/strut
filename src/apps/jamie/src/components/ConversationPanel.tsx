@@ -9,10 +9,11 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { ArrowLeft, Bot, ChevronDown, Maximize2, Minimize2, X } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { useHost } from "@strut/kit";
+import { useHost, useUiBase } from "@strut/kit";
 import { cn } from "@/lib/utils";
+import { artifactShareUrl } from "../lib/artifacts";
 import { groupDeliverables, type ConversationDeliverable } from "../lib/trace";
-import { ArtifactCard, artifactLook, type ArtifactIcon, type TurnRuns } from "./ArtifactCard";
+import { ArtifactCard, artifactLook, ShareArtifactButton, type ArtifactIcon, type TurnRuns } from "./ArtifactCard";
 import { IconButton } from "./bits";
 
 /** What the panel shows: its index, or one deliverable by its key. */
@@ -59,6 +60,7 @@ export function ConversationPanel({
 }: ConversationPanelProps) {
   const [wide, setWide] = useState(false);
   const host = useHost();
+  const uiBase = useUiBase();
   /** Open an entry: here, or the host's when its card hands it over (closing
    *  this panel for host side-pane links so two panels don't stack). */
   const openEntry = (e: Entry) => {
@@ -92,9 +94,18 @@ export function ConversationPanel({
   const entries = made.flatMap((g) => g.entries);
   const open = entries.find((e) => e.view === view);
   const openDeliverable = view.startsWith("artifact:") ? deliverables.find((d) => `artifact:${deliverableKey(d)}` === view) : undefined;
+  const openShareUrl = openDeliverable ? artifactShareUrl(openDeliverable.item.artifact, uiBase) : null;
 
   const sizeAndClose = (
     <div className="ml-auto flex shrink-0 items-center gap-1">
+      {open && openShareUrl && (
+        <ShareArtifactButton
+          url={openShareUrl}
+          title={open.title}
+          iconClassName="size-4"
+          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+        />
+      )}
       {!narrow && (
         <IconButton label={wide ? "Standard width" : "Wider panel"} onClick={() => setWide((w) => !w)} className="size-7 [&_svg]:size-4">
           {wide ? <Minimize2 /> : <Maximize2 />}

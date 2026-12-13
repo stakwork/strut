@@ -311,3 +311,46 @@ export function buildEditPayload(
 export function attrLabel(name: string): string {
   return name.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 }
+
+export interface ConceptMeta {
+  createdBy?: string;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+function validEpochMs(v: unknown): number | undefined {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return undefined;
+  return v;
+}
+
+/** Extract creator and timestamps from a resolved node (checking both top-level metadata and properties fallback). */
+export function conceptMeta(node: {
+  created_by?: unknown;
+  created_at?: unknown;
+  updated_at?: unknown;
+  properties?: Record<string, unknown>;
+}): ConceptMeta {
+  const rawBy = typeof node.created_by === "string" ? node.created_by : typeof node.properties?.["created_by"] === "string" ? node.properties["created_by"] : undefined;
+  const createdBy = rawBy?.trim() ? rawBy.trim() : undefined;
+  const createdAt = validEpochMs(node.created_at) ?? validEpochMs(node.properties?.["created_at"]);
+  const updatedAt = validEpochMs(node.updated_at) ?? validEpochMs(node.properties?.["updated_at"]);
+  return {
+    ...(createdBy ? { createdBy } : {}),
+    ...(createdAt ? { createdAt } : {}),
+    ...(updatedAt ? { updatedAt } : {}),
+  };
+}
+
+/** Format an epoch-ms timestamp for the Concept detail card (omitting year when in the current year). */
+export function formatConceptTime(ms: number, now = Date.now()): string {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return "";
+  const sameYear = new Date(now).getFullYear() === d.getFullYear();
+  return d.toLocaleString([], {
+    ...(sameYear ? {} : { year: "numeric" }),
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}

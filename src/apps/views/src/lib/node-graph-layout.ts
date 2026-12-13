@@ -387,12 +387,87 @@ export interface ExpandedNeighborhood {
 }
 
 const BFS_CONCURRENCY = 4;
+export const ROOT_NEIGHBOR_FETCH_CAP = 50;
+const ROOT_EDGE_GROUP_CONCURRENCY = 6;
+
+export interface EdgeGroupCount {
+  edgeType: string;
+  direction: "forward" | "reverse";
+  count: number;
+}
+
+/**
+ * Parse a node's `edges` count map (`{ TYPE: n, "<-TYPE": m }`) into directional
+ * edge groups, ordered with `PARENT_OF` first so parent and child links are never
+ * crowded out by high-volume edge types.
+ */
+export function edgeGroupsFromCounts(
+  edges: Record<string, number> | undefined,
+  onlyEdgeTypes?: string[],
+): EdgeGroupCount[] {
+  const only = onlyEdgeTypes?.length ? new Set(onlyEdgeTypes) : null;
+  const groups: EdgeGroupCount[] = [];
+  for (const [key, count] of Object.entries(edges ?? {})) {
+    if (!count || count <= 0) continue;
+    const reverse = key.startsWith("<-");
+    const edgeType = reverse ? key.slice(2) : key;
+    if (!edgeType || (only && !only.has(edgeType))) continue;
+    groups.push({ edgeType, direction: reverse ? "reverse" : "forward", count });
+  }
+  groups.sort((a, b) => {
+    const byEdge = compareEdgeTypes(a.edgeType, b.edgeType, a.count, b.count);
+    if (byEdge !== 0) return byEdge;
+    if (a.direction !== b.direction) return a.direction === "reverse" ? -1 : 1;
+    return 0;
+  });
+  return groups;
+}
+
+/**
+ * Fetch the focused (root) node's direct neighbours across all of its edge types
+ * and directions. Small nodes use a single call; hub nodes whose total degree
+ * reaches the backend's per-call cap fetch each `(edgeType, direction)` group
+ * separately so parent, child, and lower-volume edge types are always shown.
+ */
+export async function fetchAllEdgeTypeNeighbors(opts: {
+  edges: Record<string, number> | undefined;
+  onlyEdgeTypes?: string[];
+  fetch: (filter: { edgeTypes?: string[]; direction?: "forward" | "reverse" }) => Promise<NeighborRecord[]>;
+  singleFetchCap?: number;
+  concurrency?: number;
+}): Promise<NeighborRecord[]> {
+  const { edges, onlyEdgeTypes, fetch, singleFetchCap = ROOT_NEIGHBOR_FETCH_CAP, concurrency = ROOT_EDGE_GROUP_CONCURRENCY } = opts;
+  const groups = edgeGroupsFromCounts(edges, onlyEdgeTypes);
+  const total = groups.reduce((sum, g) => sum + g.count, 0);
+  if (groups.length <= 1 || total < singleFetchCap) {
+    return fetch({ edgeTypes: onlyEdgeTypes });
+  }
+
+  const out: NeighborRecord[] = [];
+  const seen = new Set<string>();
+  for (let i = 0; i < groups.length; i += concurrency) {
+    const batch = groups.slice(i, i + concurrency);
+    const results = await Promise.all(
+      batch.map((g) => fetch({ edgeTypes: [g.edgeType], direction: g.direction })),
+    );
+    for (const rows of results) {
+      for (const n of rows) {
+        const key = `${n.ref_id}|${n.edge_type}|${n.direction}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(n);
+      }
+    }
+  }
+  return out;
+}
 
 /**
  * Breadth-first multi-layer neighbourhood expansion around `root`, placing
  * layers outward (`col ± 1`) until either no more connected nodes remain,
  * `maxLayers` hops have been traversed, or `maxNodes` (default 50) nodes
- * are placed.
+ * are placed. All direct neighbours of `root` are always kept so parent,
+ * child, and other edge types are never dropped behind a high-volume edge type.
  */
 export async function expandNeighborhood(opts: {
   root: LayoutNodeInput;
@@ -461,7 +536,7 @@ export async function expandNeighborhood(opts: {
             continue;
           }
           if (hiddenTypes?.has(n.node_type)) continue;
-          if (placed.size >= maxNodes) {
+          if (id !== root.ref_id && placed.size >= maxNodes) {
             droppedAny = true;
             limitReached = true;
             continue;

@@ -3,7 +3,7 @@ import * as api from "../api";
 import { useFileScope } from "../use-artifact-url";
 import { connectAppHost, hostWallet, sellerOf, type AppHostConnection, type WithdrawAsk } from "../app-host";
 import { nativeWalletOf } from "@strut/kit/wallet";
-import { appToolInput, artifactDownload, namesApp, peerAppLink } from "../app-links";
+import { appToolInput, artifactDownload, namesApp, peerAppLink, uiBaseAddress } from "../app-links";
 import { frameAttributes, strangerFrameAttributes } from "../frame-permissions";
 import { nativeWalletApp, signInNote, type SignInAsk, type WalletAsk } from "../native-pay";
 import { strangerDocument } from "../remote-app";
@@ -285,6 +285,7 @@ export function AppHost(props: {
           ...(permissions ? { permissions } : {}),
           ...(resourceDomains?.length ? { resourceDomains } : {}),
           ...(props.page ? { page: props.page } : {}),
+          ...(!visitor && !app.peer ? { ui: uiBaseAddress(location.href) } : {}),
           // Channels as the signed-in viewer: a peer's app's are relayed to
           // the peer; a visitor's once they signed in.
           channels: { name: app.name, version: app.version, ...(app.peer ? { peer: app.peer } : {}) },

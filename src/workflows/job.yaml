@@ -294,7 +294,8 @@ params:
     # A CUSTOMER (a member whose account an admin opened) sees their own
     # types alone, makes their own with task/set-own-type (a proposal they
     # accept, below) and reads what pays for them with task/account
-    # (plans/task-owners.md).
+    # (plans/task-owners.md). Not offered where a package answers `human`:
+    # the work is that package's there (src/agent-tools.ts).
     - task/types
     - task/set-type
     - task/set-own-type
