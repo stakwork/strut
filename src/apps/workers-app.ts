@@ -21,7 +21,10 @@
  * of the package's app takes them before its own migrations run, when it has
  * none of its own (`takesWorkersPlace`, createStrut's `beforeMigrate`), so
  * the package carries `db/001-support.sql` as it is: one already applied is
- * skipped, one whose file changed is a warning. And the CUSTOMERS strut's
+ * skipped, one whose file changed is a warning. The same from one package's
+ * Workers app to another's: on a box with none of strut/workers' left, an
+ * install's publish of one that comes before the box's Workers app of now
+ * by name takes that one's database and state (`takesOverFrom`). And the CUSTOMERS strut's
  * task store kept from 2026-12-01 until then: a boot copies them into the
  * Workers app's own tables once, while those are empty, and leaves strut's
  * as they were (`takeCustomers`).
@@ -65,6 +68,16 @@ export async function workersAppOf(names: Iterable<string>, manifestOf: (name: s
 export function takesWorkersPlace(name: string, manifest: AppManifest, upstream: Upstream | null | undefined): boolean {
   const pkg = upstream?.package;
   return !!pkg && name.startsWith(`${pkg}/`) && !isFirstPartyName(name) && saysWorkers(manifest);
+}
+
+/** The Workers app of now (`current`, another package's) that `name`, a
+ *  package's Workers app being installed, takes over from: when `name`
+ *  comes before it by name, `workersAppOf`'s order, so `name` is the box's
+ *  Workers app once published. Null otherwise — an app that comes after it
+ *  never takes its database, so a release of the old package after the
+ *  move never takes Support back. */
+export function takesOverFrom(name: string, current: string | null): string | null {
+  return current && current !== name && name < current ? current : null;
 }
 
 /** `from`'s viewers' state moved into `to`'s folder, unless `to` has its
