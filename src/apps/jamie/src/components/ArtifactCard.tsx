@@ -252,7 +252,7 @@ function iconOf(artifact: ArtifactRef, place: ArtifactPlace): ArtifactIcon {
   }
 }
 
-function Inline({ place, url }: { place: ArtifactPlace; url?: string }) {
+function Inline({ place, url, title }: { place: ArtifactPlace; url?: string; title?: string }) {
   const needsRun = place.show === "file" && !place.run;
   const found = useJobRun(needsRun ? place.job : undefined, url);
   if (place.show === "content") return <DocumentView text={place.text} kind={place.kind} className="max-h-[60vh] overflow-auto text-sm" />;
@@ -262,5 +262,5 @@ function Inline({ place, url }: { place: ArtifactPlace; url?: string }) {
   const run = place.run ?? found.data;
   if (!run) return found.isPending ? <p className="text-xs text-muted-foreground">Reading…</p> : <Notice>This file's job is not on file here.</Notice>;
   if (place.kind === "table") return <SheetView workflow={run.workflow} runId={run.runId} path={place.path} maxHeight="60vh" />;
-  return <ArtifactView workflow={run.workflow} runId={run.runId} path={place.path} className="max-h-[70vh] overflow-auto" />;
+  return <ArtifactView workflow={run.workflow} runId={run.runId} path={place.path} title={title} className="max-h-[70vh] overflow-auto" />;
 }

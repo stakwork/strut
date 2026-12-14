@@ -143,7 +143,25 @@ describe("strut/views — WalkthroughPlayer: a phone's frame", () => {
 });
 
 describe("ZoomImage's steps", async () => {
-  const { zoomStep } = await import("./views/src/lib/zoom.js");
+  const {
+    zoomStep,
+    modalZoomStep,
+    wheelZoomFactor,
+    fitScale,
+    centerPan,
+    clampPan,
+    zoomAroundPoint,
+    defaultModalRect,
+    clampModalRect,
+    resizeModalRect,
+    moveModalRect,
+    MODAL_MIN_ZOOM,
+    MODAL_MAX_ZOOM,
+    MIN_MODAL_W,
+    MIN_MODAL_H,
+    MODAL_MARGIN,
+  } = await import("./views/src/lib/zoom.js");
+
   it("from fit, in is 100% and out is 50%; then a step at a time, held at 25% and 400%", () => {
     assert.equal(zoomStep(null, 1), 1);
     assert.equal(zoomStep(null, -1), 0.5);
@@ -151,6 +169,83 @@ describe("ZoomImage's steps", async () => {
     assert.equal(zoomStep(1, -1), 0.75);
     assert.equal(zoomStep(4, 1), 4);
     assert.equal(zoomStep(0.25, -1), 0.25);
+  });
+
+  it("modal zoom steps move to next/prev preset and clamp to [10%, 800%]", () => {
+    assert.equal(modalZoomStep(1, 1), 1.5);
+    assert.equal(modalZoomStep(1.2, 1), 1.5);
+    assert.equal(modalZoomStep(1.2, -1), 1);
+    assert.equal(modalZoomStep(MODAL_MAX_ZOOM, 1), MODAL_MAX_ZOOM);
+    assert.equal(modalZoomStep(MODAL_MIN_ZOOM, -1), MODAL_MIN_ZOOM);
+  });
+
+  it("wheelZoomFactor zooms in on negative deltaY and out on positive, with pinch stronger than plain wheel", () => {
+    const pinchIn = wheelZoomFactor(-20, true);
+    const wheelIn = wheelZoomFactor(-20, false);
+    const wheelOut = wheelZoomFactor(20, false);
+    assert.ok(pinchIn > wheelIn && wheelIn > 1);
+    assert.ok(wheelOut < 1 && wheelOut > 0);
+    assert.equal(wheelZoomFactor(0, false), 1);
+    // Line-mode wheel delta scales by 16px per line.
+    assert.ok(wheelZoomFactor(-3, false, 1) > wheelZoomFactor(-3, false, 0));
+  });
+
+  it("fitScale, centerPan, clampPan and zoomAroundPoint keep the cursor anchor steady", () => {
+    const vp = { w: 1000, h: 600 };
+    const img = { w: 2000, h: 1000 };
+    const fit = fitScale(vp, img, 0);
+    assert.equal(fit, 0.5);
+    const centered = centerPan(vp, img, fit);
+    assert.deepEqual(centered, { x: 0, y: 50 });
+
+    // Zooming to 2x around (500, 300) keeps image pixel (1000, 500) under (500, 300).
+    const zoomed = zoomAroundPoint({
+      pan: centered,
+      scale: fit,
+      nextScale: 2,
+      point: { x: 500, y: 300 },
+      viewport: vp,
+      image: img,
+    });
+    assert.equal(zoomed.scale, 2);
+    assert.deepEqual(zoomed.pan, { x: -1500, y: -700 });
+
+    // Panning past edges clamps cleanly to [vp - scaled, 0].
+    assert.deepEqual(clampPan({ x: 200, y: 100 }, vp, img, 2), { x: 0, y: 0 });
+    assert.deepEqual(clampPan({ x: -5000, y: -5000 }, vp, img, 2), { x: -3000, y: -1400 });
+  });
+
+  it("defaultModalRect fills most of the viewport centered, and resize/move stay bounded", () => {
+    const win = { w: 1280, h: 800 };
+    const rect = defaultModalRect(win);
+    assert.ok(rect.w >= win.w * 0.85 && rect.w <= win.w - MODAL_MARGIN * 2);
+    assert.ok(rect.h >= win.h * 0.85 && rect.h <= win.h - MODAL_MARGIN * 2);
+    assert.equal(rect.x, Math.round((win.w - rect.w) / 2));
+    assert.equal(rect.y, Math.round((win.h - rect.h) / 2));
+
+    // Resizing southeast shrinks width/height while keeping top-left anchored.
+    const shrunk = resizeModalRect(rect, "se", -200, -150, win);
+    assert.equal(shrunk.x, rect.x);
+    assert.equal(shrunk.y, rect.y);
+    assert.equal(shrunk.w, rect.w - 200);
+    assert.equal(shrunk.h, rect.h - 150);
+
+    // Resizing northwest keeps bottom-right anchored and respects minimum size.
+    const tiny = resizeModalRect(rect, "nw", 2000, 2000, win);
+    assert.equal(tiny.w, MIN_MODAL_W);
+    assert.equal(tiny.h, MIN_MODAL_H);
+    assert.equal(tiny.x + tiny.w, rect.x + rect.w);
+    assert.equal(tiny.y + tiny.h, rect.y + rect.h);
+
+    // Moving clamps within viewport margins.
+    const moved = moveModalRect(shrunk, -5000, 5000, win);
+    assert.equal(moved.x, MODAL_MARGIN);
+    assert.equal(moved.y, win.h - MODAL_MARGIN - shrunk.h);
+
+    // Clamping after a window shrink keeps modal inside.
+    const clamped = clampModalRect(rect, { w: 600, h: 400 });
+    assert.ok(clamped.w <= 600 - MODAL_MARGIN * 2);
+    assert.ok(clamped.h <= 400 - MODAL_MARGIN * 2);
   });
 });
 
