@@ -11,12 +11,15 @@ import {
 } from "./views/src/lib/node-graph-filter.js";
 import {
   columnForNeighbor,
+  computeFocusHighlight,
   DEFAULT_GROUP_LIMIT,
   DEFAULT_MAX_NODES,
+  DEFAULT_MIN_LAYERS,
   edgeGroupsFromCounts,
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
   layoutSwimlanes,
+  mergeNeighborExpansion,
   type LayoutNodeInput,
   type NeighborRecord,
 } from "./views/src/lib/node-graph-layout.js";
@@ -523,7 +526,8 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     assert.ok(!res.placed.has("g1"));
   });
 
-  it("keeps all direct neighbours of the focused root node across every edge type even past maxNodes", async () => {
+  it("keeps all direct neighbours of a hub root and still expands at least 2 layers by default", async () => {
+    assert.equal(DEFAULT_MIN_LAYERS, 2);
     const accessed: NeighborRecord[] = Array.from({ length: 50 }, (_, i) => ({
       ref_id: `call-${i}`,
       node_type: "StrutToolCall",
@@ -539,21 +543,31 @@ describe("NodeGraph multi-layer BFS expansion", () => {
       { ref_id: "child-1", node_type: "Concept", name: "Publishing", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
       { ref_id: "child-2", node_type: "Concept", name: "Installing", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 2 } },
     ];
+    const layer2ByParent: Record<string, NeighborRecord[]> = {
+      job: [
+        { ref_id: "orchestrator", node_type: "Concept", name: "Orchestrator", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 3 } },
+      ],
+      "child-2": [
+        { ref_id: "grandchild-1", node_type: "Concept", name: "Store Install", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 2 } },
+      ],
+    };
 
     const res = await expandNeighborhood({
       root: { ref_id: "packages", node_type: "Concept", name: "Packages", degree: rootNeighbors.length, col: 0 },
-      fetchNeighbors: async (id) => (id === "packages" ? rootNeighbors : []),
+      fetchNeighbors: async (id) => (id === "packages" ? rootNeighbors : (layer2ByParent[id] ?? [])),
       degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
       maxNodes: 50,
     });
 
-    assert.equal(res.placed.size, 55);
+    assert.equal(res.placed.size, 57);
     assert.ok(res.expanded.has("packages"));
     assert.equal(res.placed.get("job")?.col, -1);
     assert.equal(res.placed.get("child-1")?.col, 1);
     assert.equal(res.placed.get("child-2")?.col, 1);
     assert.equal(res.placed.get("derived-1")?.col, -1);
-    assert.equal(res.limitReached, true, "outer layers stop once layer 1 already exceeds maxNodes");
+    assert.equal(res.placed.get("orchestrator")?.col, -2, "layer 2 ancestor is loaded even when layer 1 exceeds maxNodes");
+    assert.equal(res.placed.get("grandchild-1")?.col, 2, "layer 2 descendant is loaded even when layer 1 exceeds maxNodes");
+    assert.equal(res.limitReached, true, "layer 3 stops once guaranteed 2 layers are loaded past maxNodes");
 
     const layout = layoutSwimlanes({
       rootId: "packages",
@@ -561,8 +575,8 @@ describe("NodeGraph multi-layer BFS expansion", () => {
       links: res.links.values(),
       expandedNodes: res.expanded,
     });
-    const leftEdgeTypes = layout.lanes.filter((l) => l.side === "incoming").map((l) => l.edgeType);
-    const rightEdgeTypes = layout.lanes.filter((l) => l.side === "outgoing").map((l) => l.edgeType);
+    const leftEdgeTypes = layout.lanes.filter((l) => l.col === -1 && l.side === "incoming").map((l) => l.edgeType);
+    const rightEdgeTypes = layout.lanes.filter((l) => l.col === 1 && l.side === "outgoing").map((l) => l.edgeType);
     assert.deepEqual(leftEdgeTypes, ["PARENT_OF", "ACCESSED", "DERIVED_FROM"]);
     assert.deepEqual(rightEdgeTypes, ["PARENT_OF"]);
     const accessedLane = layout.lanes.find((l) => l.edgeType === "ACCESSED")!;
@@ -715,4 +729,96 @@ describe("NodeGraph trunk edge anchor offsets", () => {
     }
   });
 });
+
+describe("NodeGraph hover preview and focus highlighting", () => {
+  it("merges hovered node neighbours into grouped lanes without mutating committed state", () => {
+    const basePlaced = new Map<string, LayoutNodeInput>([
+      ["job", { ref_id: "job", node_type: "Concept", name: "Job", degree: 2, col: 0 }],
+      ["browser", { ref_id: "browser", node_type: "Concept", name: "Browser", degree: 3, from: "job", col: 1, edgeType: "PARENT_OF" }],
+      ["plan", { ref_id: "plan", node_type: "Concept", name: "Plan", degree: 1, from: "job", col: 1, edgeType: "PARENT_OF" }],
+    ]);
+    const baseLinks = new Map<string, GraphLink>([
+      ["job|PARENT_OF|browser", { source: "job", target: "browser", type: "PARENT_OF" }],
+      ["job|PARENT_OF|plan", { source: "job", target: "plan", type: "PARENT_OF" }],
+    ]);
+
+    const around: NeighborRecord[] = [
+      { ref_id: "job", node_type: "Concept", name: "Job", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 2 } },
+      { ref_id: "captcha", node_type: "Concept", name: "Captcha", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
+      { ref_id: "run-1", node_type: "StrutRun", name: "Run 1", edge_type: "ACCESSED", direction: "reverse", edges: { ACCESSED: 1 } },
+      { ref_id: "plan", node_type: "Concept", name: "Plan", edge_type: "RELATED_TO", direction: "forward", edges: { PARENT_OF: 1, RELATED_TO: 1 } },
+    ];
+
+    const preview = mergeNeighborExpansion({
+      nodeId: "browser",
+      around,
+      placed: basePlaced,
+      links: baseLinks,
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+    });
+
+    // Base maps remain untouched (reverting on mouse leave drops preview nodes).
+    assert.equal(basePlaced.size, 3);
+    assert.equal(baseLinks.size, 2);
+
+    // Preview adds new nodes grouped in col ± 1 and cross-link to existing node.
+    assert.equal(preview.placed.size, 5);
+    assert.deepEqual([...preview.addedNodeIds].sort(), ["captcha", "run-1"]);
+    assert.equal(preview.placed.get("captcha")?.col, 2);
+    assert.equal(preview.placed.get("run-1")?.col, 0);
+    assert.ok(preview.links.has("browser|PARENT_OF|captcha"));
+    assert.ok(preview.links.has("run-1|ACCESSED|browser"));
+    assert.ok(preview.links.has("browser|RELATED_TO|plan"));
+
+    // Layout groups the previewed nodes into edge-grouped swimlanes.
+    const layout = layoutSwimlanes({
+      rootId: "job",
+      nodes: preview.placed.values(),
+      links: preview.links.values(),
+    });
+    assert.ok(layout.lanes.some((l) => l.col === 2 && l.edgeType === "PARENT_OF" && l.nodes.some((n) => n.ref_id === "captcha")));
+    assert.ok(layout.lanes.some((l) => l.col === 0 && l.edgeType === "ACCESSED" && l.nodes.some((n) => n.ref_id === "run-1")));
+  });
+
+  it("highlights only nodes, swimlanes, trunk edges, and cross edges directly linked to the focused node", () => {
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "job", node_type: "Concept", name: "Job", degree: 2, col: 0 },
+      { ref_id: "browser", node_type: "Concept", name: "Browser", degree: 3, from: "job", col: 1, edgeType: "PARENT_OF" },
+      { ref_id: "builder", node_type: "Concept", name: "Workflow Builder", degree: 2, from: "job", col: 1, edgeType: "PARENT_OF" },
+      { ref_id: "app", node_type: "Concept", name: "App", degree: 1, from: "builder", col: 2, edgeType: "PARENT_OF" },
+      { ref_id: "claim1", node_type: "Claim", name: "Opens browser", degree: 1, from: "browser", col: 0, edgeType: "ABOUT" },
+    ];
+    const links: GraphLink[] = [
+      { source: "job", target: "browser", type: "PARENT_OF" },
+      { source: "job", target: "builder", type: "PARENT_OF" },
+      { source: "builder", target: "app", type: "PARENT_OF" },
+      { source: "claim1", target: "browser", type: "ABOUT" },
+    ];
+
+    const layout = layoutSwimlanes({ rootId: "job", nodes, links });
+    const hl = computeFocusHighlight("browser", layout, links);
+
+    assert.equal(hl.focusId, "browser");
+    assert.deepEqual([...hl.linkedNodeIds].sort(), ["browser", "claim1", "job"]);
+    assert.ok(!hl.linkedNodeIds.has("builder"), "sibling in same swimlane is not linked");
+    assert.ok(!hl.linkedNodeIds.has("app"), "unrelated layer-2 node is not linked");
+
+    const col1Lane = layout.lanes.find((l) => l.col === 1)!;
+    const col2Lane = layout.lanes.find((l) => l.col === 2)!;
+    const aboutLane = layout.lanes.find((l) => l.edgeType === "ABOUT")!;
+
+    assert.ok(hl.linkedLaneIds.has(col1Lane.id));
+    assert.ok(hl.linkedLaneIds.has(aboutLane.id));
+    assert.ok(!hl.linkedLaneIds.has(col2Lane.id), "unrelated layer-2 swimlane is dimmed");
+
+    const jobToCol1 = layout.trunkEdges.find((e) => e.source === "job" && e.target === col1Lane.id)!;
+    const aboutToCol1 = layout.trunkEdges.find((e) => e.source === aboutLane.id && e.target === col1Lane.id)!;
+    const col1ToCol2 = layout.trunkEdges.find((e) => e.source === col1Lane.id && e.target === col2Lane.id)!;
+
+    assert.ok(hl.linkedEdgeIds.has(jobToCol1.id));
+    assert.ok(hl.linkedEdgeIds.has(aboutToCol1.id));
+    assert.ok(!hl.linkedEdgeIds.has(col1ToCol2.id), "trunk edge belonging only to Workflow Builder is not highlighted");
+  });
+});
+
 

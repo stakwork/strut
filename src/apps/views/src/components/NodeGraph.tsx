@@ -35,13 +35,15 @@ import {
   type GraphLink,
 } from "../lib/node-graph-filter";
 import {
-  columnForNeighbor,
+  computeFocusHighlight,
   DEFAULT_MAX_NODES,
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
   LANE_HEADER_HEIGHT,
   layoutSwimlanes,
+  mergeNeighborExpansion,
   type LayoutNodeInput,
+  type NeighborRecord,
 } from "../lib/node-graph-layout";
 import { FloatingEdge } from "./FloatingEdge";
 
@@ -85,6 +87,7 @@ function LabeledTrunkEdge({
               background: color ? `color-mix(in oklab, ${color} 14%, var(--background))` : "var(--background)",
               borderColor: color ? `color-mix(in oklab, ${color} 45%, var(--border))` : "var(--border)",
               color: color ? `color-mix(in oklab, ${color} 70%, var(--foreground))` : "var(--foreground)",
+              opacity: typeof style?.opacity === "number" ? style.opacity : undefined,
             }}
           >
             {!pointsRight && <span aria-hidden="true" className="shrink-0">←</span>}
@@ -143,6 +146,8 @@ type Placed = LayoutNodeInput;
 type Link = GraphLink;
 
 const MENU_WIDTH = 240;
+const HOVER_FETCH_DELAY_MS = 120;
+const EMPTY_ID_SET = new Set<string>();
 
 interface CardNodeData extends Record<string, unknown> {
   refId: string;
@@ -152,6 +157,11 @@ interface CardNodeData extends Record<string, unknown> {
   height: number;
   isCenter: boolean;
   isSelected: boolean;
+  isHovered?: boolean;
+  isPreview?: boolean;
+  isPreviewLoading?: boolean;
+  highlighted?: boolean;
+  dimmed?: boolean;
   isProposed?: boolean;
   badge?: string;
   isLoading: boolean;
@@ -162,6 +172,8 @@ interface CardNodeData extends Record<string, unknown> {
   onToggleExpand: (refId: string, canFold: boolean) => void;
   onOpenFilter: (refId: string, clientX: number, clientY: number) => void;
   onSelectNode?: (node: { ref_id: string; node_type: string; name: string }) => void;
+  onHoverStart?: (refId: string) => void;
+  onHoverEnd?: (refId: string) => void;
 }
 
 interface SwimlaneNodeData extends Record<string, unknown> {
@@ -171,6 +183,9 @@ interface SwimlaneNodeData extends Record<string, unknown> {
   totalCount: number;
   collapsed: boolean;
   scrollable: boolean;
+  isPreview?: boolean;
+  highlighted?: boolean;
+  dimmed?: boolean;
   width: number;
   height: number;
   items: CardNodeData[];
@@ -180,29 +195,39 @@ interface SwimlaneNodeData extends Record<string, unknown> {
 function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolean }) {
   const color = data.isProposed ? "#10b981" : nodeColor(data.nodeType);
   const label = readableLabel(data.name) || data.refId.slice(0, 8);
+  const ringShadow = data.isSelected
+    ? `0 0 0 3px color-mix(in oklab, ${color} 28%, transparent)`
+    : data.isHovered || data.highlighted
+      ? `0 0 0 2px color-mix(in oklab, ${color} 22%, transparent)`
+      : undefined;
   return (
     <div
       data-testid={data.isProposed ? "proposed-card" : inLane ? "swimlane-card" : "center-card"}
       data-node-id={data.refId}
+      data-preview={data.isPreview ? "true" : undefined}
+      data-highlighted={data.highlighted ? "true" : undefined}
+      data-dimmed={data.dimmed ? "true" : undefined}
       style={{
         width: inLane ? "100%" : data.width,
         height: data.height,
         borderColor: data.isProposed
           ? "color-mix(in oklab, #10b981 65%, var(--border))"
-          : data.isCenter
+          : data.isCenter || data.isHovered || data.highlighted
             ? color
             : `color-mix(in oklab, ${color} 35%, var(--border))`,
         borderWidth: data.isCenter || data.isProposed ? 2 : 1,
-        borderStyle: data.isProposed ? "dashed" : "solid",
+        borderStyle: data.isProposed || data.isPreview ? "dashed" : "solid",
         background: data.isProposed
           ? "color-mix(in oklab, #10b981 10%, var(--card))"
           : data.isCenter
             ? `color-mix(in oklab, ${color} 8%, var(--card))`
             : "var(--card)",
         color: "var(--card-foreground)",
-        opacity: data.isLoading ? 0.6 : 1,
-        ...(data.isSelected ? { boxShadow: `0 0 0 3px color-mix(in oklab, ${color} 28%, transparent)` } : {}),
+        opacity: data.isLoading ? 0.6 : data.dimmed ? 0.35 : 1,
+        ...(ringShadow ? { boxShadow: ringShadow } : {}),
       }}
+      onMouseEnter={!data.isProposed && data.onHoverStart ? () => data.onHoverStart?.(data.refId) : undefined}
+      onMouseLeave={!data.isProposed && data.onHoverEnd ? () => data.onHoverEnd?.(data.refId) : undefined}
       onClick={
         inLane && !data.isProposed
           ? (e) => {
@@ -221,7 +246,7 @@ function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolea
           : undefined
       }
       className={cn(
-        "relative flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-1.5 shadow-xs transition-shadow hover:shadow-sm",
+        "relative flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-1.5 shadow-xs transition-[opacity,box-shadow] duration-150 hover:shadow-sm",
         inLane && !data.isProposed && "cursor-pointer",
       )}
     >
@@ -269,6 +294,9 @@ function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolea
           {data.badge}
         </span>
       )}
+      {data.isPreviewLoading && (
+        <Loader2 className="size-3 shrink-0 animate-spin text-muted-foreground" aria-label="Loading linked nodes" />
+      )}
       {data.showToggle && (
         <button
           type="button"
@@ -302,13 +330,18 @@ function SwimlaneNode({ data }: NodeProps<Node<SwimlaneNodeData>>) {
     <div
       data-testid={`swimlane-${data.edgeType}`}
       data-scrollable={data.scrollable ? "true" : undefined}
+      data-preview={data.isPreview ? "true" : undefined}
+      data-highlighted={data.highlighted ? "true" : undefined}
+      data-dimmed={data.dimmed ? "true" : undefined}
       style={{
         width: data.width,
         height: data.height,
         background: `color-mix(in oklab, ${color} 6%, var(--card))`,
-        borderColor: `color-mix(in oklab, ${color} 32%, var(--border))`,
+        borderColor: `color-mix(in oklab, ${color} ${data.highlighted ? 55 : 32}%, var(--border))`,
+        borderStyle: data.isPreview ? "dashed" : "solid",
+        opacity: data.dimmed ? 0.35 : 1,
       }}
-      className="relative flex flex-col rounded-xl border shadow-xs"
+      className="relative flex flex-col rounded-xl border shadow-xs transition-opacity duration-150"
     >
       <Handle type="target" position={Position.Left} id="left" className="!border-0 !bg-transparent" />
       <Handle type="source" position={Position.Right} id="right" className="!border-0 !bg-transparent" />
@@ -439,6 +472,9 @@ export function NodeGraph({
   const [limitReached, setLimitReached] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
   const [loading, setLoading] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [hoverPreview, setHoverPreview] = useState<{ nodeId: string; around: NeighborRecord[] } | null>(null);
+  const [previewLoading, setPreviewLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const edgeKey = useMemo(() => (edgeTypes ?? []).join(","), [edgeTypes]);
   const proposedId = proposed ? (proposed.id ?? "__proposed__") : undefined;
@@ -446,10 +482,27 @@ export function NodeGraph({
   const flow = useRef<ReactFlowInstance | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const placedRef = useRef(placed);
+  placedRef.current = placed;
+  const linksRef = useRef(links);
+  linksRef.current = links;
+  const expandedRef = useRef(expanded);
+  expandedRef.current = expanded;
+  const hoveredRef = useRef<string | null>(null);
+  const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const neighborCacheRef = useRef<Map<string, NeighborRecord[]>>(new Map());
+  const inFlightRef = useRef<Map<string, Promise<NeighborRecord[]>>>(new Map());
   /** Opening places nodes: fit them in once React Flow has measured them (`onNodesChange`). */
   const fitPending = useRef(false);
   const fit = useCallback(
     () => requestAnimationFrame(() => void flow.current?.fitView({ duration: 280, maxZoom: 1, padding: 0.14 })),
+    [],
+  );
+
+  useEffect(
+    () => () => {
+      if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+    },
     [],
   );
 
@@ -469,40 +522,70 @@ export function NodeGraph({
     };
   }, [contextMenu]);
 
+  /** Fetch all neighbours for `id` across every edge type, cached and deduplicated per graph load. */
+  const fetchNodeNeighbors = useCallback(
+    async (id: string, edges?: Record<string, number>): Promise<NeighborRecord[]> => {
+      const cached = neighborCacheRef.current.get(id);
+      if (cached) return cached;
+      const inflight = inFlightRef.current.get(id);
+      if (inflight) return inflight;
+      const promise = fetchAllEdgeTypeNeighbors({
+        edges,
+        onlyEdgeTypes: edgeTypes,
+        fetch: (filter) => getNeighbors(client, id, filter),
+      }).then(
+        (rows) => {
+          neighborCacheRef.current.set(id, rows);
+          inFlightRef.current.delete(id);
+          return rows;
+        },
+        (err) => {
+          inFlightRef.current.delete(id);
+          throw err;
+        },
+      );
+      inFlightRef.current.set(id, promise);
+      return promise;
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [client, edgeKey],
+  );
+
+  /** Permanently commit `id`'s neighbours into `placed`/`links`/`expanded` (e.g. on tap/click or expand). */
+  const commitNodeNeighbors = useCallback(
+    (id: string, around: readonly NeighborRecord[], opts: { refitIfEmpty?: boolean } = {}) => {
+      if (!placedRef.current.has(id)) return;
+      const merged = mergeNeighborExpansion({
+        nodeId: id,
+        around,
+        placed: placedRef.current,
+        links: linksRef.current,
+        degreeOf: (e) => degreeOf(e, edgeTypes),
+      });
+      placedRef.current = merged.placed;
+      linksRef.current = merged.links;
+      setPlaced(merged.placed);
+      setLinks(merged.links);
+      setExpanded((prev) => {
+        const next = new Set(prev).add(id);
+        expandedRef.current = next;
+        return next;
+      });
+      setHoverPreview((prev) => (prev?.nodeId === id ? null : prev));
+      if (merged.addedNodeIds.size > 0) fitPending.current = true;
+      else if (opts.refitIfEmpty) fit();
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [edgeKey, fit],
+  );
+
   /** Read `id`'s neighbours and place new ones in the appropriate left/right column. */
   const expand = useCallback(
-    async (id: string, at: Map<string, Placed>) => {
+    async (id: string, at: Map<string, Placed>, opts: { refitIfEmpty?: boolean } = { refitIfEmpty: true }) => {
       setLoading(id);
       try {
-        const around = await getNeighbors(client, id, { edgeTypes });
-        const from = at.get(id)!;
-        const next = new Map(at);
-        let added = 0;
-        for (const n of around) {
-          if (next.has(n.ref_id)) continue;
-          next.set(n.ref_id, {
-            ref_id: n.ref_id,
-            node_type: n.node_type,
-            name: n.name,
-            degree: degreeOf(n.edges, edgeTypes),
-            from: id,
-            col: columnForNeighbor(from.col, n.direction),
-            edgeType: n.edge_type,
-          });
-          added++;
-        }
-        setPlaced(next);
-        setLinks((prev) => {
-          const e = new Map(prev);
-          for (const n of around) {
-            const [source, target] = n.direction === "forward" ? [id, n.ref_id] : [n.ref_id, id];
-            e.set(`${source}|${n.edge_type}|${target}`, { source, target, type: n.edge_type });
-          }
-          return e;
-        });
-        setExpanded((prev) => new Set(prev).add(id));
-        if (added > 0) fitPending.current = true;
-        else fit();
+        const around = await fetchNodeNeighbors(id, at.get(id)?.edges);
+        commitNodeNeighbors(id, around, opts);
         setError(null);
       } catch (e) {
         setError(errorText(e));
@@ -510,16 +593,22 @@ export function NodeGraph({
         setLoading(null);
       }
     },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [client, edgeKey],
+    [fetchNodeNeighbors, commitNodeNeighbors],
   );
 
   /** Fold `id`: what its opening placed goes, and so does what those openings placed. */
   const collapse = useCallback(
     (id: string) => {
       const gone = placedUnder(placed, id);
-      setPlaced(new Map([...placed].filter(([k]) => !gone.has(k))));
-      setExpanded((prev) => new Set([...prev].filter((k) => k !== id && !gone.has(k))));
+      const nextPlaced = new Map([...placed].filter(([k]) => !gone.has(k)));
+      placedRef.current = nextPlaced;
+      setPlaced(nextPlaced);
+      setExpanded((prev) => {
+        const next = new Set([...prev].filter((k) => k !== id && !gone.has(k)));
+        expandedRef.current = next;
+        return next;
+      });
+      setHoverPreview((prev) => (prev && (prev.nodeId === id || gone.has(prev.nodeId)) ? null : prev));
       setHiddenEdgeTypes((prev) => {
         if (!prev.size) return prev;
         const next = new Map<string, Set<string>>();
@@ -536,32 +625,49 @@ export function NodeGraph({
 
   useEffect(() => {
     let alive = true;
-    setPlaced(new Map());
-    setLinks(new Map());
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    hoveredRef.current = null;
+    neighborCacheRef.current = new Map();
+    inFlightRef.current = new Map();
+    const emptyPlaced = new Map<string, Placed>();
+    const emptyLinks = new Map<string, Link>();
+    placedRef.current = emptyPlaced;
+    linksRef.current = emptyLinks;
+    expandedRef.current = new Set();
+    setPlaced(emptyPlaced);
+    setLinks(emptyLinks);
     setExpanded(new Set());
     setHiddenEdgeTypes(new Map());
     setCollapsedGroups(new Set());
     setManualPositions(new Map());
     setLimitReached(false);
     setContextMenu(null);
+    setHoveredNodeId(null);
+    setHoverPreview(null);
+    setPreviewLoading(null);
     setLoading(refId);
     (async () => {
       try {
         const n = (await getNodes(client, [refId])).get(refId);
         if (!alive) return;
         if (!n || "error" in n) throw new Error(n && "error" in n ? n.error : `no node ${refId}`);
-        const root: Placed = { ref_id: refId, node_type: n.node_type, name: n.name, degree: degreeOf(n.edges, edgeTypes), col: 0 };
-        setPlaced(new Map([[refId, root]]));
+        const root: Placed = {
+          ref_id: refId,
+          node_type: n.node_type,
+          name: n.name,
+          degree: degreeOf(n.edges, edgeTypes),
+          edges: n.edges,
+          col: 0,
+        };
+        const initialPlaced = new Map([[refId, root]]);
+        placedRef.current = initialPlaced;
+        setPlaced(initialPlaced);
         const result = await expandNeighborhood({
           root,
-          fetchNeighbors: (id) =>
-            id === refId
-              ? fetchAllEdgeTypeNeighbors({
-                  edges: n.edges,
-                  onlyEdgeTypes: edgeTypes,
-                  fetch: (filter) => getNeighbors(client, id, filter),
-                })
-              : getNeighbors(client, id, { edgeTypes }),
+          fetchNeighbors: (id, edges) => fetchNodeNeighbors(id, edges),
           degreeOf: (e) => degreeOf(e, edgeTypes),
           maxNodes,
           maxLayers: multiLayer ? Infinity : 1,
@@ -583,6 +689,9 @@ export function NodeGraph({
           });
           nextLinks.set(`${refId}|${edgeType}|${proposedId}`, { source: refId, target: proposedId, type: edgeType });
         }
+        placedRef.current = nextPlaced;
+        linksRef.current = nextLinks;
+        expandedRef.current = result.expanded;
         setPlaced(nextPlaced);
         setLinks(nextLinks);
         setExpanded(result.expanded);
@@ -600,23 +709,41 @@ export function NodeGraph({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, refId, edgeKey, proposedKey, maxNodes, multiLayer, fit]);
+  }, [client, refId, edgeKey, proposedKey, maxNodes, multiLayer, fit, fetchNodeNeighbors]);
 
-  /** What is drawn: the centre, and every placed node of a type not hidden. */
+  /** Merge any active hover preview over the committed `(placed, links)` state. */
+  const effective = useMemo(() => {
+    if (!hoverPreview || !placed.has(hoverPreview.nodeId)) {
+      return { placed, links, addedNodeIds: EMPTY_ID_SET };
+    }
+    return mergeNeighborExpansion({
+      nodeId: hoverPreview.nodeId,
+      around: hoverPreview.around,
+      placed,
+      links,
+      degreeOf: (e) => degreeOf(e, edgeTypes),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hoverPreview, placed, links, edgeKey]);
+
+  /** What is drawn: the centre, and every placed (or previewed) node of a type not hidden. */
   const visible = useMemo(
-    () => new Map([...placed].filter(([id, p]) => id === refId || !hiddenTypes?.has(p.node_type))),
-    [placed, hiddenTypes, refId],
+    () => new Map([...effective.placed].filter(([id, p]) => id === refId || !hiddenTypes?.has(p.node_type))),
+    [effective.placed, hiddenTypes, refId],
   );
   const visibleIds = useMemo(() => new Set(visible.keys()), [visible]);
   /** Edges among placed nodes, drawn or not: what an opening would add is counted against these. */
-  const known = useMemo(() => [...links.values()].filter((e) => placed.has(e.source) && placed.has(e.target)), [links, placed]);
+  const known = useMemo(
+    () => [...effective.links.values()].filter((e) => effective.placed.has(e.source) && effective.placed.has(e.target)),
+    [effective.links, effective.placed],
+  );
   /** Edges both of whose ends are visible and not hidden by a node's edge-type filter. */
   const activeLinks = useMemo(
     () =>
-      [...links.entries()].filter(
-        ([, e]) => visible.has(e.source) && visible.has(e.target) && !isLinkHiddenByNode(e, hiddenEdgeTypes, placed),
+      [...effective.links.entries()].filter(
+        ([, e]) => visible.has(e.source) && visible.has(e.target) && !isLinkHiddenByNode(e, hiddenEdgeTypes, effective.placed),
       ),
-    [links, visible, hiddenEdgeTypes, placed],
+    [effective.links, visible, hiddenEdgeTypes, effective.placed],
   );
   /** Nodes reachable from the centre over `activeLinks`. */
   const reachable = useMemo(() => reachableFrom(refId, activeLinks.map(([, e]) => e)), [refId, activeLinks]);
@@ -648,21 +775,88 @@ export function NodeGraph({
   const handleToggleExpand = useCallback(
     (nodeId: string, canFold: boolean) => {
       if (canFold) collapse(nodeId);
-      else void expand(nodeId, placed);
+      else void expand(nodeId, placedRef.current);
     },
-    [collapse, expand, placed],
+    [collapse, expand],
   );
+
+  const handleHoverStart = useCallback(
+    (nodeId: string) => {
+      if (compact) return;
+      if (hoverTimerRef.current) {
+        clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      hoveredRef.current = nodeId;
+      setHoveredNodeId(nodeId);
+      if (expandedRef.current.has(nodeId) || !placedRef.current.has(nodeId)) {
+        setHoverPreview(null);
+        setPreviewLoading(null);
+        return;
+      }
+      const cached = neighborCacheRef.current.get(nodeId);
+      if (cached) {
+        setHoverPreview({ nodeId, around: cached });
+        setPreviewLoading(null);
+        return;
+      }
+      hoverTimerRef.current = setTimeout(() => {
+        hoverTimerRef.current = null;
+        if (hoveredRef.current !== nodeId || expandedRef.current.has(nodeId)) return;
+        setPreviewLoading(nodeId);
+        void fetchNodeNeighbors(nodeId, placedRef.current.get(nodeId)?.edges)
+          .then((around) => {
+            if (hoveredRef.current === nodeId && !expandedRef.current.has(nodeId)) {
+              setHoverPreview({ nodeId, around });
+            }
+          })
+          .catch(() => {
+            // Hover preview is best-effort; clicking surfaces errors via `expand`.
+          })
+          .finally(() => {
+            setPreviewLoading((cur) => (cur === nodeId ? null : cur));
+          });
+      }, HOVER_FETCH_DELAY_MS);
+    },
+    [compact, fetchNodeNeighbors],
+  );
+
+  const handleHoverEnd = useCallback((nodeId: string) => {
+    if (hoverTimerRef.current) {
+      clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    if (hoveredRef.current === nodeId) {
+      hoveredRef.current = null;
+      setHoveredNodeId(null);
+      setHoverPreview((prev) => (prev?.nodeId === nodeId ? null : prev));
+      setPreviewLoading((cur) => (cur === nodeId ? null : cur));
+    }
+  }, []);
 
   const handleSelectNode = useCallback(
     (node: { ref_id: string; node_type: string; name: string }) => {
       setContextMenu(null);
+      // Tap/click keeps the node's linked nodes and edges on the view instead of
+      // disappearing when the mouse leaves (or fetches them directly on touch/fast click).
+      if (!compact && placedRef.current.has(node.ref_id) && !expandedRef.current.has(node.ref_id)) {
+        const cached =
+          hoverPreview?.nodeId === node.ref_id
+            ? hoverPreview.around
+            : neighborCacheRef.current.get(node.ref_id);
+        if (cached) {
+          commitNodeNeighbors(node.ref_id, cached, { refitIfEmpty: false });
+        } else {
+          void expand(node.ref_id, placedRef.current, { refitIfEmpty: false });
+        }
+      }
       if (selected === node.ref_id && onDeselect) {
         onDeselect();
         return;
       }
       onSelect?.(node);
     },
-    [selected, onSelect, onDeselect],
+    [compact, hoverPreview, commitNodeNeighbors, expand, selected, onSelect, onDeselect],
   );
 
   const layout = useMemo(() => {
@@ -676,6 +870,19 @@ export function NodeGraph({
     });
   }, [refId, visible, reachable, shown, collapsedGroups, expanded]);
 
+  const activeFocusId = !compact
+    ? hoveredNodeId && effective.placed.has(hoveredNodeId)
+      ? hoveredNodeId
+      : selected && selected !== refId && effective.placed.has(selected)
+        ? selected
+        : null
+    : null;
+
+  const focusHighlight = useMemo(
+    () => (activeFocusId ? computeFocusHighlight(activeFocusId, layout, shown.map(([, e]) => e)) : null),
+    [activeFocusId, layout, shown],
+  );
+
   const flowNodes = useMemo<Node[]>(() => {
     const drawn = new Map<string, number>();
     for (const e of known) {
@@ -686,13 +893,16 @@ export function NodeGraph({
     const toCardData = (p: { ref_id: string; name: string; node_type: string; width: number; height: number; degree: number; from?: string }): CardNodeData => {
       const isProposed = !!proposedId && p.ref_id === proposedId;
       const isCenter = p.ref_id === refId;
+      const isPreview = effective.addedNodeIds.has(p.ref_id);
       const open = expanded.has(p.ref_id);
       const more = isProposed ? 0 : p.degree - (drawn.get(p.ref_id) ?? 0);
-      const canFold = !isProposed && open && [...placed.values()].some((q) => q.from === p.ref_id);
-      const showToggle = !isProposed && (canFold || (!open && more > 0));
+      const canFold = !isProposed && !isPreview && open && [...placed.values()].some((q) => q.from === p.ref_id);
+      const showToggle = !isProposed && !isPreview && (canFold || (!open && more > 0));
       const hiddenForNode = hiddenEdgeTypes.get(p.ref_id);
-      const edgeCounts = hiddenForNode?.size ? edgeTypesForNode(p.ref_id, links.values(), visibleIds, p.from) : null;
+      const edgeCounts = hiddenForNode?.size ? edgeTypesForNode(p.ref_id, effective.links.values(), visibleIds, p.from) : null;
       const shownTypeCount = edgeCounts ? edgeCounts.filter((c) => !hiddenForNode!.has(c.type)).length : 0;
+      const highlighted = !!focusHighlight && focusHighlight.linkedNodeIds.has(p.ref_id);
+      const dimmed = !!focusHighlight && !focusHighlight.linkedNodeIds.has(p.ref_id);
       return {
         refId: p.ref_id,
         name: p.name,
@@ -701,6 +911,11 @@ export function NodeGraph({
         height: p.height,
         isCenter,
         isSelected: p.ref_id === selected,
+        isHovered: p.ref_id === hoveredNodeId,
+        isPreview,
+        isPreviewLoading: previewLoading === p.ref_id,
+        highlighted,
+        dimmed,
         isProposed,
         badge: isProposed ? (proposed?.badge ?? "New") : isCenter ? centerBadge : undefined,
         isLoading: loading === p.ref_id,
@@ -711,6 +926,8 @@ export function NodeGraph({
         onToggleExpand: handleToggleExpand,
         onOpenFilter: openMenuAt,
         onSelectNode: handleSelectNode,
+        onHoverStart: compact ? undefined : handleHoverStart,
+        onHoverEnd: compact ? undefined : handleHoverEnd,
       };
     };
 
@@ -720,6 +937,9 @@ export function NodeGraph({
     for (const lane of layout.lanes) {
       const items = lane.nodes.map(toCardData);
       if (proposedId) items.sort((a, b) => Number(!!b.isProposed) - Number(!!a.isProposed));
+      const isPreviewLane = lane.nodes.length > 0 && lane.nodes.every((n) => effective.addedNodeIds.has(n.ref_id));
+      const highlighted = !!focusHighlight && focusHighlight.linkedLaneIds.has(lane.id);
+      const dimmed = !!focusHighlight && !focusHighlight.linkedLaneIds.has(lane.id);
       out.push({
         id: lane.id,
         type: "swimlane",
@@ -733,6 +953,9 @@ export function NodeGraph({
           totalCount: lane.totalCount,
           collapsed: lane.collapsed,
           scrollable: lane.scrollable,
+          isPreview: isPreviewLane,
+          highlighted,
+          dimmed,
           width: lane.width,
           height: lane.height,
           items,
@@ -759,11 +982,15 @@ export function NodeGraph({
     known,
     expanded,
     placed,
+    effective,
     hiddenEdgeTypes,
-    links,
     visibleIds,
     refId,
     selected,
+    hoveredNodeId,
+    previewLoading,
+    focusHighlight,
+    compact,
     proposedId,
     proposed?.badge,
     centerBadge,
@@ -773,6 +1000,8 @@ export function NodeGraph({
     handleToggleExpand,
     openMenuAt,
     handleSelectNode,
+    handleHoverStart,
+    handleHoverEnd,
   ]);
 
   const flowEdges = useMemo<Edge[]>(() => {
@@ -788,6 +1017,8 @@ export function NodeGraph({
     // Trunk edges: smooth coloured cubic Beziers from centre/parent to each swimlane
     for (const t of layout.trunkEdges) {
       const color = edgeColor(t.edgeType);
+      const isLinked = !focusHighlight || focusHighlight.linkedEdgeIds.has(t.id);
+      const isEmphasized = !!focusHighlight && focusHighlight.linkedEdgeIds.has(t.id);
       out.push({
         id: t.id,
         type: "trunk",
@@ -800,8 +1031,8 @@ export function NodeGraph({
         markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15, color },
         style: {
           stroke: color,
-          strokeWidth: 1.75,
-          opacity: 0.85,
+          strokeWidth: isEmphasized ? 2.5 : 1.75,
+          opacity: isLinked ? (isEmphasized ? 1 : 0.85) : 0.16,
         },
       });
     }
@@ -828,8 +1059,11 @@ export function NodeGraph({
       pairIndex.set(item.pairKey, idx + 1);
       const offset = count > 1 ? (idx - (count - 1) / 2) * 18 : 0;
       const color = edgeColor(item.type);
+      const edgeId = `cross:${item.key}`;
+      const isLinked = !focusHighlight || focusHighlight.linkedEdgeIds.has(edgeId);
+      const isEmphasized = !!focusHighlight && focusHighlight.linkedEdgeIds.has(edgeId);
       out.push({
-        id: `cross:${item.key}`,
+        id: edgeId,
         type: "floating",
         source: item.source,
         target: item.target,
@@ -838,20 +1072,20 @@ export function NodeGraph({
         markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color },
         style: {
           stroke: color,
-          strokeWidth: 1.2,
+          strokeWidth: isEmphasized ? 2 : 1.2,
           strokeDasharray: "4 3",
-          opacity: 0.7,
+          opacity: isLinked ? (isEmphasized ? 0.95 : 0.7) : 0.12,
         },
       });
     }
 
     return out;
-  }, [layout]);
+  }, [layout, focusHighlight]);
 
-  const menuNode = contextMenu ? placed.get(contextMenu.nodeId) : undefined;
+  const menuNode = contextMenu ? effective.placed.get(contextMenu.nodeId) : undefined;
   const menuEdgeTypes = useMemo(
-    () => (menuNode ? edgeTypesForNode(menuNode.ref_id, links.values(), visibleIds, menuNode.from) : []),
-    [menuNode, links, visibleIds],
+    () => (menuNode ? edgeTypesForNode(menuNode.ref_id, effective.links.values(), visibleIds, menuNode.from) : []),
+    [menuNode, effective.links, visibleIds],
   );
   const menuHidden = menuNode ? hiddenEdgeTypes.get(menuNode.ref_id) : undefined;
   const menuPos = useMemo(() => {

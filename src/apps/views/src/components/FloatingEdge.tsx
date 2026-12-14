@@ -60,7 +60,10 @@ export function FloatingEdge({ id, source, target, markerEnd, style, label, data
         <EdgeLabelRenderer>
           <span
             className="nodrag nopan absolute inline-flex items-center gap-0.5 rounded bg-background px-1 text-[10px] text-muted-foreground"
-            style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}
+            style={{
+              transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)`,
+              opacity: typeof style?.opacity === "number" ? style.opacity : undefined,
+            }}
           >
             <span>{label}</span>
             <span aria-hidden="true">{arrow}</span>
