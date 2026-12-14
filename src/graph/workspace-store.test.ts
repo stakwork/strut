@@ -236,9 +236,10 @@ for (const tb of testBackends()) {
         const childEdges = await backend.query(
           `MATCH ${anyNode(backend, "n")}-[r]-() WHERE ${d().isType("n", ["StrutWorkflow", "StrutWorkflowVersion"])} AND n.name = "child" RETURN count(r) AS c`,
         );
-        // Neo4j erases them; a Ladybug file keeps them, hidden by the deleted ends.
+        // Neo4j erases them; a Ladybug file keeps them, hidden by the deleted ends
+        // (2× VERSION_OF + 2× ACTIVE_VERSION + USES_STEP + DEPENDS_ON + FIRST_STEP = 7).
         const ladybug = backend.kind === "ladybug";
-        assert.equal(Number(childEdges[0]!["c"]), ladybug ? 6 : 0, "every edge of the deleted workflow is gone (Neo4j) or kept hidden (Ladybug)");
+        assert.equal(Number(childEdges[0]!["c"]), ladybug ? 7 : 0, "every edge of the deleted workflow is gone (Neo4j) or kept hidden (Ladybug)");
 
         await ws.publishWorkflow("child", "v1", content);
         assert.equal((await ws.getWorkflowMetadata("child"))!.active, "v1");
@@ -341,6 +342,268 @@ for (const tb of testBackends()) {
         const dir = await ws.materializeCustomSteps();
         assert.deepEqual((await readdir(dir)).sort(), ["custom", "package.json"]);
         assert.deepEqual((await readdir(join(dir, "custom"))).sort(), ["legacy.ts", "one.ts"]);
+      });
+
+      it("writes StrutWorkflowStep nodes and supports Cypher + neighbor traversal across core, lib, and custom step types", async () => {
+        const fakeDef = (type: string, description?: string) => ({ type, description, input: {} as never, output: {} as never, run: async () => null });
+        await ws.seedBuiltinSteps(
+          {
+            http: fakeDef("http", "HTTP request"),
+            log: fakeDef("log", "Log message"),
+            "git/checkout": fakeDef("git/checkout", "Git checkout"),
+          },
+          { http: "core", log: "core", "git/checkout": "lib" },
+        );
+        await ws.publishStep("custom/summarize", STEP("custom/summarize"), "Summarize text");
+
+        await ws.publishWorkflow("pipeline", "v1", {
+          steps: [
+            { id: "checkout", type: "git/checkout", config: { repo: "https://github.com/org/repo" } },
+            { id: "fetch", type: "http", config: { url: "https://example.com" } },
+            { id: "summarize", type: "custom/summarize", config: { text: "{{ fetch.body }}" } },
+            { id: "done", type: "log", config: { message: "ok" } },
+          ],
+        });
+
+        // End-to-end Cypher walk: StrutWorkflowVersion -[:FIRST_STEP]-> StrutWorkflowStep -[:NEXT*]-> StrutWorkflowStep -[:STEP_TYPE]-> StrutStep
+        const walked = await backend.query(
+          `MATCH ${d().node("v", "StrutWorkflowVersion", { namespace: "$ns", name: "$name" })}-[:FIRST_STEP]->${d().node("first", "StrutWorkflowStep")}-[:NEXT*0..10]->${d().node("s", "StrutWorkflowStep")}-[:STEP_TYPE]->${d().node("st", "StrutStep")}
+           WHERE ${d().live("v")} AND ${d().live("first")} AND ${d().live("s")} AND ${d().live("st")}
+           RETURN s.step_id AS id, s.step_index AS idx, st.step_type AS stepType, st.tier AS tier`,
+          { ns: backend.namespace, name: "pipeline" },
+        );
+        const ordered = walked.sort((a, b) => Number(a["idx"]) - Number(b["idx"]));
+        assert.deepEqual(
+          ordered.map((r) => [r["id"], Number(r["idx"]), r["stepType"], r["tier"]]),
+          [
+            ["checkout", 0, "git/checkout", "lib"],
+            ["fetch", 1, "http", "core"],
+            ["summarize", 2, "custom/summarize", "custom"],
+            ["done", 3, "log", "core"],
+          ],
+        );
+
+        // Neighbor walk from version -> FIRST_STEP -> NEXT -> STEP_TYPE
+        const vRows = await backend.query(
+          `MATCH ${d().node("v", "StrutWorkflowVersion", { namespace: "$ns", name: "$name" })} WHERE ${d().live("v")} RETURN v.ref_id AS ref_id`,
+          { ns: backend.namespace, name: "pipeline" },
+        );
+        const vRef = String(vRows[0]!["ref_id"]);
+        const firstNb = await backend.reader.neighbors(vRef, { edge_types: ["FIRST_STEP"], direction: "forward" });
+        assert.equal(firstNb.edges.length, 1);
+        const firstStepRef = firstNb.edges[0]!.target;
+        const firstStepNode = firstNb.nodes.find((n) => n.ref_id === firstStepRef)!;
+        assert.equal(firstStepNode.properties["step_id"], "checkout");
+
+        const nextNb = await backend.reader.neighbors(firstStepRef, { edge_types: ["NEXT"], direction: "forward" });
+        assert.equal(nextNb.edges.length, 1);
+        const secondStepNode = nextNb.nodes.find((n) => n.ref_id === nextNb.edges[0]!.target)!;
+        assert.equal(secondStepNode.properties["step_id"], "fetch");
+
+        const typeNb = await backend.reader.neighbors(firstStepRef, { edge_types: ["STEP_TYPE"], direction: "forward" });
+        assert.equal(typeNb.edges.length, 1);
+        const typeNode = typeNb.nodes.find((n) => n.ref_id === typeNb.edges[0]!.target)!;
+        assert.equal(typeNode.properties["step_type"], "git/checkout");
+
+        // Backward compatibility: USES_STEP still exists alongside STEP_TYPE.
+        const uses = await backend.reader.neighbors(vRef, { edge_types: ["USES_STEP"], direction: "forward" });
+        assert.ok(uses.edges.length >= 1, "USES_STEP remains intact");
+      });
+
+      it("writes parallel fan-out/fan-in, when_gate, nested foreach/loop/onError, pinned type@vN, and subflow step graphs", async () => {
+        const fakeDef = (type: string) => ({ type, input: {} as never, output: {} as never, run: async () => null });
+        await ws.seedBuiltinSteps(
+          {
+            if: fakeDef("if"),
+            log: fakeDef("log"),
+            pack: fakeDef("pack"),
+            foreach: fakeDef("foreach"),
+            loop: fakeDef("loop"),
+            subflow: fakeDef("subflow"),
+          },
+          { if: "core", log: "core", pack: "core", foreach: "core", loop: "core", subflow: "core" },
+        );
+        await ws.publishStep("my/tool", STEP("my/tool"));
+        await ws.publishStep("my/tool", `${STEP("my/tool")}\n// v2`);
+        await ws.publishWorkflow("sub", "v1", { steps: [{ id: "s", type: "log", config: { message: "sub" } }] });
+
+        const yamlStr = `
+name: complex
+steps:
+  - id: gate
+    type: if
+    config: { condition: "{{ input.ok }}" }
+  - id: side
+    type: my/tool@v1
+    depends: []
+    config: { k: 1 }
+  - id: branch_true
+    type: foreach
+    depends: gate
+    when: true
+    config:
+      items: "{{ input.items }}"
+      body:
+        id: inner_loop
+        type: loop
+        config:
+          maxIterations: 2
+          until: "{{ $current }}"
+          body:
+            id: call_sub
+            type: subflow
+            config: { workflow: sub }
+    options:
+      onError:
+        id: recover
+        type: log
+        config: { message: "recovered" }
+  - id: branch_false
+    type: log
+    depends: gate
+    when: false
+    config: { message: "false" }
+  - id: join
+    type: pack
+    depends: [side, branch_true, branch_false]
+    config: {}
+`;
+        await ws.publishWorkflow("complex", "v1", yamlStr);
+
+        // Multiple entry steps: gate and side (depends: [])
+        const entries = await backend.query(
+          `MATCH ${d().node("v", "StrutWorkflowVersion", { namespace: "$ns", name: "$name" })}-[:FIRST_STEP]->${d().node("s", "StrutWorkflowStep")}
+           WHERE ${d().live("v")} AND ${d().live("s")}
+           RETURN s.step_path AS path`,
+          { ns: backend.namespace, name: "complex" },
+        );
+        assert.deepEqual(entries.map((r) => r["path"]).sort(), ["gate", "side"]);
+
+        // NEXT edges: fan-out from gate, fan-in to join
+        const nexts = await backend.query(
+          `MATCH ${d().node("a", "StrutWorkflowStep", { namespace: "$ns", workflow_name: "$name" })}-[:NEXT]->${d().node("b", "StrutWorkflowStep")}
+           WHERE ${d().live("a")} AND ${d().live("b")}
+           RETURN a.step_path AS from, b.step_path AS to`,
+          { ns: backend.namespace, name: "complex" },
+        );
+        assert.deepEqual(
+          nexts.map((r) => `${r["from"]}->${r["to"]}`).sort(),
+          [
+            "branch_false->join",
+            "branch_true->join",
+            "gate->branch_false",
+            "gate->branch_true",
+            "side->join",
+          ],
+        );
+
+        // HAS_CHILD_STEP edges for foreach -> loop -> subflow and foreach -> onError
+        const children = await backend.query(
+          `MATCH ${d().node("p", "StrutWorkflowStep", { namespace: "$ns", workflow_name: "$name" })}-[:HAS_CHILD_STEP]->${d().node("c", "StrutWorkflowStep")}
+           WHERE ${d().live("p")} AND ${d().live("c")}
+           RETURN p.step_path AS parent, c.step_path AS child, c.parent_step_id AS parentAttr`,
+          { ns: backend.namespace, name: "complex" },
+        );
+        assert.deepEqual(
+          children.map((r) => [r["parent"], r["child"], r["parentAttr"]]).sort((a, b) => String(a[1]).localeCompare(String(b[1]))),
+          [
+            ["branch_true", "branch_true.inner_loop", "branch_true"],
+            ["branch_true.inner_loop", "branch_true.inner_loop.call_sub", "branch_true.inner_loop"],
+            ["branch_true", "branch_true.onError", "branch_true"],
+          ],
+        );
+
+        // when_gate and pinned step_version + STEP_TYPE to base StrutStep
+        const stepRows = await backend.query(
+          `MATCH ${d().node("s", "StrutWorkflowStep", { namespace: "$ns", workflow_name: "$name" })}-[:STEP_TYPE]->${d().node("st", "StrutStep")}
+           WHERE ${d().live("s")} AND ${d().live("st")}
+           RETURN s.step_path AS path, s.step_type AS type, s.step_version AS ver, s.when_gate AS gate, st.step_type AS target`,
+          { ns: backend.namespace, name: "complex" },
+        );
+        const byPath = new Map(stepRows.map((r) => [String(r["path"]), r]));
+        assert.equal(byPath.get("side")?.["type"], "my/tool");
+        assert.equal(byPath.get("side")?.["ver"], "v1");
+        assert.equal(byPath.get("side")?.["target"], "my/tool");
+        assert.equal(byPath.get("branch_true")?.["gate"], true);
+        assert.equal(byPath.get("branch_false")?.["gate"], false);
+        assert.equal(byPath.get("gate")?.["gate"], null);
+        assert.equal(byPath.get("branch_true.inner_loop.call_sub")?.["target"], "subflow");
+
+        // Backward compatibility: DEPENDS_ON still links complex -> sub.
+        assert.equal((await edgesOf("DEPENDS_ON")).length, 1);
+      });
+
+      it("idempotent re-publish and deleteWorkflow soft-deletes & cleanly restores StrutWorkflowStep nodes", async () => {
+        const fakeDef = (type: string) => ({ type, input: {} as never, output: {} as never, run: async () => null });
+        await ws.seedBuiltinSteps({ log: fakeDef("log"), foreach: fakeDef("foreach") }, { log: "core", foreach: "core" });
+
+        const content = `
+name: lifecycle
+steps:
+  - id: first
+    type: log
+    config: { message: "1" }
+  - id: batch
+    type: foreach
+    config:
+      items: "[1, 2]"
+      body:
+        id: item
+        type: log
+        config: { message: "{{ $current }}" }
+`;
+        await ws.publishWorkflow("lifecycle", "v1", content);
+        await ws.publishWorkflow("other", "v1", { steps: [{ id: "keep", type: "log", config: { message: "keep" } }] });
+
+        const liveStepsFor = (wfName: string) =>
+          backend.query(
+            `MATCH ${d().node("s", "StrutWorkflowStep", { namespace: "$ns", workflow_name: "$name" })} WHERE ${d().live("s")}
+             RETURN s.step_path AS path, s.ref_id AS ref_id`,
+            { ns: backend.namespace, name: wfName },
+          );
+
+        const initial = (await liveStepsFor("lifecycle")).sort((a, b) => String(a["path"]).localeCompare(String(b["path"])));
+        assert.deepEqual(initial.map((r) => r["path"]), ["batch", "batch.item", "first"]);
+
+        // Re-publishing identical content under a new label is idempotent (no duplicate nodes or edges).
+        await ws.publishWorkflow("lifecycle", "v2", content);
+        const afterRepublish = (await liveStepsFor("lifecycle")).sort((a, b) => String(a["path"]).localeCompare(String(b["path"])));
+        assert.deepEqual(afterRepublish, initial);
+        assert.equal((await edgesOf("FIRST_STEP")).length, 2, "one for lifecycle, one for other");
+        assert.equal((await edgesOf("NEXT")).length, 1);
+        assert.equal((await edgesOf("HAS_CHILD_STEP")).length, 1);
+
+        // Deleting the workflow soft-deletes all its StrutWorkflowStep nodes (including nested), leaving other workflows intact.
+        assert.equal(await ws.deleteWorkflow("lifecycle"), true);
+        assert.deepEqual(await liveStepsFor("lifecycle"), []);
+        assert.equal((await liveStepsFor("other")).length, 1, "other workflow's step nodes are untouched");
+
+        const stamped = await backend.query(
+          `MATCH ${d().node("s", "StrutWorkflowStep", { namespace: "$ns", workflow_name: "$name" })}
+           RETURN s.step_path AS path, s.deleted_at IS NOT NULL AS stamped`,
+          { ns: backend.namespace, name: "lifecycle" },
+        );
+        assert.deepEqual(
+          stamped.sort((a, b) => String(a["path"]).localeCompare(String(b["path"]))),
+          [
+            { path: "batch", stamped: true },
+            { path: "batch.item", stamped: true },
+            { path: "first", stamped: true },
+          ],
+        );
+
+        // Re-publishing identical content restores the StrutWorkflowStep nodes (preserving ref_ids) and re-links edges cleanly.
+        await ws.publishWorkflow("lifecycle", "v1", content);
+        const restored = (await liveStepsFor("lifecycle")).sort((a, b) => String(a["path"]).localeCompare(String(b["path"])));
+        assert.deepEqual(restored, initial, "same ref_ids restored");
+
+        const walked = await backend.query(
+          `MATCH ${d().node("v", "StrutWorkflowVersion", { namespace: "$ns", name: "$name" })}-[:FIRST_STEP]->${d().node("a", "StrutWorkflowStep")}-[:NEXT]->${d().node("b", "StrutWorkflowStep")}-[:HAS_CHILD_STEP]->${d().node("c", "StrutWorkflowStep")}-[:STEP_TYPE]->${d().node("st", "StrutStep")}
+           WHERE ${d().live("v")} AND ${d().live("a")} AND ${d().live("b")} AND ${d().live("c")} AND ${d().live("st")}
+           RETURN a.step_path AS a, b.step_path AS b, c.step_path AS c, st.step_type AS st`,
+          { ns: backend.namespace, name: "lifecycle" },
+        );
+        assert.deepEqual(walked, [{ a: "first", b: "batch", c: "batch.item", st: "log" }]);
       });
     });
   });

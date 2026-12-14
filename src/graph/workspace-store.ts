@@ -83,6 +83,7 @@ import { readStepSourceFromDisk, type StepSource, type StepSources } from "../st
 import { contentHash, nextVersionLabel } from "../version.js";
 import type { GraphBackend } from "./backend.js";
 import { WORKFLOW_USAGE_FIELDS } from "./strut-schemas.js";
+import { extractWorkflowSteps } from "./workflow-steps.js";
 
 export interface GraphWorkspaceStoreOptions {
   /** Where active custom steps are written for the module loader. Default:
@@ -578,6 +579,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     }
     await this.activate(name, { ref_id: versionRef, hash, description }, category, publisher, !w || opts?.activate !== false);
     await this.linkVersionDeps(versionRef, yamlStr);
+    await this.writeVersionSteps(versionRef, name, hash, yamlStr);
     return (await this.versionRows(name)).find((v) => v.ref_id === versionRef)!;
   }
 
@@ -687,6 +689,83 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     if (inputs.length) await this.backend.edges.writeMany(inputs);
   }
 
+  /** Write `StrutWorkflowStep` nodes and `FIRST_STEP`, `NEXT`, `HAS_CHILD_STEP`,
+   *  and `STEP_TYPE` edges for a workflow version. Idempotent via upsert/MERGE,
+   *  so re-publishing identical content restores soft-deleted step nodes and
+   *  re-links their edges without creating duplicates. */
+  private async writeVersionSteps(
+    versionRef: string,
+    workflowName: string,
+    hash: string,
+    yamlStr: string,
+  ): Promise<void> {
+    const graph = extractWorkflowSteps(yamlStr);
+    if (graph.steps.length === 0) return;
+
+    const written = await this.backend.nodes.writeMany(
+      graph.steps.map((s) => ({
+        type: "StrutWorkflowStep",
+        data: compact({
+          workflow_name: workflowName,
+          content_hash: hash,
+          step_id: s.step_id,
+          step_path: s.step_path,
+          step_type: s.step_type,
+          step_version: s.step_version,
+          step_index: s.step_index,
+          when_gate: s.when_gate,
+          parent_step_id: s.parent_step_id,
+          config_json: s.config_json,
+        }),
+      })),
+      "upsert",
+      { embed: "later" },
+    );
+
+    const refByPath = new Map<string, string>();
+    for (let i = 0; i < graph.steps.length; i++) {
+      refByPath.set(graph.steps[i]!.step_path, written[i]!.ref_id);
+    }
+
+    const d = this.d;
+    const stepTypes = [...new Set(graph.steps.map((s) => s.step_type))];
+    const stepTypeRefs = new Map<string, string>();
+    if (stepTypes.length > 0) {
+      const rows = await this.backend.query(
+        `MATCH ${d.node("s", "StrutStep", { namespace: "$ns" })} WHERE s.step_type IN $types AND ${d.live("s")} RETURN s.step_type AS step_type, s.ref_id AS ref_id`,
+        { ns: this.ns, types: stepTypes },
+      );
+      for (const r of rows) {
+        if (typeof r["step_type"] === "string" && typeof r["ref_id"] === "string") {
+          stepTypeRefs.set(r["step_type"], r["ref_id"]);
+        }
+      }
+    }
+
+    const edges: Array<{ edge: string; source_ref_id: string; target_ref_id: string }> = [];
+    for (const entryPath of graph.entryPaths) {
+      const target = refByPath.get(entryPath);
+      if (target) edges.push({ edge: "FIRST_STEP", source_ref_id: versionRef, target_ref_id: target });
+    }
+    for (const { from, to } of graph.nextEdges) {
+      const src = refByPath.get(from);
+      const dst = refByPath.get(to);
+      if (src && dst) edges.push({ edge: "NEXT", source_ref_id: src, target_ref_id: dst });
+    }
+    for (const { parent, child } of graph.childEdges) {
+      const src = refByPath.get(parent);
+      const dst = refByPath.get(child);
+      if (src && dst) edges.push({ edge: "HAS_CHILD_STEP", source_ref_id: src, target_ref_id: dst });
+    }
+    for (const s of graph.steps) {
+      const src = refByPath.get(s.step_path);
+      const dst = stepTypeRefs.get(s.step_type);
+      if (src && dst) edges.push({ edge: "STEP_TYPE", source_ref_id: src, target_ref_id: dst });
+    }
+
+    if (edges.length > 0) await this.backend.edges.writeMany(edges);
+  }
+
   async publishWorkflowByContent(
     name: string,
     yamlStr: string,
@@ -764,7 +843,19 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     if (!w) return false;
     const remove = (["automations", "owner", "max_run_cost_usd", "disabled", "category", "publisher", ...WORKFLOW_USAGE_FIELDS] as const).filter((k) => w[k] != null);
     if (remove.length) await this.backend.nodes.update(w.ref_id, { remove: [...remove] });
-    for (const v of await this.versionRows(name)) await this.backend.nodes.softDelete(v.ref_id);
+    const versions = await this.versionRows(name);
+    if (versions.length > 0) {
+      const d = this.d;
+      const hashes = versions.map((v) => v.content_hash);
+      const stepRows = await this.backend.query(
+        `MATCH ${d.node("st", "StrutWorkflowStep", { namespace: "$ns", workflow_name: "$name" })} WHERE st.content_hash IN $hashes AND ${d.live("st")} RETURN st.ref_id AS ref_id`,
+        { ns: this.ns, name, hashes },
+      );
+      for (const r of stepRows) {
+        if (typeof r["ref_id"] === "string") await this.backend.nodes.softDelete(r["ref_id"]);
+      }
+    }
+    for (const v of versions) await this.backend.nodes.softDelete(v.ref_id);
     await this.backend.nodes.softDelete(w.ref_id);
     return true;
   }
