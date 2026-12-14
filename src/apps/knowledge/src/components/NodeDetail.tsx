@@ -14,10 +14,11 @@
 // (src/apps/tools.ts `knowledgeAdminPage`).
 import { useMemo, useState } from "react";
 import { AlertCircle, ArrowLeft, History, Loader2, Maximize2, Minimize2, Pencil, Trash2, X } from "lucide-react";
-import { ConceptDiff, ConceptNodeIcon, displayActor, readableLabel, readableText, readableValue, useNode } from "strut/views";
+import { ConceptDiff, ConceptNodeIcon, displayActor, readableLabel, readableText, useNode } from "strut/views";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useDeleteNode, useEditNode, useLinks } from "../lib/read";
+import { isRichAttribute } from "../lib/content";
 import { textOf } from "../lib/ontology";
 import { TREE_TYPE, type ConceptTree } from "../lib/tree";
 import {
@@ -31,6 +32,7 @@ import {
   type TypeSchema,
 } from "../lib/attributes";
 import type { PendingChange } from "../lib/learning";
+import { AttributeValue } from "./ArtifactContent";
 import { Chip, Dot, SectionLabel, type Picked } from "./bits";
 import { ChangesSection } from "./Learning";
 import { ChecksSection } from "./Checks";
@@ -256,7 +258,7 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
           </>
         )}
       </div>
-      <div className={cn("flex flex-col gap-4 p-4", wide && "mx-auto w-full max-w-4xl gap-6 px-5")}>
+      <div className={cn("flex flex-col gap-4 p-4", wide && "artifact-surface mx-auto w-full max-w-[860px] gap-6 px-6 py-5")}>
         {confirmDelete && (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs" data-testid="delete-confirm-bar">
             <span className="flex-1 text-foreground">
@@ -341,10 +343,19 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
           </div>
         ) : (
           <>
-            <header className="space-y-1">
-              {above && <p className="truncate text-xs text-muted-foreground">{above}</p>}
-              <h1 className={cn("break-words font-semibold tracking-tight", wide ? "text-xl" : "text-base")}>{displayName}</h1>
-              {displayDesc && !history && !parents && !editing && <p className="text-sm leading-relaxed text-muted-foreground">{displayDesc}</p>}
+            <header className="space-y-1.5">
+              {above && <p className="truncate text-xs text-[var(--ads-soft)]">{above}</p>}
+              <h1
+                className={cn(
+                  "break-words font-semibold text-[var(--ads-ink)]",
+                  wide ? "text-[28px] leading-[1.2] tracking-[-0.02em]" : "text-base tracking-tight",
+                )}
+              >
+                {displayName}
+              </h1>
+              {displayDesc && !history && !parents && !editing && (
+                <p className={cn("leading-relaxed text-[var(--ads-grey)]", wide ? "text-[15px]" : "text-sm")}>{displayDesc}</p>
+              )}
               {concept && !history && !parents && !editing && hasMeta && (
                 <div className={cn("flex pt-1 text-xs text-muted-foreground", wide ? "flex-wrap items-center gap-x-2 gap-y-0.5" : "flex-col gap-0.5")} data-testid="concept-meta">
                   {(meta.createdBy || meta.createdAt) && (
@@ -429,19 +440,25 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
             </section>
 
             {wide && !history && !parents && !editing && attrs.length > 0 && (
-              <section className="space-y-2" data-testid="node-attributes">
+              <section className="space-y-3" data-testid="node-attributes">
                 <SectionLabel>Attributes</SectionLabel>
-                <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+                <dl className="space-y-3">
                   {attrs.map((a) => {
                     const raw = n.properties?.[a.name];
-                    const formatted =
-                      typeof raw === "object" && raw !== null
-                        ? readableValue(raw, { multiline: true })
-                        : readableText(a.value, { multiline: true });
-                    return (
-                      <div key={a.name} className="contents">
-                        <dt className="text-muted-foreground">{attrLabel(a.name)}</dt>
-                        <dd className="whitespace-pre-wrap break-words text-foreground">{formatted || a.value}</dd>
+                    const rich = isRichAttribute(raw);
+                    return rich ? (
+                      <div key={a.name} className="space-y-1.5" data-testid={`attr-${a.name}`}>
+                        <dt className="text-[12.5px] font-medium text-[var(--ads-grey)]">{attrLabel(a.name)}</dt>
+                        <dd className="min-w-0">
+                          <AttributeValue raw={raw} fallback={a.value} />
+                        </dd>
+                      </div>
+                    ) : (
+                      <div key={a.name} className="grid grid-cols-[minmax(120px,auto)_1fr] items-baseline gap-x-4 gap-y-1" data-testid={`attr-${a.name}`}>
+                        <dt className="text-[12.5px] font-medium text-[var(--ads-grey)]">{attrLabel(a.name)}</dt>
+                        <dd className="min-w-0">
+                          <AttributeValue raw={raw} fallback={a.value} />
+                        </dd>
                       </div>
                     );
                   })}

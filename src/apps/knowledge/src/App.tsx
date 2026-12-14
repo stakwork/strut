@@ -42,6 +42,7 @@ import { Changes } from "./components/Changes";
 import { CyclesView } from "./components/Cycles";
 import { WaitingMenu } from "./components/WaitingMenu";
 import { Dot, NodeRow, type Picked } from "./components/bits";
+import "./styles.css";
 
 /** Narrower than this, the sidebar and the graph take the page in turn. */
 const NARROW = 768;
