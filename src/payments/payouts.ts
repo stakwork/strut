@@ -28,9 +28,8 @@
  * (`defaultMaxFeeMsat`), so a payout leaves the wallet's cover as it was.
  * When their address is on the LSP the wallet's own account is on
  * (`Payer.lsp`, off the daemon's `GET /balance`), the keysend is paid inside
- * that LSP's mixer, which charges no routing fee: the cap is 1 sat at any
- * amount (`OWN_LSP_FEE_MSAT`), so they withdraw all but 1 sat, not all but
- * 0.5%. A daemon that gives no address keeps the LSP's limit.
+ * that LSP's mixer, which charges no routing fee: the cap is none
+ * (`OWN_LSP_FEE_MSAT`), so they withdraw all of it, not all but 0.5%. A daemon that gives no address keeps the LSP's limit.
  *
  * TO AN INVOICE (plans/browser-workers.md, ruled 2026-12-03): a worker who
  * signed in with a browser's key has no Sphinx address. Their host page asks
@@ -434,7 +433,7 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       if (invoice && ((await ledger.payoutOf(key)) || (await ledger.withdrawalOf(key)) || (await deps.withdrawals.pending()).some((p) => p.paymentHash === key))) throw used();
       // 4. The reserve: the switch again, the minimum, one on its way, the
       // balance, the day's caps — and the payout is out of the balance. A
-      // keysend inside the wallet's own LSP holds back 1 sat for its fee.
+      // keysend inside the wallet's own LSP holds back nothing for a fee.
       const flat = !invoice && (await inWalletsLsp(payer, address, balanceMs));
       const maxFeeMsat = flat ? OWN_LSP_FEE_MSAT : defaultMaxFeeMsat(msat);
       let r;
@@ -476,7 +475,7 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const own = addressIsActors(actor, o.address);
       const lightning = !own && !!browserKeyOf(actor);
       const why: PayoutView["why"] = !own && !lightning ? "no_address" : !s.on ? "off" : !payer ? "no_wallet" : own && !payer.keysend ? "no_keysend" : undefined;
-      // To their own Sphinx address on the wallet's LSP: 1 sat for the fee.
+      // To their own Sphinx address on the wallet's LSP: no fee to hold back.
       const flat = !why && !out && own && (await inWalletsLsp(payer, o.address, RATE_WAIT_MS));
       const maxMsat = !why && !out ? payoutMaxMsat({ withdrawableMsat: o.balance.withdrawableMsat, workerLeftMsat: dayLeftMsat, serverLeftMsat, minMsat, ...(flat ? { flatFeeMsat: OWN_LSP_FEE_MSAT } : {}) }) : 0;
       return { on: !why, ...(why ? { why } : {}), ...(lightning ? { to: "lightning" as const } : {}), minMsat, dayLeftMsat, maxMsat, ...(out ? { out } : {}) };

@@ -976,6 +976,8 @@ for (const impl of impls) {
       assert.equal(payoutMaxMsat({ withdrawableMsat: 1_004_999, workerLeftMsat: 1e12, serverLeftMsat: 1e12, minMsat: 1_000_000 }), 0);
       // A flat cap (a keysend inside the wallet's own LSP): all but it.
       assert.equal(payoutMaxMsat({ withdrawableMsat: 5_350_000, workerLeftMsat: 1e12, serverLeftMsat: 1e12, minMsat: 1_000_000, flatFeeMsat: 1_000 }), 5_349_000);
+      // A flat cap of none: all of it.
+      assert.equal(payoutMaxMsat({ withdrawableMsat: 5_350_000, workerLeftMsat: 1e12, serverLeftMsat: 1e12, minMsat: 1_000_000, flatFeeMsat: 0 }), 5_350_000);
       assert.equal(payoutMaxMsat({ withdrawableMsat: 5_350_000, workerLeftMsat: 1e12, serverLeftMsat: 1e12, minMsat: 1_000_000 }), 5_323_384);
     });
 
