@@ -29,7 +29,7 @@ import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARE
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, nextTurn, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
-import { canFix, canMerge, checksLine, fixPrompt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prSummaryState } from "./jamie/src/lib/pr.js";
+import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
@@ -985,6 +985,25 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(canMerge({ state: "draft", mergeable: true }), false);
     assert.equal(prLive("open"), true);
     assert.equal(prLive("merged"), false);
+    assert.equal(prLive("closed"), false);
+    assert.equal(isPermanentPrError(new Error("pr_no_provider: nothing here reads a pull request on git.acme.test")), true);
+    assert.equal(isPermanentPrError(new Error("pr_bad_url: not https")), true);
+    assert.equal(isPermanentPrError(new Error("github_unauthorized: bad token")), true);
+    assert.equal(isPermanentPrError(new Error("github_not_found: HTTP 404")), true);
+    assert.equal(isPermanentPrError(new Error("Request timed out")), false);
+    assert.equal(isPermanentPrError(new Error("github_rate_limited: limit used up")), false);
+    assert.equal(isPermanentPrError(new Error("github_error: could not read (502: bad gateway)")), false);
+    assert.equal(prRefetchInterval({ data: { state: "open" }, error: null }, 30_000), 30_000);
+    assert.equal(prRefetchInterval({ data: { state: "draft" }, error: null }, 30_000), 30_000);
+    assert.equal(prRefetchInterval({ data: { state: "merged" }, error: null }, 30_000), false);
+    assert.equal(prRefetchInterval({ data: { state: "closed" }, error: null }, 30_000), false);
+    assert.equal(prRefetchInterval({ data: { state: "open" }, error: new Error("Request timed out") }, 30_000), 30_000, "timeout keeps polling so the card recovers");
+    assert.equal(prRefetchInterval({ data: undefined, error: new Error("Request timed out") }, 30_000), 30_000, "initial timeout keeps polling");
+    assert.equal(prRefetchInterval({ data: { state: "open" }, error: new Error("github_rate_limited: limit used up") }, 30_000), 30_000, "rate limit keeps polling");
+    assert.equal(prRefetchInterval({ data: { state: "open" }, error: new Error("github_error: 502") }, 30_000), 30_000, "transient forge error keeps polling");
+    assert.equal(prRefetchInterval({ data: undefined, error: new Error("pr_no_provider: unsupported") }, 30_000), false, "permanent refusal stops polling");
+    assert.equal(prRefetchInterval({ data: { state: "open" }, error: new Error("github_unauthorized: bad token") }, 30_000), false, "auth refusal stops polling");
+    assert.equal(prRefetchInterval({ data: { state: "open" }, error: new Error("github_not_found: 404") }, 30_000), false, "not found stops polling");
     const lintFailed = [{ name: "lint", status: "failed" as const }, { name: "test", status: "passed" as const }, { name: "e2e", status: "failed" as const }];
     assert.equal(
       fixPrompt({ repo: "a/b", number: 5, head: "fix/login", base: "main", mergeable: true, checks: lintFailed }),

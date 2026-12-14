@@ -206,3 +206,26 @@ export function fixPrompt(s: Pick<PrStatus, "repo" | "number" | "head" | "base" 
 
 /** Read again while it can still change. */
 export const prLive = (state: PrStatus["state"] | undefined) => state !== "merged" && state !== "closed";
+
+/** Refusals that polling again will not clear: a bad address, an unsupported
+ *  host, or a token the forge refused for this PR. */
+const PERMANENT_PR_ERROR = /^(?:pr_bad_url|pr_no_provider|github_unauthorized|github_not_found):/;
+
+/** Whether an error reading a PR is permanent (polling again won't help). */
+export function isPermanentPrError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return PERMANENT_PR_ERROR.test(msg);
+}
+
+/** Next polling interval for a PR status query, or `false` to stop.
+ *  Settled PRs (merged/closed) and permanent refusals stop polling; transient
+ *  failures (timeouts, network drops, rate limits, 5xx) keep polling so the
+ *  card recovers without a page reload. */
+export function prRefetchInterval(
+  state: { data?: Pick<PrStatus, "state">; error: unknown },
+  intervalMs: number,
+): number | false {
+  if (!prLive(state.data?.state)) return false;
+  if (state.error && isPermanentPrError(state.error)) return false;
+  return intervalMs;
+}

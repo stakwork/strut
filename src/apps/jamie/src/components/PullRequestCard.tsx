@@ -9,10 +9,10 @@
 // the job reported.
 import { createContext, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, GitMerge, GitPullRequest, Wrench } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, GitMerge, GitPullRequest, RefreshCw, Wrench } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { canFix, canMerge, checksLine, mergeBlock, fixPrompt, prIconColor, prKey, prLive, prPill, type PrRef, type PrStatus } from "../lib/pr";
+import { canFix, canMerge, checksLine, mergeBlock, fixPrompt, prIconColor, prKey, prLive, prPill, prRefetchInterval, type PrRef, type PrStatus } from "../lib/pr";
 import { modelParams, sendRefusal } from "../lib/chat";
 import { jobViewQuery, useModelPick } from "../hooks";
 import type { ConversationPr, JobView } from "../lib/types";
@@ -37,14 +37,14 @@ export function usePullRequest(pr: PrRef) {
     queryKey: prQueryKey(pr),
     queryFn: () => client.run<PrStatus>("git/pull-request-status", { url: pr.url }),
     staleTime: 15_000,
-    retry: false,
-    refetchInterval: (q) => (q.state.error || !prLive(q.state.data?.state) ? false : LIVE_MS),
+    refetchInterval: (q) => prRefetchInterval(q.state, LIVE_MS),
+    refetchOnWindowFocus: (q) => prRefetchInterval(q.state, LIVE_MS) !== false,
   });
 }
 
 /** Live PR statuses for a list of PRs (e.g. a sidebar row), sharing the
- *  React Query cache with `PullRequestCard`. Settled PRs (merged/closed) stop
- *  refetching; errors or pending reads leave the entry undefined. */
+ *  React Query cache with `PullRequestCard`. Settled PRs (merged/closed) and
+ *  permanent refusals stop refetching; transient failures keep retrying. */
 export function usePullRequestStatuses(prs: readonly ConversationPr[]): ReadonlyMap<string, PrStatus | undefined> {
   const client = useStrutClient();
   const unique: ConversationPr[] = [];
@@ -60,8 +60,7 @@ export function usePullRequestStatuses(prs: readonly ConversationPr[]): Readonly
       queryKey: prQueryKey(p),
       queryFn: () => client.run<PrStatus>("git/pull-request-status", { url: p.url }),
       staleTime: (q: { state: { data?: PrStatus } }) => (q.state.data && !prLive(q.state.data.state) ? Infinity : 60_000),
-      retry: false,
-      refetchInterval: (q: { state: { error: unknown; data?: PrStatus } }) => (q.state.error || !prLive(q.state.data?.state) ? false : SIDEBAR_LIVE_MS),
+      refetchInterval: (q: { state: { error: unknown; data?: PrStatus } }) => prRefetchInterval(q.state, SIDEBAR_LIVE_MS),
     })),
   });
   const map = new Map<string, PrStatus | undefined>();
@@ -131,6 +130,17 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
           #{pr.number}
         </button>
         {s && <Pill tone={pill.tone}>{pill.label}</Pill>}
+        <button
+          type="button"
+          onClick={() => void status.refetch()}
+          disabled={status.isFetching}
+          title="Refresh pull request"
+          aria-label="Refresh pull request"
+          data-testid="pr-refresh"
+          className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+        >
+          <RefreshCw className={cn("size-3", status.isFetching && "animate-spin")} />
+        </button>
       </div>
       <div className="truncate px-3 pb-2 pt-0.5 text-xs text-muted-foreground">
         {pr.repo}
@@ -139,7 +149,19 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
       </div>
 
       {status.isPending && <p className="border-t px-3 py-2 text-xs text-muted-foreground">Reading it…</p>}
-      {status.isError && <div className="border-t px-3 py-2"><Notice>Can't read it: {said(status.error)}</Notice></div>}
+      {status.isError && (
+        <div className="flex items-center justify-between gap-2 border-t px-3 py-2">
+          <Notice>Can't read it: {said(status.error)}</Notice>
+          <button
+            type="button"
+            onClick={() => void status.refetch()}
+            disabled={status.isFetching}
+            className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50"
+          >
+            {status.isFetching ? "Refreshing…" : "Try again"}
+          </button>
+        </div>
+      )}
 
       {s && s.checks.length > 0 && (
         <div className="border-t px-3 py-2" data-testid="pr-checks">
