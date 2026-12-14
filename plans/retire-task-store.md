@@ -44,6 +44,10 @@ custom step, the old store's counts and the public view were read on both:
 Peel's teleop was the last live user. It was brought to strut-teleop `main`
 and its `mower-rescue` moved into the package on 2026-12-14.
 
+**No other box has work by people or the package** (the owner,
+2026-12-14). So there is nothing left to move anywhere, and nothing to
+check elsewhere.
+
 **What the old store still does today:**
 - It catches the asks the package does not take: a kind of work the package
   does not hold, a run anyone may start (a public run), and a run another
@@ -100,8 +104,9 @@ The package calls these. They are strut's and they stay:
 Three pieces of 3 and 4 are wired up inside the code being deleted. They
 are kept, and move beside the code they belong to in `src/payments/`:
 
-- the four payout routes (`/tasks/payouts*`), which are defined in the old
-  store's routes file;
+- the four payout routes, which are defined in the old store's routes file.
+  Stakwork's Payments tab calls them through the four steps, so they keep
+  their paths (`/tasks/payouts*`) and nothing about them changes;
 - the invite service, which is switched on as part of setting up the old
   store's routes;
 - the wallet a worker's page call carries (their payouts door and Sphinx
@@ -113,8 +118,8 @@ app's `tasks:` to a package (`src/tasks/app-types.ts`) move out the same way.
 
 **The files on disk stay where they are.** `<dataDir>/tasks/invites.json` is
 the invite service's own file and is in use: it holds every web invite's
-sign-in, the package's invites included. `tasks.db` is what the package's
-`migrate` reads on a box that has not moved yet. Nobody archives that folder
+sign-in, the package's invites included. `tasks.db` is read by nothing after
+this; it stays as the record of what was there. Nobody archives that folder
 whole.
 
 ## What goes
@@ -134,11 +139,16 @@ whole.
 - In the three agent workflows: the `task/*` grants and their `approve`
   entries. Also strut#1294's filter in `src/agent-tools.ts`.
 - In `createStrut`: the options `tasks` and `tasksApp`, and a host's own
-  `services.tasks`. No host passes one. `"tasksApp": false` in a host's
-  config file is still accepted and changes nothing.
+  `services.tasks`. No host sets any of them.
 - The kit's default of `task/<job>` for a page that names no package, and
   the web UI's link from a run waiting on `task:<id>`.
 - `src/payments/levels.ts` (XP), which only the store reads.
+- The welcome the store sends a worker who already had Peel
+  (`welcomeWorker`). Support's own welcome to a new contact is not the
+  store's and stays.
+- **In the package:** `migrate`, its helper `_move.ts` and their tests
+  (about 1,400 lines). Every box that had tasks has moved, so it has
+  nothing left to do.
 - The text: `App`'s "Worker apps" (down to how a page names a package and
   uses the hooks), "Tasks a visitor pays for" and its journey example;
   `Workflow Builder`'s "When a workflow asks a person"; `Orchestrator`'s
@@ -169,29 +179,24 @@ whole.
   XP and levels, a paid public run that asks people, and a member's own
   kinds of work paid from their own account. The package left the first
   three out on purpose. It builds the others when someone asks.
-- **Support's welcome to a new worker** is sent by the store, so on a box
-  with the package it is not sent today either. After this it is sent
-  nowhere until it has a rule of its own for who is new.
+- **A worker who already had Peel gets no welcome from Support.** That one
+  welcome was the store's, so a box with the package does not send it today
+  either. Someone who joins by a new Peel invite is still welcomed: that is
+  Support's own.
 
 ## Order of work
 
 1. **Outside strut, first.** The package's checks run against strut `main`,
    so these merge before strut's deletion does:
-   - stakwork/stakwork: its test of moving a box builds the old store
-     through strut's routes. It gets the old store as files instead
-     (`tasks.db`, `invites.json`), made while strut still has the store.
-     Its unused `WORKER_APP_STEPS` goes, and its README stops saying strut
-     answers what it does not hold.
+   - stakwork/stakwork: `migrate`, `_move.ts` and their tests go (the tests
+     build the old store through strut's routes), with the admin page's
+     grant of `migrate` and the unused `WORKER_APP_STEPS`. Its README stops
+     saying strut answers what it does not hold.
    - strut-teleop: one journey fixture (`rescue-phone-sim.yaml`) uses
      `stakwork/stakwork/pay` instead of `task/adjust`.
    - stadeum: `scripts/promote.sh` stops promoting `stakwork/strut-workers`,
      and that repository is archived.
-2. **The box check, as a script in this repo.** What was run by hand on
-   2026-12-14: given a box's address and key, it reads every workflow
-   version, every app's grants and sources, every custom step, the old
-   store's counts and the public view, and lists what still names a step
-   that is going. It writes nothing.
-3. **Strut: the deletion**, one pull request. Proved by:
+2. **Strut: the deletion**, one pull request. Proved by:
    - a package's worker step on a strut with no store still withdraws and
      still knows its person's address;
    - Stakwork's Payments tab reads and saves payouts;
@@ -200,26 +205,27 @@ whole.
    - a `human` step with no package, with a kind of work nobody holds, and
      in a public run each fail with their message;
    - the package's whole suite against the branch.
-4. **Before the release reaches `stable`:** the check runs on every other
-   box that follows `stable`, by an admin who has its key. Anything it lists
-   is fixed or accepted first.
-5. **The boxes take the release.**
+3. **The boxes take the release.** After it, peel.stadeum.ai and
+   stakwork.stadeum.ai are checked by hand: a worker takes and hands in a
+   task, an admin OKs it and it is paid, a withdrawal goes out, and a new
+   invite signs its person in.
 
 ## After this plan
 
 - **Customers** (the rework of stakwork/stakwork#18). It is built on the
   pay door. The calls it still needs there (opening an account, a hand
   deposit or refund, Add sats, the statement) are its own change to strut.
-- **Support's welcome**, with a rule for who is new.
 - **Support's steps into the package**, as its README lists.
 
-## Open questions, each with a default
+## Decided
 
-1. **The payout routes' paths.** Default: left as `/tasks/payouts*`, since
-   only the four steps call them. Otherwise `/payouts*`.
-2. **A worker page with no `worker:` line.** Default: refused when
-   published. Otherwise strut fills in the box's package, which also needs
-   each `task/<job>` grant read as the package's step of that name.
-3. **The other boxes.** Default: the check is run on each before the
-   release is promoted, and the pull request lists them with what it found.
-   Someone who knows the fleet names them.
+- **The payout routes stay as they are** (the owner, 2026-12-14: "that is
+  fine"). The package uses them.
+- **Nothing deprecated is left behind** (the owner, 2026-12-14). The one
+  thing kept for the old store is the redirect of old Tasks links, because
+  workers have them saved. Otherwise no option or alias stays:
+  - a worker page names its package, and one that grants a `task/*` step
+    is refused when published. Strut does not fill the package in;
+  - the options `tasks` and `tasksApp` go outright;
+  - the package's `migrate` goes with the store.
+- **No other box is checked**, since none has work by people.
