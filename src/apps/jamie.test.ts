@@ -31,7 +31,7 @@ import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, 
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
-import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
+import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { conceptsReadBy, conversationDeliverables, conversationLive, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
 
@@ -1037,6 +1037,81 @@ describe("strut/jamie — the pure parts", () => {
     // Someone else's card in a shared conversation: whose ask it was, by name.
     assert.equal(waitingFor("evanfeenstra-cd06a17ecfb5779b4a71"), "Waiting for evanfeenstra to decide: it was their ask.");
     assert.equal(waitingFor(undefined), "Waiting for the person who asked to decide.");
+  });
+
+  it("stepLabel: follows Naming Concepts for knowledge/* steps and formats other steps normally", () => {
+    assert.equal(stepLabel("knowledge/add-page"), "Knowledge · add concept");
+    assert.equal(stepLabel("knowledge/edit-page"), "Knowledge · edit concept");
+    assert.equal(stepLabel("knowledge/write-pages"), "Knowledge · write concepts");
+    assert.equal(stepLabel("graph/create-node"), "Graph · create node");
+    assert.equal(stepLabel("package/install"), "Package · install");
+    assert.equal(stepLabel("exec"), "exec");
+  });
+
+  it("conceptProposalTarget and conceptGraphConfig: pending add, applied add, rejected add, edit, and non-PARENT_OF edges", () => {
+    // Pending knowledge/add-page under Job
+    const addTarget = conceptProposalTarget("knowledge/add-page", {
+      source_ref_id: "root",
+      edge_type: "PARENT_OF",
+      target_type: "Concept",
+      target_data: { name: "senza-lnd Deprecated", docs: "Long enough docs." },
+    });
+    assert.deepEqual(addTarget, {
+      kind: "add",
+      parentRefId: "root",
+      name: "senza-lnd Deprecated",
+      edgeType: "PARENT_OF",
+    });
+
+    assert.deepEqual(conceptGraphConfig(addTarget!, "pending"), {
+      refId: "root",
+      knowledgeRefId: "root",
+      proposed: {
+        id: PROPOSED_CONCEPT_ID,
+        name: "senza-lnd Deprecated",
+        nodeType: "Concept",
+        edgeType: "PARENT_OF",
+        badge: "New",
+      },
+    });
+
+    assert.equal(conceptGraphConfig(addTarget!, "rejected")?.proposed?.badge, "Not added");
+
+    // Applied knowledge/add-page centres on the newly created Concept ref_id
+    const appliedTarget = conceptProposalTarget(
+      "knowledge/add-page",
+      { source_ref_id: "root", edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Old" } },
+      { resultOutput: { target_ref_id: "new-id" }, edits: { name: "Browser" } },
+    );
+    assert.equal(appliedTarget?.refId, "new-id");
+    assert.deepEqual(conceptGraphConfig(appliedTarget!, "applied"), {
+      refId: "new-id",
+      knowledgeRefId: "new-id",
+    });
+
+    // knowledge/edit-page centres on the Concept with Editing badge while pending
+    const editTarget = conceptProposalTarget("knowledge/edit-page", { ref_id: "setup" });
+    assert.deepEqual(editTarget, { kind: "edit", refId: "setup" });
+    assert.deepEqual(conceptGraphConfig(editTarget!, "pending"), {
+      refId: "setup",
+      knowledgeRefId: "setup",
+      centerBadge: "Editing",
+    });
+    assert.deepEqual(conceptGraphConfig(editTarget!, "applied"), {
+      refId: "setup",
+      knowledgeRefId: "setup",
+    });
+
+    // Non-Concept proposals return null
+    assert.equal(conceptProposalTarget("package/install", { package: "a/b" }), null);
+    assert.equal(conceptProposalTarget("graph/create-triplet", { source_ref_id: "a", edge_type: "ABOUT", target_type: "Person" }), null);
+
+    // otherEdges filters PARENT_OF and sorts by count descending
+    assert.deepEqual(otherEdges({ PARENT_OF: 3, "<-PARENT_OF": 1, "<-ACCESSED": 42, ABOUT: 5, "<-DERIVED_FROM": 5 }), [
+      { type: "ACCESSED", direction: "in", count: 42 },
+      { type: "ABOUT", direction: "out", count: 5 },
+      { type: "DERIVED_FROM", direction: "in", count: 5 },
+    ]);
   });
 
   it("an attached file: an image a thumbnail, text to read, the rest a chip; nothing without a path", () => {

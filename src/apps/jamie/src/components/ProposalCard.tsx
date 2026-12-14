@@ -27,9 +27,12 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { Tone } from "../lib/jobs";
 import type { CardField, EditableField, Proposal, ProposalBrief, ProposalStatus } from "../lib/types";
-import { ADMIN_MUST_APPROVE, acceptLook, waitingFor } from "../lib/proposals";
+import { ADMIN_MUST_APPROVE, acceptLook, conceptProposalTarget, stepLabel, waitingFor } from "../lib/proposals";
 import { useReadOnly } from "../viewer";
+import { ConceptTreePreview } from "./ConceptTreePreview";
 import { Notice, Pill, errorText } from "./bits";
+
+export { stepLabel };
 
 /** About two lines of the card's summary: a longer one is cut there until Details opens. */
 const SUMMARY_CLAMP = 140;
@@ -45,13 +48,6 @@ const STATUS: Record<ProposalStatus, { label: string; tone: Tone }> = {
 const WAITING_ON_ADMIN: { label: string; tone: Tone } = { label: "Waiting on an admin", tone: "attention" };
 /** Pending, in a thread its viewer only reads: not theirs to decide. */
 const WAITING: { label: string; tone: Tone } = { label: "Waiting", tone: "attention" };
-
-/** `graph/create-node` → "Graph · create node". */
-export const stepLabel = (step: string) => {
-  const [ns, name] = step.includes("/") ? [step.slice(0, step.indexOf("/")), step.slice(step.indexOf("/") + 1)] : ["", step];
-  const words = name.replace(/[-_]/g, " ");
-  return ns ? `${ns[0]!.toUpperCase()}${ns.slice(1)} · ${words}` : words;
-};
 
 /** A card's fields, label beside value; a danger's label in the colour of an error. */
 function Fields({ fields }: { fields: CardField[] }) {
@@ -169,8 +165,12 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
     try {
       const out = await client.run<Proposal>("proposal/decide", { id: brief.id, action, ...(edits ? { edits } : {}) });
       qc.setQueryData(key, out);
-      if (out.status === "applied") setEditing(false);
-      else if (edits && out.status === "failed") setNote(out.result?.error ?? "Failed to apply proposal.");
+      if (out.status === "applied") {
+        setEditing(false);
+        if ((p?.step ?? brief.step).startsWith("knowledge/") || p?.step === "graph/create-triplet") {
+          void qc.invalidateQueries({ queryKey: ["strut", "concept-tree"] });
+        }
+      } else if (edits && out.status === "failed") setNote(out.result?.error ?? "Failed to apply proposal.");
     } catch (err) {
       setNote(errorText(err));
       void qc.invalidateQueries({ queryKey: key });
@@ -180,6 +180,7 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
   };
 
   if (replaced) return null;
+  const conceptTarget = conceptProposalTarget(p?.step ?? brief.step, p?.input, { resultOutput: p?.result?.output, edits: p?.decision?.edits });
   const showEdit = editing && canEdit;
   const reason = p?.decision?.reason && status === "rejected" ? p.decision.reason : undefined;
   const outcome = status === "applied" ? p?.result?.outcome : undefined;
@@ -223,6 +224,7 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
                   {summary}
                 </p>
               )}
+              {conceptTarget && <ConceptTreePreview target={conceptTarget} status={status} />}
               {dangers.length ? <Fields fields={dangers} /> : null}
               {reason && <p className="text-xs text-muted-foreground">Reason: {reason}</p>}
               {p?.result?.error && <p className="text-xs text-rose-600 dark:text-rose-400">{p.result.error}</p>}

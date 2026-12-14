@@ -50,7 +50,7 @@ export {
   type Provenance, type ProvenanceMoment, type ProvenanceSubject, type ProvenanceCall,
 } from "./lib/provenance";
 export { NodeSearch, type NodeSearchProps } from "./components/NodeSearch";
-export { NodeGraph, type NodeGraphProps } from "./components/NodeGraph";
+export { NodeGraph, type NodeGraphProps, type ProposedNode } from "./components/NodeGraph";
 export { RunGraph, type RunGraphSelection } from "./components/run-graph/RunGraph";
 export { RunGraphNodeReader, NodeReaderBody } from "./components/run-graph/NodeReader";
 export { AgentTrace, AGENT_TRACE_INTERVAL_MS, type AgentTraceProps } from "./components/agent-trace/AgentTrace";
