@@ -176,11 +176,11 @@ function Knowledge() {
 
   const linked = input?.node ?? input?.concept;
 
-  /** Move selection and graph centre to `n`, syncing sidebar and host link. */
+  /** Move selection (and optionally graph centre) to `n`, syncing sidebar and host link. */
   const applySelection = useCallback(
-    (n: Picked, opts: { from?: "link" } = {}) => {
+    (n: Picked, opts: { from?: "link"; keepCentre?: boolean } = {}) => {
       setSel(n);
-      setCentre(n.ref_id);
+      if (!opts.keepCentre) setCentre(n.ref_id);
       if (n.node_type) setOpenType(n.node_type);
       if (n.node_type === TREE_TYPE && tree) {
         const above = opening(pathToRoot(tree, n.ref_id) ?? [n.ref_id]).filter((k) => !open.has(k));
@@ -197,9 +197,9 @@ function Knowledge() {
     [tree, open, setOpenList, host, link, linked],
   );
 
-  /** Pick `n`: into the card, the graph round it, the history, revealed in the sidebar, reported. */
+  /** Pick `n`: into the card, the graph round it (unless `keepCentre`), the history, revealed in the sidebar, reported. */
   const pick = useCallback(
-    (n: Picked, opts: { from?: "link"; quiet?: boolean } = {}) => {
+    (n: Picked, opts: { from?: "link"; quiet?: boolean; keepCentre?: boolean } = {}) => {
       setChanges(false);
       setDreams(false);
       setCreating(false);
@@ -253,7 +253,7 @@ function Knowledge() {
     }
     const first = tree.roots[0] ?? tree.unplaced[0];
     // Narrow, the start opens on the graph: the card would take the page.
-    if (!sel && first) pick({ ref_id: first, node_type: TREE_TYPE, name: tree.nodes[first]!.name }, { from: "link", quiet: narrow });
+    if (!sel && !centre && first) pick({ ref_id: first, node_type: TREE_TYPE, name: tree.nodes[first]!.name }, { from: "link", quiet: narrow });
     // Only a new link or a fresh tree moves the selection.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tree, linked, openState.loaded]);
@@ -400,8 +400,12 @@ function Knowledge() {
         selected={sel?.ref_id ?? null}
         height={Math.max(320, graphH)}
         className="rounded-none border-0"
-        // A tap moves to the node: the graph is drawn again round it, with its neighbours.
-        onSelect={(n) => pick(n)}
+        // Select without re-centring so boxes stay in their spots until manually moved.
+        onSelect={(n) => pick(n, { keepCentre: true })}
+        onDeselect={() => {
+          setSel(null);
+          setCard(false);
+        }}
       />
     );
   }

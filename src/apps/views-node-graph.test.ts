@@ -11,6 +11,7 @@ import {
 } from "./views/src/lib/node-graph-filter.js";
 import {
   columnForNeighbor,
+  DEFAULT_GROUP_LIMIT,
   DEFAULT_MAX_NODES,
   edgeGroupsFromCounts,
   expandNeighborhood,
@@ -175,7 +176,7 @@ describe("NodeGraph edge-grouped swimlane layout", () => {
     assert.equal(layout.crossEdges.length, 0);
   });
 
-  it("paginates dense swimlanes at defaultLimit, keeps expanded nodes visible, and supports collapsing", () => {
+  it("sizes dense swimlanes to defaultLimit with immediate scrolling and supports collapsing", () => {
     const nodes: LayoutNodeInput[] = [
       { ref_id: "job", node_type: "Concept", name: "Job", degree: 10, col: 0 },
       ...Array.from({ length: 10 }, (_, i) => ({
@@ -205,9 +206,10 @@ describe("NodeGraph edge-grouped swimlane layout", () => {
 
     const col1Lane = layout.lanes.find((l) => l.col === 1)!;
     assert.equal(col1Lane.totalCount, 10);
-    assert.equal(col1Lane.shownCount, 4);
-    assert.equal(col1Lane.hiddenCount, 6);
-    assert.ok(layout.nodePositions.has("child-9"), "expanded node stays visible despite pagination");
+    assert.equal(col1Lane.shownCount, 10);
+    assert.equal(col1Lane.hiddenCount, 0);
+    assert.equal(col1Lane.scrollable, true);
+    assert.ok(layout.nodePositions.has("child-9"), "expanded node stays present in scrollable lane");
     assert.ok(layout.nodePositions.has("grandchild"), "2nd-hop child is placed in col +2");
     assert.equal(layout.crossEdges.length, 1);
     assert.equal(layout.crossEdges[0]!.type, "DERIVED_FROM");
@@ -222,6 +224,7 @@ describe("NodeGraph edge-grouped swimlane layout", () => {
     });
     assert.equal(collapsed.lanes.length, 1);
     assert.equal(collapsed.lanes[0]!.collapsed, true);
+    assert.equal(collapsed.lanes[0]!.scrollable, false);
     assert.ok(!collapsed.nodePositions.has("grandchild"));
   });
 
@@ -251,6 +254,62 @@ describe("NodeGraph edge-grouped swimlane layout", () => {
     assert.equal(col2[0]!.parentId, "a");
     assert.equal(col2[1]!.parentId, "z");
     assert.ok(col2[0]!.y < col2[1]!.y);
+  });
+
+  it("makes >5-item groups immediately scrollable at 5-item height and merges same-edge outer-column items", () => {
+    assert.equal(DEFAULT_GROUP_LIMIT, 5);
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "root", node_type: "Concept", name: "Root", degree: 12, col: 0 },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        ref_id: `run-${i}`,
+        node_type: "StrutRun",
+        name: `Run ${String(i).padStart(2, "0")}`,
+        degree: 2,
+        from: "root",
+        col: -1,
+        edgeType: "ACCESSED",
+      })),
+      ...Array.from({ length: 12 }, (_, i) => ({
+        ref_id: `sess-${i}`,
+        node_type: "StrutAgentSession",
+        name: `Session ${String(i).padStart(2, "0")}`,
+        degree: 1,
+        from: `run-${i}`,
+        col: -2,
+        edgeType: "IN_SESSION",
+      })),
+    ];
+    const links: GraphLink[] = [
+      ...Array.from({ length: 12 }, (_, i) => ({ source: `run-${i}`, target: "root", type: "ACCESSED" })),
+      ...Array.from({ length: 12 }, (_, i) => ({ source: `sess-${i}`, target: `run-${i}`, type: "IN_SESSION" })),
+    ];
+
+    const layout = layoutSwimlanes({ rootId: "root", nodes, links });
+    const col1 = layout.lanes.filter((l) => l.col === -1);
+    const col2 = layout.lanes.filter((l) => l.col === -2);
+    assert.equal(col1.length, 1);
+    assert.equal(col1[0]!.totalCount, 12);
+    assert.equal(col1[0]!.shownCount, 12);
+    assert.equal(col1[0]!.hiddenCount, 0);
+    assert.equal(col1[0]!.scrollable, true);
+
+    // Sized to 5 items (same height as a 5-item non-scrollable lane).
+    const fiveOnly = layoutSwimlanes({
+      rootId: "root",
+      nodes: nodes.slice(0, 6),
+      links: links.slice(0, 5),
+    });
+    const fiveLane = fiveOnly.lanes.find((l) => l.col === -1)!;
+    assert.equal(fiveLane.scrollable, false);
+    assert.equal(col1[0]!.height, fiveLane.height);
+
+    // Outer column items sharing IN_SESSION merge into one scrollable swimlane (not 12 separate 1-item boxes).
+    assert.equal(col2.length, 1);
+    assert.equal(col2[0]!.edgeType, "IN_SESSION");
+    assert.equal(col2[0]!.totalCount, 12);
+    assert.equal(col2[0]!.shownCount, 12);
+    assert.equal(col2[0]!.scrollable, true);
+    assert.equal(col2[0]!.height, fiveLane.height);
   });
 });
 
@@ -307,8 +366,9 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     const arrPos = layout.nodePositions.get("arrhythmia")!;
     assert.ok(trialPos.y >= cardPos.y + cardPos.height, "col 0 swimlane stacks below centre card without overlapping");
     assert.ok(trialPos.x < arrPos.x, "incoming ABOUT documents sit left of arrhythmia");
+    const arrLane = layout.lanes.find((l) => l.col === 1)!;
     const aboutTrunk = layout.trunkEdges.find((e) => e.edgeType === "ABOUT")!;
-    assert.equal(aboutTrunk.target, "arrhythmia");
+    assert.equal(aboutTrunk.target, arrLane.id);
     assert.equal(aboutTrunk.side, "incoming");
   });
 
@@ -360,9 +420,9 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     const browserLane = layout.lanes.find((l) => l.col === 0)!;
     const childLane = layout.lanes.find((l) => l.col === 1)!;
 
-    assert.equal(layout.trunkEdges.find((e) => e.source === orchLane.id)?.target, "job");
+    assert.equal(layout.trunkEdges.find((e) => e.source === orchLane.id)?.target, jobLane.id);
     assert.equal(layout.trunkEdges.find((e) => e.source === jobLane.id)?.target, "pod");
-    assert.equal(layout.trunkEdges.find((e) => e.target === browserLane.id)?.source, "job");
+    assert.equal(layout.trunkEdges.find((e) => e.target === browserLane.id)?.source, jobLane.id);
     assert.equal(layout.trunkEdges.find((e) => e.target === childLane.id)?.source, "pod");
 
     // Collapsing Job's lane hides both Orchestrator (col -2) and Browser (col 0), while keeping Pod and Pod Setup.
@@ -406,8 +466,9 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     const call = layout.nodePositions.get("call1")!;
     const sess = layout.nodePositions.get("sess1")!;
     assert.ok(call.x < sess.x, "IN_SESSION target is to the right of StrutToolCall");
+    const callLane = layout.lanes.find((l) => l.col === -1)!;
     const sessTrunk = layout.trunkEdges.find((e) => e.edgeType === "IN_SESSION")!;
-    assert.equal(sessTrunk.source, "call1");
+    assert.equal(sessTrunk.source, callLane.id);
     assert.equal(sessTrunk.side, "outgoing");
   });
 
@@ -506,8 +567,9 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     assert.deepEqual(rightEdgeTypes, ["PARENT_OF"]);
     const accessedLane = layout.lanes.find((l) => l.edgeType === "ACCESSED")!;
     assert.equal(accessedLane.totalCount, 50);
-    assert.equal(accessedLane.shownCount, 6);
-    assert.equal(accessedLane.hiddenCount, 44);
+    assert.equal(accessedLane.shownCount, 50);
+    assert.equal(accessedLane.hiddenCount, 0);
+    assert.equal(accessedLane.scrollable, true);
   });
 });
 
