@@ -8,7 +8,8 @@
  */
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { randomBytes } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { RunSummary } from "../core.js";
@@ -40,7 +41,7 @@ const STORE = `const load = (ctx) => ((globalThis.__acmeDesk ??= {})[ctx.service
 const step = (type: string, flags: string, input: string, body: string) =>
   `import { z, defineStep } from "strut";\n${STORE}\nexport default defineStep({ type: ${JSON.stringify(type)}, ${flags} input: ${input}, output: z.any(), async run(cfg, ctx) {${body}} });\n`;
 /** What the step finds on its bag: what a visitor's call never carries, and what a worker's does. */
-const BAG = `const s = ctx.services ?? {}; return { actor: ctx.actor ?? null, wake: typeof s.parking?.wake, artifacts: typeof s.artifacts?.write, payouts: !!s.payouts, storeCalls: typeof s.tasks?.next };`;
+const BAG = `const s = ctx.services ?? {}; return { actor: ctx.actor ?? null, wake: typeof s.parking?.wake, artifacts: typeof s.artifacts?.write, payouts: !!s.payouts };`;
 
 const PEOPLE: Record<string, string> = {
   "strut.yaml": "package: acme/people\nversion: 0.1.0\nrequires:\n  invites: true\nprovides:\n  human:\n    ask: ask\n    settled: settled\n  worker: [answer, whoami, invited]\n",
@@ -139,7 +140,6 @@ describe("a package's worker steps, through the public door", () => {
       privacyWorkflows: false,
       mediaWorkflows: false,
       stt: false,
-      tasksApp: false,
     });
     const res = await req("/packages/install", { method: "POST", headers: auth, body: JSON.stringify({ ref: `file:${await writeTree(join(root, "src", "people"), PEOPLE)}` }) });
     assert.equal(res.status, 201, await res.clone().text());
@@ -159,7 +159,20 @@ describe("a package's worker steps, through the public door", () => {
     restoreEnv?.();
   });
 
-  it("Tasks out of the public view opens the package's worker page: a saved Tasks link, and an old invite's", async () => {
+  /** A web invite as staff made one while strut kept a task store of its
+   *  own: its note on disk, made by no package, opening the old Tasks page. */
+  const oldWebInvite = async (name: string) => {
+    const code = `link_${randomBytes(9).toString("hex")}`;
+    const short = randomBytes(8).toString("base64url");
+    const file = join(strut.dataDir, "tasks", "invites.json");
+    const notes = JSON.parse(await readFile(file, "utf8").catch(() => "{}")) as Record<string, unknown>;
+    notes[code] = { short, signIn: { app: "strut/tasks", name }, createdAt: new Date().toISOString() };
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, JSON.stringify(notes));
+    return { code, short };
+  };
+
+  it("an old Tasks link opens the package's worker page: a saved link, and an old invite's", async () => {
     // A page a worker saved: what the host reads, then the page itself.
     const info = await req("/public/apps/strut/tasks");
     assert.equal(info.status, 200, await info.clone().text());
@@ -167,41 +180,30 @@ describe("a package's worker steps, through the public door", () => {
     const doc = await req("/public/apps/strut/tasks/document");
     assert.equal(doc.status, 200);
     assert.match(await doc.text(), /<meta name="strut-worker" content="acme\/people">/);
-    // A web invite staff made in strut's own Workers app, never opened: its link still opens Tasks, which is the package's page now.
-    const made = await req("/tasks/invites", { method: "POST", headers: auth, body: JSON.stringify({ peel: false, name: "Ada" }) });
-    assert.ok(made.ok, await made.clone().text());
-    const { shortLink, app } = (await made.json()) as { shortLink: string; app: string };
-    assert.equal(app, "strut/tasks");
-    const open = await req(new URL(shortLink).pathname, { redirect: "manual" });
+    // The page a worker saved before that, by its older name.
+    assert.equal(((await (await req("/public/apps/strut/worker")).json()) as { name: string }).name, APP);
+    // A web invite made before, never opened: its link still opens Tasks, which is the package's page now.
+    const { short } = await oldWebInvite("Ada");
+    const open = await req(`/public/i/${short}`, { redirect: "manual" });
     assert.equal(open.status, 302);
     assert.equal(new URL(open.headers.get("location")!).searchParams.get("app"), "strut/tasks");
     // Nothing else stands in for anything.
     assert.equal((await req("/public/apps/acme/people/drafts")).status, 404);
+    // And strut keeps no Tasks app of its own.
+    assert.equal(await strut.workspace.getApp("strut/tasks").catch(() => null), null);
   });
 
-  it("with the package's page standing in, Tasks counts as online: an old Workers page offers no Put Tasks online, and one pressed writes nothing", async () => {
-    const publicApps = async () => ((await (await req("/public-view", { headers: auth })).json()) as { surface: { apps: Array<{ name: string }> } }).surface.apps.map((a) => a.name);
-    const before = await publicApps();
-    // The Workers app's Tasks share (`staff/types`' `tasks`): online, so the page draws no button.
+  it("with the package's page standing in, an old Tasks link counts as online", async () => {
     const door = (strut.services as unknown as { publicView: PublicViewCapability }).publicView;
     assert.equal((await door.share("strut/tasks")).public, true);
     assert.equal((await door.share("acme/people/drafts")).public, false, "nothing else stands in for anything");
-    // A page from before this change still presses it: the same answer, and Tasks is not written back.
-    const online = await req("/tasks/online", { method: "POST", headers: auth });
-    assert.equal(online.status, 200, await online.clone().text());
-    assert.deepEqual(await online.json(), { app: "strut/tasks", public: true });
-    assert.deepEqual(await publicApps(), before);
-    assert.ok(!before.includes("strut/tasks"));
-    // So the stand-in stays: a saved Tasks link still opens the package's page.
-    assert.equal(((await (await req("/public/apps/strut/tasks")).json()) as { name: string }).name, APP);
+    const publicApps = ((await (await req("/public-view", { headers: auth })).json()) as { surface: { apps: Array<{ name: string }> } }).surface.apps.map((a) => a.name);
+    assert.ok(!publicApps.includes("strut/tasks"), "the view itself names the package's page alone");
   });
 
-  it("after the move, an old web invite's person lands on the package's page and comes in by the invite there", async () => {
-    // A web invite staff made in strut's own Workers app before the move, never opened.
-    const made = await req("/tasks/invites", { method: "POST", headers: auth, body: JSON.stringify({ peel: false, name: "Ada" }) });
-    assert.ok(made.ok, await made.clone().text());
-    const { code, shortLink } = (await made.json()) as { code: string; shortLink: string };
-    const short = new URL(shortLink).pathname.split("/public/i/")[1]!;
+  it("an old web invite's person lands on the package's page and comes in by the invite there", async () => {
+    // A web invite made while strut kept a task store, never opened.
+    const { code, short } = await oldWebInvite("Ada");
     // Its link opens Tasks with its code; the page the host loads for Tasks is the package's.
     const open = await req(`/public/i/${short}`, { redirect: "manual" });
     assert.equal(open.status, 302);
@@ -214,6 +216,9 @@ describe("a package's worker steps, through the public door", () => {
     // On the package's page, the package learns she came in by that invite: its work is hers to give.
     const invited = await call(ada.token, "acme/people/invited");
     assert.deepEqual(invited.result?.["invites"]?.map((i: { code: string; app: string }) => [i.code, i.app]), [[code, "strut/tasks"]], invited.error);
+    // Another browser that opens the same link is the same person.
+    const again = await keySignIn(req, short);
+    assert.equal(again.actor, ada.actor);
     // Somebody else on the same page came in by none.
     const bob = await keySignIn(req);
     assert.deepEqual((await call(bob.token, "acme/people/invited")).result, { invites: [] });
@@ -226,13 +231,13 @@ describe("a package's worker steps, through the public door", () => {
 
   it("a listed worker step runs with the server's services for a signed-in visitor: the wake, a run's files, the person's own doors", async () => {
     const worker = await keySignIn(req);
-    // The person's own payouts door is on the call; strut's own task store's worker calls, which take any actor, are not.
-    assert.deepEqual(await call(worker.token, "acme/people/whoami"), { result: { actor: worker.actor, wake: "function", artifacts: "function", payouts: true, storeCalls: "undefined" } });
+    // The person's own payouts door is on the call.
+    assert.deepEqual(await call(worker.token, "acme/people/whoami"), { result: { actor: worker.actor, wake: "function", artifacts: "function", payouts: true } });
   });
 
   it("a worker's step the package does not list keeps a visitor's few, and a step that is no worker's is not a visitor's", async () => {
     const worker = await keySignIn(req);
-    assert.deepEqual(await call(worker.token, "acme/people/unlisted"), { result: { actor: worker.actor, wake: "undefined", artifacts: "undefined", payouts: true, storeCalls: "function" } });
+    assert.deepEqual(await call(worker.token, "acme/people/unlisted"), { result: { actor: worker.actor, wake: "undefined", artifacts: "undefined", payouts: true } });
     assert.match((await call(worker.token, "acme/people/plain")).error ?? "", /step_run refused/);
   });
 

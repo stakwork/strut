@@ -24,8 +24,8 @@
  * UI's dot reads the live version's alone. A page and its viewer are one
  * caller: a burst is counted per (version, viewer, type), so thirty people
  * opening one dashboard is not a loop; the volume rules count the version's
- * calls whoever made them — but a WORKER's step's (`perViewer`, the `task/*`
- * steps of plans/human-steps.md §5.2) per viewer: a worker app's calls grow
+ * calls whoever made them — but a WORKER's step's (`perViewer`, a package's
+ * worker steps) per viewer: a worker app's calls grow
  * with its workers, and one worker calling too often is what to catch.
  *
  * KEPT ON DISK, so a restart loses next to nothing: with a `root` (the apps
@@ -319,8 +319,8 @@ function words(w: Seen): { message: string; fix: string } {
       if (w.perViewer) {
         const per = w.window === "1h" ? `an hour (the limit is ${L.volume.hour})` : `a minute (the limit is ${L.volume.minute})`;
         return {
-          message: `one viewer made ${w.peak} worker calls (task/*) in ${per}`,
-          fix: "A worker's page holds one task/next { wait } at a time — the kit's useTask does — and reads a task's files once; look for a loop calling task/* steps.",
+          message: `one viewer made ${w.peak} worker calls in ${per}`,
+          fix: "A worker's page holds one next { wait } at a time — the kit's useTask does — and reads a task's files once; look for a loop calling its package's worker steps.",
         };
       }
       return w.window === "1h"

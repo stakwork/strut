@@ -86,8 +86,8 @@ export interface PublicRunEntry {
   runId: string;
   /** The ledger's subject: `workflow:<name>`. */
   subject: string;
-  /** The run's cap, micro-dollars: the most it may spend, and what a paid
-   *  run may pay its workers out of (`fund`). Absent on a run that had none. */
+  /** The run's cap, micro-dollars: the most it may spend. Absent on a run
+   *  that had none. */
   cap?: Micros;
   /** Epoch ms it was admitted. */
   at: number;
@@ -96,9 +96,6 @@ export interface PublicRunEntry {
   token?: string;
   price?: Price;
   reserve?: Micros;
-  /** The pay of the tasks a paid run made, micro-dollars at the rate when
-   *  each was made: never above `cap` (`fund`). */
-  pay?: Micros;
 }
 
 export type Admission =
@@ -132,12 +129,6 @@ export interface PublicRunsOptions {
    *  lost is charged at. Without it, or for an item gone, nothing but the
    *  rule's cost part of a failed run. */
   price?: (subject: string) => Promise<Price | undefined>;
-  /** What a paid run owes beyond its log, in dollars (plans/visitor-tasks.md
-   *  §4): the pay of answers its `human` steps never returned as their cost
-   *  — it was cancelled, or failed, before the wake that replays them. Added
-   *  to the cost its end is charged, so a worker paid is always charged for.
-   *  A throw leaves the run uncharged, to be tried again. Left out: nothing. */
-  unreturned?: (workflow: string, runId: string) => Promise<number>;
   maxInFlight?: number;
   now?: () => number;
   /** When a run's charge failed at its end, the waits before it is tried
@@ -166,17 +157,6 @@ export interface PublicRuns {
   pending(workflow: string, runId: string): boolean;
   /** What the run was charged, once it was: micro-dollars. */
   charged(workflow: string, runId: string): Promise<Micros | undefined>;
-  /** Does this run pay for the people it asks (plans/visitor-tasks.md §3):
-   *  a run on file that set credit aside under a cap. */
-  paid(workflow: string, runId: string): boolean;
-  /** A task's pay, in micro-dollars, counted against a paid run's cap
-   *  BEFORE the task is made: a public run never owes its workers more than
-   *  it set aside. On file before it answers; `why` when it does not fit. */
-  fund(workflow: string, runId: string, pay: Micros): Promise<{ ok: true } | { ok: false; why: string }>;
-  /** The run WAITS for a person (src/park.ts): it holds no slot in flight
-   *  until its resume tracks it again. It stays on file, its hold open,
-   *  charged when it really ends. */
-  parked(workflow: string, runId: string): void;
   /** How many public runs this server counts in flight. */
   inFlight(): number;
   /** Boot: every run on file counts as in flight until `reconcile`. */
@@ -187,7 +167,7 @@ export interface PublicRuns {
   reconcile(
     live: (workflow: string, runId: string) => boolean,
     o?: { holds?: boolean },
-  ): Promise<Array<{ workflow: string; runId: string; action: "charged" | "dropped" | "failed" | "live" | "waiting" }>>;
+  ): Promise<Array<{ workflow: string; runId: string; action: "charged" | "dropped" | "failed" | "live" }>>;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -240,43 +220,6 @@ export function createPublicRuns(o: PublicRunsOptions): PublicRuns {
     flights.delete(k);
     for (const [kk, id] of keys) if (keyOf(kk.slice(0, kk.indexOf("\0")), id) === k) keys.delete(kk);
   };
-
-  const paid: PublicRuns["paid"] = (workflow, runId) => {
-    const e = onFile.get(keyOf(workflow, runId));
-    return !!e?.token && e.cap !== undefined;
-  };
-
-  // One at a time, as admission is: a `foreach` makes its tasks at once.
-  const fund: PublicRuns["fund"] = (workflow, runId, pay) =>
-    oneAtATime(async () => {
-      const e = onFile.get(keyOf(workflow, runId));
-      if (!e?.token || e.cap === undefined) return { ok: false as const, why: `run ${runId} set nothing aside to pay a person with` };
-      if (!Number.isFinite(pay) || pay < 0) return { ok: false as const, why: "a task's pay is 0 or more" };
-      const before = e.pay ?? 0;
-      if (before + pay > e.cap) {
-        return {
-          ok: false as const,
-          why: `this task pays ${usd(pay)} and the run has ${usd(Math.max(0, e.cap - before))} left of the ${usd(e.cap)} it set aside for its work`,
-        };
-      }
-      e.pay = before + pay;
-      try {
-        await save();
-      } catch (err) {
-        e.pay = before;
-        console.error(`[public-runs] recording the pay of ${workflow}/${runId} failed:`, err);
-        return { ok: false as const, why: "this server cannot record the task's pay just now — try again shortly" };
-      }
-      return { ok: true as const };
-    });
-
-  const parked: PublicRuns["parked"] = (workflow, runId) => {
-    flights.delete(keyOf(workflow, runId));
-  };
-
-  /** Is the run waiting for a person: its summary says so. */
-  const waits = async (workflow: string, runId: string): Promise<boolean> =>
-    (await o.store.getRunSummary(workflow, runId).catch(() => null))?.status === "waiting";
 
   const admit: PublicRuns["admit"] = (item, a) =>
     oneAtATime(async (): Promise<Admission> => {
@@ -377,9 +320,8 @@ export function createPublicRuns(o: PublicRunsOptions): PublicRuns {
    *  Null when it never wrote `run.start`: nothing ran. */
   const outcomeOf = async (workflow: string, runId: string): Promise<{ outcome: RunOutcome; cost: number } | null> => {
     const summary = await o.store.getRunSummary(workflow, runId);
-    // A run that waits for a person is not over, so nothing settles it
-    // (`ended` and `reconcile` leave it); one that reaches here anyway is
-    // charged as the run it would be.
+    // A public run never waits (src/runner.ts refuses its park); one whose
+    // summary says so anyway is charged as the run it would be.
     if (summary) return { outcome: summary.status === "waiting" ? "error" : summary.status, cost: summary.totals?.cost ?? 0 };
     const events = await o.store.getRunEvents(workflow, runId);
     if (!events.some((e) => e.type === "run.start")) return null;
@@ -416,9 +358,7 @@ export function createPublicRuns(o: PublicRunsOptions): PublicRuns {
       const got = await outcomeOf(workflow, runId);
       action = got ? "charged" : "dropped";
       if (got) {
-        const beyond = token ? ((await o.unreturned?.(workflow, runId)) ?? 0) : 0;
-        const spent = got.cost + (Number.isFinite(beyond) && beyond > 0 ? beyond : 0);
-        const cost = Number.isFinite(spent) && spent > 0 ? usdToMicros(spent) : 0;
+        const cost = Number.isFinite(got.cost) && got.cost > 0 ? usdToMicros(got.cost) : 0;
         // A priced run's price is the one at its launch; an entry lost, the
         // item's now.
         const price = token ? (entry?.price ?? (await o.price?.(subject)) ?? FREE) : FREE;
@@ -492,18 +432,10 @@ export function createPublicRuns(o: PublicRunsOptions): PublicRuns {
   };
 
   const reconcile: PublicRuns["reconcile"] = async (live, r = {}) => {
-    const out: Array<{ workflow: string; runId: string; action: "charged" | "dropped" | "failed" | "live" | "waiting" }> = [];
+    const out: Array<{ workflow: string; runId: string; action: "charged" | "dropped" | "failed" | "live" }> = [];
     for (const e of [...onFile.values()]) {
       if (live(e.workflow, e.runId)) {
         out.push({ workflow: e.workflow, runId: e.runId, action: "live" });
-        continue;
-      }
-      // Waiting for a person (plans/visitor-tasks.md §4): not over, so not
-      // charged; kept on file with its hold, and counted nowhere until its
-      // wake resumes it.
-      if (await waits(e.workflow, e.runId)) {
-        parked(e.workflow, e.runId);
-        out.push({ workflow: e.workflow, runId: e.runId, action: "waiting" });
         continue;
       }
       out.push({ workflow: e.workflow, runId: e.runId, action: await settle(e.workflow, e.runId) });
@@ -517,9 +449,7 @@ export function createPublicRuns(o: PublicRunsOptions): PublicRuns {
       if (!h.subject.startsWith("workflow:")) continue;
       const workflow = h.subject.slice("workflow:".length);
       if (flights.has(keyOf(workflow, h.runId)) || onFile.has(keyOf(workflow, h.runId))) continue;
-      // A waiting run whose entry was lost keeps its hold: its wake's resume
-      // tracks it again, and its end charges it.
-      const action = live(workflow, h.runId) ? "live" : (await waits(workflow, h.runId)) ? "waiting" : await settle(workflow, h.runId, { token: h.token, subject: h.subject });
+      const action = live(workflow, h.runId) ? "live" : await settle(workflow, h.runId, { token: h.token, subject: h.subject });
       out.push({ workflow, runId: h.runId, action });
     }
     return out;
@@ -531,9 +461,6 @@ export function createPublicRuns(o: PublicRunsOptions): PublicRuns {
     ended,
     pending: (workflow, runId) => onFile.has(keyOf(workflow, runId)),
     charged: async (workflow, runId) => (await (await o.ledger()).chargeOf(runId, runnableSubject({ kind: "workflow", name: workflow })))?.usd,
-    paid,
-    fund,
-    parked,
     inFlight: () => flights.size,
     load,
     reconcile,

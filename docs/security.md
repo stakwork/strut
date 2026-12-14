@@ -469,7 +469,7 @@ container in the compose (strut and any service that registers steps).
   nothing that pays or sends — the payer is on no bag, and the `sphinx`
   capability (plans/people-and-hosts.md §4) is not on the shared one. So a stolen host key can
   put false records into what an app keeps; it cannot send, read a secret
-  or reach the task store. The same paid-or-shell and sealed refusals as a
+  or reach what a package keeps. The same paid-or-shell and sealed refusals as a
   page's hold. **`x-strut-account-name`** (percent-encoded, beside
   `x-strut-account`, on any host route): the name the speaker goes by
   there, as they wrote it — kept on the account when it is linked (read
@@ -785,9 +785,8 @@ instead of baked into env at deploy time.
   exception: it runs on the server's own services, which its fence then
   holds to its package (its private graph domains, a run's files, the wake
   of a parked run, the pay and invite doors when granted), with the person's own doors
-  beside them (their payouts, the address their session carries) and
-  never strut's own task store's worker calls, which take any actor. The
-  step is the gate: it decides from `ctx.actor`, as strut's `task/*` do.
+  beside them (their payouts, the address their session carries). The
+  step is the gate: it decides from `ctx.actor`.
   Unchanged around it: only a signed-in visitor reaches one (an anonymous
   call is `… is a worker's: sign in first`), only through an app in the
   public view that grants it, and a worker's step the manifest does not
@@ -931,8 +930,7 @@ instead of baked into env at deploy time.
   { tools } })`, `STRUT_HOST_CONFIG`) is held to nothing: any type or
   glob, an unknown one skipped at run time. Strut keeps a step from an
   agent at the CALL: one that is a page's alone (`ctx.app`: the admin
-  doors, `proposal/decide`), one that refuses `ctx.agentTool`
-  (`task/reply`) and one that parks (`human`) refuse an agent's call
+  doors, `proposal/decide`), and one that parks (`human`) refuse an agent's call
   whoever granted it. A package's grant is narrower, held to
   `strutGrantProblem` (src/job-seed.ts) at the install (`bad_package:
   strut.yaml: job.tools: <why>`) and again at every seed against the
@@ -1114,8 +1112,7 @@ so the check and the open are two calls.
   preview's files (`appFilePath`), the migrations, `app/look`'s `saveAs`.
 - Files strut writes into a job's folder: images (src/media.ts), browser
   shots, walkthroughs and captcha rounds.
-- A `human` step's files (src/tasks/files.ts), and a work's files
-  (src/work.ts).
+- A work's files (src/work.ts).
 - `git/checkout`'s cache in container mode, `<root>/.git-cache/…`, without
   `pathInside`: strut opens no path in it. git, in the sandbox, makes it
   (`fetchCache`), and strut removes only the working copy and `.git-cache`,

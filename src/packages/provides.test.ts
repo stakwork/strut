@@ -255,7 +255,6 @@ describe("a package's steps manage the secrets it provides", () => {
       stt: false,
       jamie: false,
       earnings: false,
-      tasksApp: false,
     });
     await install(HOOKS, "hooks");
     await install(OTHER, "other");

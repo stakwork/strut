@@ -422,7 +422,7 @@ export default {
 `;
     await ws.publishStep("book/ledger", ledger);
     await ws.publishStep("book/price", 'export default { type: "book/price", async run(cfg, ctx) { return (await ctx.services.http(cfg.url)).json(); } };\n');
-    const dir = await writeApp(fresh(), app("title: Book scanner\ngrants:\n  steps: [book/ledger, book/price, graph/graph-get, task/next]\n"));
+    const dir = await writeApp(fresh(), app("title: Book scanner\ngrants:\n  steps: [book/ledger, book/price, graph/graph-get]\n"));
     const flagged = (warnings: string[]) => warnings.filter((w) => w.includes("visitor"));
     const built = await apps.build(dir, { name: "book-scanner" });
     assert.ok(built.ok, built.ok ? "" : built.errors.join("\n"));

@@ -7,7 +7,7 @@
  * Never on the services bag, never handed to a step. createStrut holds ONE
  * (`strut.payments.payer()`), and exactly three doors call it:
  * `POST /earnings/withdraw` (§8, withdrawals.ts), an accepted
- * `remote/buy-credit` proposal (§10), and a worker's own `task/withdraw`
+ * `remote/buy-credit` proposal (§10), and a worker's own `<package>/withdraw`
  * inside the payout settings (plans/human-steps.md §8.2, payouts.ts). With
  * no pay credential `payer()` is null and each says so: a server can sell
  * without paying.

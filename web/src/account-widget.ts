@@ -161,7 +161,7 @@ export function appIdentityOf(html: string): string | undefined {
 /** The package whose worker steps answer the page (its app.yaml's
  *  `worker:`, `<meta name="strut-worker">`, src/apps/build.ts), when it
  *  names one: the account widget and the withdraw sheet use its `me` and
- *  `withdraw` in the place of strut's own `task/*`. */
+ *  `withdraw`. */
 export function workerPackageOf(html: string): string | undefined {
   return metaOf(html, WORKER_META)?.trim() || undefined;
 }
@@ -189,7 +189,7 @@ export function creditOf(status: number, body: unknown): CreditView | null {
   return { usd: b.remaining_usd, sats: typeof b.remaining_sats === "number" ? b.remaining_sats : 0 };
 }
 
-/** What `task/me` says of a worker, as the panel shows it; null when the
+/** What `<package>/me` says of a worker, as the panel shows it; null when the
  *  answer is not a worker's (the section stays hidden). */
 export interface WorkerView {
   heldMsat: number;
@@ -200,7 +200,7 @@ export interface WorkerView {
   /** Their sign-in has no Sphinx address (`payout.to: "lightning"`): a
    *  withdrawal goes where the host's sheet is told (plans/browser-workers.md). */
   lightning: boolean;
-  /** The exchange rate `task/me` carries, to show fiat beside sats; absent when none can be read. */
+  /** The exchange rate `<package>/me` carries, to show fiat beside sats; absent when none can be read. */
   rate?: FiatRate;
   /** Why there is no Withdraw while something is withdrawable or on its
    *  way, said for the worker; absent when they may withdraw or have

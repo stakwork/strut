@@ -36,18 +36,6 @@ steps:
       prompt: "Read the title page"
 `;
 
-const TYPE = {
-  app: "scan-app",
-  answer: { type: "object", properties: {} },
-  attachments: { max: 2000, min: 1, types: ["image/*"] },
-  paySats: 50,
-  payOn: "ok",
-  payUnit: "page",
-  payPer: "file",
-  keep: true,
-  standing: { workflow: "scan" },
-};
-
 /** The workspace as the box's reads it: a built-in step's text names a
  *  folder that exists on the machine, as `agent`'s names `/run` on Linux. */
 function builtInsNameAFolder(ws: WorkspaceStore, folder: string): WorkspaceStore {
@@ -111,7 +99,6 @@ describe("a journey's copy of a server that bills every run", () => {
     }
     const r = await strut.apps.publish(dir, "scan-app", { surface: "person" });
     assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
-    await call("PUT", "/tasks/types/scan", TYPE);
     // A journey's own workflow, standing in for one the server has.
     await mkdir(join(root, "fixtures"), { recursive: true });
     await writeFile(join(root, "fixtures", "read.yaml"), 'name: read-title\nsteps:\n  - id: read\n    type: agent\n    config:\n      prompt: "Read the title page"\n');
@@ -121,7 +108,7 @@ describe("a journey's copy of a server that bills every run", () => {
     await rm(root, { recursive: true, force: true });
   });
 
-  it("opens with the server's kept type as it is, its workflow startable, and strut's own steps not read by the live-data guard", async () => {
+  it("opens with its workflows published by the copy's admin, and strut's own steps not read by the live-data guard; kinds of work with no package to take them are refused", async () => {
     const source: JourneySource = {
       workspace: builtInsNameAFolder(strut.workspace, root),
       apps: strut.apps,
@@ -132,21 +119,12 @@ describe("a journey's copy of a server that bills every run", () => {
     process.env["STRUT_MOTHERSHIP_REQUIRED"] = "1";
     try {
       const copy = await openCopy(source, {
-        journey: parseJourney("claim: A scan is kept\nseed:\n  workflows: { read-title: read.yaml }\n  task_types: [scan]\nsteps:\n  - open: scan-app\n", "kept"),
+        journey: parseJourney("claim: A scan is kept\nseed:\n  workflows: { read-title: read.yaml }\nsteps:\n  - open: scan-app\n", "kept"),
         apps: [{ name: "scan-app" }],
         fixtures: join(root, "fixtures"),
         recorder: await Recorder.open(join(root, "rec", "kept.json"), "free"),
       });
       try {
-        const types = (await (await copy.request("/tasks/types")).json()) as { types: Array<Record<string, unknown>> };
-        const scan = types.types.find((t) => t["name"] === "scan");
-        assert.ok(scan, JSON.stringify(types));
-        assert.equal(scan["keep"], true);
-        assert.equal(scan["payPer"], "file");
-        assert.equal(scan["payUnit"], "page");
-        assert.equal(scan["paySats"], 50);
-        assert.deepEqual(scan["standing"], { workflow: "scan" });
-        assert.equal(scan["open"], false, "only the personas it grants");
         const flow = (await (await copy.request("/workflows/scan")).json()) as { active: string; versions: Record<string, { actor?: string }> };
         assert.equal(flow.versions[flow.active]?.actor, "journey-admin", "published by the copy's admin, who it bills");
         const own = (await (await copy.request("/workflows/read-title")).json()) as { active: string; versions: Record<string, { actor?: string }> };
@@ -154,12 +132,23 @@ describe("a journey's copy of a server that bills every run", () => {
       } finally {
         await copy.close();
       }
+      // Kinds of work are a package's: with none that answers `human` in reach, the journey does not open.
+      await assert.rejects(
+        async () =>
+          openCopy(source, {
+            journey: parseJourney("claim: A scan is kept\nseed:\n  task_types: [scan]\nsteps:\n  - open: scan-app\n", "no-package"),
+            apps: [{ name: "scan-app" }],
+            fixtures: join(root, "fixtures"),
+            recorder: await Recorder.open(join(root, "rec", "no-package.json"), "free"),
+          }),
+        /seed\.task_types names kinds of work, and nothing this journey opens reaches a package that answers the human step/,
+      );
     } finally {
       delete process.env["STRUT_MOTHERSHIP_REQUIRED"];
     }
   });
 
-  it("preserves a package admin app's upstream provenance so admin calls reach staff/* while non-admins are denied", async () => {
+  it("preserves a package admin app's upstream provenance so admin calls reach the staff door while non-admins are denied", async () => {
     await installWorkersPackage((path, init) => strut.app.fetch(inProcessRequest(new Request(`http://localhost${path}`, init), "admin")));
     const source: JourneySource = {
       workspace: strut.workspace,
@@ -170,7 +159,7 @@ describe("a journey's copy of a server that bills every run", () => {
     };
     const copy = await openCopy(source, {
       journey: parseJourney(
-        `claim: An admin reads task types in the Workers app\nas: admin\nseed:\n  task_types: [scan]\nsteps:\n  - open: ${PACKAGE_WORKERS_APP}\n`,
+        `claim: An admin reads the payouts in the Workers app\nas: admin\nsteps:\n  - open: ${PACKAGE_WORKERS_APP}\n`,
         "staff-admin",
       ),
       apps: [{ name: PACKAGE_WORKERS_APP }],
@@ -207,17 +196,16 @@ describe("a journey's copy of a server that bills every run", () => {
         return { isError: !!msg.result.isError, value };
       };
 
-      // As admin: packageAdminOf attaches packageAdminServices, so staff/types succeeds.
-      const asAdmin = await callStep(copy.persona("admin")!.actor, "staff/types");
+      // As admin: packageAdminOf attaches packageAdminServices, so staff/payouts succeeds.
+      const asAdmin = await callStep(copy.persona("admin")!.actor, "staff/payouts");
       assert.equal(asAdmin.isError, false, JSON.stringify(asAdmin.value));
-      const types = (asAdmin.value["types"] ?? []) as Array<{ name: string }>;
-      assert.ok(types.some((t) => t.name === "scan"), JSON.stringify(asAdmin.value));
+      assert.deepEqual(asAdmin.value["payouts"], [], JSON.stringify(asAdmin.value));
 
       // As a non-admin persona: denied both the app's files and staff/* via step_run.
       const worker = copy.persona("worker")!.actor;
       const filesRes = await copy.fetch(new Request(`http://journey.local/apps/${encodeURIComponent(PACKAGE_WORKERS_APP)}/v1/files`, { headers: { "x-strut-ui": "1" } }), worker);
       assert.equal(filesRes.status, 403);
-      const asWorker = await callStep(worker, "staff/types");
+      const asWorker = await callStep(worker, "staff/payouts");
       assert.equal(asWorker.isError, true, JSON.stringify(asWorker.value));
       assert.match(JSON.stringify(asWorker.value), /admin's app/);
     } finally {

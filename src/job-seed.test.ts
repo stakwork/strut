@@ -63,7 +63,8 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     const { tools, system } = paramsOf(text);
     const approve = (yaml.load(text) as { params: { approve: string[] } }).params.approve;
     // What the `builder` workflow grants on top of a job's own (§3).
-    for (const t of [...GLOBS, "graph/query", "task/types", "task/set-type", "task/report"]) assert.ok(tools.includes(t), t);
+    for (const t of [...GLOBS, "graph/query"]) assert.ok(tools.includes(t), t);
+    assert.ok(!tools.some((t) => t.startsWith("task/")), "strut keeps no task store: no task tools");
     assert.deepEqual(tools.filter((t) => t.startsWith("meta/") || t.startsWith("app/")), GLOBS, "the globs alone: no twin named beside them");
     // Every call the builder asks a person before, the job asks before too.
     const builder = (yaml.load(await builderWorkflowYaml()) as { params: { tools: string[]; approve: string[] } }).params;
@@ -158,7 +159,6 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
         jamie: false,
         knowledge: false,
         earnings: false,
-        tasksApp: false,
         ...quiet,
       });
       const app = join(dir, "trials-src");
@@ -217,7 +217,7 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
           return { result: "ok", object: { text: "ok", artifacts: [] }, steps: 1, usage: {}, cost: 0 };
         },
       });
-      const strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), registry: await createRegistry([fakeAgent]), kit: await kitForTests(), views: false, jamie: false, knowledge: false, earnings: false, tasksApp: false, ...quiet });
+      const strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), registry: await createRegistry([fakeAgent]), kit: await kitForTests(), views: false, jamie: false, knowledge: false, earnings: false, ...quiet });
       for (const wf of ["acme/a", "acme/b"]) await strut.workspace.publishWorkflow(wf, "v1", { steps: [{ id: "a", type: "log", config: { message: "x" } }] });
       const app = join(dir, "ops-src");
       await mkdir(join(app, "src"), { recursive: true });

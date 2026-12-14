@@ -133,7 +133,7 @@ A package may keep graph DOMAINS to itself (`private: { domains: [vault] }`
 in its `strut.yaml`; `PrivateDomains` in `src/graph/scope.ts`). The nodes of
 the types in such a domain are read and written through strut's graph doors
 by that package alone. It is for what a package's rules trust or must not
-show: a task store's leases, verdicts and test answers.
+show: its tasks' leases, verdicts and test answers.
 
 - **Who the package is.** A step of its own: the fence hands it the bag's
   graph as its package (`ownedBy`, src/packages/fence.ts), and it carries

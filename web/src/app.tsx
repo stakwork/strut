@@ -52,7 +52,6 @@ import { INSTALL_LINK_PARAMS, parseInstallLink, type InstallLink } from "./store
 import { ArtifactViewer } from "./components/ArtifactViewer";
 import { AppGlyph, ConceptNodeIcon, SidebarIcon } from "./icons";
 import { appKey, appMessage, appPageAddress, appToolInput } from "./app-links";
-import { workersAppOf } from "./waiting";
 import { pickPage, type PageSession, type ServedBox } from "./page";
 import { AppsPage } from "./components/AppsPage";
 import { RunInputPopover } from "./components/RunInputPopover";
@@ -214,7 +213,6 @@ function Shell() {
   const [apps, setApps] = useState<api.AppListEntry[]>([]);
   // The box's Workers app is an admin's (plans/human-steps.md §9.1): listed
   // here, marked by GET /apps, a waiting run's task links to it.
-  const workersApp = workersAppOf(apps);
   const [selectedApp, setSelectedApp] = useState<string | null>(initialUrl.get("app"));
   const [appInput, setAppInput] = useState<string | null>(initialUrl.get("input"));
   const [appQuery, setAppQuery] = useState("");
@@ -2219,7 +2217,6 @@ function Shell() {
               onOpenStep={openRunStep}
               onOpenJob={selectJob}
               onOpenApp={selectApp}
-              workersApp={workersApp}
             />
           }
         />
@@ -2390,8 +2387,6 @@ function Shell() {
               step={step}
               events={flyoutEvents}
               onClose={closeFlyout}
-              onOpenApp={selectApp}
-              workersApp={workersApp}
               {...(!runIsLive && (runIsResumable || runControlStatus === "success")
                 ? { onRerunFrom: () => handleRerunFrom(truePath) }
                 : {})}

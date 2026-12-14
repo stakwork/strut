@@ -1,11 +1,11 @@
 /**
  * "Run the tests" against a REAL browser and strut's real UI (plans/
  * app-journeys.md item 2, "Checked by"; plans/journey-claims.md): the
- * seeded `journeys` workflow on `strut/tasks`, whose own journeys
- * (src/apps/tasks/journeys/) are the worked example, answers each journey's
- * claim with its walkthrough; a deliberately broken journey is refuted at
- * its step. On plain files, as here, nothing is recorded: the statuses are
- * the plays' own (the graph half is src/graph/journey-claims.test.ts).
+ * seeded `journeys` workflow on a fresh app made from each starter
+ * template answers the journey's claim with its walkthrough; a deliberately
+ * broken journey is refuted at its step. On plain files, as here, nothing
+ * is recorded: the statuses are the plays' own (the graph half is
+ * src/graph/journey-claims.test.ts).
  *
  * Skipped unless STRUT_TEST_JOURNEYS=1; needs the UI built and a browser,
  * as journeys.live.test.ts says.
@@ -23,8 +23,6 @@ import { WorkspaceManager } from "../workspace.js";
 import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { BrowserService } from "../browser/service.js";
-import { journeyFiles } from "./runner.js";
-import { TASKS_DIR } from "../apps/tasks-seed.js";
 import type { JourneysVerified } from "./runner.js";
 
 const WEB_DIST = join(dirname(new URL(import.meta.url).pathname), "..", "..", "web", "dist");
@@ -36,7 +34,7 @@ let browser: BrowserService;
 
 before(async () => {
   if (skip) return;
-  root = await mkdtemp(join(tmpdir(), "strut-journeys-tasks-"));
+  root = await mkdtemp(join(tmpdir(), "strut-journeys-workflow-"));
   browser = new BrowserService({
     wsUrl: process.env["BROWSER_WS_URL"] || undefined,
     wsPath: process.env["BROWSER_WS_PATH"] || undefined,
@@ -87,23 +85,6 @@ async function framesOf(url: string | undefined): Promise<Array<{ caption: strin
   return (JSON.parse(await readFile(join(root, "data", "artifacts", m[1]!, m[2]!), "utf8")) as { frames: Array<{ caption: string; failed?: string }> }).frames;
 }
 
-test("the journeys workflow on Tasks: every journey of the worked example passes, each claim with its walkthrough", { skip }, async () => {
-  const names = await journeyFiles(TASKS_DIR);
-  assert.ok(names.length >= 3, names.join(", "));
-  const out = await runTests({ apps: ["strut/tasks"], mode: "free" });
-  assert.equal(out.recorded, false, "plain files keep no claims");
-  const [app] = out.apps;
-  assert.deepEqual(app!.journeys.map((r) => r.journey), names);
-  assert.equal(out.failed, 0, dump(out));
-  assert.equal(out.passed, names.length);
-  for (const r of app!.journeys) {
-    assert.deepEqual([r.status, r.verdict], ["supported", "Every step held."], r.journey);
-    assert.ok(r.claim, r.journey);
-    const frames = await framesOf(r.walkthrough);
-    assert.ok(frames.length >= 2, `${r.journey}: ${frames.length} frames`);
-  }
-});
-
 test("a deliberately broken journey is refuted at its step, its walkthrough showing where it stopped", { skip }, async () => {
   const dir = join(root, "broken");
   const files: Record<string, string> = {
@@ -125,7 +106,7 @@ test("a deliberately broken journey is refuted at its step, its walkthrough show
   assert.ok((await framesOf(line!.walkthrough)).at(-1)!.failed, "the last frame shows where it stopped");
 });
 
-test("the starter templates' journeys (journeys/home.yaml, `open: .`) pass on a fresh app made from each", { skip }, async () => {
+test("the starter templates' journeys (journeys/home.yaml, `open: .`) pass on a fresh app made from each, the claim with its walkthrough", { skip }, async () => {
   const templates = join(dirname(new URL(import.meta.url).pathname), "..", "apps", "templates");
   for (const t of ["default", "game"]) {
     const name = `starter-${t}`;
@@ -134,6 +115,12 @@ test("the starter templates' journeys (journeys/home.yaml, `open: .`) pass on a 
     const published = await strut.apps.publish(dir, name, { surface: "person" });
     assert.ok(published.ok, published.ok ? "" : published.errors.join("\n"));
     const out = await runTests({ apps: [name], mode: "free" });
+    assert.equal(out.recorded, false, "plain files keep no claims");
     assert.deepEqual([out.passed, out.failed], [1, 0], dump(out));
+    const [line] = out.apps[0]!.journeys;
+    assert.deepEqual([line!.journey, line!.status, line!.verdict], ["home", "supported", "Every step held."], name);
+    assert.ok(line!.claim, name);
+    const frames = await framesOf(line!.walkthrough);
+    assert.ok(frames.length >= 2, `${name}: ${frames.length} frames`);
   }
 });

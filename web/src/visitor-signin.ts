@@ -202,7 +202,7 @@ export function payoutMessage(challenge: string, to: PayoutDestination): string 
   return "invoice" in to ? `strut-payout:${challenge}:${to.invoice}` : `strut-payout:${challenge}:${to.address}:${to.msat}`;
 }
 
-/** What the seller answers a withdrawal: `task/withdraw`'s answer. */
+/** What the seller answers a withdrawal: `<package>/withdraw`'s answer. */
 export interface WithdrawAnswer {
   state: "settled" | "pending" | "failed";
   key: string;

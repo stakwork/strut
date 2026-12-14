@@ -326,7 +326,7 @@ export function soloAccount(param: string | null | undefined): "none" | undefine
 
 /** Is a page's call its withdrawal, which the host's own sheet answers for a
  *  visitor signed in with this browser's key (plans/browser-workers.md)?
- *  `withdraw`: the page's worker step for it, strut's own `task/withdraw` or
+ *  `withdraw`: the page's worker step for it, strut's own `<package>/withdraw` or
  *  its package's (`worker:` in its app.yaml, @strut/kit `workerSteps`). */
 export function isWithdrawal(p: { name?: string; arguments?: unknown }, withdraw: string): boolean {
   return p.name === "step_run" && (p.arguments as { type?: unknown } | undefined)?.type === withdraw;

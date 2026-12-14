@@ -1,11 +1,10 @@
 /**
  * A person's own payouts door (src/payments/payouts.ts `of`): their balance
- * and withdrawal come from the ledger, not the task store, so someone only a
- * package paid — no worker record anywhere — reads what they are owed and
- * withdraws it through every door a person has: their page's `task/withdraw`
- * and `task/me` on `POST /public/mcp` (the bag's `payouts`, bound by the door
- * to the viewer and their session's address), and `POST /visitors/withdraw`
- * for a browser key's sign-in.
+ * and withdrawal come from the ledger, so someone a package paid reads what
+ * they are owed and withdraws it through every door a person has: their
+ * page's call of the package's worker steps on `POST /public/mcp` (the bag's
+ * `payouts`, bound by the door to the viewer and their session's address),
+ * and `POST /visitors/withdraw` for a browser key's sign-in.
  *
  * The earning is booked by a package that holds `requires.pay`, through its
  * step's `ctx.services.pay.book` (src/payments/package-pay.ts); the checks
@@ -53,7 +52,6 @@ describe("a person only a package paid withdraws through each door (src/payments
     assert.equal((await (await strut.ledger()).payOf(`acme/earn:${ref}`))?.worker, to, "the package's own row");
   };
   const challenge = async () => ((await (await req("/visitors/challenge")).json()) as { challenge: string }).challenge;
-  const noRecord = async (actor: string, when: string) => assert.equal(await strut.tasks.capability.worker(actor), undefined, `no worker record ${when}`);
   /** A Lightning address's server (LUD-06): a pay request, then an invoice for the amount asked. */
   const http: HttpCapability = async (url) => {
     const u = new URL(url);
@@ -79,10 +77,33 @@ describe("a person only a package paid withdraws through each door (src/payments
       browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false,
     });
     await (await strut.ledger()).deposit({ msat: 100_000_000, paymentHash: "seed", at: Date.now() - HOUR });
-    // A package granted the pay door, whose one step books what its config says.
+    // A package granted the pay door: one step books what its config says, and
+    // its two worker steps are a person's own read and withdrawal.
     const pkg = join(root, "pkg");
     for (const [rel, text] of Object.entries({
-      "strut.yaml": "package: acme/earn\nversion: 0.1.0\nrequires:\n  pay: true\n",
+      "strut.yaml": "package: acme/earn\nversion: 0.1.0\nrequires:\n  pay: true\nprovides:\n  worker: [me, withdraw]\n",
+      "steps/me.ts": `import { z, defineStep } from "strut";
+export default defineStep({
+  type: "acme/earn/me",
+  worker: true,
+  input: z.object({}),
+  output: z.any(),
+  async run(_cfg, ctx) {
+    return ctx.services.payouts.view();
+  },
+});
+`,
+      "steps/withdraw.ts": `import { z, defineStep } from "strut";
+export default defineStep({
+  type: "acme/earn/withdraw",
+  worker: true,
+  input: z.object({ msat: z.number() }),
+  output: z.any(),
+  async run(cfg, ctx) {
+    return ctx.services.payouts.withdraw({ msat: cfg.msat });
+  },
+});
+`,
       "steps/book.ts": `import { z, defineStep } from "strut";
 export default defineStep({
   type: "acme/earn/book",
@@ -101,7 +122,7 @@ export default defineStep({
     assert.equal(installed.status, 201, await installed.clone().text());
     const dir = join(root, "apps", "earn");
     await mkdir(join(dir, "src"), { recursive: true });
-    await writeFile(join(dir, "app.yaml"), "title: earn\ngrants:\n  steps: [task/me, task/withdraw]\n");
+    await writeFile(join(dir, "app.yaml"), "title: earn\nworker: acme/earn\ngrants:\n  steps: [acme/earn/me, acme/earn/withdraw]\n");
     await writeFile(join(dir, "src", "App.tsx"), "export default function App() { return <p>earn</p>; }\n");
     const r = await strut.apps.publish(dir, "earn", { surface: "person" });
     assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
@@ -120,40 +141,37 @@ export default defineStep({
     await rm(root, { recursive: true, force: true });
   });
 
-  it("a person's own door also says their level and the rate, as task/me does: a package's worker page shows what strut's worker screen shows", async () => {
+  it("a person's own door also says their level and the rate: what a package's worker page shows", async () => {
     const cy = await sphinxSignIn(req);
     await booked(cy.actor, 2_500_000, "answer-xp");
     const seen = await strut.payouts.of(cy.actor).view();
     assert.deepEqual(seen.xp, { sats: 2_500, level: 3, fromSats: 2_500, toSats: 5_000 });
     assert.deepEqual([seen.rate?.perBtc["USD"], seen.rate?.source], [100_000, "test"]);
-    const me = (await call(cy.token, "task/me")).result as { xp: unknown; rate: { perBtc: Record<string, number> } };
+    const me = (await call(cy.token, "acme/earn/me")).result as { xp: unknown; rate: { perBtc: Record<string, number> } };
     assert.deepEqual([me.xp, me.rate.perBtc["USD"]], [seen.xp, seen.rate?.perBtc["USD"]]);
   });
 
-  it("a Sphinx sign-in: task/withdraw keysends to the session's address, and task/me reads what is left", async () => {
+  it("a Sphinx sign-in: the package's withdraw step keysends to the session's address, and its me step reads what is left", async () => {
     const ana = await sphinxSignIn(req);
     await booked(ana.actor, 10_000_000, "answer-1");
-    await noRecord(ana.actor, "before");
-    const paid = await call(ana.token, "task/withdraw", { msat: 4_000_000 });
+    const paid = await call(ana.token, "acme/earn/withdraw", { msat: 4_000_000 });
     assert.deepEqual([paid.result?.["state"], paid.result?.["msat"], paid.result?.["feeMsat"]], ["settled", 4_000_000, 4_000], paid.error);
     assert.deepEqual(payer.keysends().map((k) => [k.address, k.msat]), [[ana.address, 4_000_000]]);
-    await noRecord(ana.actor, "after a withdrawal");
-    const me = (await call(ana.token, "task/me")).result as { balance: Record<string, number>; payout: Record<string, unknown> };
+    const me = (await call(ana.token, "acme/earn/me")).result as { balance: Record<string, number>; payout: Record<string, unknown> };
     assert.deepEqual(me.balance, { totalMsat: 10_000_000 - 4_004_000, heldMsat: 0, withdrawableMsat: 10_000_000 - 4_004_000 });
     assert.deepEqual([me.payout["on"], me.payout["dayLeftMsat"]], [true, 996_000_000]);
   });
 
-  it("a browser key's sign-in: POST /visitors/withdraw pays a Lightning address, and task/me reads what is left", async () => {
+  it("a browser key's sign-in: POST /visitors/withdraw pays a Lightning address, and the package's me step reads what is left", async () => {
     const key = await p256Key();
     const c = await challenge();
     const signed = await req("/visitors/session", { method: "POST", headers: json, body: JSON.stringify({ challenge: c, method: "key", ...(await p256Sign(key, c)) }) });
     assert.equal(signed.status, 200, await signed.clone().text());
     const ben = (await signed.json()) as { actor: string; token: string };
     await booked(ben.actor, 10_000_000, "answer-2");
-    await noRecord(ben.actor, "before");
     // The bag's door pays only the session's address, never an invoice a step names.
     await assert.rejects(strut.payouts.of(ben.actor).withdraw({ msat: 2_000_000, invoice: "lnbc1" } as never), /^PayoutError: no_address: /);
-    const asked = await call(ben.token, "task/withdraw", { msat: 2_000_000 });
+    const asked = await call(ben.token, "acme/earn/withdraw", { msat: 2_000_000 });
     assert.match(asked.error ?? "", /no_address: .*host asks you for a Lightning invoice/);
     // The host page's: an address and an amount, signed by the key that signed them in.
     const wc = await challenge();
@@ -166,8 +184,7 @@ export default defineStep({
     const body = (await res.json()) as Record<string, unknown>;
     assert.equal(res.status, 200, JSON.stringify(body));
     assert.deepEqual([body["state"], body["msat"]], ["settled", 2_000_000]);
-    await noRecord(ben.actor, "after a withdrawal");
-    const me = (await call(ben.token, "task/me")).result as { balance: Record<string, number>; payout: Record<string, unknown> };
+    const me = (await call(ben.token, "acme/earn/me")).result as { balance: Record<string, number>; payout: Record<string, unknown> };
     assert.equal(me.balance["totalMsat"], 10_000_000 - 2_000_000 - (body["feeMsat"] as number));
     assert.deepEqual([me.payout["on"], me.payout["to"]], [true, "lightning"]);
   });

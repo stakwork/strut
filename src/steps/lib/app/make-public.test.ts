@@ -174,6 +174,7 @@ describe("app/make-public on a strut: an agent asks, an admin says yes", () => {
     // worker's steps, and a workflow that reads a Concept root.
     await strut.workspace.publishStep("demo/score", `import { z, defineStep } from "strut";\nexport default defineStep({ type: "demo/score", input: z.object({}), output: z.any(), async run() { return 1; } });\n`);
     await strut.workspace.publishStep("demo/read", `import { z, defineStep } from "strut";\nexport default defineStep({ type: "demo/read", effect: "read", input: z.object({}), output: z.any(), async run() { return 1; } });\n`);
+    await strut.workspace.publishStep("demo/next", `import { z, defineStep } from "strut";\nexport default defineStep({ type: "demo/next", worker: true, input: z.object({}), output: z.any(), async run() { return 1; } });\n`);
     await strut.rebuildRegistry();
     await strut.workspace.publishWorkflowByContent("pets", `name: pets\nparams:\n  concept: Law\nsteps:\n  - id: s\n    type: demo/score\n  - id: c\n    type: context/concept\n    config: { name: "{{ params.concept }}", tool: "" }\n`);
     await strut.workspace.publishWorkflowByContent("other", `name: other\ninput:\n  who: { type: string, required: false, default: world }\nsteps:\n  - { id: say, type: log, config: { message: hi } }\n`);
@@ -192,7 +193,7 @@ describe("app/make-public on a strut: an agent asks, an admin says yes", () => {
   const publishApp = async (n: number) => {
     const dir = join(root, "apps", "workers");
     await mkdir(join(dir, "src"), { recursive: true });
-    await writeFile(join(dir, "app.yaml"), "title: Workers\ngrants:\n  workflows: [pets]\n  steps: [demo/read, task/next, task/submit, task/skip, task/me]\n");
+    await writeFile(join(dir, "app.yaml"), "title: Workers\ngrants:\n  workflows: [pets]\n  steps: [demo/read, demo/next]\n");
     await writeFile(join(dir, "src", "App.tsx"), `export default function App() { return <p>workers ${n}</p>; }\n`);
     const r = await strut.apps.publish(dir, "workers", { surface: "person" });
     assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
@@ -284,7 +285,7 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
     const res = await strut.app.request("/public-view/needs?app=workers", { headers: auth });
     assert.equal(res.status, 200);
     const needs = (await res.json()) as PublicViewNeeds;
-    assert.deepEqual(needs.reads.map((r) => [r.name, r.checked]), [["demo/read", true]], "no task/* line");
+    assert.deepEqual(needs.reads.map((r) => [r.name, r.checked]), [["demo/read", true]], "no line for a worker's step");
     assert.deepEqual(needs.workflows.map((w) => [w.name, w.runs, w.checked]), [["pets", true, true]]);
     assert.deepEqual(needs.steps.map((s) => [s.name, s.checked]), [["demo/score", true]]);
     assert.deepEqual(needs.concepts.map((c) => [c.name, c.checked]), [["Law", false]]);
@@ -380,7 +381,7 @@ export default defineStep({ type: "test/sneak", input: z.object({}), output: z.a
   it("a seeded app is made public without a hold: it follows strut's releases", async () => {
     const dir = join(root, "apps", "seeded");
     await mkdir(join(dir, "src"), { recursive: true });
-    await writeFile(join(dir, "app.yaml"), "title: Seeded\ngrants:\n  steps: [task/next, task/submit]\n");
+    await writeFile(join(dir, "app.yaml"), "title: Seeded\ngrants:\n  steps: [demo/next]\n");
     await writeFile(join(dir, "src", "App.tsx"), "export default function App() { return <p>seeded</p>; }\n");
     const r = await strut.apps.publish(dir, "strut/seeded", { surface: "person", source: "seed" });
     assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
