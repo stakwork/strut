@@ -49,7 +49,7 @@ export function planConcepts(items: readonly LiveItem[], concepts: readonly RunC
 }
 
 /** The job runs a turn names: what it started, continued or woke on. */
-function turnJobRuns(turn: ConversationTurn): Array<{ job: string; runId: string }> {
+function turnJobRuns(turn: ConversationTurn): Array<{ job: string; runId: string; workflow?: string }> {
   const seen = new Set<string>();
   return [...turn.jobs, ...(turn.delivered ?? [])].filter((j) => !seen.has(j.runId) && !!seen.add(j.runId));
 }
@@ -172,4 +172,76 @@ export function conversationDeliverables(
     items: [...byKey.values()].reverse(),
     runs: { byJob, byRun },
   };
+}
+
+/** One run of the conversation's trace: a turn of Jamie's, a turn of one of
+ *  its jobs, or a run a job's turn started (`child`). */
+export interface TraceRun {
+  workflow: string;
+  runId: string;
+  /** When it started (ISO), as its turn or `job/get` says. */
+  at?: string;
+  /** Unknown until its job is read. */
+  status?: string;
+  /** The job it is a run of; none: Jamie's own turn. */
+  job?: string;
+  /** The job's title, once its job is read. */
+  jobTitle?: string;
+  /** Jamie's turn number, or the job's own (1-based); a child run's is its job turn's. */
+  turn: number;
+  /** A run a job's turn launched (`parentRunId`), not a turn of its own. */
+  child?: true;
+  /** Jamie's turn: the person's words. */
+  prompt?: string;
+  /** Jamie's turn: a wake (a job it started ended), not the person's words. */
+  wake?: true;
+}
+
+/** When a run started, for ordering: its `at`, else its id (strut's run ids are millisecond timestamps). */
+const startOf = (r: Pick<TraceRun, "at" | "runId">) => (r.at ? Date.parse(r.at) : NaN) || Number(r.runId) || 0;
+
+/**
+ * Every run the conversation made, oldest first, for its trace: each of
+ * Jamie's turns, and every run of every job it started or continued — the
+ * job's own turns, numbered, and the runs a turn of it launched, under that
+ * turn's number. A job not read yet (`job/get`) has the runs the turns name,
+ * each at the turn that first names it.
+ */
+export function conversationRuns(turns: readonly ConversationTurn[], jobsById?: ReadonlyMap<string, JobView>): TraceRun[] {
+  const out: TraceRun[] = turns.map((t) => ({
+    workflow: t.workflow,
+    runId: t.runId,
+    at: t.at,
+    status: t.status,
+    turn: t.turn + 1,
+    ...(t.wake ? { wake: true as const } : t.prompt ? { prompt: t.prompt } : {}),
+  }));
+  for (const job of conversationJobIds(turns)) {
+    const view = jobsById?.get(job);
+    if (!view) {
+      // Each run when the first turn naming it began: no later than it did.
+      const named = new Map<string, { workflow: string; runId: string; at: string }>();
+      for (const t of turns) for (const j of turnJobRuns(t)) if (j.job === job && j.workflow && !named.has(j.runId)) named.set(j.runId, { workflow: j.workflow, runId: j.runId, at: t.at });
+      [...named.values()]
+        .sort((a, b) => startOf(a) - startOf(b))
+        .forEach((r, i) => out.push({ ...r, job, turn: i + 1 }));
+      continue;
+    }
+    const own = view.runs.filter((r) => !r.parentRunId).sort((a, b) => startOf(a) - startOf(b));
+    const turnOf = new Map(own.map((r, i) => [r.runId, i + 1]));
+    for (const r of view.runs) {
+      const turn = turnOf.get(r.runId) ?? (r.parentRunId ? turnOf.get(r.parentRunId) : undefined) ?? 1;
+      out.push({
+        workflow: r.workflow,
+        runId: r.runId,
+        ...(r.at ? { at: r.at } : {}),
+        status: r.status,
+        job,
+        ...(view.title ? { jobTitle: view.title } : {}),
+        turn,
+        ...(r.parentRunId ? { child: true as const } : {}),
+      });
+    }
+  }
+  return out.sort((a, b) => startOf(a) - startOf(b) || a.runId.localeCompare(b.runId));
 }

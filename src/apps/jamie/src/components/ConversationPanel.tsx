@@ -1,8 +1,10 @@
-// The conversation's artifacts, beside the thread (Hive's org-chat
-// ArtifactPanel): docked on wide screens, a drawer over the thread on narrow
-// ones. It opens on an INDEX: what each job made under the job's title, and
-// what Jamie made itself. One open, ← goes back to the index and its title
-// is a dropdown of the others. The Concepts each run read are in the thread,
+// The conversation's artifacts and its trace, beside the thread (Hive's
+// org-chat ArtifactPanel): docked on wide screens, a drawer over the thread
+// on narrow ones. Two tabs at its top. Artifacts opens on an INDEX: what
+// each job made under the job's title, and what Jamie made itself. One
+// open, ← goes back to the index and its title is a dropdown of the others.
+// Trace replays the whole conversation, every job it started included
+// (./ConversationTrace). The Concepts each run read are in the thread,
 // under the turn and the job's plan (Concepts.tsx), not here. What its
 // card hands to the host (a page, markdown, text, a PDF, an app, a link) a
 // click hands there too, as in the thread, rather than opening here.
@@ -12,12 +14,13 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useHost, useUiBase } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { artifactShareUrl } from "../lib/artifacts";
-import { groupDeliverables, type ConversationDeliverable } from "../lib/trace";
+import { groupDeliverables, type ConversationDeliverable, type TraceRun } from "../lib/trace";
 import { ArtifactCard, artifactLook, ShareArtifactButton, type ArtifactIcon, type TurnRuns } from "./ArtifactCard";
+import { ConversationTrace } from "./ConversationTrace";
 import { IconButton } from "./bits";
 
-/** What the panel shows: its index, or one deliverable by its key. */
-export type PanelView = "index" | `artifact:${string}`;
+/** What the panel shows: the artifacts' index, one deliverable by its key, or the trace. */
+export type PanelView = "index" | "trace" | `artifact:${string}`;
 
 export interface ConversationPanelProps {
   view: PanelView;
@@ -28,6 +31,8 @@ export interface ConversationPanelProps {
   live: boolean;
   deliverables: readonly ConversationDeliverable[];
   runs: TurnRuns;
+  /** Every run of the conversation, oldest first (`conversationRuns`): the trace. */
+  trace: readonly TraceRun[];
 }
 
 /** A deliverable's key in the panel: the same one the thread gives its card. */
@@ -57,6 +62,7 @@ export function ConversationPanel({
   live,
   deliverables,
   runs,
+  trace,
 }: ConversationPanelProps) {
   const [wide, setWide] = useState(false);
   const host = useHost();
@@ -111,7 +117,7 @@ export function ConversationPanel({
           {wide ? <Minimize2 /> : <Maximize2 />}
         </IconButton>
       )}
-      <IconButton label="Close artifacts" onClick={onClose} className="size-7 [&_svg]:size-4">
+      <IconButton label="Close panel" onClick={onClose} className="size-7 [&_svg]:size-4">
         <X />
       </IconButton>
     </div>
@@ -168,13 +174,24 @@ export function ConversationPanel({
     );
   } else {
     header = (
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b pl-3 pr-2">
-        <h2 className="text-sm font-medium">Artifacts</h2>
-        <span className="text-xs tabular-nums text-muted-foreground">{entries.length}</span>
+      <div className="flex h-11 shrink-0 items-center gap-1 border-b pl-2 pr-2">
+        <div role="tablist" aria-label="Conversation panel" className="flex min-w-0 items-center gap-1">
+          <PanelTab selected={view !== "trace"} onSelect={() => onViewChange("index")} testId="panel-tab-artifacts">
+            Artifacts
+            <span className="text-xs tabular-nums text-muted-foreground">{entries.length}</span>
+          </PanelTab>
+          <PanelTab selected={view === "trace"} onSelect={() => onViewChange("trace")} testId="panel-tab-trace">
+            Trace
+            <span className="text-xs tabular-nums text-muted-foreground">{trace.length}</span>
+            {live && <LiveDot />}
+          </PanelTab>
+        </div>
         {sizeAndClose}
       </div>
     );
-    body = (
+    body = view === "trace" ? (
+      <ConversationTrace runs={trace} live={live} />
+    ) : (
       <div className="h-full overflow-y-auto px-2 pb-4" data-testid="panel-index">
         {entries.length === 0 && (
           <p className="py-12 text-center text-xs text-muted-foreground">{live ? "Nothing made yet: it shows here once it is." : "This conversation hasn't made anything yet."}</p>
@@ -195,14 +212,14 @@ export function ConversationPanel({
       {narrow && (
         <button
           type="button"
-          aria-label="Close artifacts"
+          aria-label="Close panel"
           onClick={onClose}
           className="absolute inset-0 z-20 bg-black/40"
           data-testid="panel-scrim"
         />
       )}
       <aside
-        aria-label="Artifacts"
+        aria-label={view === "trace" ? "Trace" : "Artifacts"}
         className={cn(
           "flex min-h-0 flex-col border-l bg-background",
           narrow
@@ -218,6 +235,25 @@ export function ConversationPanel({
         <div className="min-h-0 flex-1 overflow-hidden">{body}</div>
       </aside>
     </>
+  );
+}
+
+/** One of the panel's two tabs. */
+function PanelTab({ selected, onSelect, testId, children }: { selected: boolean; onSelect: () => void; testId: string; children: ReactNode }) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={selected}
+      onClick={onSelect}
+      data-testid={testId}
+      className={cn(
+        "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+        selected ? "bg-muted font-medium text-foreground" : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+      )}
+    >
+      {children}
+    </button>
   );
 }
 
