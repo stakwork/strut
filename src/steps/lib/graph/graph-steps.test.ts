@@ -113,7 +113,7 @@ describe("graph/* lib steps (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO
     assert.ok(typeof rawOut !== "string", rawOut);
     const rawRun = rawOut.node_types.strut.find((n: any) => n.type === "StrutRun");
     assert.equal(rawRun.raw.type, "StrutRun");
-    assert.equal(rawRun.raw.domain, "strut");
+    assert.equal(rawRun.raw.domain, "Strut");
     const single = await run("graph/get-ontology-type", { type: "strutworkflow" });
     assert.deepEqual(Object.keys(single), ["attributes"]);
     assert.equal(single.attributes.name, "string");
