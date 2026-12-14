@@ -162,6 +162,8 @@ no claim for it, and say in `text` what the person should open and
 look at.
 Never a check that reads your own diff or code to confirm you wrote
 what you meant to: it only says your work agrees with itself.
+Never one on a pull request's CI, nor waiting for it: the person
+watches it, and strut sends a turn if it fails.
 meta/list-claims shows the job's contract and what the person claimed
 from their side; hang your check on their claim rather than writing a
 second. When you believe the work is ready, call meta/verify-job: it
