@@ -176,7 +176,7 @@ describe("NodeGraph edge-grouped swimlane layout", () => {
     assert.equal(layout.crossEdges.length, 0);
   });
 
-  it("paginates dense swimlanes at defaultLimit, keeps expanded nodes visible, and supports collapsing", () => {
+  it("sizes dense swimlanes to defaultLimit with immediate scrolling and supports collapsing", () => {
     const nodes: LayoutNodeInput[] = [
       { ref_id: "job", node_type: "Concept", name: "Job", degree: 10, col: 0 },
       ...Array.from({ length: 10 }, (_, i) => ({
@@ -206,9 +206,10 @@ describe("NodeGraph edge-grouped swimlane layout", () => {
 
     const col1Lane = layout.lanes.find((l) => l.col === 1)!;
     assert.equal(col1Lane.totalCount, 10);
-    assert.equal(col1Lane.shownCount, 4);
-    assert.equal(col1Lane.hiddenCount, 6);
-    assert.ok(layout.nodePositions.has("child-9"), "expanded node stays visible despite pagination");
+    assert.equal(col1Lane.shownCount, 10);
+    assert.equal(col1Lane.hiddenCount, 0);
+    assert.equal(col1Lane.scrollable, true);
+    assert.ok(layout.nodePositions.has("child-9"), "expanded node stays present in scrollable lane");
     assert.ok(layout.nodePositions.has("grandchild"), "2nd-hop child is placed in col +2");
     assert.equal(layout.crossEdges.length, 1);
     assert.equal(layout.crossEdges[0]!.type, "DERIVED_FROM");
@@ -223,6 +224,7 @@ describe("NodeGraph edge-grouped swimlane layout", () => {
     });
     assert.equal(collapsed.lanes.length, 1);
     assert.equal(collapsed.lanes[0]!.collapsed, true);
+    assert.equal(collapsed.lanes[0]!.scrollable, false);
     assert.ok(!collapsed.nodePositions.has("grandchild"));
   });
 
@@ -254,7 +256,7 @@ describe("NodeGraph edge-grouped swimlane layout", () => {
     assert.ok(col2[0]!.y < col2[1]!.y);
   });
 
-  it("caps groups at 5 items by default, merges same-edge outer-column items, and marks tall expanded lanes scrollable", () => {
+  it("makes >5-item groups immediately scrollable at 5-item height and merges same-edge outer-column items", () => {
     assert.equal(DEFAULT_GROUP_LIMIT, 5);
     const nodes: LayoutNodeInput[] = [
       { ref_id: "root", node_type: "Concept", name: "Root", degree: 12, col: 0 },
@@ -282,53 +284,32 @@ describe("NodeGraph edge-grouped swimlane layout", () => {
       ...Array.from({ length: 12 }, (_, i) => ({ source: `sess-${i}`, target: `run-${i}`, type: "IN_SESSION" })),
     ];
 
-    const collapsedView = layoutSwimlanes({ rootId: "root", nodes, links, maxExpandedHeight: 460 });
-    const col1 = collapsedView.lanes.filter((l) => l.col === -1);
-    const col2 = collapsedView.lanes.filter((l) => l.col === -2);
+    const layout = layoutSwimlanes({ rootId: "root", nodes, links });
+    const col1 = layout.lanes.filter((l) => l.col === -1);
+    const col2 = layout.lanes.filter((l) => l.col === -2);
     assert.equal(col1.length, 1);
-    assert.equal(col1[0]!.shownCount, 5);
-    assert.equal(col1[0]!.hiddenCount, 7);
-    assert.equal(col1[0]!.scrollable, false);
+    assert.equal(col1[0]!.totalCount, 12);
+    assert.equal(col1[0]!.shownCount, 12);
+    assert.equal(col1[0]!.hiddenCount, 0);
+    assert.equal(col1[0]!.scrollable, true);
 
-    // Outer column items sharing IN_SESSION merge into one swimlane (not 5 separate 1-item boxes).
+    // Sized to 5 items (same height as a 5-item non-scrollable lane).
+    const fiveOnly = layoutSwimlanes({
+      rootId: "root",
+      nodes: nodes.slice(0, 6),
+      links: links.slice(0, 5),
+    });
+    const fiveLane = fiveOnly.lanes.find((l) => l.col === -1)!;
+    assert.equal(fiveLane.scrollable, false);
+    assert.equal(col1[0]!.height, fiveLane.height);
+
+    // Outer column items sharing IN_SESSION merge into one scrollable swimlane (not 12 separate 1-item boxes).
     assert.equal(col2.length, 1);
     assert.equal(col2[0]!.edgeType, "IN_SESSION");
-    assert.equal(col2[0]!.totalCount, 5);
-    assert.equal(col2[0]!.shownCount, 5);
-
-    // Expanding col1 with maxExpandedHeight=460 caps height and enables scrolling.
-    const expandedScroll = layoutSwimlanes({
-      rootId: "root",
-      nodes,
-      links,
-      expandedGroups: new Set([col1[0]!.groupKey]),
-      maxExpandedHeight: 460,
-    });
-    const expLane = expandedScroll.lanes.find((l) => l.col === -1)!;
-    assert.equal(expLane.shownCount, 12);
-    assert.equal(expLane.hiddenCount, 0);
-    assert.equal(expLane.height, 460);
-    assert.equal(expLane.scrollable, true);
-
-    // With plenty of vertical space, expanded lane fits all 12 items without a scrollbar.
-    const expandedFit = layoutSwimlanes({
-      rootId: "root",
-      nodes,
-      links,
-      expandedGroups: new Set([col1[0]!.groupKey]),
-      maxExpandedHeight: 1200,
-    });
-    const fitLane = expandedFit.lanes.find((l) => l.col === -1)!;
-    assert.equal(fitLane.shownCount, 12);
-    assert.equal(fitLane.scrollable, false);
-    assert.ok(fitLane.height > 460);
-
-    // Outer column now has all 12 IN_SESSION items merged into one lane, capped at 5.
-    const expCol2 = expandedFit.lanes.filter((l) => l.col === -2);
-    assert.equal(expCol2.length, 1);
-    assert.equal(expCol2[0]!.totalCount, 12);
-    assert.equal(expCol2[0]!.shownCount, 5);
-    assert.equal(expCol2[0]!.hiddenCount, 7);
+    assert.equal(col2[0]!.totalCount, 12);
+    assert.equal(col2[0]!.shownCount, 12);
+    assert.equal(col2[0]!.scrollable, true);
+    assert.equal(col2[0]!.height, fiveLane.height);
   });
 });
 
@@ -471,8 +452,9 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     assert.deepEqual(rightEdgeTypes, ["PARENT_OF"]);
     const accessedLane = layout.lanes.find((l) => l.edgeType === "ACCESSED")!;
     assert.equal(accessedLane.totalCount, 50);
-    assert.equal(accessedLane.shownCount, DEFAULT_GROUP_LIMIT);
-    assert.equal(accessedLane.hiddenCount, 50 - DEFAULT_GROUP_LIMIT);
+    assert.equal(accessedLane.shownCount, 50);
+    assert.equal(accessedLane.hiddenCount, 0);
+    assert.equal(accessedLane.scrollable, true);
   });
 });
 

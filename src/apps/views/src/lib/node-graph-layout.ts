@@ -1,7 +1,6 @@
 import type { GraphLink } from "./node-graph-filter";
 
 export const DEFAULT_GROUP_LIMIT = 5;
-export const DEFAULT_MAX_LANE_HEIGHT = 520;
 export const DEFAULT_MAX_NODES = 50;
 export const CENTER_WIDTH = 204;
 export const CENTER_HEIGHT = 64;
@@ -10,7 +9,6 @@ export const NODE_WIDTH = 212;
 export const NODE_HEIGHT = 50;
 export const LANE_PAD_X = 12;
 export const LANE_HEADER_HEIGHT = 36;
-export const LANE_FOOTER_HEIGHT = 30;
 export const LANE_PAD_BOTTOM = 10;
 export const NODE_GAP = 8;
 export const LANE_GAP = 16;
@@ -58,7 +56,6 @@ export interface PositionedLane {
   shownCount: number;
   hiddenCount: number;
   collapsed: boolean;
-  expandedAll: boolean;
   scrollable: boolean;
   nodes: PositionedNode[];
 }
@@ -120,20 +117,15 @@ export function layoutSwimlanes(opts: {
   nodes: Iterable<LayoutNodeInput>;
   links: Iterable<GraphLink>;
   collapsedGroups?: ReadonlySet<string>;
-  expandedGroups?: ReadonlySet<string>;
   expandedNodes?: ReadonlySet<string>;
   defaultLimit?: number;
-  maxExpandedHeight?: number;
 }): SwimlaneLayout {
   const {
     rootId,
     nodes,
     links,
     collapsedGroups = new Set<string>(),
-    expandedGroups = new Set<string>(),
-    expandedNodes = new Set<string>(),
     defaultLimit = DEFAULT_GROUP_LIMIT,
-    maxExpandedHeight = DEFAULT_MAX_LANE_HEIGHT,
   } = opts;
 
   const nodePositions = new Map<string, PositionedNode>();
@@ -208,56 +200,20 @@ export function layoutSwimlanes(opts: {
       return compareEdgeTypes(a.edgeType, b.edgeType, a.items.length, b.items.length);
     });
 
-    const minExpandedHeight =
-      LANE_HEADER_HEIGHT +
-      defaultLimit * NODE_HEIGHT +
-      Math.max(0, defaultLimit - 1) * NODE_GAP +
-      LANE_FOOTER_HEIGHT +
-      LANE_PAD_BOTTOM;
-
     const laneSpecs = orderedGroups.map(([groupKey, g]) => {
       const sortedItems = [...g.items].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
       const parentIds = [...g.parentIds].sort((a, b) => (nodePositions.get(a)?.y ?? 0) - (nodePositions.get(b)?.y ?? 0));
       const collapsed = collapsedGroups.has(groupKey);
-      const expandedAll = expandedGroups.has(groupKey);
-
-      let visibleItems: LayoutNodeInput[];
-      if (collapsed) {
-        visibleItems = [];
-      } else if (expandedAll || sortedItems.length <= defaultLimit) {
-        visibleItems = sortedItems;
-      } else {
-        // Always keep any expanded node visible so its downstream column stays anchored.
-        const picked: LayoutNodeInput[] = [];
-        const pickedIds = new Set<string>();
-        for (const item of sortedItems) {
-          if (expandedNodes.has(item.ref_id)) {
-            picked.push(item);
-            pickedIds.add(item.ref_id);
-          }
-        }
-        for (const item of sortedItems) {
-          if (picked.length >= defaultLimit) break;
-          if (!pickedIds.has(item.ref_id)) {
-            picked.push(item);
-            pickedIds.add(item.ref_id);
-          }
-        }
-        visibleItems = picked;
-      }
-
-      const hiddenCount = collapsed ? sortedItems.length : Math.max(0, sortedItems.length - visibleItems.length);
-      const hasFooter = !collapsed && (hiddenCount > 0 || (expandedAll && sortedItems.length > defaultLimit));
-      const naturalHeight = collapsed
+      const visibleItems = collapsed ? [] : sortedItems;
+      const hiddenCount = collapsed ? sortedItems.length : 0;
+      const scrollable = !collapsed && sortedItems.length > defaultLimit;
+      const visibleRows = Math.min(visibleItems.length, defaultLimit);
+      const height = collapsed
         ? LANE_HEADER_HEIGHT
         : LANE_HEADER_HEIGHT +
-          visibleItems.length * NODE_HEIGHT +
-          Math.max(0, visibleItems.length - 1) * NODE_GAP +
-          (hasFooter ? LANE_FOOTER_HEIGHT : 0) +
+          visibleRows * NODE_HEIGHT +
+          Math.max(0, visibleRows - 1) * NODE_GAP +
           LANE_PAD_BOTTOM;
-      const cap = expandedAll && Number.isFinite(maxExpandedHeight) ? Math.max(minExpandedHeight, maxExpandedHeight) : Infinity;
-      const height = Math.min(naturalHeight, cap);
-      const scrollable = expandedAll && naturalHeight > height;
 
       return {
         groupKey,
@@ -268,7 +224,6 @@ export function layoutSwimlanes(opts: {
         visibleItems,
         hiddenCount,
         collapsed,
-        expandedAll,
         scrollable,
         height,
       };
@@ -316,7 +271,6 @@ export function layoutSwimlanes(opts: {
         shownCount: placedInLane.length,
         hiddenCount: spec.hiddenCount,
         collapsed: spec.collapsed,
-        expandedAll: spec.expandedAll,
         scrollable: spec.scrollable,
         nodes: placedInLane,
       });

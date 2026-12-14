@@ -36,7 +36,6 @@ import {
 } from "../lib/node-graph-filter";
 import {
   columnForNeighbor,
-  DEFAULT_GROUP_LIMIT,
   DEFAULT_MAX_NODES,
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
@@ -95,6 +94,8 @@ export interface NodeGraphProps {
   edgeTypes?: string[];
   /** A node was clicked. Its chip opens or folds its neighbours instead. */
   onSelect?: (node: { ref_id: string; node_type: string; name: string }) => void;
+  /** The selected node was deselected (clicking the already-selected node or empty canvas). */
+  onDeselect?: () => void;
   /** The node to mark as picked (beyond `refId`'s bold border). */
   selected?: string | null;
   /** Node types not drawn (the centre always is); toggling one refits, it reads nothing again. */
@@ -134,15 +135,12 @@ interface SwimlaneNodeData extends Record<string, unknown> {
   edgeType: string;
   side: "incoming" | "outgoing";
   totalCount: number;
-  hiddenCount: number;
   collapsed: boolean;
-  expandedAll: boolean;
   scrollable: boolean;
   width: number;
   height: number;
   items: CardNodeData[];
   onToggleCollapse: (groupKey: string) => void;
-  onToggleMore: (groupKey: string) => void;
 }
 
 function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolean }) {
@@ -244,7 +242,6 @@ function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolea
 
 function SwimlaneNode({ data }: NodeProps<Node<SwimlaneNodeData>>) {
   const color = edgeColor(data.edgeType);
-  const showFooter = !data.collapsed && (data.hiddenCount > 0 || (data.expandedAll && data.totalCount > DEFAULT_GROUP_LIMIT));
   return (
     <div
       data-testid={`swimlane-${data.edgeType}`}
@@ -259,22 +256,27 @@ function SwimlaneNode({ data }: NodeProps<Node<SwimlaneNodeData>>) {
     >
       <Handle type="target" position={Position.Left} id="left" className="!border-0 !bg-transparent" />
       <Handle type="source" position={Position.Right} id="right" className="!border-0 !bg-transparent" />
-      <button
-        type="button"
+      <div
         data-testid="swimlane-header"
         style={{ height: LANE_HEADER_HEIGHT }}
-        onClick={(e) => {
-          e.stopPropagation();
-          data.onToggleCollapse(data.groupKey);
-        }}
-        title={data.collapsed ? `Expand ${data.edgeType} (${data.totalCount})` : `Collapse ${data.edgeType}`}
-        className="nodrag nopan flex w-full shrink-0 items-center gap-1.5 rounded-t-xl px-2.5 text-left transition-colors hover:bg-muted/40"
+        className="flex w-full shrink-0 cursor-grab items-center gap-1.5 rounded-t-xl px-2.5 text-left active:cursor-grabbing"
       >
-        {data.collapsed ? (
-          <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-        ) : (
-          <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-        )}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            data.onToggleCollapse(data.groupKey);
+          }}
+          title={data.collapsed ? `Expand ${data.edgeType} (${data.totalCount})` : `Collapse ${data.edgeType}`}
+          aria-label={data.collapsed ? `Expand ${data.edgeType}` : `Collapse ${data.edgeType}`}
+          className="nodrag nopan -ml-1 rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+        >
+          {data.collapsed ? (
+            <ChevronRight className="size-3.5 shrink-0" />
+          ) : (
+            <ChevronDown className="size-3.5 shrink-0" />
+          )}
+        </button>
         <span className="size-2 shrink-0 rounded-full" style={{ background: color }} />
         <span className="min-w-0 flex-1 truncate font-mono text-[11px] font-semibold tracking-tight text-foreground">
           {data.edgeType}
@@ -288,33 +290,19 @@ function SwimlaneNode({ data }: NodeProps<Node<SwimlaneNodeData>>) {
         >
           {data.totalCount}
         </span>
-      </button>
+      </div>
       {!data.collapsed && (
         <div
           data-testid="swimlane-items"
           className={cn(
-            "flex min-h-0 flex-1 flex-col gap-2 px-3",
-            data.scrollable ? "nowheel nodrag nopan overflow-y-auto py-1" : "pb-2",
+            "flex min-h-0 flex-1 flex-col gap-2 px-3 pb-2.5",
+            data.scrollable && "nowheel nodrag nopan overflow-y-auto",
           )}
         >
           {data.items.map((item) => (
             <NodeCardContent key={item.refId} data={item} inLane />
           ))}
         </div>
-      )}
-      {showFooter && (
-        <button
-          type="button"
-          data-testid="swimlane-more"
-          onClick={(e) => {
-            e.stopPropagation();
-            data.onToggleMore(data.groupKey);
-          }}
-          style={{ color }}
-          className="nodrag nopan mx-2 mb-1.5 flex h-6 shrink-0 items-center justify-center rounded-md text-[11px] font-medium transition-colors hover:bg-muted/60"
-        >
-          {data.hiddenCount > 0 ? `View more (${data.hiddenCount})` : "Show less"}
-        </button>
       )}
     </div>
   );
@@ -368,7 +356,7 @@ function FitOnResize({ fit }: { fit: () => void }) {
  * centre, outgoing/children on the right. Each swimlane is coloured by edge
  * type, collapsible, and paginated; each node card is accented by node type.
  */
-export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MAX_NODES, onSelect, selected, height = 480, className }: NodeGraphProps) {
+export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MAX_NODES, onSelect, onDeselect, selected, height = 480, className }: NodeGraphProps) {
   const client = useStrutClient();
   const { theme } = useHost();
   const [placed, setPlaced] = useState<Map<string, Placed>>(new Map());
@@ -376,7 +364,7 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [hiddenEdgeTypes, setHiddenEdgeTypes] = useState<Map<string, Set<string>>>(new Map());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
-  const [expandedGroups, setExpandedGroups] = useState<Set<string>>(new Set());
+  const [manualPositions, setManualPositions] = useState<Map<string, { x: number; y: number }>>(new Map());
   const [multiLayer, setMultiLayer] = useState(true);
   const [limitReached, setLimitReached] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
@@ -481,7 +469,7 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
     setExpanded(new Set());
     setHiddenEdgeTypes(new Map());
     setCollapsedGroups(new Set());
-    setExpandedGroups(new Set());
+    setManualPositions(new Map());
     setLimitReached(false);
     setContextMenu(null);
     setLoading(refId);
@@ -558,20 +546,10 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
     fitPending.current = true;
   }, []);
 
-  const toggleGroupMore = useCallback((groupKey: string) => {
-    setExpandedGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(groupKey)) next.delete(groupKey);
-      else next.add(groupKey);
-      return next;
-    });
-    fitPending.current = true;
-  }, []);
-
   // A filter or swimlane toggle moves what is drawn: refit to it.
   useEffect(() => {
     fit();
-  }, [hiddenTypes, hiddenEdgeTypes, collapsedGroups, expandedGroups, fit]);
+  }, [hiddenTypes, hiddenEdgeTypes, collapsedGroups, fit]);
 
   const openMenuAt = useCallback((nodeId: string, clientX: number, clientY: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -591,9 +569,13 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
   const handleSelectNode = useCallback(
     (node: { ref_id: string; node_type: string; name: string }) => {
       setContextMenu(null);
+      if (selected === node.ref_id && onDeselect) {
+        onDeselect();
+        return;
+      }
       onSelect?.(node);
     },
-    [onSelect],
+    [selected, onSelect, onDeselect],
   );
 
   const layout = useMemo(() => {
@@ -603,11 +585,9 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
       nodes: reachableNodes,
       links: shown.map(([, e]) => e),
       collapsedGroups,
-      expandedGroups,
       expandedNodes: expanded,
-      maxExpandedHeight: Math.max(360, Math.floor(height - 80)),
     });
-  }, [refId, visible, reachable, shown, collapsedGroups, expandedGroups, expanded, height]);
+  }, [refId, visible, reachable, shown, collapsedGroups, expanded]);
 
   const flowNodes = useMemo<Node[]>(() => {
     const drawn = new Map<string, number>();
@@ -645,13 +625,12 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
 
     const out: Node[] = [];
 
-    // 1. Swimlane containers (cards render inside so expanded lanes can scroll vertically)
+    // 1. Swimlane containers (cards render inside so >5-item lanes scroll immediately)
     for (const lane of layout.lanes) {
       out.push({
         id: lane.id,
         type: "swimlane",
-        position: { x: lane.x, y: lane.y },
-        draggable: false,
+        position: manualPositions.get(lane.id) ?? { x: lane.x, y: lane.y },
         selectable: false,
         zIndex: 0,
         data: {
@@ -659,15 +638,12 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
           edgeType: lane.edgeType,
           side: lane.side,
           totalCount: lane.totalCount,
-          hiddenCount: lane.hiddenCount,
           collapsed: lane.collapsed,
-          expandedAll: lane.expandedAll,
           scrollable: lane.scrollable,
           width: lane.width,
           height: lane.height,
           items: lane.nodes.map(toCardData),
           onToggleCollapse: toggleGroupCollapse,
-          onToggleMore: toggleGroupMore,
         } satisfies SwimlaneNodeData,
       });
     }
@@ -678,8 +654,7 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
       out.push({
         id: p.ref_id,
         type: "card",
-        position: { x: p.x, y: p.y },
-        draggable: false,
+        position: manualPositions.get(p.ref_id) ?? { x: p.x, y: p.y },
         zIndex: 10,
         data: toCardData(p),
       });
@@ -697,8 +672,8 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
     refId,
     selected,
     loading,
+    manualPositions,
     toggleGroupCollapse,
-    toggleGroupMore,
     handleToggleExpand,
     openMenuAt,
     handleSelectNode,
@@ -844,18 +819,31 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
             fitPending.current = false;
             fit();
           }
+          const moved = changes.filter(
+            (c): c is { id: string; type: "position"; position: { x: number; y: number } } =>
+              c.type === "position" && !!c.position,
+          );
+          if (moved.length) {
+            setManualPositions((prev) => {
+              const next = new Map(prev);
+              for (const c of moved) next.set(c.id, c.position);
+              return next;
+            });
+          }
         }}
         nodesConnectable={false}
-        nodesDraggable={false}
+        nodesDraggable={true}
         proOptions={{ hideAttribution: true }}
-        onPaneClick={() => setContextMenu(null)}
+        onPaneClick={() => {
+          setContextMenu(null);
+          onDeselect?.();
+        }}
         onMoveStart={(e) => {
           if (e) setContextMenu(null);
         }}
         onNodeClick={(_e, n) => {
-          setContextMenu(null);
           const p = placed.get(n.id);
-          if (p) onSelect?.({ ref_id: p.ref_id, node_type: p.node_type, name: p.name });
+          if (p) handleSelectNode({ ref_id: p.ref_id, node_type: p.node_type, name: p.name });
         }}
         onNodeContextMenu={(e, n) => {
           const p = placed.get(n.id);
