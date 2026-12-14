@@ -126,13 +126,13 @@ describe("NodeGraph per-node edge-type filter", () => {
 });
 
 describe("NodeGraph edge-grouped swimlane layout", () => {
-  it("maps incoming centre neighbours to -1, outgoing to +1, and expands outer columns outward", () => {
+  it("maps incoming (reverse) neighbours one column left and outgoing (forward) neighbours one column right", () => {
     assert.equal(columnForNeighbor(0, "reverse"), -1);
     assert.equal(columnForNeighbor(0, "forward"), 1);
-    assert.equal(columnForNeighbor(-1, "forward"), -2);
     assert.equal(columnForNeighbor(-1, "reverse"), -2);
+    assert.equal(columnForNeighbor(-1, "forward"), 0);
     assert.equal(columnForNeighbor(1, "forward"), 2);
-    assert.equal(columnForNeighbor(1, "reverse"), 2);
+    assert.equal(columnForNeighbor(1, "reverse"), 0);
   });
 
   it("places incoming swimlanes left of centre and outgoing swimlanes right of centre, grouped by edge type", () => {
@@ -291,11 +291,124 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     assert.equal(res.limitReached, false);
     assert.equal(res.placed.get("medicine")?.col, -1);
     assert.equal(res.placed.get("arrhythmia")?.col, 1);
-    assert.equal(res.placed.get("trial")?.col, 2);
-    assert.equal(res.placed.get("guide")?.col, 2);
+    assert.equal(res.placed.get("trial")?.col, 0);
+    assert.equal(res.placed.get("guide")?.col, 0);
     assert.ok(!fetched.includes("medicine"));
     assert.ok(!fetched.includes("guide"));
     assert.ok(res.links.has("trial|ABOUT|hypertension"));
+
+    const layout = layoutSwimlanes({
+      rootId: "cardiology",
+      nodes: res.placed.values(),
+      links: res.links.values(),
+    });
+    const trialPos = layout.nodePositions.get("trial")!;
+    const cardPos = layout.nodePositions.get("cardiology")!;
+    const arrPos = layout.nodePositions.get("arrhythmia")!;
+    assert.ok(trialPos.y >= cardPos.y + cardPos.height, "col 0 swimlane stacks below centre card without overlapping");
+    assert.ok(trialPos.x < arrPos.x, "incoming ABOUT documents sit left of arrhythmia");
+    const aboutTrunk = layout.trunkEdges.find((e) => e.edgeType === "ABOUT")!;
+    assert.equal(aboutTrunk.target, "arrhythmia");
+    assert.equal(aboutTrunk.side, "incoming");
+  });
+
+  it("orders higher-level ancestors far left, immediate parents left, and immediate children right", async () => {
+    const graph: Record<string, NeighborRecord[]> = {
+      pod: [
+        { ref_id: "job", node_type: "Concept", name: "Job", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 3 } },
+        { ref_id: "pod-setup", node_type: "Concept", name: "Pod Setup", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
+      ],
+      job: [
+        { ref_id: "orchestrator", node_type: "Concept", name: "Orchestrator", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 1 } },
+        { ref_id: "pod", node_type: "Concept", name: "Pod", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 2 } },
+        { ref_id: "browser", node_type: "Concept", name: "Browser", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
+      ],
+    };
+
+    const res = await expandNeighborhood({
+      root: { ref_id: "pod", node_type: "Concept", name: "Pod", degree: 2, col: 0 },
+      fetchNeighbors: async (id) => graph[id] ?? [],
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+    });
+
+    assert.equal(res.placed.get("orchestrator")?.col, -2);
+    assert.equal(res.placed.get("job")?.col, -1);
+    assert.equal(res.placed.get("pod")?.col, 0);
+    assert.equal(res.placed.get("browser")?.col, 0);
+    assert.equal(res.placed.get("pod-setup")?.col, 1);
+
+    const layout = layoutSwimlanes({
+      rootId: "pod",
+      nodes: res.placed.values(),
+      links: res.links.values(),
+    });
+    const orch = layout.nodePositions.get("orchestrator")!;
+    const job = layout.nodePositions.get("job")!;
+    const pod = layout.nodePositions.get("pod")!;
+    const browser = layout.nodePositions.get("browser")!;
+    const podSetup = layout.nodePositions.get("pod-setup")!;
+
+    assert.ok(orch.x < job.x, "Orchestrator is left of Job");
+    assert.ok(job.x < pod.x, "Job (immediate parent) is left of Pod");
+    assert.ok(pod.x < podSetup.x, "Pod Setup (immediate child) is right of Pod");
+    assert.ok(browser.x > job.x, "Browser (child of Job) is right of Job");
+    assert.ok(browser.y >= pod.y + pod.height, "col 0 sibling lane does not overlap focused Pod card");
+
+    // All trunk edges flow left-to-right according to true edge direction.
+    const orchLane = layout.lanes.find((l) => l.col === -2)!;
+    const jobLane = layout.lanes.find((l) => l.col === -1)!;
+    const browserLane = layout.lanes.find((l) => l.col === 0)!;
+    const childLane = layout.lanes.find((l) => l.col === 1)!;
+
+    assert.equal(layout.trunkEdges.find((e) => e.source === orchLane.id)?.target, "job");
+    assert.equal(layout.trunkEdges.find((e) => e.source === jobLane.id)?.target, "pod");
+    assert.equal(layout.trunkEdges.find((e) => e.target === browserLane.id)?.source, "job");
+    assert.equal(layout.trunkEdges.find((e) => e.target === childLane.id)?.source, "pod");
+
+    // Collapsing Job's lane hides both Orchestrator (col -2) and Browser (col 0), while keeping Pod and Pod Setup.
+    const collapsed = layoutSwimlanes({
+      rootId: "pod",
+      nodes: res.placed.values(),
+      links: res.links.values(),
+      collapsedGroups: new Set([jobLane.groupKey]),
+    });
+    assert.ok(collapsed.nodePositions.has("pod"));
+    assert.ok(collapsed.nodePositions.has("pod-setup"));
+    assert.ok(!collapsed.nodePositions.has("orchestrator"));
+    assert.ok(!collapsed.nodePositions.has("browser"));
+  });
+
+  it("places outgoing neighbours of incoming nodes to their right rather than further left", async () => {
+    const graph: Record<string, NeighborRecord[]> = {
+      job: [
+        { ref_id: "call1", node_type: "StrutToolCall", name: "job/work/001", edge_type: "ACCESSED", direction: "reverse", edges: { ACCESSED: 1, IN_SESSION: 1 } },
+      ],
+      call1: [
+        { ref_id: "job", node_type: "Concept", name: "Job", edge_type: "ACCESSED", direction: "forward", edges: { ACCESSED: 1 } },
+        { ref_id: "sess1", node_type: "StrutAgentSession", name: "job/work", edge_type: "IN_SESSION", direction: "forward", edges: { IN_SESSION: 1 } },
+      ],
+    };
+
+    const res = await expandNeighborhood({
+      root: { ref_id: "job", node_type: "Concept", name: "Job", degree: 1, col: 0 },
+      fetchNeighbors: async (id) => graph[id] ?? [],
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+    });
+
+    assert.equal(res.placed.get("call1")?.col, -1);
+    assert.equal(res.placed.get("sess1")?.col, 0);
+
+    const layout = layoutSwimlanes({
+      rootId: "job",
+      nodes: res.placed.values(),
+      links: res.links.values(),
+    });
+    const call = layout.nodePositions.get("call1")!;
+    const sess = layout.nodePositions.get("sess1")!;
+    assert.ok(call.x < sess.x, "IN_SESSION target is to the right of StrutToolCall");
+    const sessTrunk = layout.trunkEdges.find((e) => e.edgeType === "IN_SESSION")!;
+    assert.equal(sessTrunk.source, "call1");
+    assert.equal(sessTrunk.side, "outgoing");
   });
 
   it("caps expansion at 50 nodes by default and marks limitReached while leaving truncated parents expandable", async () => {
