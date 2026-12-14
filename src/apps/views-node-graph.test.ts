@@ -13,6 +13,8 @@ import {
   columnForNeighbor,
   DEFAULT_GROUP_LIMIT,
   DEFAULT_MAX_NODES,
+  edgeArrowBadgeOnCubicBezier,
+  edgeArrowBadgeOnLine,
   edgeGroupsFromCounts,
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
@@ -715,4 +717,40 @@ describe("NodeGraph trunk edge anchor offsets", () => {
     }
   });
 });
+
+describe("NodeGraph circular directional arrow badge placement", () => {
+  it("places the badge above the word label along a downward-sloping cubic Bezier curve", () => {
+    // Curve going from (0, 0) down-right to (152, 160); midpoint label at (76, 80).
+    const path = "M0,0 C76,0 76,160 152,160";
+    const badge = edgeArrowBadgeOnCubicBezier(path, 76, 80, "PARENT_OF");
+    assert.ok(badge);
+    assert.ok(badge.y < 80 - 20, `expected badge above label (got y=${badge.y})`);
+    assert.ok(badge.angle > 0 && badge.angle < 90, `expected down-right tangent (got ${badge.angle}deg)`);
+  });
+
+  it("places the badge above the word label along an upward-sloping cubic Bezier curve", () => {
+    // Curve going from (0, 160) up-right to (152, 0); midpoint label at (76, 80).
+    const path = "M0,160 C76,160 76,0 152,0";
+    const badge = edgeArrowBadgeOnCubicBezier(path, 76, 80, "ACCESSED");
+    assert.ok(badge);
+    assert.ok(badge.y < 80 - 20, `expected badge above label (got y=${badge.y})`);
+    assert.ok(badge.angle < 0 && badge.angle > -90, `expected up-right tangent (got ${badge.angle}deg)`);
+  });
+
+  it("places the badge along a horizontal edge clear of the label and pointing right", () => {
+    const path = "M0,50 C76,50 76,50 152,50";
+    const badge = edgeArrowBadgeOnCubicBezier(path, 76, 50, "PARENT_OF");
+    assert.ok(badge);
+    assert.equal(badge.y, 50);
+    assert.ok(badge.x > 76 + 35, `expected badge clear of label pill (got x=${badge.x})`);
+    assert.equal(Math.round(badge.angle), 0);
+  });
+
+  it("places the badge along a straight floating edge above the label and aligned with direction", () => {
+    const badge = edgeArrowBadgeOnLine({ x: 0, y: 0 }, { x: 120, y: 120 }, 60, 60, "RELATED");
+    assert.ok(badge.y < 60 - 20, `expected badge above label (got y=${badge.y})`);
+    assert.equal(Math.round(badge.angle), 45);
+  });
+});
+
 
