@@ -1,11 +1,17 @@
 /** What the `channel/*` steps share (plans/app-channels.md §5): a channel is
- *  an APP's, so they run only with `ctx.app` set — in a step the app's page
- *  called, or a workflow the app launched — and they stamp what they send
- *  with the code that sent it, never a name the caller picks. */
+ *  an APP's, so by default they run with `ctx.app` set — in a step the app's
+ *  page called, or a workflow the app launched — and they stamp what they send
+ *  with the code that sent it, never a name the caller picks. A step or
+ *  workflow belonging to a package may also name `app` on `channel/send` and
+ *  `channel/derive` to reach another app in the same package (`<pkg>/*`) or a
+ *  worker app declaring `worker: <pkg>`. */
 import { workflowOf, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import type { ChannelApp, Channels } from "../../../channels.js";
+import { packagePrefixOf } from "../../../package-lookup.js";
+import { fencedPackageOf } from "../../../packages/fence.js";
 import { RUN_STEP_FLOW, runStepId } from "../../../run-step.js";
+import type { AppsServices } from "../app/_shared.js";
 
 /** The app whose channels this step reaches. */
 export function channelApp(type: string, ctx: StepContext<unknown>): ChannelApp {
@@ -20,6 +26,61 @@ export function channelApp(type: string, ctx: StepContext<unknown>): ChannelApp 
 /** The app whose channels this step reaches, and the strut server's channels. */
 export function channelDoor(type: string, ctx: StepContext<StrutCapabilities>): { app: ChannelApp; channels: Channels } {
   const app = channelApp(type, ctx);
+  const channels = (ctx.services as Partial<StrutCapabilities> | undefined)?.channels;
+  if (!channels) throw new Error(`${type} needs the strut server's channels (ctx.services.channels)`);
+  return { app, channels };
+}
+
+/** The package of the executing step or workflow, if any.
+ *  A package step wrapped by `fenceStep` carries its package on its fenced
+ *  services bag (`fencedPackageOf`); otherwise a single-step run's step type
+ *  (`senderCode`) or the current workflow frame (`ctx.frame?.workflow ?? workflowOf`). */
+export function callerPackage(ctx: StepContext<unknown>): string | undefined {
+  const fenced = fencedPackageOf(ctx.services);
+  if (fenced) return fenced;
+  const workflow = workflowOf(ctx);
+  if (workflow === RUN_STEP_FLOW) return packagePrefixOf(senderCode(ctx));
+  return packagePrefixOf(ctx.frame?.workflow ?? workflow);
+}
+
+/** Resolve the target app for a channel step that supports cross-app `app`.
+ *  - When `target` is omitted, keeps the exact existing `ctx.app` behavior.
+ *  - When `target` matches `ctx.app.name`, keeps `ctx.app` (preserving any preview label).
+ *  - Otherwise, requires a caller belonging to a package and allows `target`
+ *    only when it belongs to that same package (`<pkg>/*`) or is an app on
+ *    this server whose manifest declares `worker: <pkg>`. */
+export async function resolveChannelApp(
+  type: string,
+  ctx: StepContext<StrutCapabilities>,
+  target?: string,
+): Promise<ChannelApp> {
+  if (target === undefined) return channelApp(type, ctx);
+  if (ctx.app && target === ctx.app.name) return ctx.app;
+  const pkg = callerPackage(ctx);
+  if (!pkg) {
+    throw new Error(`${type}: cross-app target "${target}" is only allowed from a step or workflow belonging to a package`);
+  }
+  const apps = (ctx.services as (Partial<StrutCapabilities> & AppsServices) | undefined)?.apps;
+  if (packagePrefixOf(target) === pkg) {
+    const found = await apps?.manifestOf(target).catch(() => null);
+    return { name: target, version: found?.version ?? "" };
+  }
+  const found = await apps?.manifestOf(target).catch(() => null);
+  if (found?.manifest.worker === pkg) {
+    return { name: target, version: found.version };
+  }
+  throw new Error(
+    `${type}: "${target}" is outside package ${pkg} — a package may only target its own apps (${pkg}/*) or an app declaring worker: ${pkg}`,
+  );
+}
+
+/** Like {@link channelDoor}, resolving an optional cross-app `target`. */
+export async function resolveChannelDoor(
+  type: string,
+  ctx: StepContext<StrutCapabilities>,
+  target?: string,
+): Promise<{ app: ChannelApp; channels: Channels }> {
+  const app = await resolveChannelApp(type, ctx, target);
   const channels = (ctx.services as Partial<StrutCapabilities> | undefined)?.channels;
   if (!channels) throw new Error(`${type} needs the strut server's channels (ctx.services.channels)`);
   return { app, channels };
