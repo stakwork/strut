@@ -40,6 +40,7 @@ import {
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
   LANE_HEADER_HEIGHT,
+  layoutHoverPreview,
   layoutSwimlanes,
   mergeNeighborExpansion,
   type LayoutNodeInput,
@@ -145,6 +146,7 @@ type Link = GraphLink;
 
 const MENU_WIDTH = 240;
 const HOVER_FETCH_DELAY_MS = 120;
+const HOVER_LEAVE_DELAY_MS = 60;
 const EMPTY_ID_SET = new Set<string>();
 
 interface CardNodeData extends Record<string, unknown> {
@@ -224,8 +226,8 @@ function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolea
         opacity: data.isLoading ? 0.6 : data.dimmed ? 0.35 : 1,
         ...(ringShadow ? { boxShadow: ringShadow } : {}),
       }}
-      onMouseEnter={!data.isProposed && data.onHoverStart ? () => data.onHoverStart?.(data.refId) : undefined}
-      onMouseLeave={!data.isProposed && data.onHoverEnd ? () => data.onHoverEnd?.(data.refId) : undefined}
+      onMouseEnter={!data.isProposed && !data.isPreview && data.onHoverStart ? () => data.onHoverStart?.(data.refId) : undefined}
+      onMouseLeave={!data.isProposed && !data.isPreview && data.onHoverEnd ? () => data.onHoverEnd?.(data.refId) : undefined}
       onClick={
         inLane && !data.isProposed
           ? (e) => {
@@ -488,6 +490,7 @@ export function NodeGraph({
   expandedRef.current = expanded;
   const hoveredRef = useRef<string | null>(null);
   const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const neighborCacheRef = useRef<Map<string, NeighborRecord[]>>(new Map());
   const inFlightRef = useRef<Map<string, Promise<NeighborRecord[]>>>(new Map());
   /** Opening places nodes: fit them in once React Flow has measured them (`onNodesChange`). */
@@ -500,6 +503,7 @@ export function NodeGraph({
   useEffect(
     () => () => {
       if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
+      if (hoverLeaveTimerRef.current) clearTimeout(hoverLeaveTimerRef.current);
     },
     [],
   );
@@ -627,6 +631,10 @@ export function NodeGraph({
       clearTimeout(hoverTimerRef.current);
       hoverTimerRef.current = null;
     }
+    if (hoverLeaveTimerRef.current) {
+      clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
+    }
     hoveredRef.current = null;
     neighborCacheRef.current = new Map();
     inFlightRef.current = new Map();
@@ -712,7 +720,7 @@ export function NodeGraph({
   /** Merge any active hover preview over the committed `(placed, links)` state. */
   const effective = useMemo(() => {
     if (!hoverPreview || !placed.has(hoverPreview.nodeId)) {
-      return { placed, links, addedNodeIds: EMPTY_ID_SET };
+      return { placed, links, addedNodeIds: EMPTY_ID_SET, addedLinkKeys: EMPTY_ID_SET };
     }
     return mergeNeighborExpansion({
       nodeId: hoverPreview.nodeId,
@@ -724,7 +732,35 @@ export function NodeGraph({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hoverPreview, placed, links, edgeKey]);
 
-  /** What is drawn: the centre, and every placed (or previewed) node of a type not hidden. */
+  /** Committed (non-preview) graph visibility and layout — kept completely stable across hover previews. */
+  const baseVisible = useMemo(
+    () => new Map([...placed].filter(([id, p]) => id === refId || !hiddenTypes?.has(p.node_type))),
+    [placed, hiddenTypes, refId],
+  );
+  const baseActiveLinks = useMemo(
+    () =>
+      [...links.entries()].filter(
+        ([, e]) => baseVisible.has(e.source) && baseVisible.has(e.target) && !isLinkHiddenByNode(e, hiddenEdgeTypes, placed),
+      ),
+    [links, baseVisible, hiddenEdgeTypes, placed],
+  );
+  const baseReachable = useMemo(() => reachableFrom(refId, baseActiveLinks.map(([, e]) => e)), [refId, baseActiveLinks]);
+  const baseShown = useMemo(
+    () => baseActiveLinks.filter(([, e]) => baseReachable.has(e.source) && baseReachable.has(e.target)),
+    [baseActiveLinks, baseReachable],
+  );
+  const baseLayout = useMemo(() => {
+    const reachableNodes = [...baseVisible.values()].filter((p) => baseReachable.has(p.ref_id));
+    return layoutSwimlanes({
+      rootId: refId,
+      nodes: reachableNodes,
+      links: baseShown.map(([, e]) => e),
+      collapsedGroups,
+      expandedNodes: expanded,
+    });
+  }, [refId, baseVisible, baseReachable, baseShown, collapsedGroups, expanded]);
+
+  /** What is drawn (including any active hover preview): the centre, and every placed/previewed node of a type not hidden. */
   const visible = useMemo(
     () => new Map([...effective.placed].filter(([id, p]) => id === refId || !hiddenTypes?.has(p.node_type))),
     [effective.placed, hiddenTypes, refId],
@@ -781,6 +817,10 @@ export function NodeGraph({
   const handleHoverStart = useCallback(
     (nodeId: string) => {
       if (compact) return;
+      if (hoverLeaveTimerRef.current) {
+        clearTimeout(hoverLeaveTimerRef.current);
+        hoverLeaveTimerRef.current = null;
+      }
       if (hoverTimerRef.current) {
         clearTimeout(hoverTimerRef.current);
         hoverTimerRef.current = null;
@@ -792,15 +832,15 @@ export function NodeGraph({
         setPreviewLoading(null);
         return;
       }
-      const cached = neighborCacheRef.current.get(nodeId);
-      if (cached) {
-        setHoverPreview({ nodeId, around: cached });
-        setPreviewLoading(null);
-        return;
-      }
       hoverTimerRef.current = setTimeout(() => {
         hoverTimerRef.current = null;
         if (hoveredRef.current !== nodeId || expandedRef.current.has(nodeId)) return;
+        const cached = neighborCacheRef.current.get(nodeId);
+        if (cached) {
+          setHoverPreview({ nodeId, around: cached });
+          setPreviewLoading(null);
+          return;
+        }
         setPreviewLoading(nodeId);
         void fetchNodeNeighbors(nodeId, placedRef.current.get(nodeId)?.edges)
           .then((around) => {
@@ -824,12 +864,19 @@ export function NodeGraph({
       clearTimeout(hoverTimerRef.current);
       hoverTimerRef.current = null;
     }
-    if (hoveredRef.current === nodeId) {
-      hoveredRef.current = null;
-      setHoveredNodeId(null);
-      setHoverPreview((prev) => (prev?.nodeId === nodeId ? null : prev));
-      setPreviewLoading((cur) => (cur === nodeId ? null : cur));
+    if (hoverLeaveTimerRef.current) {
+      clearTimeout(hoverLeaveTimerRef.current);
+      hoverLeaveTimerRef.current = null;
     }
+    hoverLeaveTimerRef.current = setTimeout(() => {
+      hoverLeaveTimerRef.current = null;
+      if (hoveredRef.current === nodeId) {
+        hoveredRef.current = null;
+        setHoveredNodeId(null);
+        setHoverPreview((prev) => (prev?.nodeId === nodeId ? null : prev));
+        setPreviewLoading((cur) => (cur === nodeId ? null : cur));
+      }
+    }, HOVER_LEAVE_DELAY_MS);
   }, []);
 
   const handleSelectNode = useCallback(
@@ -858,15 +905,22 @@ export function NodeGraph({
   );
 
   const layout = useMemo(() => {
-    const reachableNodes = [...visible.values()].filter((p) => reachable.has(p.ref_id));
-    return layoutSwimlanes({
-      rootId: refId,
-      nodes: reachableNodes,
-      links: shown.map(([, e]) => e),
-      collapsedGroups,
-      expandedNodes: expanded,
+    if (!hoverPreview || !baseLayout.nodePositions.has(hoverPreview.nodeId)) return baseLayout;
+    const previewNodes: Placed[] = [];
+    for (const id of effective.addedNodeIds) {
+      const p = visible.get(id);
+      if (p && reachable.has(id)) previewNodes.push(p);
+    }
+    const previewLinks: Link[] = [];
+    for (const [k, e] of shown) {
+      if (effective.addedLinkKeys.has(k)) previewLinks.push(e);
+    }
+    return layoutHoverPreview(baseLayout, {
+      focusNodeId: hoverPreview.nodeId,
+      previewNodes,
+      previewLinks,
     });
-  }, [refId, visible, reachable, shown, collapsedGroups, expanded]);
+  }, [baseLayout, hoverPreview, effective.addedNodeIds, effective.addedLinkKeys, visible, reachable, shown]);
 
   const activeFocusId = !compact
     ? hoveredNodeId && effective.placed.has(hoveredNodeId)
@@ -1103,23 +1157,23 @@ export function NodeGraph({
       const cached = depthCache.get(id);
       if (cached !== undefined) return cached;
       if (seen.has(id)) return 0;
-      const node = layout.nodePositions.get(id);
+      const node = baseLayout.nodePositions.get(id);
       if (!node) return 0;
       seen.add(id);
       const d = node.from ? depthOf(node.from, seen) + 1 : Math.abs(node.col);
       depthCache.set(id, d);
       return d;
     };
-    for (const p of layout.nodePositions.values()) {
+    for (const p of baseLayout.nodePositions.values()) {
       const d = Math.max(Math.abs(p.col), depthOf(p.ref_id));
       if (d > max) max = d;
     }
     return max;
-  }, [layout, refId]);
+  }, [baseLayout, refId]);
 
   const placedCount = useMemo(
-    () => [...visible.values()].filter((p) => reachable.has(p.ref_id)).length,
-    [visible, reachable],
+    () => [...baseVisible.values()].filter((p) => baseReachable.has(p.ref_id)).length,
+    [baseVisible, baseReachable],
   );
 
   return (
