@@ -3,7 +3,8 @@
 Status (2026-12-14): strut's deletion (step 2 of the order of work) is
 built, in the pull request this plan is in; "Built differently", at the
 end, says where the build left the plan. Step 1's three small changes
-outside strut merge first. It replaces the plan in strut#1308, which was
+outside strut are merged (stakwork/stakwork#52, stakwork/strut-teleop#5,
+stakwork/stadeum#206). It replaces the plan in strut#1308, which was
 written before the boxes were read.
 
 Strut's own task store (`src/tasks/`, the `task/*`, `grade/*` and most
