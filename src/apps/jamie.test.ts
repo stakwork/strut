@@ -31,7 +31,8 @@ import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, 
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
-import { acceptLook, waitingFor } from "./jamie/src/lib/proposals.js";
+import { acceptLook, buildProposalTreePreview, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
+import { buildTree } from "./views/src/lib/concept-tree.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { conceptsReadBy, conversationDeliverables, conversationLive, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
 
@@ -1037,6 +1038,113 @@ describe("strut/jamie — the pure parts", () => {
     // Someone else's card in a shared conversation: whose ask it was, by name.
     assert.equal(waitingFor("evanfeenstra-cd06a17ecfb5779b4a71"), "Waiting for evanfeenstra to decide: it was their ask.");
     assert.equal(waitingFor(undefined), "Waiting for the person who asked to decide.");
+  });
+
+  it("stepLabel: follows Naming Concepts for knowledge/* steps and formats other steps normally", () => {
+    assert.equal(stepLabel("knowledge/add-page"), "Knowledge · add concept");
+    assert.equal(stepLabel("knowledge/edit-page"), "Knowledge · edit concept");
+    assert.equal(stepLabel("knowledge/write-pages"), "Knowledge · write concepts");
+    assert.equal(stepLabel("graph/create-node"), "Graph · create node");
+    assert.equal(stepLabel("package/install"), "Package · install");
+    assert.equal(stepLabel("exec"), "exec");
+  });
+
+  it("conceptProposalTarget and buildProposalTreePreview: pending add, applied add, edit with parents/children/edges", () => {
+    const c = (id: string, name: string, docs: string | null = "Detailed documentation for this Concept.") => ({
+      id, name, description: null, docs, repo: null, file: null,
+    });
+    const tree = buildTree(
+      [
+        c("root", "Job"),
+        c("pod", "Pod"),
+        c("setup", "Pod Setup"),
+        c("browser", "Browser"),
+        c("other", "Other Root"),
+        c("child1", "Child 1"),
+        c("child2", "Child 2"),
+        c("child3", "Child 3"),
+        c("child4", "Child 4"),
+        c("child5", "Child 5"),
+        c("child6", "Child 6"),
+      ],
+      [
+        { source: "root", target: "pod", edge_type: "PARENT_OF" },
+        { source: "root", target: "browser", edge_type: "PARENT_OF" },
+        { source: "pod", target: "setup", edge_type: "PARENT_OF" },
+        { source: "other", target: "pod", edge_type: "PARENT_OF" },
+        { source: "setup", target: "child1", edge_type: "PARENT_OF" },
+        { source: "setup", target: "child2", edge_type: "PARENT_OF" },
+        { source: "setup", target: "child3", edge_type: "PARENT_OF" },
+        { source: "setup", target: "child4", edge_type: "PARENT_OF" },
+        { source: "setup", target: "child5", edge_type: "PARENT_OF" },
+        { source: "setup", target: "child6", edge_type: "PARENT_OF" },
+      ],
+    );
+
+    // Pending knowledge/add-page under Job
+    const addTarget = conceptProposalTarget("knowledge/add-page", {
+      source_ref_id: "root",
+      edge_type: "PARENT_OF",
+      target_type: "Concept",
+      target_data: { name: "senza-lnd Deprecated", docs: "Long enough docs to show a filled dot." },
+    });
+    assert.deepEqual(addTarget, {
+      kind: "add",
+      parentRefId: "root",
+      name: "senza-lnd Deprecated",
+      hasDocs: true,
+      edgeType: "PARENT_OF",
+    });
+
+    const addPreview = buildProposalTreePreview(tree, addTarget!);
+    assert.equal(addPreview.inTree, false);
+    assert.equal(addPreview.knowledgeRefId, "root");
+    assert.deepEqual(addPreview.parents, [{ id: "root", name: "Job" }]);
+    assert.deepEqual(addPreview.rows.map((r) => [r.id, r.depth, r.target, r.proposed, r.edgeLabel ?? null, r.hiddenSiblings ?? 0]), [
+      ["root", 0, false, false, null, 2],
+      [PROPOSED_CONCEPT_ID, 1, true, true, "PARENT_OF", 0],
+    ]);
+
+    // With showAllSiblings, proposed Concept appears sorted alphabetically among siblings
+    const addAll = buildProposalTreePreview(tree, addTarget!, { showAllSiblings: true });
+    assert.deepEqual(addAll.rows.map((r) => r.name), ["Job", "Browser", "Pod", "senza-lnd Deprecated"]);
+
+    // Applied knowledge/add-page uses resultOutput.target_ref_id
+    const appliedTarget = conceptProposalTarget(
+      "knowledge/add-page",
+      { source_ref_id: "root", edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Old" } },
+      { resultOutput: { target_ref_id: "browser" }, edits: { name: "Browser" } },
+    );
+    assert.equal(appliedTarget?.refId, "browser");
+    const appliedPreview = buildProposalTreePreview(tree, appliedTarget!);
+    assert.equal(appliedPreview.inTree, true);
+    assert.equal(appliedPreview.knowledgeRefId, "browser");
+
+    // knowledge/edit-page on a Concept with parents and children
+    const editTarget = conceptProposalTarget("knowledge/edit-page", { ref_id: "setup" });
+    assert.deepEqual(editTarget, { kind: "edit", refId: "setup" });
+    const editPreview = buildProposalTreePreview(tree, editTarget!);
+    assert.equal(editPreview.inTree, true);
+    assert.equal(editPreview.knowledgeRefId, "setup");
+    assert.deepEqual(editPreview.parents, [{ id: "pod", name: "Pod" }]);
+    assert.equal(editPreview.children.length, 6);
+    // Direct children capped at 5 by default, with hiddenChildren = 1
+    const targetRow = editPreview.rows.find((r) => r.target)!;
+    assert.equal(targetRow.hiddenChildren, 1);
+    assert.equal(editPreview.rows.filter((r) => r.depth === targetRow.depth + 1).length, 5);
+    const editAllKids = buildProposalTreePreview(tree, editTarget!, { showAllChildren: true });
+    assert.equal(editAllKids.rows.filter((r) => r.depth === targetRow.depth + 1).length, 6);
+
+    // Non-Concept proposals return null
+    assert.equal(conceptProposalTarget("package/install", { package: "a/b" }), null);
+    assert.equal(conceptProposalTarget("graph/create-triplet", { source_ref_id: "a", edge_type: "ABOUT", target_type: "Person" }), null);
+
+    // otherEdges filters PARENT_OF and sorts by count descending
+    assert.deepEqual(otherEdges({ PARENT_OF: 3, "<-PARENT_OF": 1, "<-ACCESSED": 42, ABOUT: 5, "<-DERIVED_FROM": 5 }), [
+      { type: "ACCESSED", direction: "in", count: 42 },
+      { type: "ABOUT", direction: "out", count: 5 },
+      { type: "DERIVED_FROM", direction: "in", count: 5 },
+    ]);
   });
 
   it("an attached file: an image a thumbnail, text to read, the rest a chip; nothing without a path", () => {
