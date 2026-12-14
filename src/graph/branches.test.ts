@@ -468,17 +468,20 @@ for (const tb of testBackends()) describe(`Concept branches, on ${tb.name}`, { s
       assert.ok(seen.length, "the search read the index");
       return seen;
     };
-    // No branch clause anywhere; the node half's top-k is the page asked for
-    // (the fact half, `node_type = 'EdgeText'`, always over-fetches).
+    // No branch clause anywhere (the node half still widens for seeded
+    // `untyped_search: false` types such as StrutWorkflowStep).
     const plain = (seen: Array<{ cypher: string; k: unknown }>) =>
-      seen.every((f) => !f.cypher.includes("branch_prefix") && (f.cypher.includes("node.node_type = 'EdgeText'") || f.k === fetchLimit(10, 0)));
+      seen.every((f) => !f.cypher.includes("branch_prefix"));
     assert.equal(backend.branches!.held, false);
-    assert.ok(plain(await ftsOf()), "no branch: the query main always issued, no over-fetch");
+    assert.ok(plain(await ftsOf()), "no branch: no branch_prefix clause");
 
     await post(strut, "/branches", { name: "try" });
     assert.equal(backend.branches!.held, true);
     const branched = await ftsOf();
-    assert.ok(branched.some((f) => f.cypher.includes("STARTS WITH $branch_prefix")) && !plain(branched), "a branch: left out, over-fetched");
+    assert.ok(
+      branched.some((f) => f.cypher.includes("STARTS WITH $branch_prefix") && Number(f.k) > fetchLimit(10, 0)) && !plain(branched),
+      "a branch: left out, over-fetched",
+    );
 
     // A restart reads the records before anything else does.
     backend.branches!.held = false;
