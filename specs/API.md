@@ -2397,9 +2397,9 @@ components as an app other apps import (`import { RunTimeline } from
 | PUT    | `/apps/:name/screenshots` | `{ version?, screenshots: [{ file, caption? } \| { data, type, caption? }] }` → the publish's answer (`POST /apps`'s, `200`): a person's new list, saved as a NEW VERSION built on `version` (the live one without it) — a draft while the app is held. `{ file }` keeps an image the version has; `{ data, type }` is a new one, base64, `image/png`, `image/jpeg`, `image/webp` or `image/gif`, at most 2 MB, written into `screenshots/` at the app's root. Only `app.yaml`'s `screenshots:` key is rewritten, its comments and order kept; an image taken off the list is deleted only from `screenshots/`. A list that matches an earlier version's files makes no new version: `changed: false` names it. At most 8. `400` for a bad list, a `strut/` app, or one that does not build (the build's errors in `error`); `404` for an unknown app or version. strut's UI: the Versions flyout's Screenshots section |
 | GET    | `/apps/look/stream?app=<name>[&version=vN][&input=…]` | a WebSocket: the version as a person opening it sees it, held open while the socket is, its frames sent as 1280×720 JPEG when the page paints (§14.18) |
 | POST   | `/apps/:name/screenshots/take` | `{ version?, viewport?: { width, height }, input?, fullPage? }` → `{ type: "image/png", data, bytes, width, height }`: a screenshot of the version as a person opening it sees it (`app/look` in this server's browser, as the caller), handed back for a `PUT` to include; nothing is kept. `400` when the look fails (no browser here, an unknown app), `422` when it shows nothing worth keeping (`No screenshot: …` — the host could not show the app, or the page drew nothing) |
-| GET    | `/apps/:name/grants` | `{ name, grants: [{ workflow, at, by?, proposal? }] }` — the SEALED workflows a person granted the app (§14.8), by its name: an app need not be published yet |
-| POST   | `/apps/:name/grants` | `{ workflow }` → 201 `{ ok, name, grant }`: a person grants the app a sealed workflow (the assistant, `orchestrator`); the actor is `by`. `404` for a workflow that is not there, `400` for one that is not sealed (a manifest grants that itself) |
-| DELETE | `/apps/:name/grants?workflow=<name>` | take a grant back → `{ ok, name, workflow }`; `404` when there was none. The published versions keep naming it, and their calls to it are refused |
+| GET    | `/apps/:name/grants` | `{ name, grants: [{ workflow, kind?, at, by?, proposal? }] }` — what a person granted the app (§14.8), by its name: an app need not be published yet. A SEALED workflow, or with `kind: "automations"` a workflow (or `*` glob) whose schedules its pages manage |
+| POST   | `/apps/:name/grants` | `{ workflow, kind? }` → 201 `{ ok, name, grant }`: a person grants the app a sealed workflow (the assistant, `orchestrator`), or with `kind: "automations"` the schedules of a workflow or glob; the actor is `by`. `404` for a workflow that is not there, `400` for one that is not sealed (a manifest grants that itself) — neither checked for `automations` |
+| DELETE | `/apps/:name/grants?workflow=<name>[&kind=automations]` | take a grant back → `{ ok, name, workflow, kind? }`; `404` when there was none. The published versions keep naming it: their calls to a sealed workflow are refused, and a model's publish may no longer add an automations entry on its strength (what the active version holds it may keep) |
 | DELETE | `/apps/:name` | remove the pointers (soft on the graph); the directories stay; the app's grants go |
 
 The same reads and writes as steps — `app/list`, `app/get { name, version? }` (or `{ path, job? }`, an app directory you are working on),
@@ -2929,6 +2929,14 @@ PERSON grants it to that app, by name, once:
   any other way — a direct tool call, `meta/run-step`, a DAG step — throws.
 - **Through `POST /apps/:name/grants`**, or a person's own `POST /apps` (a
   package install among them) whose manifest names a sealed workflow.
+
+The same goes for `grants.automations` (an app's pages managing schedules,
+which run unattended as their owner): a model's publish keeps what the
+active version holds, or less, and the refusal names anything more and asks
+for `app/grant { name, automations: [...] }` — a card only an ADMIN accepts,
+which the job, the builder and the orchestrator hold behind `approve:` —
+that records a grant of kind `automations` per workflow; then the build
+publishes again.
 
 Every later version keeps the grant while its manifest names the workflow;
 nobody who opens the app is asked anything. With it, the `run/*` steps

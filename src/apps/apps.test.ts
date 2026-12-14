@@ -383,8 +383,8 @@ describe("the apps capability", () => {
       ["grants:\n  steps: [grader/judge]\n", /"grader\/judge" is sealed/],
       ["grants:\n  steps: [grader/*]\n", /"grader\/\*" reaches "grader\/judge", sealed/],
       ["grants:\n  workflows: [plain, grader-run]\n", /grants\.workflows: "grader-run" is a sealed workflow/],
-      ["grants:\n  automations: ['acme/ops/*']\n", /grants\.automations: only a person may let an app manage schedules .*acme\/ops\/\*/],
-      ["grants:\n  automations: [grader-run]\n", /grants\.automations: only a person may let an app manage schedules/],
+      ["grants:\n  automations: ['acme/ops/*']\n", /grants\.automations: "acme\/ops\/\*" — only a person lets an app manage a workflow's schedules .*Ask for it with app\/grant \{ name: "g", automations: \["acme\/ops\/\*"\] \}: a person approves it on a card/],
+      ["grants:\n  automations: [grader-run]\n", /grants\.automations: "grader-run" — only a person lets an app manage/],
     ];
     for (const [grants, re] of cases) {
       const dir = await writeApp(fresh(), app(`title: G\n${grants}`));
@@ -547,6 +547,57 @@ describe("a person's grant of a sealed workflow (src/apps/grants.ts)", () => {
     const out = (await appGrant.run({ name: "chat", workflow: "grader-run" }, ctx({ proposal: { id: "p9", by: { workflow: "orchestrator", runId: "1" } } }))) as Record<string, unknown>;
     assert.deepEqual(out, { app: "chat", workflow: "grader-run", at: new Date(0).toISOString(), by: "dana", proposal: "p9" });
     assert.equal(await apps.grantsOf("chat").then((l) => l.length), 1);
+  });
+
+  it("a model's publish keeps the grants.automations the active version holds, or less; a new one waits for a person's app/grant { automations }", async () => {
+    // Gonza's Cybersecurity app, 2026-12-14: a rebuild holding the same 9
+    // schedules as the live version was refused, and the job sent him code to
+    // paste into his browser's console to POST /apps.
+    const { ws, apps } = setup();
+    await ws.publishWorkflowByContent("grader-run", SEALED_WF);
+    for (const wf of ["acme/a", "acme/b", "acme/c", "acme/d", "acme/ops/x"]) await ws.publishWorkflow(wf, "v1", { steps: [{ id: "a", type: "log", config: { message: "x" } }] });
+    const auto = async (list: string, extra = "") => writeApp(fresh(), app(`title: Ops\ngrants:\n  automations: ${list}\n${extra}`));
+    const errs = (r: Awaited<ReturnType<AppsCapability["publish"]>>) => (r.ok ? "" : r.errors.join("\n"));
+    // What a person published is what the model may keep.
+    assert.ok((await apps.publish(await auto("[acme/a, acme/b, 'acme/ops/*']"), "ops", { surface: "person", actor: "gonza" })).ok);
+    assert.ok((await apps.publish(await auto("[acme/a, acme/b, 'acme/ops/*']"), "ops", { surface: "ai", actor: "bot" })).ok, "unchanged: goes through");
+    const narrower = await apps.publish(await auto("[acme/b, acme/ops/x, 'acme/ops/y/*']"), "ops", { surface: "ai", actor: "bot" });
+    assert.ok(narrower.ok, `a subset, a glob covering the narrower entries: ${errs(narrower)}`);
+    const active = (await ws.getApp("ops"))?.active;
+    // Anything more is refused, naming only what is new, and how to ask.
+    const wider = await apps.publish(await auto("[acme/b, acme/c, acme/d]"), "ops", { surface: "ai", actor: "bot" });
+    assert.equal(wider.ok, false);
+    assert.match(errs(wider), /^grants\.automations: "acme\/c", "acme\/d" — .*neither the active version of ops nor a person's grant covers them\. Ask for it with app\/grant \{ name: "ops", automations: \["acme\/c", "acme\/d"\] \}: a person approves it on a card/);
+    assert.doesNotMatch(errs(wider), /POST \/apps/, "never sends anyone to the API");
+    assert.equal((await ws.getApp("ops"))?.active, active, "nothing published");
+
+    // A person's grant (app/grant's yes) covers it, and only that kind: no sealed workflow comes with it.
+    await apps.grant("ops", "acme/c", { kind: "automations", by: "gonza", proposal: "p1" });
+    await apps.grant("ops", "acme/d", { kind: "automations", by: "gonza", proposal: "p1" });
+    await apps.grant("ops", "grader-run", { kind: "automations", by: "gonza" });
+    assert.deepEqual((await apps.grantsOf("ops")).map((g) => [g.workflow, g.kind]), [["acme/c", "automations"], ["acme/d", "automations"], ["grader-run", "automations"]]);
+    assert.ok((await apps.publish(await auto("[acme/b, acme/c, acme/d]"), "ops", { surface: "ai", actor: "bot" })).ok, "granted: goes through");
+    const sealed = await apps.publish(await auto("[acme/b]", "  workflows: [grader-run]\n"), "ops", { surface: "ai", actor: "bot" });
+    assert.match(errs(sealed), /grants\.workflows: "grader-run" is a sealed workflow/, "an automations grant lets no page run a sealed workflow");
+
+    // Taken back by its kind.
+    assert.equal(await apps.revoke("ops", "acme/c"), false, "no sealed-workflow grant of that name");
+    assert.equal(await apps.revoke("ops", "acme/c", "automations"), true);
+    assert.deepEqual((await apps.grantsOf("ops")).map((g) => g.workflow), ["acme/d", "grader-run"]);
+  });
+
+  it("app/grant { automations }: one card, an admin's, granting each workflow on the yes", async () => {
+    const { apps } = setup();
+    const ctx = (extra: Record<string, unknown> = {}) =>
+      ({ runId: "r", path: "p", emit: async () => {}, services: { apps }, actor: "gonza", ...extra }) as unknown as StepContext<StrutCapabilities>;
+    const cfg = appGrant.input.parse({ name: "ops", automations: ["acme/a", "acme/ops/*"] });
+    assert.equal(appGrant.input.safeParse({ name: "ops", workflow: "orchestrator", automations: ["acme/a"] }).success, false, "one or the other");
+    assert.equal(await appGrant.approver!(cfg, ctx()), "admin", "only an admin lets an app manage schedules");
+    assert.equal(await appGrant.approver!(appGrant.input.parse({ name: "chat" }), ctx()), undefined, "the assistant's grant is unchanged");
+    await assert.rejects(appGrant.run(cfg, ctx()), /only as a proposal a person accepted/);
+    const out = await appGrant.run(cfg, ctx({ proposal: { id: "p7", by: { workflow: "job", runId: "1" } } }));
+    assert.deepEqual(out, { app: "ops", automations: ["acme/a", "acme/ops/*"], at: new Date(0).toISOString(), by: "gonza", proposal: "p7" });
+    assert.deepEqual((await apps.grantsOf("ops")).map((g) => [g.workflow, g.kind, g.proposal]), [["acme/a", "automations", "p7"], ["acme/ops/*", "automations", "p7"]]);
   });
 });
 

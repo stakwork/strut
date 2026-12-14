@@ -191,6 +191,63 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     }
   });
 
+  it("a job's publish refused a new grants.automations asks with app/grant: an admin's card, whose yes lets the next publish through", async () => {
+    // Gonza's Cybersecurity app, 2026-12-14: with no card for it, the job wrote
+    // a snippet for him to paste in his browser's console to POST /apps.
+    const dir = await mkdtemp(join(tmpdir(), "job-seed-automations-"));
+    try {
+      type Tool = { execute: (input: unknown) => Promise<unknown> };
+      const out: Array<Record<string, unknown>> = [];
+      const fakeAgent = defineStep({
+        type: "agent",
+        input: z.object({ agentTools: z.array(z.string()), approve: z.array(z.string()) }).passthrough(),
+        output: z.any(),
+        async run(cfg, ctx) {
+          const tools = buildRegistryTools(cfg.agentTools, ctx.registry, ctx, (d: unknown) => d, { approve: new Set(cfg.approve), session: ctx.job }) as Record<string, Tool>;
+          const turn: Record<string, unknown> = {};
+          if (!out.length) {
+            const { path } = (await tools["app_checkout"]!.execute({ name: "ops", path: "ops" })) as { path: string };
+            await writeFile(join(path, "app.yaml"), "title: Ops\ngrants:\n  automations: [acme/a, acme/b]\n");
+            turn["refused"] = await tools["app_publish"]!.execute({ name: "ops", path: "ops" });
+            turn["asked"] = await tools["app_grant"]!.execute({ name: "ops", automations: ["acme/b"], rationale: "The rebuild schedules acme/b too." });
+          } else {
+            turn["published"] = await tools["app_publish"]!.execute({ name: "ops", path: "ops" });
+          }
+          out.push(turn);
+          return { result: "ok", object: { text: "ok", artifacts: [] }, steps: 1, usage: {}, cost: 0 };
+        },
+      });
+      const strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), registry: await createRegistry([fakeAgent]), kit: await kitForTests(), views: false, jamie: false, knowledge: false, earnings: false, tasksApp: false, ...quiet });
+      for (const wf of ["acme/a", "acme/b"]) await strut.workspace.publishWorkflow(wf, "v1", { steps: [{ id: "a", type: "log", config: { message: "x" } }] });
+      const app = join(dir, "ops-src");
+      await mkdir(join(app, "src"), { recursive: true });
+      await writeFile(join(app, "app.yaml"), "title: Ops\ngrants:\n  automations: [acme/a]\n");
+      await writeFile(join(app, "src", "App.tsx"), "export default function App() { return <p>ops</p>; }\n");
+      assert.ok((await strut.apps.publish(app, "ops", { surface: "person", actor: "gonza" })).ok, "a person published acme/a");
+
+      const job = "job-automations";
+      assert.equal((await strut.run(JOB_WORKFLOW, { prompt: "Rebuild the ops app." }, { job, actor: "gonza" })).status, "success");
+      const refused = out[0]!["refused"] as { ok: boolean; errors: string[] };
+      assert.equal(refused.ok, false);
+      assert.match(refused.errors.join("\n"), /grants\.automations: "acme\/b" — .*app\/grant \{ name: "ops", automations: \["acme\/b"\] \}/, "acme/a, which the live version holds, is not named");
+      assert.equal((out[0]!["asked"] as { status: string }).status, "pending", "a card, not a grant");
+      assert.deepEqual(await strut.apps.grantsOf("ops"), []);
+
+      const listed = (await (await strut.app.request("/proposals?status=pending")).json()) as { proposals: Array<{ id: string; step: string; title: string; approver?: string; by: { job?: string; actor?: string } }> };
+      assert.deepEqual(listed.proposals.map((p) => [p.step, p.title, p.approver, p.by.job, p.by.actor]), [["app/grant", "Let app ops manage the schedules of acme/b", "admin", job, "gonza"]]);
+      const decided = await strut.app.request(`/proposals/${listed.proposals[0]!.id}/decide`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "accept" }) });
+      assert.equal(decided.status, 200, await decided.clone().text());
+      assert.deepEqual((await strut.apps.grantsOf("ops")).map((g) => [g.workflow, g.kind]), [["acme/b", "automations"]]);
+
+      assert.equal((await strut.run(JOB_WORKFLOW, { prompt: "Approved: publish again." }, { job, actor: "gonza" })).status, "success");
+      const published = out[1]!["published"] as { ok: boolean; version: string };
+      assert.deepEqual([published.ok, published.version], [true, "v2"]);
+      assert.deepEqual((await strut.workspace.getApp("ops"))?.manifest.grants.automations, ["acme/a", "acme/b"]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("a repository found mid-turn: git/checkout is granted and the prompt says how, since bash never holds the person's token", async () => {
     const text = await jobWorkflowYaml();
     const { tools, system } = paramsOf(text);
