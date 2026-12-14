@@ -848,6 +848,25 @@ describe("useAppState: what this viewer's page remembers", () => {
     assert.deepEqual(calls, []);
     await h.unmount();
   });
+
+  it("flushes pending writes immediately when the page becomes hidden (mobile app switch)", async () => {
+    const { client, calls } = stateClient();
+    const h = await renderHook(() => useAppState("draft", ""), { client });
+    await until(() => h.result()[2].loaded, "the read");
+    await act(async () => { h.result()[1]("hello"); });
+    assert.equal(calls.length, 1, "debounced while visible");
+    const desc = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await until(() => calls.length === 2, "flushed on hidden", 500);
+      assert.deepEqual(calls[1], { type: APP_STATE_STEP, config: { set: { draft: "hello" } } });
+    } finally {
+      if (desc) Object.defineProperty(document, "visibilityState", desc);
+      else delete (document as unknown as Record<string, unknown>).visibilityState;
+    }
+    await h.unmount();
+  });
 });
 
 describe("the live helpers", () => {
