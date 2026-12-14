@@ -78,7 +78,7 @@ function PlanRow({ step, running }: { step: PlanStep; running: boolean }) {
   const line = (
     <>
       <StepIcon state={step.state} />
-      <span className={cn("min-w-0 flex-1", step.state === "done" ? "text-muted-foreground line-through" : step.state === "doing" ? "font-medium text-foreground" : "text-muted-foreground")}>{step.text}</span>
+      <span className={cn("min-w-0 flex-1", step.state === "doing" ? "font-medium text-foreground" : step.state === "todo" ? "text-foreground" : "text-muted-foreground")}>{step.text}</span>
       {n > 0 && (
         <span className="ml-2 inline-flex shrink-0 items-center gap-1 text-muted-foreground" data-testid="step-concepts-count">
           <ConceptNodeIcon aria-hidden className="size-3" />
