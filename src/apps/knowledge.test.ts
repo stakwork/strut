@@ -35,6 +35,14 @@ import {
 } from "./knowledge/src/lib/history.js";
 import { groupLinks, isSystemType, linkLabel, orderTypes, textOf, typeDescription, typePlural } from "./knowledge/src/lib/ontology.js";
 import {
+  buildRawOntology,
+  edgesForSchema,
+  filterRawSchemas,
+  formatRawValue,
+  layoutOntologyGraph,
+  rawCoreProperties,
+} from "./knowledge/src/lib/raw-ontology.js";
+import {
   attrLabel, buildCreateData, buildEditPayload, conceptMeta, displayAttributes, editableFields, formatAttrValue, formatConceptTime, initialDraft, isSystemAttribute, parseAttrValue,
 } from "./knowledge/src/lib/attributes.js";
 import { isHttpUrl, isRichAttribute, looksLikeMarkdown, parseJsonValue, uniformTableColumns } from "./knowledge/src/lib/content.js";
@@ -248,6 +256,134 @@ describe("strut/knowledge: the ontology and a node's links", () => {
     assert.deepEqual(textOf({ summary: "Short", body: "# Long" }), { description: "Short", docs: "# Long" });
     assert.deepEqual(textOf({ description: " ", docs: "" }), { description: null, docs: null });
     assert.deepEqual(textOf(undefined), { description: null, docs: null });
+  });
+});
+
+describe("strut/knowledge: unfiltered raw ontology and graph layout", () => {
+  const samplePayload = {
+    domains: ["entity", "strut"],
+    node_types: {
+      entity: [
+        {
+          type: "Person",
+          description: "A human",
+          attributes: { name: "string", email: "?string" },
+          inherited_attributes: {},
+          raw: {
+            type: "Person",
+            domain: "entity",
+            ref_id: "schema-person",
+            key_spec: "name",
+            index: ["name", "email"],
+            attributes: { name: "string", email: "?string" },
+            inherited_attributes: {},
+          },
+        },
+        {
+          type: "Engineer",
+          description: "A person who writes code",
+          attributes: { language: "?string" },
+          inherited_attributes: { name: "string", email: "?string" },
+          raw: {
+            type: "Engineer",
+            domain: "entity",
+            parent: "Person",
+            ref_id: "schema-eng",
+            attributes: { language: "?string" },
+            inherited_attributes: { name: "string", email: "?string" },
+          },
+        },
+      ],
+      strut: [
+        {
+          type: "StrutRun",
+          description: "One run",
+          untyped_search: false,
+          attributes: { run_id: "string" },
+          inherited_attributes: { name: "string" },
+          raw: {
+            type: "StrutRun",
+            domain: "strut",
+            untyped_search: false,
+            attributes: { run_id: "string" },
+            inherited_attributes: { name: "string" },
+          },
+        },
+      ],
+      ungrouped: [
+        {
+          type: "LegacyType",
+          is_deleted: true,
+          attributes: {},
+          inherited_attributes: {},
+          raw: { type: "LegacyType", is_deleted: true, attributes: {}, inherited_attributes: {} },
+        },
+      ],
+    },
+    edges: [
+      { edge_type: "CHILD_OF", source_type: "Engineer", target_type: "Person" },
+      { edge_type: "MENTORS", source_type: "Person", target_type: "Engineer" },
+      { edge_type: "REVIEWS", source_type: "Person", target_type: "Engineer" },
+      { edge_type: "ABOUT", source_type: "*", target_type: "Person" },
+    ],
+  };
+
+  it("preserves system types, empty types, deleted schemas, raw properties, and all edges unfiltered", () => {
+    const data = buildRawOntology(samplePayload, new Map([["Person", 5]]));
+    assert.deepEqual(data.domains, ["entity", "strut", "ungrouped"]);
+    assert.deepEqual(data.schemas.map((s) => s.type), ["Engineer", "LegacyType", "Person", "StrutRun"]);
+    const eng = data.schemas.find((s) => s.type === "Engineer")!;
+    assert.equal(eng.parent, "Person");
+    assert.equal(eng.count, 0);
+    assert.equal(eng.system, false);
+    const run = data.schemas.find((s) => s.type === "StrutRun")!;
+    assert.equal(run.system, true);
+    assert.equal(run.untypedSearch, false);
+    const legacy = data.schemas.find((s) => s.type === "LegacyType")!;
+    assert.equal(legacy.deleted, true);
+
+    const core = rawCoreProperties(data.schemas.find((s) => s.type === "Person")!);
+    assert.ok(core.some(([k, v]) => k === "key_spec" && v === "name"));
+    assert.ok(core.some(([k, v]) => k === "ref_id" && v === "schema-person"));
+    assert.ok(!core.some(([k]) => k === "attributes" || k === "inherited_attributes"));
+    assert.equal(formatRawValue(["name", "email"]), "name, email");
+
+    const rels = edgesForSchema("Person", data.edges);
+    assert.equal(rels.outgoing.length, 2);
+    assert.equal(rels.incoming.length, 1);
+    assert.equal(rels.wildcard.length, 1);
+  });
+
+  it("filters by query and domain while keeping empty filters completely unfiltered", () => {
+    const data = buildRawOntology(samplePayload);
+    assert.equal(filterRawSchemas(data.schemas).length, 4);
+    assert.deepEqual(filterRawSchemas(data.schemas, { domain: "strut" }).map((s) => s.type), ["StrutRun"]);
+    assert.deepEqual(filterRawSchemas(data.schemas, { query: "language" }).map((s) => s.type), ["Engineer"]);
+  });
+
+  it("lays out domain bands without overlap, orders parents before children, and groups parallel edges", () => {
+    const data = buildRawOntology(samplePayload, new Map([["Person", 5]]));
+    const graph = layoutOntologyGraph(data.schemas, data.edges, {
+      includeInheritance: true,
+      includeRelationships: true,
+      includeWildcards: false,
+    });
+    assert.equal(graph.bands.length, 3);
+    assert.equal(graph.nodes.length, 4);
+    // Person (parent, depth 0) sits above Engineer (child, depth 1) in entity band.
+    const personNode = graph.nodes.find((n) => n.id === "Person")!;
+    const engNode = graph.nodes.find((n) => n.id === "Engineer")!;
+    assert.ok(personNode.y < engNode.y);
+    // MENTORS and REVIEWS between Person -> Engineer are grouped into one edge; CHILD_OF stays separate.
+    const relEdge = graph.edges.find((e) => !e.inheritance && e.source === "Person" && e.target === "Engineer")!;
+    assert.deepEqual(relEdge.edgeTypes, ["MENTORS", "REVIEWS"]);
+    assert.equal(relEdge.label, "MENTORS · REVIEWS");
+    assert.ok(graph.edges.some((e) => e.inheritance && e.source === "Engineer" && e.target === "Person"));
+    // Wildcard edge excluded when includeWildcards is false, included with '*' node when true.
+    assert.ok(!graph.nodes.some((n) => n.wildcard));
+    const withWild = layoutOntologyGraph(data.schemas, data.edges, { includeWildcards: true });
+    assert.ok(withWild.nodes.some((n) => n.wildcard && n.id === "*"));
+    assert.ok(withWild.edges.some((e) => e.source === "*" && e.target === "Person"));
   });
 });
 
@@ -817,6 +953,12 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     const onto = await call("graph/get-ontology", {});
     assert.equal(onto.error, undefined, onto.error);
     assert.ok(Object.values(onto.result.node_types as Record<string, Array<{ type: string }>>).flat().some((t) => t.type === "Concept"));
+    const rawOnto = await call("graph/get-ontology", { include_edges: true, include_attributes: true, include_raw: true });
+    assert.equal(rawOnto.error, undefined, rawOnto.error);
+    const builtRaw = buildRawOntology(rawOnto.result);
+    assert.ok(builtRaw.schemas.some((s) => s.type === "Concept" && s.raw["type"] === "Concept"));
+    assert.ok(builtRaw.schemas.some((s) => s.system && s.type.startsWith("Strut")));
+    assert.ok(Array.isArray(builtRaw.edges));
     const counted = await call("graph/find", { node_type: "Concept", limit: 1, count: true });
     assert.equal(counted.result.total, 4);
 

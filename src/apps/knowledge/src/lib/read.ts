@@ -8,6 +8,7 @@ import { conceptPagePath, useStrutClient, type StrutClient } from "@strut/kit";
 import { getEdges, getNeighbors, readLog, type GraphHit } from "strut/views";
 import { buildTree, conceptOf, TREE_TYPE, type Concept, type ConceptTree } from "./tree";
 import { groupLinks, isSystemType, orderTypes, typeDescription, type OntologyType } from "./ontology";
+import { buildRawOntology, type GetOntologyRawPayload, type RawOntologyData } from "./raw-ontology";
 import type { EditPayload, TypeSchema } from "./attributes";
 import { DREAM, type ClaimedConcept, type PendingChange } from "./learning";
 import { CYCLES_STEP, cycleSpan, runsOf, type DreamCycle } from "./cycles";
@@ -105,6 +106,41 @@ export async function readOntology(client: StrutClient): Promise<OntologyData> {
 export function useOntology() {
   const client = useStrutClient();
   return useQuery({ queryKey: ["knowledge", "ontology"], queryFn: () => readOntology(client), staleTime: 5 * 60_000 });
+}
+
+/** The unfiltered ontology: every Schema node and edge stored in the graph (including system, empty, deleted, Thing), with raw properties and node counts. */
+export async function readRawOntology(client: StrutClient): Promise<RawOntologyData> {
+  const o = answer<GetOntologyRawPayload>(
+    "graph/get-ontology",
+    await client.run("graph/get-ontology", { include_edges: true, include_attributes: true, include_raw: true }),
+  );
+  const allTypes = Object.values(o.node_types ?? {})
+    .flat()
+    .filter((t) => t?.type && !t.is_deleted);
+  const counts = new Map<string, number>();
+  await Promise.all(
+    allTypes.map(async (t) => {
+      try {
+        const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
+        if (typeof r !== "string" && typeof (r as { total?: number }).total === "number") {
+          counts.set(t.type, (r as { total: number }).total);
+        }
+      } catch {
+        // A schema like Thing or an unindexed system type may not be findable; keep 0.
+      }
+    }),
+  );
+  return buildRawOntology(o, counts);
+}
+
+export function useRawOntology(enabled = true) {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["knowledge", "raw-ontology"],
+    enabled,
+    queryFn: () => readRawOntology(client),
+    staleTime: 5 * 60_000,
+  });
 }
 
 export interface CreateNodeResult {
