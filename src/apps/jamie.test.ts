@@ -31,8 +31,7 @@ import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, 
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
-import { acceptLook, buildProposalTreePreview, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
-import { buildTree } from "./views/src/lib/concept-tree.js";
+import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { conceptsReadBy, conversationDeliverables, conversationLive, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
 
@@ -1049,91 +1048,59 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(stepLabel("exec"), "exec");
   });
 
-  it("conceptProposalTarget and buildProposalTreePreview: pending add, applied add, edit with parents/children/edges", () => {
-    const c = (id: string, name: string, docs: string | null = "Detailed documentation for this Concept.") => ({
-      id, name, description: null, docs, repo: null, file: null,
-    });
-    const tree = buildTree(
-      [
-        c("root", "Job"),
-        c("pod", "Pod"),
-        c("setup", "Pod Setup"),
-        c("browser", "Browser"),
-        c("other", "Other Root"),
-        c("child1", "Child 1"),
-        c("child2", "Child 2"),
-        c("child3", "Child 3"),
-        c("child4", "Child 4"),
-        c("child5", "Child 5"),
-        c("child6", "Child 6"),
-      ],
-      [
-        { source: "root", target: "pod", edge_type: "PARENT_OF" },
-        { source: "root", target: "browser", edge_type: "PARENT_OF" },
-        { source: "pod", target: "setup", edge_type: "PARENT_OF" },
-        { source: "other", target: "pod", edge_type: "PARENT_OF" },
-        { source: "setup", target: "child1", edge_type: "PARENT_OF" },
-        { source: "setup", target: "child2", edge_type: "PARENT_OF" },
-        { source: "setup", target: "child3", edge_type: "PARENT_OF" },
-        { source: "setup", target: "child4", edge_type: "PARENT_OF" },
-        { source: "setup", target: "child5", edge_type: "PARENT_OF" },
-        { source: "setup", target: "child6", edge_type: "PARENT_OF" },
-      ],
-    );
-
+  it("conceptProposalTarget and conceptGraphConfig: pending add, applied add, rejected add, edit, and non-PARENT_OF edges", () => {
     // Pending knowledge/add-page under Job
     const addTarget = conceptProposalTarget("knowledge/add-page", {
       source_ref_id: "root",
       edge_type: "PARENT_OF",
       target_type: "Concept",
-      target_data: { name: "senza-lnd Deprecated", docs: "Long enough docs to show a filled dot." },
+      target_data: { name: "senza-lnd Deprecated", docs: "Long enough docs." },
     });
     assert.deepEqual(addTarget, {
       kind: "add",
       parentRefId: "root",
       name: "senza-lnd Deprecated",
-      hasDocs: true,
       edgeType: "PARENT_OF",
     });
 
-    const addPreview = buildProposalTreePreview(tree, addTarget!);
-    assert.equal(addPreview.inTree, false);
-    assert.equal(addPreview.knowledgeRefId, "root");
-    assert.deepEqual(addPreview.parents, [{ id: "root", name: "Job" }]);
-    assert.deepEqual(addPreview.rows.map((r) => [r.id, r.depth, r.target, r.proposed, r.edgeLabel ?? null, r.hiddenSiblings ?? 0]), [
-      ["root", 0, false, false, null, 2],
-      [PROPOSED_CONCEPT_ID, 1, true, true, "PARENT_OF", 0],
-    ]);
+    assert.deepEqual(conceptGraphConfig(addTarget!, "pending"), {
+      refId: "root",
+      knowledgeRefId: "root",
+      proposed: {
+        id: PROPOSED_CONCEPT_ID,
+        name: "senza-lnd Deprecated",
+        nodeType: "Concept",
+        edgeType: "PARENT_OF",
+        badge: "New",
+      },
+    });
 
-    // With showAllSiblings, proposed Concept appears sorted alphabetically among siblings
-    const addAll = buildProposalTreePreview(tree, addTarget!, { showAllSiblings: true });
-    assert.deepEqual(addAll.rows.map((r) => r.name), ["Job", "Browser", "Pod", "senza-lnd Deprecated"]);
+    assert.equal(conceptGraphConfig(addTarget!, "rejected")?.proposed?.badge, "Not added");
 
-    // Applied knowledge/add-page uses resultOutput.target_ref_id
+    // Applied knowledge/add-page centres on the newly created Concept ref_id
     const appliedTarget = conceptProposalTarget(
       "knowledge/add-page",
       { source_ref_id: "root", edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Old" } },
-      { resultOutput: { target_ref_id: "browser" }, edits: { name: "Browser" } },
+      { resultOutput: { target_ref_id: "new-id" }, edits: { name: "Browser" } },
     );
-    assert.equal(appliedTarget?.refId, "browser");
-    const appliedPreview = buildProposalTreePreview(tree, appliedTarget!);
-    assert.equal(appliedPreview.inTree, true);
-    assert.equal(appliedPreview.knowledgeRefId, "browser");
+    assert.equal(appliedTarget?.refId, "new-id");
+    assert.deepEqual(conceptGraphConfig(appliedTarget!, "applied"), {
+      refId: "new-id",
+      knowledgeRefId: "new-id",
+    });
 
-    // knowledge/edit-page on a Concept with parents and children
+    // knowledge/edit-page centres on the Concept with Editing badge while pending
     const editTarget = conceptProposalTarget("knowledge/edit-page", { ref_id: "setup" });
     assert.deepEqual(editTarget, { kind: "edit", refId: "setup" });
-    const editPreview = buildProposalTreePreview(tree, editTarget!);
-    assert.equal(editPreview.inTree, true);
-    assert.equal(editPreview.knowledgeRefId, "setup");
-    assert.deepEqual(editPreview.parents, [{ id: "pod", name: "Pod" }]);
-    assert.equal(editPreview.children.length, 6);
-    // Direct children capped at 5 by default, with hiddenChildren = 1
-    const targetRow = editPreview.rows.find((r) => r.target)!;
-    assert.equal(targetRow.hiddenChildren, 1);
-    assert.equal(editPreview.rows.filter((r) => r.depth === targetRow.depth + 1).length, 5);
-    const editAllKids = buildProposalTreePreview(tree, editTarget!, { showAllChildren: true });
-    assert.equal(editAllKids.rows.filter((r) => r.depth === targetRow.depth + 1).length, 6);
+    assert.deepEqual(conceptGraphConfig(editTarget!, "pending"), {
+      refId: "setup",
+      knowledgeRefId: "setup",
+      centerBadge: "Editing",
+    });
+    assert.deepEqual(conceptGraphConfig(editTarget!, "applied"), {
+      refId: "setup",
+      knowledgeRefId: "setup",
+    });
 
     // Non-Concept proposals return null
     assert.equal(conceptProposalTarget("package/install", { package: "a/b" }), null);

@@ -50,18 +50,14 @@ export {
   type Provenance, type ProvenanceMoment, type ProvenanceSubject, type ProvenanceCall,
 } from "./lib/provenance";
 export { NodeSearch, type NodeSearchProps } from "./components/NodeSearch";
-export { NodeGraph, type NodeGraphProps } from "./components/NodeGraph";
+export { NodeGraph, type NodeGraphProps, type ProposedNode } from "./components/NodeGraph";
 export { RunGraph, type RunGraphSelection } from "./components/run-graph/RunGraph";
 export { RunGraphNodeReader, NodeReaderBody } from "./components/run-graph/NodeReader";
 export { AgentTrace, AGENT_TRACE_INTERVAL_MS, type AgentTraceProps } from "./components/agent-trace/AgentTrace";
 export { createReplayClock, type ReplayClock } from "./lib/replay-clock";
 export { WalkView, WALK_VIEW_INTERVAL_MS, type WalkViewProps, type WalkViewMode } from "./components/walk/WalkView";
 export { RunGraphReader } from "./components/run-graph/reader";
-export { useNode, useNeighbors, useGraphSearch, useConceptTree, getNodes, getNeighbors, getEdges, type GraphNode, type GraphNeighbor, type GraphHit, type GraphEdges } from "./lib/graph";
-export {
-  TREE_TYPE, TREE_EDGE, MAX_CONCEPTS, hasDocs, buildTree, reach, pathToRoot, rowKey, visibleRows, opening, conceptOf, parentsByName, readConceptTree,
-  type Concept, type ConceptTree, type Row,
-} from "./lib/concept-tree";
+export { useNode, useNeighbors, useGraphSearch, getNodes, getNeighbors, getEdges, type GraphNode, type GraphNeighbor, type GraphHit, type GraphEdges } from "./lib/graph";
 export { displayActor } from "./lib/format";
 export { nodeColor, edgeColor, runGraphColorMap, isProvenanceType } from "./lib/colors";
 export { detectBodyKind, formatJsonValue, humanizeKey, readableLabel, readableText, readableValue } from "./lib/readable";

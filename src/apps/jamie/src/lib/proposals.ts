@@ -8,9 +8,8 @@
 //
 // Also holds the pure helpers for Concept proposal cards: naming (`stepLabel`,
 // following the Naming Concepts convention), extracting the target Concept /
-// parent from a proposal's input + result, building the focused Concept tree
-// preview rows, and summarizing a Concept's edges.
-import type { ConceptTree } from "strut/views";
+// parent from a proposal's input + result, mapping it to NodeGraph's props,
+// and summarizing non-PARENT_OF edges.
 
 export type AcceptLook = "accept" | "admin" | "unknown";
 
@@ -47,7 +46,6 @@ export function stepLabel(step: string): string {
   return ns ? `${ns[0]!.toUpperCase()}${ns.slice(1)} · ${words}` : words;
 }
 
-const MIN_DOCS = 20;
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 const rec = (v: unknown) => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined);
 
@@ -61,8 +59,6 @@ export interface ConceptProposalTarget {
   parentName?: string;
   /** Concept name (edited name if edited, else input.target_data.name or input.node_data.name). */
   name?: string;
-  /** Whether the proposed Concept has enough docs to show a filled amber dot. */
-  hasDocs?: boolean;
   /** Edge type linking parent → child (e.g. "PARENT_OF"). */
   edgeType?: string;
 }
@@ -96,8 +92,6 @@ export function conceptProposalTarget(
     const parentRefId = str(inp["source_ref_id"]);
     const parentName = str(sourceData?.["name"]);
     const name = str(opts?.edits?.["name"]) ?? str(targetData?.["name"]);
-    const docs = opts?.edits?.["docs"] ?? targetData?.["docs"];
-    const hasDocs = typeof docs === "string" && docs.trim().length >= MIN_DOCS;
     if (!refId && !parentRefId && !parentName && !name) return null;
     return {
       kind: "add",
@@ -105,7 +99,6 @@ export function conceptProposalTarget(
       ...(parentRefId ? { parentRefId } : {}),
       ...(parentName ? { parentName } : {}),
       ...(name ? { name } : {}),
-      hasDocs,
       edgeType: edge ?? "PARENT_OF",
     };
   }
@@ -116,265 +109,40 @@ export function conceptProposalTarget(
 /** Virtual id for a proposed Concept that does not exist in the graph yet. */
 export const PROPOSED_CONCEPT_ID = "__proposed__";
 
-/** Default cap on direct children shown under the target Concept before "+ N more". */
-export const MAX_PREVIEW_CHILDREN = 5;
-
-export interface PreviewRow {
-  id: string;
-  name: string;
-  depth: number;
-  hasDocs: boolean;
-  childCount: number;
-  /** On the ancestor path to the target Concept (matches Knowledge Tree's lit state). */
-  lit: boolean;
-  /** The target Concept (either being edited or proposed to be added). */
-  target: boolean;
-  /** Not yet in the graph (pending add). */
-  proposed: boolean;
-  /** Clicking opens this Concept in Knowledge in a new tab. */
-  openable: boolean;
-  /** Edge type label shown on a proposed link (e.g. "PARENT_OF"). */
-  edgeLabel?: string;
-  /** Expanded in this preview. */
-  expanded: boolean;
-  /** Number of hidden sibling rows under this parent row (when collapsed to the focused path). */
-  hiddenSiblings?: number;
-  /** Number of hidden child rows under the target row (when capped). */
-  hiddenChildren?: number;
+export interface ConceptGraphConfig {
+  /** Node to centre the left-to-right NodeGraph on (the Concept itself if it exists, else its parent). */
+  refId: string;
+  /** Which Concept ref_id "Open in Knowledge" opens. */
+  knowledgeRefId: string;
+  /** Virtual outgoing node when adding a Concept that does not exist in the graph yet. */
+  proposed?: { id: string; name: string; nodeType: string; edgeType: string; badge: string };
+  /** Badge shown on the centre node (e.g. "Editing" for a pending edit). */
+  centerBadge?: string;
 }
 
-export interface ProposalTreePreview {
-  rows: PreviewRow[];
-  /** All parent Concepts of the target (including additional parents when multi-parent). */
-  parents: Array<{ id: string; name: string }>;
-  /** Direct children of the target Concept. */
-  children: Array<{ id: string; name: string }>;
-  /** Which ref_id "Open in Knowledge" opens (target if in graph, else parent). */
-  knowledgeRefId?: string;
-  /** Target Concept already exists in the live tree. */
-  inTree: boolean;
-}
-
-/** Cycle-safe path from a root down to `id`, root first. */
-function pathFromRoot(tree: ConceptTree, id: string, seen = new Set<string>()): string[] | null {
-  if (!tree.nodes[id] || seen.has(id)) return null;
-  const ps = tree.parents[id] ?? [];
-  if (!ps.length) return [id];
-  seen.add(id);
-  for (const p of ps) {
-    const path = pathFromRoot(tree, p, seen);
-    if (path) return [...path, id];
-  }
-  return [id];
-}
-
-const conceptHasDocs = (docs: string | null | undefined) => (docs?.trim().length ?? 0) >= MIN_DOCS;
-
-/** Build the focused Concept tree rows for a Concept proposal card. */
-export function buildProposalTreePreview(
-  tree: ConceptTree,
-  target: ConceptProposalTarget,
-  opts?: { showAllSiblings?: boolean; showAllChildren?: boolean },
-): ProposalTreePreview {
-  const showAllSiblings = !!opts?.showAllSiblings;
-  const showAllChildren = !!opts?.showAllChildren;
-  const rows: PreviewRow[] = [];
-
-  const pushChildrenOf = (id: string, depth: number): { shown: number; hidden: number } => {
-    const kids = tree.children[id] ?? [];
-    const limit = showAllChildren ? kids.length : Math.min(kids.length, MAX_PREVIEW_CHILDREN);
-    for (let i = 0; i < limit; i++) {
-      const kid = tree.nodes[kids[i]!]!;
-      rows.push({
-        id: kid.id,
-        name: kid.name,
-        depth,
-        hasDocs: conceptHasDocs(kid.docs),
-        childCount: (tree.children[kid.id] ?? []).length,
-        lit: false,
-        target: false,
-        proposed: false,
-        openable: true,
-        expanded: false,
-      });
-    }
-    return { shown: limit, hidden: kids.length - limit };
-  };
-
-  // Case 1: target Concept already exists in the graph (edit, applied add, or linking existing).
-  if (target.refId && tree.nodes[target.refId]) {
-    const live = tree.nodes[target.refId]!;
-    const path = pathFromRoot(tree, live.id) ?? [live.id];
-    const parents = (tree.parents[live.id] ?? []).map((id) => ({ id, name: tree.nodes[id]!.name }));
-    const children = (tree.children[live.id] ?? []).map((id) => ({ id, name: tree.nodes[id]!.name }));
-    const immediateParentId = path.length >= 2 ? path[path.length - 2] : undefined;
-
-    for (let i = 0; i < path.length - 1; i++) {
-      const ancId = path[i]!;
-      const anc = tree.nodes[ancId]!;
-      const kids = tree.children[ancId] ?? [];
-      const isImmediateParent = ancId === immediateParentId;
-      const hiddenSiblings = isImmediateParent && !showAllSiblings && kids.length > 1 ? kids.length - 1 : 0;
-      rows.push({
-        id: anc.id,
-        name: anc.name,
-        depth: i,
-        hasDocs: conceptHasDocs(anc.docs),
-        childCount: kids.length,
-        lit: true,
-        target: false,
-        proposed: false,
-        openable: true,
-        expanded: true,
-        ...(hiddenSiblings > 0 ? { hiddenSiblings } : {}),
-      });
-    }
-
-    const targetDepth = path.length - 1;
-    const pushTarget = () => {
-      const idx = rows.length;
-      rows.push({
-        id: live.id,
-        name: target.name || live.name,
-        depth: targetDepth,
-        hasDocs: conceptHasDocs(live.docs),
-        childCount: children.length,
-        lit: true,
-        target: true,
-        proposed: false,
-        openable: true,
-        expanded: children.length > 0,
-      });
-      const { hidden } = pushChildrenOf(live.id, targetDepth + 1);
-      if (hidden > 0) rows[idx]!.hiddenChildren = hidden;
-    };
-
-    if (immediateParentId && showAllSiblings) {
-      for (const sibId of tree.children[immediateParentId] ?? []) {
-        if (sibId === live.id) {
-          pushTarget();
-        } else {
-          const sib = tree.nodes[sibId]!;
-          rows.push({
-            id: sib.id,
-            name: sib.name,
-            depth: targetDepth,
-            hasDocs: conceptHasDocs(sib.docs),
-            childCount: (tree.children[sib.id] ?? []).length,
-            lit: false,
-            target: false,
-            proposed: false,
-            openable: true,
-            expanded: false,
-          });
-        }
-      }
-    } else {
-      pushTarget();
-    }
-
-    return { rows, parents, children, knowledgeRefId: live.id, inTree: true };
-  }
-
-  // Case 2: pending add — Concept does not exist in the graph yet.
-  const parentId =
-    target.parentRefId && tree.nodes[target.parentRefId]
-      ? target.parentRefId
-      : target.parentName
-        ? Object.values(tree.nodes).find((n) => n.name === target.parentName)?.id
-        : undefined;
-
-  const proposedName = target.name || "New Concept";
-
-  if (parentId) {
-    const path = pathFromRoot(tree, parentId) ?? [parentId];
-    const parentNode = tree.nodes[parentId]!;
-    const existingSibs = tree.children[parentId] ?? [];
-
-    for (let i = 0; i < path.length; i++) {
-      const ancId = path[i]!;
-      const anc = tree.nodes[ancId]!;
-      const isParent = ancId === parentId;
-      const kids = tree.children[ancId] ?? [];
-      rows.push({
-        id: anc.id,
-        name: anc.name,
-        depth: i,
-        hasDocs: conceptHasDocs(anc.docs),
-        childCount: kids.length + (isParent ? 1 : 0),
-        lit: true,
-        target: false,
-        proposed: false,
-        openable: true,
-        expanded: true,
-        ...(isParent && !showAllSiblings && existingSibs.length > 0 ? { hiddenSiblings: existingSibs.length } : {}),
-      });
-    }
-
-    const proposedRow: PreviewRow = {
-      id: PROPOSED_CONCEPT_ID,
-      name: proposedName,
-      depth: path.length,
-      hasDocs: !!target.hasDocs,
-      childCount: 0,
-      lit: true,
-      target: true,
-      proposed: true,
-      openable: false,
-      edgeLabel: target.edgeType ?? "PARENT_OF",
-      expanded: false,
-    };
-
-    if (showAllSiblings && existingSibs.length > 0) {
-      let inserted = false;
-      for (const sibId of existingSibs) {
-        const sib = tree.nodes[sibId]!;
-        if (!inserted && proposedName.localeCompare(sib.name) <= 0) {
-          rows.push(proposedRow);
-          inserted = true;
-        }
-        rows.push({
-          id: sib.id,
-          name: sib.name,
-          depth: path.length,
-          hasDocs: conceptHasDocs(sib.docs),
-          childCount: (tree.children[sib.id] ?? []).length,
-          lit: false,
-          target: false,
-          proposed: false,
-          openable: true,
-          expanded: false,
-        });
-      }
-      if (!inserted) rows.push(proposedRow);
-    } else {
-      rows.push(proposedRow);
-    }
-
+/** Compute the NodeGraph configuration for a Concept proposal, or null if no existing graph node is referenced. */
+export function conceptGraphConfig(target: ConceptProposalTarget, status: string): ConceptGraphConfig | null {
+  if (target.refId) {
     return {
-      rows,
-      parents: [{ id: parentNode.id, name: parentNode.name }],
-      children: [],
-      knowledgeRefId: parentNode.id,
-      inTree: false,
+      refId: target.refId,
+      knowledgeRefId: target.refId,
+      ...(target.kind === "edit" && status === "pending" ? { centerBadge: "Editing" } : {}),
     };
   }
-
-  // Fallback: parent not found in the tree (e.g., new root or parent created inline).
-  rows.push({
-    id: PROPOSED_CONCEPT_ID,
-    name: proposedName,
-    depth: 0,
-    hasDocs: !!target.hasDocs,
-    childCount: 0,
-    lit: true,
-    target: true,
-    proposed: true,
-    openable: false,
-    ...(target.edgeType ? { edgeLabel: target.edgeType } : {}),
-    expanded: false,
-  });
-  return { rows, parents: [], children: [], inTree: false };
+  if (target.kind === "add" && target.parentRefId) {
+    return {
+      refId: target.parentRefId,
+      knowledgeRefId: target.parentRefId,
+      proposed: {
+        id: PROPOSED_CONCEPT_ID,
+        name: target.name || "New Concept",
+        nodeType: "Concept",
+        edgeType: target.edgeType ?? "PARENT_OF",
+        badge: status === "rejected" ? "Not added" : "New",
+      },
+    };
+  }
+  return null;
 }
 
 export interface EdgeCountItem {

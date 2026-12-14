@@ -3,19 +3,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { useStrutClient } from "@strut/kit";
 import { answer, getNeighbors, getNodes, SEARCH, GET_BATCHED, NEIGHBORS, type GraphHit } from "./graph-steps";
-import { readConceptTree } from "./concept-tree";
 
 export * from "./graph-steps";
-
-export function useConceptTree(opts: { enabled?: boolean; staleTime?: number } = {}) {
-  const client = useStrutClient();
-  return useQuery({
-    queryKey: ["strut", "concept-tree"],
-    queryFn: () => readConceptTree(client),
-    enabled: opts.enabled ?? true,
-    staleTime: opts.staleTime ?? 60_000,
-  });
-}
 
 export function useNode(refId: string | undefined) {
   const client = useStrutClient();

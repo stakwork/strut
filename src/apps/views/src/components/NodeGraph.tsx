@@ -87,11 +87,31 @@ function LabeledTrunkEdge({
 
 const EDGE_TYPES: EdgeTypes = { floating: FloatingEdge, trunk: LabeledTrunkEdge };
 
+/** A not-yet-created node to preview in the graph as an outgoing child of `refId`. */
+export interface ProposedNode {
+  /** Virtual ref_id (default "__proposed__"). */
+  id?: string;
+  name: string;
+  nodeType?: string;
+  /** Edge type from `refId` to this proposed node (default "PARENT_OF"). */
+  edgeType?: string;
+  /** Short badge label shown on the card (default "New"). */
+  badge?: string;
+}
+
 export interface NodeGraphProps {
   /** The node to draw the neighbourhood of. */
   refId: string;
   /** Only these edge types (`["PARENT_OF"]`). */
   edgeTypes?: string[];
+  /** Optional not-yet-created child node to preview outgoing from `refId`. */
+  proposed?: ProposedNode;
+  /** Optional short badge shown on the centre node (e.g. "Editing"). */
+  centerBadge?: string;
+  /** Compact embedded preview mode (hides the top-right layer pill). */
+  compact?: boolean;
+  /** Whether to expand multiple layers initially (default true). */
+  defaultMultiLayer?: boolean;
   /** A node was clicked. Its chip opens or folds its neighbours instead. */
   onSelect?: (node: { ref_id: string; node_type: string; name: string }) => void;
   /** The selected node was deselected (clicking the already-selected node or empty canvas). */
@@ -120,6 +140,8 @@ interface CardNodeData extends Record<string, unknown> {
   height: number;
   isCenter: boolean;
   isSelected: boolean;
+  isProposed?: boolean;
+  badge?: string;
   isLoading: boolean;
   canFold: boolean;
   more: number;
@@ -144,24 +166,33 @@ interface SwimlaneNodeData extends Record<string, unknown> {
 }
 
 function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolean }) {
-  const color = nodeColor(data.nodeType);
+  const color = data.isProposed ? "#10b981" : nodeColor(data.nodeType);
   const label = readableLabel(data.name) || data.refId.slice(0, 8);
   return (
     <div
-      data-testid={inLane ? "swimlane-card" : "center-card"}
+      data-testid={data.isProposed ? "proposed-card" : inLane ? "swimlane-card" : "center-card"}
       data-node-id={data.refId}
       style={{
         width: inLane ? "100%" : data.width,
         height: data.height,
-        borderColor: data.isCenter ? color : `color-mix(in oklab, ${color} 35%, var(--border))`,
-        borderWidth: data.isCenter ? 2 : 1,
-        background: data.isCenter ? `color-mix(in oklab, ${color} 8%, var(--card))` : "var(--card)",
+        borderColor: data.isProposed
+          ? "color-mix(in oklab, #10b981 65%, var(--border))"
+          : data.isCenter
+            ? color
+            : `color-mix(in oklab, ${color} 35%, var(--border))`,
+        borderWidth: data.isCenter || data.isProposed ? 2 : 1,
+        borderStyle: data.isProposed ? "dashed" : "solid",
+        background: data.isProposed
+          ? "color-mix(in oklab, #10b981 10%, var(--card))"
+          : data.isCenter
+            ? `color-mix(in oklab, ${color} 8%, var(--card))`
+            : "var(--card)",
         color: "var(--card-foreground)",
         opacity: data.isLoading ? 0.6 : 1,
         ...(data.isSelected ? { boxShadow: `0 0 0 3px color-mix(in oklab, ${color} 28%, transparent)` } : {}),
       }}
       onClick={
-        inLane
+        inLane && !data.isProposed
           ? (e) => {
               e.stopPropagation();
               data.onSelectNode?.({ ref_id: data.refId, node_type: data.nodeType, name: data.name });
@@ -169,7 +200,7 @@ function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolea
           : undefined
       }
       onContextMenu={
-        inLane
+        inLane && !data.isProposed
           ? (e) => {
               e.preventDefault();
               e.stopPropagation();
@@ -179,7 +210,7 @@ function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolea
       }
       className={cn(
         "relative flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-1.5 shadow-xs transition-shadow hover:shadow-sm",
-        inLane && "cursor-pointer",
+        inLane && !data.isProposed && "cursor-pointer",
       )}
     >
       {!inLane && (
@@ -205,7 +236,7 @@ function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolea
         </button>
       )}
       <div className="flex min-w-0 flex-1 flex-col justify-center">
-        <span className={cn("truncate text-xs", data.isCenter ? "font-semibold" : "font-medium")} title={label}>
+        <span className={cn("truncate text-xs", data.isCenter || data.isProposed ? "font-semibold" : "font-medium")} title={label}>
           {label}
         </span>
         <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
@@ -213,6 +244,19 @@ function NodeCardContent({ data, inLane }: { data: CardNodeData; inLane?: boolea
           <span className="truncate">{data.nodeType}</span>
         </span>
       </div>
+      {data.badge && (
+        <span
+          className={cn(
+            "shrink-0 rounded-full px-1.5 text-[10px] font-medium leading-4",
+            data.isProposed
+              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+              : "bg-primary/15 text-primary",
+          )}
+          data-testid="node-card-badge"
+        >
+          {data.badge}
+        </span>
+      )}
       {data.showToggle && (
         <button
           type="button"
@@ -356,7 +400,21 @@ function FitOnResize({ fit }: { fit: () => void }) {
  * centre, outgoing/children on the right. Each swimlane is coloured by edge
  * type, collapsible, and paginated; each node card is accented by node type.
  */
-export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MAX_NODES, onSelect, onDeselect, selected, height = 480, className }: NodeGraphProps) {
+export function NodeGraph({
+  refId,
+  edgeTypes,
+  proposed,
+  centerBadge,
+  compact = false,
+  defaultMultiLayer = true,
+  hiddenTypes,
+  maxNodes = DEFAULT_MAX_NODES,
+  onSelect,
+  onDeselect,
+  selected,
+  height = 480,
+  className,
+}: NodeGraphProps) {
   const client = useStrutClient();
   const { theme } = useHost();
   const [placed, setPlaced] = useState<Map<string, Placed>>(new Map());
@@ -365,12 +423,14 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
   const [hiddenEdgeTypes, setHiddenEdgeTypes] = useState<Map<string, Set<string>>>(new Map());
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [manualPositions, setManualPositions] = useState<Map<string, { x: number; y: number }>>(new Map());
-  const [multiLayer, setMultiLayer] = useState(true);
+  const [multiLayer, setMultiLayer] = useState(defaultMultiLayer);
   const [limitReached, setLimitReached] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
   const [loading, setLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const edgeKey = useMemo(() => (edgeTypes ?? []).join(","), [edgeTypes]);
+  const proposedId = proposed ? (proposed.id ?? "__proposed__") : undefined;
+  const proposedKey = proposed ? `${proposedId}|${proposed.name}|${proposed.nodeType ?? "Concept"}|${proposed.edgeType ?? "PARENT_OF"}|${proposed.badge ?? "New"}` : "";
   const flow = useRef<ReactFlowInstance | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -496,12 +556,27 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
           isAlive: () => alive,
         });
         if (!alive) return;
-        setPlaced(result.placed);
-        setLinks(result.links);
+        const nextPlaced = new Map(result.placed);
+        const nextLinks = new Map(result.links);
+        if (proposed && proposedId && !nextPlaced.has(proposedId)) {
+          const edgeType = proposed.edgeType ?? "PARENT_OF";
+          nextPlaced.set(proposedId, {
+            ref_id: proposedId,
+            node_type: proposed.nodeType ?? "Concept",
+            name: proposed.name,
+            degree: 1,
+            from: refId,
+            col: 1,
+            edgeType,
+          });
+          nextLinks.set(`${refId}|${edgeType}|${proposedId}`, { source: refId, target: proposedId, type: edgeType });
+        }
+        setPlaced(nextPlaced);
+        setLinks(nextLinks);
         setExpanded(result.expanded);
         setLimitReached(result.limitReached);
         setError(null);
-        if (result.placed.size > 1) fitPending.current = true;
+        if (nextPlaced.size > 1) fitPending.current = true;
         else fit();
       } catch (e) {
         if (alive) setError(errorText(e));
@@ -513,7 +588,7 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, refId, edgeKey, maxNodes, multiLayer, fit]);
+  }, [client, refId, edgeKey, proposedKey, maxNodes, multiLayer, fit]);
 
   /** What is drawn: the centre, and every placed node of a type not hidden. */
   const visible = useMemo(
@@ -597,10 +672,12 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
     }
 
     const toCardData = (p: { ref_id: string; name: string; node_type: string; width: number; height: number; degree: number; from?: string }): CardNodeData => {
+      const isProposed = !!proposedId && p.ref_id === proposedId;
+      const isCenter = p.ref_id === refId;
       const open = expanded.has(p.ref_id);
-      const more = p.degree - (drawn.get(p.ref_id) ?? 0);
-      const canFold = open && [...placed.values()].some((q) => q.from === p.ref_id);
-      const showToggle = canFold || (!open && more > 0);
+      const more = isProposed ? 0 : p.degree - (drawn.get(p.ref_id) ?? 0);
+      const canFold = !isProposed && open && [...placed.values()].some((q) => q.from === p.ref_id);
+      const showToggle = !isProposed && (canFold || (!open && more > 0));
       const hiddenForNode = hiddenEdgeTypes.get(p.ref_id);
       const edgeCounts = hiddenForNode?.size ? edgeTypesForNode(p.ref_id, links.values(), visibleIds, p.from) : null;
       const shownTypeCount = edgeCounts ? edgeCounts.filter((c) => !hiddenForNode!.has(c.type)).length : 0;
@@ -610,8 +687,10 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
         nodeType: p.node_type,
         width: p.width,
         height: p.height,
-        isCenter: p.ref_id === refId,
+        isCenter,
         isSelected: p.ref_id === selected,
+        isProposed,
+        badge: isProposed ? (proposed?.badge ?? "New") : isCenter ? centerBadge : undefined,
         isLoading: loading === p.ref_id,
         canFold,
         more,
@@ -627,6 +706,8 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
 
     // 1. Swimlane containers (cards render inside so >5-item lanes scroll immediately)
     for (const lane of layout.lanes) {
+      const items = lane.nodes.map(toCardData);
+      if (proposedId) items.sort((a, b) => Number(!!b.isProposed) - Number(!!a.isProposed));
       out.push({
         id: lane.id,
         type: "swimlane",
@@ -642,7 +723,7 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
           scrollable: lane.scrollable,
           width: lane.width,
           height: lane.height,
-          items: lane.nodes.map(toCardData),
+          items,
           onToggleCollapse: toggleGroupCollapse,
         } satisfies SwimlaneNodeData,
       });
@@ -671,6 +752,9 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
     visibleIds,
     refId,
     selected,
+    proposedId,
+    proposed?.badge,
+    centerBadge,
     loading,
     manualPositions,
     toggleGroupCollapse,
@@ -790,31 +874,33 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
       data-testid="node-graph"
     >
       {error && <p className="absolute left-3 top-3 z-10 rounded bg-card px-2 py-1 text-sm text-warning shadow">{error}</p>}
-      <div
-        data-testid="node-graph-layers"
-        className="absolute right-3 top-3 z-10 flex items-center gap-2 rounded-full border bg-card/95 px-2.5 py-1 text-[11px] text-muted-foreground shadow-sm backdrop-blur"
-      >
-        {loading ? (
-          <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
-        ) : (
-          <Layers className="size-3.5 text-muted-foreground" />
-        )}
-        <span className="tabular-nums">
-          {placedCount} {placedCount === 1 ? "node" : "nodes"}
-          {limitReached && multiLayer ? ` (limit ${maxNodes})` : ""}
-          {layerDepth > 0 ? ` · ${layerDepth} ${layerDepth === 1 ? "layer" : "layers"}` : ""}
-        </span>
-        <button
-          type="button"
-          data-testid="node-graph-layer-toggle"
-          onClick={() => setMultiLayer((v) => !v)}
-          disabled={!!loading}
-          className="rounded-full border bg-background/80 px-2 py-0.5 text-[10px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
-          title={multiLayer ? "Show only immediate neighbours (1 layer)" : `Show connected layers (up to ${maxNodes} nodes)`}
+      {!compact && (
+        <div
+          data-testid="node-graph-layers"
+          className="absolute right-3 top-3 z-10 flex items-center gap-2 rounded-full border bg-card/95 px-2.5 py-1 text-[11px] text-muted-foreground shadow-sm backdrop-blur"
         >
-          {multiLayer ? "1 layer" : `All layers (max ${maxNodes})`}
-        </button>
-      </div>
+          {loading ? (
+            <Loader2 className="size-3.5 animate-spin text-muted-foreground" />
+          ) : (
+            <Layers className="size-3.5 text-muted-foreground" />
+          )}
+          <span className="tabular-nums">
+            {placedCount} {placedCount === 1 ? "node" : "nodes"}
+            {limitReached && multiLayer ? ` (limit ${maxNodes})` : ""}
+            {layerDepth > 0 ? ` · ${layerDepth} ${layerDepth === 1 ? "layer" : "layers"}` : ""}
+          </span>
+          <button
+            type="button"
+            data-testid="node-graph-layer-toggle"
+            onClick={() => setMultiLayer((v) => !v)}
+            disabled={!!loading}
+            className="rounded-full border bg-background/80 px-2 py-0.5 text-[10px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+            title={multiLayer ? "Show only immediate neighbours (1 layer)" : `Show connected layers (up to ${maxNodes} nodes)`}
+          >
+            {multiLayer ? "1 layer" : `All layers (max ${maxNodes})`}
+          </button>
+        </div>
+      )}
       <ReactFlow
         nodes={flowNodes}
         edges={flowEdges}
@@ -854,10 +940,12 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
           if (e) setContextMenu(null);
         }}
         onNodeClick={(_e, n) => {
+          if (proposedId && n.id === proposedId) return;
           const p = placed.get(n.id);
           if (p) handleSelectNode({ ref_id: p.ref_id, node_type: p.node_type, name: p.name });
         }}
         onNodeContextMenu={(e, n) => {
+          if (proposedId && n.id === proposedId) return;
           const p = placed.get(n.id);
           if (!p) return;
           e.preventDefault();

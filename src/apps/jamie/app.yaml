@@ -25,6 +25,7 @@ grants:
     - graph/find
     - graph/graph-get-batched
     - graph/graph-edges
+    - graph/graph-neighbors
     - job/get
     - job/updates
     - job/verify
