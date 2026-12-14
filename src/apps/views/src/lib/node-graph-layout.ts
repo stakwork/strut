@@ -2,6 +2,8 @@ import type { GraphLink } from "./node-graph-filter";
 
 export const DEFAULT_GROUP_LIMIT = 5;
 export const DEFAULT_MAX_NODES = 50;
+export const DEFAULT_MIN_LAYERS = 2;
+export const DEFAULT_MIN_LAYER_BUDGET = 25;
 export const CENTER_WIDTH = 204;
 export const CENTER_HEIGHT = 64;
 export const LANE_WIDTH = 236;
@@ -133,6 +135,7 @@ export interface LayoutNodeInput {
   node_type: string;
   name: string;
   degree: number;
+  edges?: Record<string, number>;
   from?: string;
   col: number;
   edgeType?: string;
@@ -143,6 +146,7 @@ export interface PositionedNode {
   node_type: string;
   name: string;
   degree: number;
+  edges?: Record<string, number>;
   from?: string;
   col: number;
   edgeType?: string;
@@ -654,15 +658,17 @@ export async function fetchAllEdgeTypeNeighbors(opts: {
  * Breadth-first multi-layer neighbourhood expansion around `root`, placing
  * layers outward (`col ± 1`) until either no more connected nodes remain,
  * `maxLayers` hops have been traversed, or `maxNodes` (default 50) nodes
- * are placed. All direct neighbours of `root` are always kept so parent,
- * child, and other edge types are never dropped behind a high-volume edge type.
+ * are placed. All direct neighbours of `root` are always kept, and at least
+ * `minLayers` (default 2, capped by `maxLayers`) are expanded even when a hub
+ * root's direct neighbours already exceed `maxNodes`.
  */
 export async function expandNeighborhood(opts: {
   root: LayoutNodeInput;
-  fetchNeighbors: (id: string) => Promise<NeighborRecord[]>;
+  fetchNeighbors: (id: string, edges?: Record<string, number>) => Promise<NeighborRecord[]>;
   degreeOf: (edges: Record<string, number> | undefined) => number;
   maxNodes?: number;
   maxLayers?: number;
+  minLayers?: number;
   hiddenTypes?: ReadonlySet<string>;
   isAlive?: () => boolean;
 }): Promise<ExpandedNeighborhood> {
@@ -672,6 +678,7 @@ export async function expandNeighborhood(opts: {
     degreeOf,
     maxNodes = DEFAULT_MAX_NODES,
     maxLayers = Infinity,
+    minLayers = Math.min(DEFAULT_MIN_LAYERS, maxLayers),
     hiddenTypes,
     isAlive = () => true,
   } = opts;
@@ -692,9 +699,15 @@ export async function expandNeighborhood(opts: {
 
   let frontier: string[] = [root.ref_id];
   let layer = 0;
+  let layer1Size = 1;
 
   while (frontier.length > 0 && layer < maxLayers && isAlive()) {
     layer++;
+    const layerMaxNodes =
+      layer <= minLayers
+        ? Math.max(maxNodes, layer1Size + Math.min(maxNodes, DEFAULT_MIN_LAYER_BUDGET))
+        : maxNodes;
+
     const toFetch = frontier.filter((id) => {
       const p = placed.get(id);
       if (!p) return false;
@@ -709,7 +722,9 @@ export async function expandNeighborhood(opts: {
     for (let i = 0; i < toFetch.length; i += BFS_CONCURRENCY) {
       if (!isAlive()) break;
       const batch = toFetch.slice(i, i + BFS_CONCURRENCY);
-      const results = await Promise.all(batch.map(async (id) => ({ id, around: await fetchNeighbors(id) })));
+      const results = await Promise.all(
+        batch.map(async (id) => ({ id, around: await fetchNeighbors(id, placed.get(id)?.edges) })),
+      );
       if (!isAlive()) break;
 
       for (const { id, around } of results) {
@@ -724,7 +739,7 @@ export async function expandNeighborhood(opts: {
             continue;
           }
           if (hiddenTypes?.has(n.node_type)) continue;
-          if (id !== root.ref_id && placed.size >= maxNodes) {
+          if (id !== root.ref_id && placed.size >= layerMaxNodes) {
             droppedAny = true;
             limitReached = true;
             continue;
@@ -734,6 +749,7 @@ export async function expandNeighborhood(opts: {
             node_type: n.node_type,
             name: n.name,
             degree: degreeOf(n.edges),
+            edges: n.edges,
             from: id,
             col: columnForNeighbor(from.col, n.direction),
             edgeType: n.edge_type,
@@ -746,10 +762,12 @@ export async function expandNeighborhood(opts: {
         if (!droppedAny) expanded.add(id);
       }
 
-      if (placed.size >= maxNodes) break;
+      if (layer > 1 && placed.size >= layerMaxNodes) break;
     }
 
-    if (placed.size >= maxNodes) {
+    if (layer === 1) layer1Size = placed.size;
+
+    if (layer >= minLayers && placed.size >= maxNodes) {
       if (nextFrontier.some((id) => (placed.get(id)?.degree ?? 0) > (knownDegree.get(id) ?? 0))) {
         limitReached = true;
       }
@@ -765,4 +783,121 @@ export async function expandNeighborhood(opts: {
   }
 
   return { placed, links, expanded, limitReached };
+}
+
+export interface MergedExpansion {
+  placed: Map<string, LayoutNodeInput>;
+  links: Map<string, GraphLink>;
+  addedNodeIds: Set<string>;
+  addedLinkKeys: Set<string>;
+}
+
+/**
+ * Merge `nodeId`'s fetched neighbours into a copy of `(placed, links)`,
+ * placing newly discovered nodes one column left (incoming) or right (outgoing)
+ * of `nodeId`. Used both for temporary hover previews and for committing
+ * linked nodes and edges when a node is tapped/clicked or expanded.
+ */
+export function mergeNeighborExpansion(opts: {
+  nodeId: string;
+  around: readonly NeighborRecord[];
+  placed: ReadonlyMap<string, LayoutNodeInput>;
+  links: ReadonlyMap<string, GraphLink>;
+  degreeOf: (edges: Record<string, number> | undefined) => number;
+}): MergedExpansion {
+  const { nodeId, around, placed, links, degreeOf } = opts;
+  const nextPlaced = new Map(placed);
+  const nextLinks = new Map(links);
+  const addedNodeIds = new Set<string>();
+  const addedLinkKeys = new Set<string>();
+  const from = nextPlaced.get(nodeId);
+  if (!from) return { placed: nextPlaced, links: nextLinks, addedNodeIds, addedLinkKeys };
+
+  for (const n of around) {
+    if (!nextPlaced.has(n.ref_id)) {
+      nextPlaced.set(n.ref_id, {
+        ref_id: n.ref_id,
+        node_type: n.node_type,
+        name: n.name,
+        degree: degreeOf(n.edges),
+        edges: n.edges,
+        from: nodeId,
+        col: columnForNeighbor(from.col, n.direction),
+        edgeType: n.edge_type,
+      });
+      addedNodeIds.add(n.ref_id);
+    }
+    const [source, target] = n.direction === "forward" ? [nodeId, n.ref_id] : [n.ref_id, nodeId];
+    const key = `${source}|${n.edge_type}|${target}`;
+    if (!nextLinks.has(key)) {
+      nextLinks.set(key, { source, target, type: n.edge_type });
+      addedLinkKeys.add(key);
+    }
+  }
+
+  return { placed: nextPlaced, links: nextLinks, addedNodeIds, addedLinkKeys };
+}
+
+export interface FocusHighlight {
+  focusId: string;
+  linkedNodeIds: Set<string>;
+  linkedLaneIds: Set<string>;
+  linkedEdgeIds: Set<string>;
+}
+
+/**
+ * Compute the nodes, swimlanes, trunk edges, and cross edges directly linked
+ * to `focusId` in the current layout so hover previews and pinned selections
+ * clearly emphasize a node's connected neighbourhood.
+ */
+export function computeFocusHighlight(
+  focusId: string,
+  layout: SwimlaneLayout,
+  links: Iterable<GraphLink>,
+): FocusHighlight {
+  const linkedNodeIds = new Set<string>([focusId]);
+  const incidentLinks: GraphLink[] = [];
+  for (const link of links) {
+    if (link.source === focusId) {
+      linkedNodeIds.add(link.target);
+      incidentLinks.push(link);
+    } else if (link.target === focusId) {
+      linkedNodeIds.add(link.source);
+      incidentLinks.push(link);
+    }
+  }
+
+  const nodeToFlowId = new Map<string, string>();
+  if (layout.center) nodeToFlowId.set(layout.center.ref_id, layout.center.ref_id);
+  const linkedLaneIds = new Set<string>();
+  for (const lane of layout.lanes) {
+    let hasLinked = false;
+    for (const n of lane.nodes) {
+      nodeToFlowId.set(n.ref_id, lane.id);
+      if (linkedNodeIds.has(n.ref_id)) hasLinked = true;
+    }
+    if (hasLinked) linkedLaneIds.add(lane.id);
+  }
+
+  const incidentFlowPairs = new Set<string>();
+  for (const link of incidentLinks) {
+    const s = nodeToFlowId.get(link.source);
+    const t = nodeToFlowId.get(link.target);
+    if (s && t) incidentFlowPairs.add(`${s}|${link.type}|${t}`);
+  }
+
+  const linkedEdgeIds = new Set<string>();
+  for (const trunk of layout.trunkEdges) {
+    if (incidentFlowPairs.has(`${trunk.source}|${trunk.edgeType}|${trunk.target}`)) {
+      linkedEdgeIds.add(trunk.id);
+    }
+  }
+  for (const e of layout.crossEdges) {
+    if (e.source !== focusId && e.target !== focusId) continue;
+    const s = nodeToFlowId.get(e.source);
+    const t = nodeToFlowId.get(e.target);
+    if (s && t && s !== t) linkedEdgeIds.add(`cross:${s}|${e.type}|${t}`);
+  }
+
+  return { focusId, linkedNodeIds, linkedLaneIds, linkedEdgeIds };
 }

@@ -11,11 +11,13 @@ export function EdgeDirectionCircle({
   color,
   edgeType,
   radius = 9.5,
+  opacity,
 }: {
   badge: EdgeArrowBadge;
   color?: string;
   edgeType?: string;
   radius?: number;
+  opacity?: number;
 }) {
   const fill = color ? `color-mix(in oklab, ${color} 14%, var(--background))` : "var(--background)";
   const border = color ? `color-mix(in oklab, ${color} 55%, var(--border))` : "var(--border)";
@@ -26,6 +28,7 @@ export function EdgeDirectionCircle({
       data-edge-type={edgeType || undefined}
       data-angle={Math.round(badge.angle)}
       transform={`translate(${badge.x}, ${badge.y}) rotate(${badge.angle})`}
+      opacity={opacity}
       className="pointer-events-none"
     >
       <circle r={radius} fill={fill} stroke={border} strokeWidth={1.5} />
@@ -85,15 +88,19 @@ export function FloatingEdge({ id, source, target, style, label, data }: EdgePro
   const color = typeof style?.stroke === "string" ? style.stroke : undefined;
   const text = typeof label === "string" ? label : "";
   const badge = edgeArrowBadgeOnLine(from, to, lx, ly, text);
+  const edgeOpacity = typeof style?.opacity === "number" ? style.opacity : undefined;
   return (
     <>
       <BaseEdge id={id} path={path} {...(style ? { style } : {})} />
-      <EdgeDirectionCircle badge={badge} color={color} edgeType={text} radius={8} />
+      <EdgeDirectionCircle badge={badge} color={color} edgeType={text} radius={8} opacity={edgeOpacity} />
       {text ? (
         <EdgeLabelRenderer>
           <span
             className="nodrag nopan absolute rounded bg-background px-1 text-[10px] text-muted-foreground"
-            style={{ transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)` }}
+            style={{
+              transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)`,
+              opacity: edgeOpacity,
+            }}
           >
             {text}
           </span>
