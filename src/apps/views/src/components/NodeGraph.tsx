@@ -6,7 +6,6 @@ import {
   EdgeLabelRenderer,
   getBezierPath,
   Handle,
-  MarkerType,
   Position,
   ReactFlow,
   useStore,
@@ -37,13 +36,14 @@ import {
 import {
   columnForNeighbor,
   DEFAULT_MAX_NODES,
+  edgeArrowBadgeOnCubicBezier,
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
   LANE_HEADER_HEIGHT,
   layoutSwimlanes,
   type LayoutNodeInput,
 } from "../lib/node-graph-layout";
-import { FloatingEdge } from "./FloatingEdge";
+import { EdgeDirectionCircle, FloatingEdge } from "./FloatingEdge";
 
 interface TrunkEdgeData extends Record<string, unknown> {
   sourceOffsetY?: number;
@@ -58,7 +58,6 @@ function LabeledTrunkEdge({
   targetY,
   sourcePosition,
   targetPosition,
-  markerEnd,
   style,
   label,
   data,
@@ -68,18 +67,18 @@ function LabeledTrunkEdge({
   const [path, lx, ly] = getBezierPath({ sourceX, sourceY: sy, sourcePosition, targetX, targetY: ty, targetPosition });
   const color = typeof style?.stroke === "string" ? style.stroke : undefined;
   const text = typeof label === "string" ? label : "";
-  const pointsRight = targetX >= sourceX;
+  const badge = edgeArrowBadgeOnCubicBezier(path, lx, ly, text);
   return (
     <>
-      <BaseEdge id={id} path={path} {...(markerEnd ? { markerEnd } : {})} {...(style ? { style } : {})} />
+      <BaseEdge id={id} path={path} {...(style ? { style } : {})} />
+      {badge && <EdgeDirectionCircle badge={badge} color={color} edgeType={text} />}
       {text ? (
         <EdgeLabelRenderer>
           <span
             data-testid="trunk-edge-label"
             data-edge-type={text}
-            data-direction={pointsRight ? "right" : "left"}
             title={text}
-            className="nodrag nopan pointer-events-auto absolute inline-flex max-w-[136px] items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium leading-tight tracking-tight shadow-xs"
+            className="nodrag nopan pointer-events-auto absolute max-w-[120px] truncate rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium leading-tight tracking-tight shadow-xs"
             style={{
               transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)`,
               background: color ? `color-mix(in oklab, ${color} 14%, var(--background))` : "var(--background)",
@@ -87,9 +86,7 @@ function LabeledTrunkEdge({
               color: color ? `color-mix(in oklab, ${color} 70%, var(--foreground))` : "var(--foreground)",
             }}
           >
-            {!pointsRight && <span aria-hidden="true" className="shrink-0">←</span>}
-            <span className="truncate">{text}</span>
-            {pointsRight && <span aria-hidden="true" className="shrink-0">→</span>}
+            {text}
           </span>
         </EdgeLabelRenderer>
       ) : null}
@@ -797,7 +794,6 @@ export function NodeGraph({
         targetHandle: t.targetHandle,
         label: t.edgeType,
         data: { sourceOffsetY: t.sourceOffsetY, targetOffsetY: t.targetOffsetY },
-        markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15, color },
         style: {
           stroke: color,
           strokeWidth: 1.75,
@@ -835,7 +831,6 @@ export function NodeGraph({
         target: item.target,
         label: item.type,
         data: offset ? { offset } : undefined,
-        markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color },
         style: {
           stroke: color,
           strokeWidth: 1.2,
