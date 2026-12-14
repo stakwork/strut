@@ -641,3 +641,78 @@ describe("NodeGraph focused-node per-edge-type fetching", () => {
     assert.ok(out.some((n) => n.ref_id === "art" && n.edge_type === "DERIVED_FROM" && n.direction === "reverse"));
   });
 });
+
+describe("NodeGraph trunk edge anchor offsets", () => {
+  it("separates targetOffsetY when multiple incoming edge groups converge on the same node", () => {
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "ws", node_type: "Concept", name: "stadeum workspace", degree: 4, col: 0 },
+      { ref_id: "codebase", node_type: "Concept", name: "Codebase", degree: 1, from: "ws", col: -1, edgeType: "PARENT_OF" },
+      { ref_id: "pod", node_type: "Concept", name: "Pod", degree: 1, from: "ws", col: -1, edgeType: "PARENT_OF" },
+      { ref_id: "call1", node_type: "StrutToolCall", name: "job/work/001", degree: 1, from: "ws", col: -1, edgeType: "ACCESSED" },
+      { ref_id: "call2", node_type: "StrutToolCall", name: "job/work/002", degree: 1, from: "ws", col: -1, edgeType: "ACCESSED" },
+    ];
+    const links: GraphLink[] = [
+      { source: "codebase", target: "ws", type: "PARENT_OF" },
+      { source: "pod", target: "ws", type: "PARENT_OF" },
+      { source: "call1", target: "ws", type: "ACCESSED" },
+      { source: "call2", target: "ws", type: "ACCESSED" },
+    ];
+
+    const layout = layoutSwimlanes({ rootId: "ws", nodes, links });
+    const parentEdge = layout.trunkEdges.find((e) => e.edgeType === "PARENT_OF")!;
+    const accessedEdge = layout.trunkEdges.find((e) => e.edgeType === "ACCESSED")!;
+
+    assert.equal(parentEdge.target, "ws");
+    assert.equal(accessedEdge.target, "ws");
+    assert.equal(parentEdge.sourceOffsetY, 0, "single outgoing edge from PARENT_OF lane stays centred");
+    assert.equal(accessedEdge.sourceOffsetY, 0, "single outgoing edge from ACCESSED lane stays centred");
+    assert.ok(parentEdge.targetOffsetY < 0, "upper PARENT_OF lane anchors above centre on target");
+    assert.ok(accessedEdge.targetOffsetY > 0, "lower ACCESSED lane anchors below centre on target");
+    assert.ok(
+      accessedEdge.targetOffsetY - parentEdge.targetOffsetY >= 16,
+      "incoming arrowheads have distinct vertical separation",
+    );
+  });
+
+  it("separates sourceOffsetY for multiple outgoing edge groups and keeps offsets within node bounds", () => {
+    const edgeTypes = ["PARENT_OF", "ACCESSED", "DERIVED_FROM", "ABOUT", "MENTIONS"];
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "root", node_type: "Concept", name: "Root", degree: edgeTypes.length, col: 0 },
+      ...edgeTypes.map((edgeType, i) => ({
+        ref_id: `out-${i}`,
+        node_type: "Concept",
+        name: `Target ${i}`,
+        degree: 1,
+        from: "root",
+        col: 1,
+        edgeType,
+      })),
+    ];
+    const links: GraphLink[] = edgeTypes.map((type, i) => ({
+      source: "root",
+      target: `out-${i}`,
+      type,
+    }));
+
+    const layout = layoutSwimlanes({ rootId: "root", nodes, links });
+    assert.ok(layout.center);
+    const outgoing = layout.trunkEdges.filter((e) => e.source === "root");
+    assert.equal(outgoing.length, edgeTypes.length);
+
+    // Order by target lane Y and verify sourceOffsetY strictly increases within centre card height.
+    const laneById = new Map(layout.lanes.map((l) => [l.id, l]));
+    const byTargetY = [...outgoing].sort((a, b) => laneById.get(a.target)!.y - laneById.get(b.target)!.y);
+    for (let i = 0; i < byTargetY.length; i++) {
+      const edge = byTargetY[i]!;
+      assert.equal(edge.targetOffsetY, 0, "each target lane has a single incoming trunk");
+      assert.ok(Math.abs(edge.sourceOffsetY) < layout.center.height / 2, "offset stays inside node height");
+      if (i > 0) {
+        assert.ok(
+          edge.sourceOffsetY > byTargetY[i - 1]!.sourceOffsetY,
+          "offsets are strictly increasing in top-to-bottom order",
+        );
+      }
+    }
+  });
+});
+

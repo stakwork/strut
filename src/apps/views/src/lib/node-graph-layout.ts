@@ -13,6 +13,8 @@ export const LANE_PAD_BOTTOM = 10;
 export const NODE_GAP = 8;
 export const LANE_GAP = 16;
 export const COL_GAP = 152;
+export const EDGE_ANCHOR_INSET = 12;
+export const EDGE_ANCHOR_STEP = 22;
 
 export interface LayoutNodeInput {
   ref_id: string;
@@ -70,6 +72,10 @@ export interface TrunkEdge {
   sourceHandle: "left" | "right";
   /** React Flow handle on target side. */
   targetHandle: "left" | "right";
+  /** Vertical offset (px) from the source handle centre so parallel edges stay distinct. */
+  sourceOffsetY: number;
+  /** Vertical offset (px) from the target handle centre so arrowheads never overlap. */
+  targetOffsetY: number;
   edgeType: string;
   side: "incoming" | "outgoing";
   count: number;
@@ -104,6 +110,56 @@ function compareEdgeTypes(a: string, b: string, countA: number, countB: number):
   if (b === "PARENT_OF" && a !== "PARENT_OF") return 1;
   if (countB !== countA) return countB - countA;
   return a.localeCompare(b);
+}
+
+/**
+ * Distribute vertical anchor offsets on each `(nodeId, handle)` endpoint shared by
+ * multiple trunk edges, ordered top-to-bottom by the opposite endpoint's vertical
+ * centre so curves do not cross and arrowheads at the target border stay distinct.
+ */
+function assignTrunkAnchorOffsets(
+  trunkEdges: TrunkEdge[],
+  bounds: ReadonlyMap<string, { y: number; height: number }>,
+): void {
+  const spread = (side: "source" | "target") => {
+    const groups = new Map<string, TrunkEdge[]>();
+    for (const edge of trunkEdges) {
+      const nodeId = side === "source" ? edge.source : edge.target;
+      const handle = side === "source" ? edge.sourceHandle : edge.targetHandle;
+      const key = `${nodeId}:${handle}`;
+      let list = groups.get(key);
+      if (!list) groups.set(key, (list = []));
+      list.push(edge);
+    }
+
+    for (const group of groups.values()) {
+      if (group.length <= 1) continue;
+      const nodeId = side === "source" ? group[0]!.source : group[0]!.target;
+      const box = bounds.get(nodeId);
+      const height = box?.height ?? CENTER_HEIGHT;
+      const inset = Math.min(EDGE_ANCHOR_INSET, height * 0.22);
+      const maxSpan = Math.max(0, height - inset * 2);
+      const span = Math.min(maxSpan, (group.length - 1) * EDGE_ANCHOR_STEP);
+
+      const ordered = [...group].sort((a, b) => {
+        const otherA = bounds.get(side === "source" ? a.target : a.source);
+        const otherB = bounds.get(side === "source" ? b.target : b.source);
+        const cyA = otherA ? otherA.y + otherA.height / 2 : 0;
+        const cyB = otherB ? otherB.y + otherB.height / 2 : 0;
+        if (cyA !== cyB) return cyA - cyB;
+        return a.id.localeCompare(b.id);
+      });
+
+      ordered.forEach((edge, idx) => {
+        const offset = -span / 2 + (idx * span) / (ordered.length - 1);
+        if (side === "source") edge.sourceOffsetY = offset;
+        else edge.targetOffsetY = offset;
+      });
+    }
+  };
+
+  spread("source");
+  spread("target");
 }
 
 /**
@@ -347,6 +403,8 @@ export function layoutSwimlanes(opts: {
           target: anchor,
           sourceHandle: "right",
           targetHandle: "left",
+          sourceOffsetY: 0,
+          targetOffsetY: 0,
           edgeType: lane.edgeType,
           side: lane.side,
           count: lane.totalCount,
@@ -358,6 +416,8 @@ export function layoutSwimlanes(opts: {
           target: lane.id,
           sourceHandle: "right",
           targetHandle: "left",
+          sourceOffsetY: 0,
+          targetOffsetY: 0,
           edgeType: lane.edgeType,
           side: lane.side,
           count: lane.totalCount,
@@ -365,6 +425,13 @@ export function layoutSwimlanes(opts: {
       }
     }
   }
+
+  // Spread vertical anchor offsets wherever multiple trunk edges share a node handle
+  // so curves do not cross and each edge's arrowhead stays clearly visible.
+  const flowBounds = new Map<string, { y: number; height: number }>();
+  if (center) flowBounds.set(center.ref_id, { y: center.y, height: center.height });
+  for (const lane of lanes) flowBounds.set(lane.id, { y: lane.y, height: lane.height });
+  assignTrunkAnchorOffsets(trunkEdges, flowBounds);
 
   // Secondary/cross edges between two currently visible nodes that aren't already drawn by a trunk wire.
   const crossEdges: GraphLink[] = [];

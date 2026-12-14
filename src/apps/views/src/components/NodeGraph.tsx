@@ -45,6 +45,11 @@ import {
 } from "../lib/node-graph-layout";
 import { FloatingEdge } from "./FloatingEdge";
 
+interface TrunkEdgeData extends Record<string, unknown> {
+  sourceOffsetY?: number;
+  targetOffsetY?: number;
+}
+
 function LabeledTrunkEdge({
   id,
   sourceX,
@@ -56,10 +61,14 @@ function LabeledTrunkEdge({
   markerEnd,
   style,
   label,
-}: EdgeProps) {
-  const [path, lx, ly] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
+  data,
+}: EdgeProps<Edge<TrunkEdgeData>>) {
+  const sy = sourceY + (typeof data?.sourceOffsetY === "number" ? data.sourceOffsetY : 0);
+  const ty = targetY + (typeof data?.targetOffsetY === "number" ? data.targetOffsetY : 0);
+  const [path, lx, ly] = getBezierPath({ sourceX, sourceY: sy, sourcePosition, targetX, targetY: ty, targetPosition });
   const color = typeof style?.stroke === "string" ? style.stroke : undefined;
   const text = typeof label === "string" ? label : "";
+  const pointsRight = targetX >= sourceX;
   return (
     <>
       <BaseEdge id={id} path={path} {...(markerEnd ? { markerEnd } : {})} {...(style ? { style } : {})} />
@@ -68,8 +77,9 @@ function LabeledTrunkEdge({
           <span
             data-testid="trunk-edge-label"
             data-edge-type={text}
+            data-direction={pointsRight ? "right" : "left"}
             title={text}
-            className="nodrag nopan pointer-events-auto absolute max-w-[120px] truncate rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium leading-tight tracking-tight shadow-xs"
+            className="nodrag nopan pointer-events-auto absolute inline-flex max-w-[136px] items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium leading-tight tracking-tight shadow-xs"
             style={{
               transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)`,
               background: color ? `color-mix(in oklab, ${color} 14%, var(--background))` : "var(--background)",
@@ -77,7 +87,9 @@ function LabeledTrunkEdge({
               color: color ? `color-mix(in oklab, ${color} 70%, var(--foreground))` : "var(--foreground)",
             }}
           >
-            {text}
+            {!pointsRight && <span aria-hidden="true" className="shrink-0">←</span>}
+            <span className="truncate">{text}</span>
+            {pointsRight && <span aria-hidden="true" className="shrink-0">→</span>}
           </span>
         </EdgeLabelRenderer>
       ) : null}
@@ -784,17 +796,20 @@ export function NodeGraph({
         sourceHandle: t.sourceHandle,
         targetHandle: t.targetHandle,
         label: t.edgeType,
+        data: { sourceOffsetY: t.sourceOffsetY, targetOffsetY: t.targetOffsetY },
         markerEnd: { type: MarkerType.ArrowClosed, width: 15, height: 15, color },
         style: {
           stroke: color,
           strokeWidth: 1.75,
-          opacity: 0.8,
+          opacity: 0.85,
         },
       });
     }
 
     // Secondary cross-links between already-placed nodes: subtle dashed floating edges
     const seenCross = new Set<string>();
+    const crossList: Array<{ key: string; pairKey: string; source: string; target: string; type: string }> = [];
+    const pairCounts = new Map<string, number>();
     for (const e of layout.crossEdges) {
       const source = nodeToFlowId.get(e.source);
       const target = nodeToFlowId.get(e.target);
@@ -802,19 +817,30 @@ export function NodeGraph({
       const key = `${source}|${e.type}|${target}`;
       if (seenCross.has(key)) continue;
       seenCross.add(key);
-      const color = edgeColor(e.type);
+      const pairKey = source < target ? `${source}|${target}` : `${target}|${source}`;
+      pairCounts.set(pairKey, (pairCounts.get(pairKey) ?? 0) + 1);
+      crossList.push({ key, pairKey, source, target, type: e.type });
+    }
+    const pairIndex = new Map<string, number>();
+    for (const item of crossList) {
+      const count = pairCounts.get(item.pairKey) ?? 1;
+      const idx = pairIndex.get(item.pairKey) ?? 0;
+      pairIndex.set(item.pairKey, idx + 1);
+      const offset = count > 1 ? (idx - (count - 1) / 2) * 18 : 0;
+      const color = edgeColor(item.type);
       out.push({
-        id: `cross:${key}`,
+        id: `cross:${item.key}`,
         type: "floating",
-        source,
-        target,
-        label: e.type,
+        source: item.source,
+        target: item.target,
+        label: item.type,
+        data: offset ? { offset } : undefined,
         markerEnd: { type: MarkerType.ArrowClosed, width: 13, height: 13, color },
         style: {
           stroke: color,
           strokeWidth: 1.2,
           strokeDasharray: "4 3",
-          opacity: 0.65,
+          opacity: 0.7,
         },
       });
     }
