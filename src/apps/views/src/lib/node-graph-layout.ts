@@ -2,6 +2,7 @@ import type { GraphLink } from "./node-graph-filter";
 
 export const DEFAULT_GROUP_LIMIT = 5;
 export const DEFAULT_MAX_NODES = 50;
+export const DEFAULT_MIN_LAYERS = 2;
 export const CENTER_WIDTH = 204;
 export const CENTER_HEIGHT = 64;
 export const LANE_WIDTH = 236;
@@ -133,6 +134,7 @@ export interface LayoutNodeInput {
   node_type: string;
   name: string;
   degree: number;
+  edges?: Record<string, number>;
   from?: string;
   col: number;
   edgeType?: string;
@@ -143,6 +145,7 @@ export interface PositionedNode {
   node_type: string;
   name: string;
   degree: number;
+  edges?: Record<string, number>;
   from?: string;
   col: number;
   edgeType?: string;
@@ -286,6 +289,8 @@ export function layoutSwimlanes(opts: {
   collapsedGroups?: ReadonlySet<string>;
   expandedNodes?: ReadonlySet<string>;
   defaultLimit?: number;
+  /** Optional node type to prioritize first in lane ordering and inside scrollable boxes. */
+  priorityNodeType?: string;
 }): SwimlaneLayout {
   const {
     rootId,
@@ -293,6 +298,7 @@ export function layoutSwimlanes(opts: {
     links,
     collapsedGroups = new Set<string>(),
     defaultLimit = DEFAULT_GROUP_LIMIT,
+    priorityNodeType,
   } = opts;
 
   const nodePositions = new Map<string, PositionedNode>();
@@ -343,68 +349,81 @@ export function layoutSwimlanes(opts: {
     hiddenCount: number;
     collapsed: boolean;
     scrollable: boolean;
+    hasPriority: boolean;
     height: number;
   }
 
   // Phase 1: resolve visibility (collapse / scrolling) in from-tree depth order
   // so hiding a swimlane also hides any lanes expanded from its nodes, regardless of column.
+  // Group by (col, side, edgeType) across depths so items of the same edge type in a column
+  // always share one scrollable swimlane box instead of colliding or stacking per parent.
   const visibleNodeIds = new Set<string>(rootInput ? [rootId] : []);
-  const specsByCol = new Map<number, LaneSpec[]>();
+  const groupsByKey = new Map<
+    string,
+    { col: number; side: "incoming" | "outgoing"; parentIds: Set<string>; edgeType: string; items: LayoutNodeInput[] }
+  >();
   const sortedDepths = [...byDepth.keys()].sort((a, b) => a - b);
 
   for (const d of sortedDepths) {
     const depthNodes = byDepth.get(d)!.filter((n) => visibleNodeIds.has(n.from ?? rootId));
     if (!depthNodes.length) continue;
 
-    // Group by (col, side, edgeType) so items of the same edge type in a column
-    // share one scrollable swimlane box instead of stacking separate 1-item boxes per parent.
-    const groups = new Map<string, { col: number; side: "incoming" | "outgoing"; parentIds: Set<string>; edgeType: string; items: LayoutNodeInput[] }>();
     for (const n of depthNodes) {
       const parentId = n.from ?? rootId;
       const parentCol = parentId === rootId ? 0 : (nodeById.get(parentId)?.col ?? 0);
       const side: "incoming" | "outgoing" = n.col < parentCol ? "incoming" : "outgoing";
       const edgeType = n.edgeType ?? "RELATED";
       const key = `${n.col}:${side}:${edgeType}`;
-      let g = groups.get(key);
-      if (!g) groups.set(key, (g = { col: n.col, side, parentIds: new Set(), edgeType, items: [] }));
+      let g = groupsByKey.get(key);
+      if (!g) groupsByKey.set(key, (g = { col: n.col, side, parentIds: new Set(), edgeType, items: [] }));
       g.parentIds.add(parentId);
       g.items.push(n);
+      if (!collapsedGroups.has(key)) visibleNodeIds.add(n.ref_id);
     }
+  }
 
-    for (const [groupKey, g] of groups) {
-      const sortedItems = [...g.items].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-      const parentIds = [...g.parentIds];
-      const collapsed = collapsedGroups.has(groupKey);
-      const visibleItems = collapsed ? [] : sortedItems;
-      for (const item of visibleItems) visibleNodeIds.add(item.ref_id);
+  const specsByCol = new Map<number, LaneSpec[]>();
+  for (const [groupKey, g] of groupsByKey) {
+    const sortedItems = [...g.items].sort((a, b) => {
+      if (priorityNodeType) {
+        const aPrio = a.node_type === priorityNodeType ? 0 : 1;
+        const bPrio = b.node_type === priorityNodeType ? 0 : 1;
+        if (aPrio !== bPrio) return aPrio - bPrio;
+      }
+      return a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+    });
+    const parentIds = [...g.parentIds];
+    const collapsed = collapsedGroups.has(groupKey);
+    const visibleItems = collapsed ? [] : sortedItems;
 
-      const hiddenCount = collapsed ? sortedItems.length : 0;
-      const scrollable = !collapsed && sortedItems.length > defaultLimit;
-      const visibleRows = Math.min(visibleItems.length, defaultLimit);
-      const height = collapsed
-        ? LANE_HEADER_HEIGHT
-        : LANE_HEADER_HEIGHT +
-          visibleRows * NODE_HEIGHT +
-          Math.max(0, visibleRows - 1) * NODE_GAP +
-          LANE_PAD_BOTTOM;
+    const hiddenCount = collapsed ? sortedItems.length : 0;
+    const scrollable = !collapsed && sortedItems.length > defaultLimit;
+    const hasPriority = !!priorityNodeType && sortedItems.some((item) => item.node_type === priorityNodeType);
+    const visibleRows = Math.min(visibleItems.length, defaultLimit);
+    const height = collapsed
+      ? LANE_HEADER_HEIGHT
+      : LANE_HEADER_HEIGHT +
+        visibleRows * NODE_HEIGHT +
+        Math.max(0, visibleRows - 1) * NODE_GAP +
+        LANE_PAD_BOTTOM;
 
-      let colSpecs = specsByCol.get(g.col);
-      if (!colSpecs) specsByCol.set(g.col, (colSpecs = []));
-      colSpecs.push({
-        groupKey,
-        col: g.col,
-        parentId: parentIds[0] ?? rootId,
-        parentIds,
-        edgeType: g.edgeType,
-        side: g.side,
-        totalCount: sortedItems.length,
-        visibleItems,
-        hiddenCount,
-        collapsed,
-        scrollable,
-        height,
-      });
-    }
+    let colSpecs = specsByCol.get(g.col);
+    if (!colSpecs) specsByCol.set(g.col, (colSpecs = []));
+    colSpecs.push({
+      groupKey,
+      col: g.col,
+      parentId: parentIds[0] ?? rootId,
+      parentIds,
+      edgeType: g.edgeType,
+      side: g.side,
+      totalCount: sortedItems.length,
+      visibleItems,
+      hiddenCount,
+      collapsed,
+      scrollable,
+      hasPriority,
+      height,
+    });
   }
 
   // Primary edges already represented by a swimlane trunk (so we don't duplicate them as cross-edges).
@@ -444,6 +463,7 @@ export function layoutSwimlanes(opts: {
         const bParent = nodePositions.get(b.parentId);
         if (aParent && bParent && aParent.y !== bParent.y) return aParent.y - bParent.y;
       }
+      if (a.hasPriority !== b.hasPriority) return a.hasPriority ? -1 : 1;
       const byEdge = compareEdgeTypes(a.edgeType, b.edgeType, a.totalCount, b.totalCount);
       if (byEdge !== 0) return byEdge;
       return a.parentId.localeCompare(b.parentId);
@@ -611,34 +631,49 @@ export function edgeGroupsFromCounts(
   return groups;
 }
 
+function compareNeighbors(a: NeighborRecord, b: NeighborRecord, priorityNodeType?: string): number {
+  if (priorityNodeType) {
+    const aSame = a.node_type === priorityNodeType ? 0 : 1;
+    const bSame = b.node_type === priorityNodeType ? 0 : 1;
+    if (aSame !== bSame) return aSame - bSame;
+  }
+  const aParent = a.edge_type === "PARENT_OF" ? 0 : 1;
+  const bParent = b.edge_type === "PARENT_OF" ? 0 : 1;
+  if (aParent !== bParent) return aParent - bParent;
+  return 0;
+}
+
 /**
- * Fetch the focused (root) node's direct neighbours across all of its edge types
- * and directions. Small nodes use a single call; hub nodes whose total degree
- * reaches the backend's per-call cap fetch each `(edgeType, direction)` group
- * separately so parent, child, and lower-volume edge types are always shown.
+ * Fetch a node's direct neighbours across all of its edge types and directions.
+ * Small nodes use a single call; hub nodes whose total degree reaches the backend's
+ * per-call cap fetch each `(edgeType, direction)` group separately (and, when
+ * `priorityNodeType` is set on a group at or above the cap, also fetch same-type
+ * neighbours first) so same-type, parent, child, and lower-volume edge types are
+ * never crowded out behind high-volume edges.
  */
 export async function fetchAllEdgeTypeNeighbors(opts: {
   edges: Record<string, number> | undefined;
   onlyEdgeTypes?: string[];
-  fetch: (filter: { edgeTypes?: string[]; direction?: "forward" | "reverse" }) => Promise<NeighborRecord[]>;
+  priorityNodeType?: string;
+  fetch: (filter: { edgeTypes?: string[]; nodeTypes?: string[]; direction?: "forward" | "reverse" }) => Promise<NeighborRecord[]>;
   singleFetchCap?: number;
   concurrency?: number;
 }): Promise<NeighborRecord[]> {
-  const { edges, onlyEdgeTypes, fetch, singleFetchCap = ROOT_NEIGHBOR_FETCH_CAP, concurrency = ROOT_EDGE_GROUP_CONCURRENCY } = opts;
+  const {
+    edges,
+    onlyEdgeTypes,
+    priorityNodeType,
+    fetch,
+    singleFetchCap = ROOT_NEIGHBOR_FETCH_CAP,
+    concurrency = ROOT_EDGE_GROUP_CONCURRENCY,
+  } = opts;
   const groups = edgeGroupsFromCounts(edges, onlyEdgeTypes);
   const total = groups.reduce((sum, g) => sum + g.count, 0);
-  if (groups.length <= 1 || total < singleFetchCap) {
-    return fetch({ edgeTypes: onlyEdgeTypes });
-  }
 
-  const out: NeighborRecord[] = [];
-  const seen = new Set<string>();
-  for (let i = 0; i < groups.length; i += concurrency) {
-    const batch = groups.slice(i, i + concurrency);
-    const results = await Promise.all(
-      batch.map((g) => fetch({ edgeTypes: [g.edgeType], direction: g.direction })),
-    );
-    for (const rows of results) {
+  const dedupe = (batches: NeighborRecord[][]): NeighborRecord[] => {
+    const out: NeighborRecord[] = [];
+    const seen = new Set<string>();
+    for (const rows of batches) {
       for (const n of rows) {
         const key = `${n.ref_id}|${n.edge_type}|${n.direction}`;
         if (seen.has(key)) continue;
@@ -646,24 +681,63 @@ export async function fetchAllEdgeTypeNeighbors(opts: {
         out.push(n);
       }
     }
+    return out;
+  };
+
+  if (groups.length <= 1 || total < singleFetchCap) {
+    if (priorityNodeType && (!edges || total >= singleFetchCap)) {
+      const [sameType, all] = await Promise.all([
+        fetch({ edgeTypes: onlyEdgeTypes, nodeTypes: [priorityNodeType] }),
+        fetch({ edgeTypes: onlyEdgeTypes }),
+      ]);
+      return dedupe([sameType, all]);
+    }
+    return fetch({ edgeTypes: onlyEdgeTypes });
   }
-  return out;
+
+  const tasks: Array<{ edgeTypes?: string[]; nodeTypes?: string[]; direction?: "forward" | "reverse" }> = [];
+  for (const g of groups) {
+    if (priorityNodeType && g.count >= singleFetchCap) {
+      tasks.push({ edgeTypes: [g.edgeType], direction: g.direction, nodeTypes: [priorityNodeType] });
+    }
+    tasks.push({ edgeTypes: [g.edgeType], direction: g.direction });
+  }
+
+  const batches: NeighborRecord[][] = [];
+  for (let i = 0; i < tasks.length; i += concurrency) {
+    const batch = tasks.slice(i, i + concurrency);
+    const results = await Promise.all(batch.map((filter) => fetch(filter)));
+    batches.push(...results);
+  }
+  return dedupe(batches);
 }
 
 /**
  * Breadth-first multi-layer neighbourhood expansion around `root`, placing
  * layers outward (`col ± 1`) until either no more connected nodes remain,
  * `maxLayers` hops have been traversed, or `maxNodes` (default 50) nodes
- * are placed. All direct neighbours of `root` are always kept so parent,
- * child, and other edge types are never dropped behind a high-volume edge type.
+ * are placed. All direct neighbours of `root` are always kept, and within
+ * `minLayers` (default 2, capped by `maxLayers`), neighbours of
+ * `priorityNodeType` (default `root.node_type`) are prioritized and expanded
+ * even when high-volume edges of other types already exceed `maxNodes`.
+ *
+ * Pass `initial` to expand in-place from a tapped node inside an existing graph
+ * without moving already-placed nodes.
  */
 export async function expandNeighborhood(opts: {
   root: LayoutNodeInput;
-  fetchNeighbors: (id: string) => Promise<NeighborRecord[]>;
+  fetchNeighbors: (id: string, edges?: Record<string, number>) => Promise<NeighborRecord[]>;
   degreeOf: (edges: Record<string, number> | undefined) => number;
   maxNodes?: number;
   maxLayers?: number;
+  minLayers?: number;
+  priorityNodeType?: string;
   hiddenTypes?: ReadonlySet<string>;
+  initial?: {
+    placed: ReadonlyMap<string, LayoutNodeInput>;
+    links: ReadonlyMap<string, GraphLink>;
+    expanded: ReadonlySet<string>;
+  };
   isAlive?: () => boolean;
 }): Promise<ExpandedNeighborhood> {
   const {
@@ -672,14 +746,29 @@ export async function expandNeighborhood(opts: {
     degreeOf,
     maxNodes = DEFAULT_MAX_NODES,
     maxLayers = Infinity,
+    minLayers = Math.min(DEFAULT_MIN_LAYERS, maxLayers),
+    priorityNodeType = root.node_type,
     hiddenTypes,
+    initial,
     isAlive = () => true,
   } = opts;
 
-  const placed = new Map<string, LayoutNodeInput>([[root.ref_id, { ...root, col: 0 }]]);
-  const links = new Map<string, GraphLink>();
-  const expanded = new Set<string>();
+  const placed = new Map<string, LayoutNodeInput>(initial ? initial.placed : [[root.ref_id, { ...root, col: 0 }]]);
+  if (!placed.has(root.ref_id)) placed.set(root.ref_id, { ...root });
+  const links = new Map<string, GraphLink>(initial ? initial.links : undefined);
+  const expanded = new Set<string>(initial ? initial.expanded : undefined);
   const knownDegree = new Map<string, number>();
+  let sameTypeCount = 0;
+  for (const p of placed.values()) {
+    if (priorityNodeType && p.node_type === priorityNodeType) sameTypeCount++;
+  }
+  for (const e of links.values()) {
+    knownDegree.set(e.source, (knownDegree.get(e.source) ?? 0) + 1);
+    knownDegree.set(e.target, (knownDegree.get(e.target) ?? 0) + 1);
+  }
+
+  const nodeBudget = initial ? placed.size + maxNodes : maxNodes;
+  const sameTypeBudget = initial ? sameTypeCount + maxNodes : maxNodes;
   let limitReached = false;
 
   const addLink = (source: string, type: string, target: string) => {
@@ -690,16 +779,25 @@ export async function expandNeighborhood(opts: {
     knownDegree.set(target, (knownDegree.get(target) ?? 0) + 1);
   };
 
+  const canExpandSameType = (currentLayer: number) =>
+    currentLayer <= minLayers && !!priorityNodeType && sameTypeCount < sameTypeBudget;
+
+  const visitedFrontier = new Set<string>([root.ref_id]);
   let frontier: string[] = [root.ref_id];
   let layer = 0;
 
   while (frontier.length > 0 && layer < maxLayers && isAlive()) {
     layer++;
+    const allowSameTypeOverflow = canExpandSameType(layer);
     const toFetch = frontier.filter((id) => {
       const p = placed.get(id);
       if (!p) return false;
       if (id !== root.ref_id && hiddenTypes?.has(p.node_type)) return false;
+      if (id !== root.ref_id && expanded.has(id)) return false;
       if (id !== root.ref_id && p.degree <= (knownDegree.get(id) ?? 0)) return false;
+      if (id !== root.ref_id && placed.size >= nodeBudget) {
+        if (!allowSameTypeOverflow || p.node_type !== priorityNodeType) return false;
+      }
       return true;
     });
     if (!toFetch.length) break;
@@ -709,54 +807,93 @@ export async function expandNeighborhood(opts: {
     for (let i = 0; i < toFetch.length; i += BFS_CONCURRENCY) {
       if (!isAlive()) break;
       const batch = toFetch.slice(i, i + BFS_CONCURRENCY);
-      const results = await Promise.all(batch.map(async (id) => ({ id, around: await fetchNeighbors(id) })));
+      const results = await Promise.all(
+        batch.map(async (id) => ({ id, around: await fetchNeighbors(id, placed.get(id)?.edges) })),
+      );
       if (!isAlive()) break;
 
       for (const { id, around } of results) {
         const from = placed.get(id);
         if (!from) continue;
         let droppedAny = false;
+        const orderedAround = [...around].sort((a, b) => compareNeighbors(a, b, priorityNodeType));
 
-        for (const n of around) {
+        for (const n of orderedAround) {
+          const [source, target] = n.direction === "forward" ? [id, n.ref_id] : [n.ref_id, id];
           if (placed.has(n.ref_id)) {
-            const [source, target] = n.direction === "forward" ? [id, n.ref_id] : [n.ref_id, id];
             addLink(source, n.edge_type, target);
+            if (!visitedFrontier.has(n.ref_id) && !expanded.has(n.ref_id)) {
+              visitedFrontier.add(n.ref_id);
+              nextFrontier.push(n.ref_id);
+            }
             continue;
           }
           if (hiddenTypes?.has(n.node_type)) continue;
-          if (id !== root.ref_id && placed.size >= maxNodes) {
-            droppedAny = true;
-            limitReached = true;
-            continue;
+          const isPriority = !!priorityNodeType && n.node_type === priorityNodeType;
+          if (id !== root.ref_id && placed.size >= nodeBudget) {
+            if (!canExpandSameType(layer) || !isPriority) {
+              droppedAny = true;
+              limitReached = true;
+              continue;
+            }
           }
           placed.set(n.ref_id, {
             ref_id: n.ref_id,
             node_type: n.node_type,
             name: n.name,
             degree: degreeOf(n.edges),
+            edges: n.edges,
             from: id,
             col: columnForNeighbor(from.col, n.direction),
             edgeType: n.edge_type,
           });
-          const [source, target] = n.direction === "forward" ? [id, n.ref_id] : [n.ref_id, id];
+          if (isPriority) sameTypeCount++;
           addLink(source, n.edge_type, target);
-          nextFrontier.push(n.ref_id);
+          if (!visitedFrontier.has(n.ref_id)) {
+            visitedFrontier.add(n.ref_id);
+            nextFrontier.push(n.ref_id);
+          }
         }
 
         if (!droppedAny) expanded.add(id);
       }
 
-      if (placed.size >= maxNodes) break;
+      if (placed.size >= nodeBudget && !canExpandSameType(layer)) break;
     }
 
-    if (placed.size >= maxNodes) {
-      if (nextFrontier.some((id) => (placed.get(id)?.degree ?? 0) > (knownDegree.get(id) ?? 0))) {
-        limitReached = true;
+    if (placed.size >= nodeBudget) {
+      const hasMoreUnexpanded = nextFrontier.some((id) => (placed.get(id)?.degree ?? 0) > (knownDegree.get(id) ?? 0));
+      if (canExpandSameType(layer + 1)) {
+        const priorityNext = nextFrontier.filter((id) => placed.get(id)?.node_type === priorityNodeType);
+        if (
+          nextFrontier.some(
+            (id) =>
+              placed.get(id)?.node_type !== priorityNodeType &&
+              (placed.get(id)?.degree ?? 0) > (knownDegree.get(id) ?? 0),
+          )
+        ) {
+          limitReached = true;
+        }
+        if (priorityNext.length > 0) {
+          priorityNext.sort((a, b) => {
+            const aParent = placed.get(a)?.edgeType === "PARENT_OF" ? 0 : 1;
+            const bParent = placed.get(b)?.edgeType === "PARENT_OF" ? 0 : 1;
+            return aParent - bParent;
+          });
+          frontier = priorityNext;
+          continue;
+        }
       }
+      if (hasMoreUnexpanded) limitReached = true;
       break;
     }
 
     nextFrontier.sort((a, b) => {
+      if (priorityNodeType) {
+        const aSame = placed.get(a)?.node_type === priorityNodeType ? 0 : 1;
+        const bSame = placed.get(b)?.node_type === priorityNodeType ? 0 : 1;
+        if (aSame !== bSame) return aSame - bSame;
+      }
       const aParent = placed.get(a)?.edgeType === "PARENT_OF" ? 0 : 1;
       const bParent = placed.get(b)?.edgeType === "PARENT_OF" ? 0 : 1;
       return aParent - bParent;

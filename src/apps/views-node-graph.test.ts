@@ -13,6 +13,7 @@ import {
   columnForNeighbor,
   DEFAULT_GROUP_LIMIT,
   DEFAULT_MAX_NODES,
+  DEFAULT_MIN_LAYERS,
   edgeArrowBadgeOnCubicBezier,
   edgeArrowBadgeOnLine,
   edgeGroupsFromCounts,
@@ -525,7 +526,8 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     assert.ok(!res.placed.has("g1"));
   });
 
-  it("keeps all direct neighbours of the focused root node across every edge type even past maxNodes", async () => {
+  it("keeps all direct neighbours of a hub root and still expands at least 2 layers of same-type nodes past maxNodes", async () => {
+    assert.equal(DEFAULT_MIN_LAYERS, 2);
     const accessed: NeighborRecord[] = Array.from({ length: 50 }, (_, i) => ({
       ref_id: `call-${i}`,
       node_type: "StrutToolCall",
@@ -541,30 +543,43 @@ describe("NodeGraph multi-layer BFS expansion", () => {
       { ref_id: "child-1", node_type: "Concept", name: "Publishing", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
       { ref_id: "child-2", node_type: "Concept", name: "Installing", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 2 } },
     ];
+    const layer2ByParent: Record<string, NeighborRecord[]> = {
+      job: [
+        { ref_id: "orchestrator", node_type: "Concept", name: "Orchestrator", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 3 } },
+        { ref_id: "job-call-1", node_type: "StrutToolCall", name: "job/call/1", edge_type: "ACCESSED", direction: "reverse", edges: { ACCESSED: 1 } },
+      ],
+      "child-2": [
+        { ref_id: "grandchild-1", node_type: "Concept", name: "Store Install", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 2 } },
+      ],
+    };
 
     const res = await expandNeighborhood({
       root: { ref_id: "packages", node_type: "Concept", name: "Packages", degree: rootNeighbors.length, col: 0 },
-      fetchNeighbors: async (id) => (id === "packages" ? rootNeighbors : []),
+      fetchNeighbors: async (id) => (id === "packages" ? rootNeighbors : (layer2ByParent[id] ?? [])),
       degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
       maxNodes: 50,
     });
 
-    assert.equal(res.placed.size, 55);
+    assert.equal(res.placed.size, 57);
     assert.ok(res.expanded.has("packages"));
     assert.equal(res.placed.get("job")?.col, -1);
     assert.equal(res.placed.get("child-1")?.col, 1);
     assert.equal(res.placed.get("child-2")?.col, 1);
     assert.equal(res.placed.get("derived-1")?.col, -1);
-    assert.equal(res.limitReached, true, "outer layers stop once layer 1 already exceeds maxNodes");
+    assert.equal(res.placed.get("orchestrator")?.col, -2, "layer 2 same-type ancestor is loaded even when layer 1 exceeds maxNodes");
+    assert.equal(res.placed.get("grandchild-1")?.col, 2, "layer 2 same-type descendant is loaded even when layer 1 exceeds maxNodes");
+    assert.ok(!res.placed.has("job-call-1"), "layer 2 other-type noise is skipped once total maxNodes is exceeded");
+    assert.equal(res.limitReached, true, "outer layers stop once guaranteed 2 layers are loaded past maxNodes");
 
     const layout = layoutSwimlanes({
       rootId: "packages",
       nodes: res.placed.values(),
       links: res.links.values(),
       expandedNodes: res.expanded,
+      priorityNodeType: "Concept",
     });
-    const leftEdgeTypes = layout.lanes.filter((l) => l.side === "incoming").map((l) => l.edgeType);
-    const rightEdgeTypes = layout.lanes.filter((l) => l.side === "outgoing").map((l) => l.edgeType);
+    const leftEdgeTypes = layout.lanes.filter((l) => l.col === -1 && l.side === "incoming").map((l) => l.edgeType);
+    const rightEdgeTypes = layout.lanes.filter((l) => l.col === 1 && l.side === "outgoing").map((l) => l.edgeType);
     assert.deepEqual(leftEdgeTypes, ["PARENT_OF", "ACCESSED", "DERIVED_FROM"]);
     assert.deepEqual(rightEdgeTypes, ["PARENT_OF"]);
     const accessedLane = layout.lanes.find((l) => l.edgeType === "ACCESSED")!;
@@ -750,6 +765,173 @@ describe("NodeGraph circular directional arrow badge placement", () => {
     const badge = edgeArrowBadgeOnLine({ x: 0, y: 0 }, { x: 120, y: 120 }, 60, 60, "RELATED");
     assert.ok(badge.y < 60 - 20, `expected badge above label (got y=${badge.y})`);
     assert.equal(Math.round(badge.angle), 45);
+  });
+});
+
+describe("NodeGraph same-type prioritization on node tap", () => {
+  it("fetches same-type neighbours first on hub edge groups at or above the cap", async () => {
+    const calls: Array<{ edgeTypes?: string[]; nodeTypes?: string[]; direction?: "forward" | "reverse" }> = [];
+    const out = await fetchAllEdgeTypeNeighbors({
+      edges: { RELATED_TO: 80, PARENT_OF: 2 },
+      priorityNodeType: "Concept",
+      fetch: async (filter) => {
+        calls.push(filter);
+        if (filter.edgeTypes?.[0] === "RELATED_TO" && filter.nodeTypes?.[0] === "Concept") {
+          return [{ ref_id: "c-rel", node_type: "Concept", name: "Related Concept", edge_type: "RELATED_TO", direction: "forward" }];
+        }
+        if (filter.edgeTypes?.[0] === "RELATED_TO") {
+          return Array.from({ length: 50 }, (_, i) => ({
+            ref_id: `run-${i}`,
+            node_type: "StrutRun",
+            name: `Run ${i}`,
+            edge_type: "RELATED_TO",
+            direction: "forward" as const,
+          }));
+        }
+        return [{ ref_id: "c-child", node_type: "Concept", name: "Child Concept", edge_type: "PARENT_OF", direction: "forward" }];
+      },
+    });
+
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[0], { edgeTypes: ["PARENT_OF"], direction: "forward" });
+    assert.deepEqual(calls[1], { edgeTypes: ["RELATED_TO"], direction: "forward", nodeTypes: ["Concept"] });
+    assert.deepEqual(calls[2], { edgeTypes: ["RELATED_TO"], direction: "forward" });
+    assert.ok(out.some((n) => n.ref_id === "c-rel" && n.node_type === "Concept"));
+    assert.ok(out.some((n) => n.ref_id === "c-child" && n.node_type === "Concept"));
+  });
+
+  it("prioritizes same-type nodes generically for any node type before other types within maxNodes", async () => {
+    const graph: Record<string, NeighborRecord[]> = {
+      alice: [
+        ...Array.from({ length: 8 }, (_, i) => ({
+          ref_id: `doc-${i}`,
+          node_type: "Document",
+          name: `Doc ${i}`,
+          edge_type: "AUTHORED",
+          direction: "forward" as const,
+          edges: { AUTHORED: 5 },
+        })),
+        { ref_id: "bob", node_type: "Person", name: "Bob", edge_type: "KNOWS", direction: "forward", edges: { KNOWS: 3 } },
+      ],
+      "doc-0": Array.from({ length: 6 }, (_, i) => ({
+        ref_id: `tag-${i}`,
+        node_type: "Tag",
+        name: `Tag ${i}`,
+        edge_type: "TAGGED",
+        direction: "forward" as const,
+        edges: { TAGGED: 1 },
+      })),
+      bob: [
+        { ref_id: "carol", node_type: "Person", name: "Carol", edge_type: "KNOWS", direction: "forward", edges: { KNOWS: 1 } },
+      ],
+    };
+
+    const res = await expandNeighborhood({
+      root: { ref_id: "alice", node_type: "Person", name: "Alice", degree: 9, col: 0 },
+      fetchNeighbors: async (id) => graph[id] ?? [],
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+      maxNodes: 11,
+    });
+
+    assert.ok(res.placed.has("bob"), "direct same-type neighbour placed");
+    assert.ok(res.placed.has("carol"), "layer-2 same-type neighbour placed before doc-0's tags consume budget");
+    assert.equal(res.placed.get("carol")?.col, 2);
+  });
+
+  it("expands 2 levels of same-type parents and children in-place when tapping a node in an existing graph", async () => {
+    const initialPlaced = new Map<string, LayoutNodeInput>([
+      ["job", { ref_id: "job", node_type: "Concept", name: "Job", degree: 4, col: 0 }],
+      ["pod", { ref_id: "pod", node_type: "Concept", name: "Pod", degree: 10, from: "job", col: 1, edgeType: "PARENT_OF" }],
+    ]);
+    const initialLinks = new Map<string, GraphLink>([
+      ["job|PARENT_OF|pod", { source: "job", target: "pod", type: "PARENT_OF" }],
+    ]);
+    const initialExpanded = new Set<string>(["job"]);
+
+    const podChildren: NeighborRecord[] = Array.from({ length: 7 }, (_, i) => ({
+      ref_id: `ws-${i}`,
+      node_type: "Concept",
+      name: `Workspace ${i}`,
+      edge_type: "PARENT_OF",
+      direction: "forward",
+      edges: { PARENT_OF: i === 0 ? 3 : 1 },
+    }));
+    const graph: Record<string, NeighborRecord[]> = {
+      pod: [
+        { ref_id: "job", node_type: "Concept", name: "Job", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 4 } },
+        ...podChildren,
+      ],
+      "ws-0": [
+        { ref_id: "sub-0", node_type: "Concept", name: "Sub Workspace", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
+      ],
+    };
+
+    const res = await expandNeighborhood({
+      root: initialPlaced.get("pod")!,
+      fetchNeighbors: async (id) => graph[id] ?? [],
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+      maxLayers: DEFAULT_MIN_LAYERS,
+      minLayers: DEFAULT_MIN_LAYERS,
+      priorityNodeType: "Concept",
+      initial: { placed: initialPlaced, links: initialLinks, expanded: initialExpanded },
+    });
+
+    assert.equal(res.placed.get("job")?.col, 0, "existing centre node stays in place");
+    assert.equal(res.placed.get("pod")?.col, 1, "tapped node stays in place");
+    for (let i = 0; i < 7; i++) {
+      assert.equal(res.placed.get(`ws-${i}`)?.col, 2, `level-1 child ws-${i} placed at col 2`);
+    }
+    assert.equal(res.placed.get("sub-0")?.col, 3, "level-2 grandchild placed at col 3");
+
+    const layout = layoutSwimlanes({
+      rootId: "job",
+      nodes: res.placed.values(),
+      links: res.links.values(),
+      expandedNodes: res.expanded,
+      priorityNodeType: "Concept",
+    });
+    const col2Lane = layout.lanes.find((l) => l.col === 2 && l.edgeType === "PARENT_OF")!;
+    assert.equal(col2Lane.totalCount, 7);
+    assert.equal(col2Lane.scrollable, true, ">5 items of the same edge type render in a scrollable box");
+    assert.equal(new Set(layout.lanes.map((l) => l.id)).size, layout.lanes.length, "no duplicate lane IDs across depths");
+  });
+
+  it("orders same-type items first inside scrollable boxes and same-type lanes above other-type lanes", () => {
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "root", node_type: "Concept", name: "Root", degree: 9, col: 0 },
+      ...Array.from({ length: 6 }, (_, i) => ({
+        ref_id: `run-${i}`,
+        node_type: "StrutRun",
+        name: `Alpha Run ${i}`,
+        degree: 1,
+        from: "root",
+        col: 1,
+        edgeType: "MENTIONS",
+      })),
+      { ref_id: "c-zebra", node_type: "Concept", name: "Zebra Concept", degree: 1, from: "root", col: 1, edgeType: "MENTIONS" },
+      { ref_id: "log-1", node_type: "StrutLog", name: "A Log", degree: 1, from: "root", col: 1, edgeType: "LOGGED" },
+      { ref_id: "log-2", node_type: "StrutLog", name: "B Log", degree: 1, from: "root", col: 1, edgeType: "LOGGED" },
+      { ref_id: "log-3", node_type: "StrutLog", name: "C Log", degree: 1, from: "root", col: 1, edgeType: "LOGGED" },
+    ];
+    const links: GraphLink[] = nodes
+      .filter((n) => n.ref_id !== "root")
+      .map((n) => ({ source: "root", target: n.ref_id, type: n.edgeType! }));
+
+    const layout = layoutSwimlanes({
+      rootId: "root",
+      nodes,
+      links,
+      priorityNodeType: "Concept",
+    });
+
+    const col1Lanes = layout.lanes.filter((l) => l.col === 1);
+    assert.equal(col1Lanes[0]?.edgeType, "MENTIONS", "lane containing same-type Concept sorts above other-type lane");
+    assert.equal(col1Lanes[0]?.scrollable, true, "7-item MENTIONS lane is scrollable");
+    assert.equal(
+      col1Lanes[0]?.nodes[0]?.ref_id,
+      "c-zebra",
+      "same-type Concept sorts first inside the scrollable box even when alphabetically last",
+    );
   });
 });
 

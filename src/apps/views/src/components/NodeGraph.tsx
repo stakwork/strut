@@ -36,6 +36,7 @@ import {
 import {
   columnForNeighbor,
   DEFAULT_MAX_NODES,
+  DEFAULT_MIN_LAYERS,
   edgeArrowBadgeOnCubicBezier,
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
@@ -445,6 +446,8 @@ export function NodeGraph({
   const menuRef = useRef<HTMLDivElement>(null);
   /** Opening places nodes: fit them in once React Flow has measured them (`onNodesChange`). */
   const fitPending = useRef(false);
+  /** Incremented on every root reload so an in-flight tap expansion never writes to a new root. */
+  const rootSeq = useRef(0);
   const fit = useCallback(
     () => requestAnimationFrame(() => void flow.current?.fitView({ duration: 280, maxZoom: 1, padding: 0.14 })),
     [],
@@ -469,10 +472,16 @@ export function NodeGraph({
   /** Read `id`'s neighbours and place new ones in the appropriate left/right column. */
   const expand = useCallback(
     async (id: string, at: Map<string, Placed>) => {
+      const from = at.get(id);
+      if (!from) return;
       setLoading(id);
       try {
-        const around = await getNeighbors(client, id, { edgeTypes });
-        const from = at.get(id)!;
+        const around = await fetchAllEdgeTypeNeighbors({
+          edges: from.edges,
+          onlyEdgeTypes: edgeTypes,
+          priorityNodeType: from.node_type,
+          fetch: (filter) => getNeighbors(client, id, filter),
+        });
         const next = new Map(at);
         let added = 0;
         for (const n of around) {
@@ -482,6 +491,7 @@ export function NodeGraph({
             node_type: n.node_type,
             name: n.name,
             degree: degreeOf(n.edges, edgeTypes),
+            edges: n.edges,
             from: id,
             col: columnForNeighbor(from.col, n.direction),
             edgeType: n.edge_type,
@@ -533,6 +543,7 @@ export function NodeGraph({
 
   useEffect(() => {
     let alive = true;
+    rootSeq.current++;
     setPlaced(new Map());
     setLinks(new Map());
     setExpanded(new Set());
@@ -547,21 +558,29 @@ export function NodeGraph({
         const n = (await getNodes(client, [refId])).get(refId);
         if (!alive) return;
         if (!n || "error" in n) throw new Error(n && "error" in n ? n.error : `no node ${refId}`);
-        const root: Placed = { ref_id: refId, node_type: n.node_type, name: n.name, degree: degreeOf(n.edges, edgeTypes), col: 0 };
+        const root: Placed = {
+          ref_id: refId,
+          node_type: n.node_type,
+          name: n.name,
+          degree: degreeOf(n.edges, edgeTypes),
+          edges: n.edges,
+          col: 0,
+        };
         setPlaced(new Map([[refId, root]]));
         const result = await expandNeighborhood({
           root,
-          fetchNeighbors: (id) =>
-            id === refId
-              ? fetchAllEdgeTypeNeighbors({
-                  edges: n.edges,
-                  onlyEdgeTypes: edgeTypes,
-                  fetch: (filter) => getNeighbors(client, id, filter),
-                })
-              : getNeighbors(client, id, { edgeTypes }),
+          fetchNeighbors: (id, edges) =>
+            fetchAllEdgeTypeNeighbors({
+              edges,
+              onlyEdgeTypes: edgeTypes,
+              priorityNodeType: root.node_type,
+              fetch: (filter) => getNeighbors(client, id, filter),
+            }),
           degreeOf: (e) => degreeOf(e, edgeTypes),
           maxNodes,
           maxLayers: multiLayer ? Infinity : 1,
+          minLayers: multiLayer ? DEFAULT_MIN_LAYERS : 1,
+          priorityNodeType: root.node_type,
           isAlive: () => alive,
         });
         if (!alive) return;
@@ -650,6 +669,49 @@ export function NodeGraph({
     [collapse, expand, placed],
   );
 
+  /** Expand a tapped node in-place, prioritizing same-type neighbours up to at least 2 layers. */
+  const expandTapped = useCallback(
+    async (tapped: Placed) => {
+      const seq = rootSeq.current;
+      setLoading(tapped.ref_id);
+      try {
+        const result = await expandNeighborhood({
+          root: tapped,
+          fetchNeighbors: (id, edges) =>
+            fetchAllEdgeTypeNeighbors({
+              edges,
+              onlyEdgeTypes: edgeTypes,
+              priorityNodeType: tapped.node_type,
+              fetch: (filter) => getNeighbors(client, id, filter),
+            }),
+          degreeOf: (e) => degreeOf(e, edgeTypes),
+          maxNodes,
+          maxLayers: DEFAULT_MIN_LAYERS,
+          minLayers: DEFAULT_MIN_LAYERS,
+          priorityNodeType: tapped.node_type,
+          hiddenTypes,
+          initial: { placed, links, expanded },
+          isAlive: () => rootSeq.current === seq,
+        });
+        if (rootSeq.current !== seq) return;
+        const grew = result.placed.size > placed.size || result.links.size > links.size;
+        if (grew || result.expanded.size > expanded.size) {
+          setPlaced(result.placed);
+          setLinks(result.links);
+          setExpanded(result.expanded);
+          if (grew) fitPending.current = true;
+        }
+        setError(null);
+      } catch (e) {
+        if (rootSeq.current === seq) setError(errorText(e));
+      } finally {
+        if (rootSeq.current === seq) setLoading(null);
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [client, edgeKey, maxNodes, hiddenTypes, placed, links, expanded],
+  );
+
   const handleSelectNode = useCallback(
     (node: { ref_id: string; node_type: string; name: string }) => {
       setContextMenu(null);
@@ -658,9 +720,15 @@ export function NodeGraph({
         return;
       }
       onSelect?.(node);
+      const tapped = placed.get(node.ref_id);
+      if (tapped && (!proposedId || tapped.ref_id !== proposedId)) {
+        void expandTapped(tapped);
+      }
     },
-    [selected, onSelect, onDeselect],
+    [selected, onSelect, onDeselect, placed, proposedId, expandTapped],
   );
+
+  const priorityNodeType = (selected ? placed.get(selected)?.node_type : undefined) ?? placed.get(refId)?.node_type;
 
   const layout = useMemo(() => {
     const reachableNodes = [...visible.values()].filter((p) => reachable.has(p.ref_id));
@@ -670,8 +738,9 @@ export function NodeGraph({
       links: shown.map(([, e]) => e),
       collapsedGroups,
       expandedNodes: expanded,
+      priorityNodeType,
     });
-  }, [refId, visible, reachable, shown, collapsedGroups, expanded]);
+  }, [refId, visible, reachable, shown, collapsedGroups, expanded, priorityNodeType]);
 
   const flowNodes = useMemo<Node[]>(() => {
     const drawn = new Map<string, number>();
