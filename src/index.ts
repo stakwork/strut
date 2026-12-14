@@ -387,6 +387,8 @@ export {
   briefOf,
   proposalUrl,
   PROPOSAL_RESULT_PREFIX,
+  // Whether a step's person is an admin here: what a package's admin-only step asks.
+  isAdmin,
 } from "./proposals.js";
 // The job INDEX (plans/job-index.md) — what `GET /jobs[/:id]` and the
 // `job/*` steps read — and the thread fold it serves (plans/jobs-sidebar.md).

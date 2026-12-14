@@ -222,7 +222,9 @@ index. A change in this area updates this file, not AGENTS.md.
     offered where a package answers the `human` step
     (`ctx.services.humanAsks.provider()`, src/human-provider.ts): the work by
     people is that package's there, and the store they read is the one the
-    box moved off (docs/tasks.md). This is what lets mcp's `/lab`
+    box moved off (docs/tasks.md). That work is read and changed by the
+    steps the package's Concept page names, run by name (`meta/run-step`,
+    docs/builder.md). This is what lets mcp's `/lab`
     `gitsee-setup-and-run` drive a QA harness (boot/browser/observe/assess) as
     the core `agent` instead of a forked loop.
     A tool-step the model must SEE — a `browser/screenshot` step's frame —
