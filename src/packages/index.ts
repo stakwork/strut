@@ -845,13 +845,25 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     ...(concepts ? { concepts: concepts.length } : {}),
   });
 
-  // One crawl of a prefix at a time; a second call joins it.
+  // One crawl of a prefix at a time; a call arriving mid-crawl schedules one
+  // follow-up pass so a state change (restore, new kept catalog) is never lost.
   const inFlight = new Map<string, Promise<CrawlState>>();
+  const pendingCrawl = new Map<string, IndexRow>();
   const crawlPrefix = (prefix: string, row: IndexRow): Promise<CrawlState> => {
     const running = inFlight.get(prefix);
-    if (running) return running;
+    if (running) {
+      pendingCrawl.set(prefix, row);
+      return running.then(() => inFlight.get(prefix) ?? running);
+    }
     if (closed) return Promise.resolve({ prefix, key: row.key });
-    const p = crawlOne(prefix, row).finally(() => inFlight.delete(prefix));
+    const p = crawlOne(prefix, row).finally(() => {
+      inFlight.delete(prefix);
+      const next = pendingCrawl.get(prefix);
+      if (next && !closed) {
+        pendingCrawl.delete(prefix);
+        void crawlPrefix(prefix, next).catch(() => undefined);
+      }
+    });
     inFlight.set(prefix, p);
     return p;
   };
