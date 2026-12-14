@@ -861,7 +861,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
         return { result: "ok", object: { text: "ok", artifacts: [] }, steps: 1, usage: {}, cost: 0 };
       },
     });
-    const strut = await make({ registry: await createRegistry([fakeAgent]), views: false, jamie: false, knowledge: false, earnings: false, tasksApp: false });
+    const strut = await make({ registry: await createRegistry([fakeAgent]), views: false, jamie: false, knowledge: false, earnings: false });
     const page = async () => (await names()).includes("Release Notes");
     const run = await strut.run("job", { prompt: "Record a kind for release notes." }, { job: "job-pages", actor: "ann" });
     assert.equal(run.status, "success", JSON.stringify(run.error));
@@ -895,7 +895,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
         return { result: "ok", object: { text: "ok", artifacts: [] }, steps: 1, usage: {}, cost: 0 };
       },
     });
-    const strut = await make({ registry: await createRegistry([fakeAgent]), views: false, jamie: false, knowledge: false, earnings: false, tasksApp: false });
+    const strut = await make({ registry: await createRegistry([fakeAgent]), views: false, jamie: false, knowledge: false, earnings: false });
     const run = await strut.run("job", { prompt: "Keep track of airports." }, { job: "job-types", actor: "ann" });
     assert.equal(run.status, "success", JSON.stringify(run.error));
     // add-page: a page, a Concept under a Concept by PARENT_OF, and nothing else; refused before any card.

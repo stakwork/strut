@@ -140,7 +140,6 @@ describe("a package's worker steps, through the public door", () => {
       privacyWorkflows: false,
       mediaWorkflows: false,
       stt: false,
-      tasksApp: false,
     });
     const res = await req("/packages/install", { method: "POST", headers: auth, body: JSON.stringify({ ref: `file:${await writeTree(join(root, "src", "people"), PEOPLE)}` }) });
     assert.equal(res.status, 201, await res.clone().text());

@@ -1,6 +1,6 @@
 /**
  * The box's WORKERS APP (plans/human-steps.md §9): the admin's page over the
- * task store. Strut ships none since 2026-12 (it shipped `strut/workers`
+ * work people do. Strut ships none since 2026-12 (it shipped `strut/workers`
  * until then); it is an installed PACKAGE's `admin: true` app whose manifest
  * says `workers: true`, at a version the package installed (a fork's carried
  * forward, as the app door reads a package's own admin app). With several,

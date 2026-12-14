@@ -1,7 +1,10 @@
 # Retire strut's own task store
 
-Status (2026-12-14): a plan, nothing built. It replaces the plan in
-strut#1308, which was written before the boxes were read.
+Status (2026-12-14): strut's deletion (step 2 of the order of work) is
+built, in the pull request this plan is in; "Built differently", at the
+end, says where the build left the plan. Step 1's three small changes
+outside strut merge first. It replaces the plan in strut#1308, which was
+written before the boxes were read.
 
 Strut's own task store (`src/tasks/`, the `task/*`, `grade/*` and most
 `staff/*` steps, the `strut/tasks` app) is deleted. Work by people is the
@@ -129,7 +132,8 @@ whole.
 - 38 of the 42 `staff/*` steps. The four payout steps stay.
 - Every `/tasks…` route but the four payout routes.
 - The `strut/tasks` app and its seed. Its links become a redirect to the
-  box's worker page.
+  box's worker page. A box that still has the app drops it at boot, and
+  takes it out of the public view so the redirect answers.
 - In the `human` step: the fall-through to the store. It asks the package or
   fails with one of three messages (no package; the package does not hold
   that kind of work; this run may not ask a person).
@@ -142,7 +146,6 @@ whole.
   `services.tasks`. No host sets any of them.
 - The kit's default of `task/<job>` for a page that names no package, and
   the web UI's link from a run waiting on `task:<id>`.
-- `src/payments/levels.ts` (XP), which only the store reads.
 - The welcome the store sends a worker who already had Peel
   (`welcomeWorker`). Support's own welcome to a new contact is not the
   store's and stays.
@@ -176,9 +179,14 @@ whole.
   in by it.
 - **What only the store had:** rounds and groups, holding pay and taking it
   back, a budget and a daily cap on a kind of work, a check that is a step,
-  XP and levels, a paid public run that asks people, and a member's own
-  kinds of work paid from their own account. The package left the first
+  a paid public run that asks people, and a member's own kinds of work
+  paid from their own account. The package left the first
   three out on purpose. It builds the others when someone asks.
+- **A busy worker's requests count with everyone else's at their address.**
+  The store gave an active worker a budget of their own (240 requests a
+  minute). Now a worker's page counts against the public view's budget for
+  its address, 1,200 a minute, as any visitor's does. Many workers behind
+  one address share it.
 - **A worker who already had Peel gets no welcome from Support.** That one
   welcome was the store's, so a box with the package does not send it today
   either. Someone who joins by a new Peel invite is still welcomed: that is
@@ -187,7 +195,9 @@ whole.
 ## Order of work
 
 1. **Outside strut, first.** The package's checks run against strut `main`,
-   so these merge before strut's deletion does:
+   so these merge before strut's deletion does (the package's tests of
+   `migrate` build the old store through strut's routes, and fail without
+   it):
    - stakwork/stakwork: `migrate`, `_move.ts` and their tests go (the tests
      build the old store through strut's routes), with the admin page's
      grant of `migrate` and the unused `WORKER_APP_STEPS`. Its README stops
@@ -229,3 +239,22 @@ whole.
   - the options `tasks` and `tasksApp` go outright;
   - the package's `migrate` goes with the store.
 - **No other box is checked**, since none has work by people.
+
+## Built differently
+
+- **XP and levels stay.** `src/payments/levels.ts` is the payouts door's,
+  not the store's: a worker's level is worked out from what the ledger says
+  they earned, and the package's page shows it. Nothing was lost.
+- **An app that declares kinds of work (`tasks:`) and names no package is
+  refused when it is built**, as one that grants a `task/*` step is. There
+  is nowhere for its kinds of work to go.
+- **A journey that seeds kinds of work (`seed.task_types`) and reaches no
+  package that takes them is refused**, with the reason, before it starts.
+- **The live test of the `journeys` workflow is kept**
+  (`src/journeys/workflow.live.test.ts`). It ran on the Tasks app; it runs
+  on the starter templates now.
+- **Small things that went with the store:** the kit's check that an app
+  grants `task/next` and `task/submit` (`taskAppProblem`), the invite
+  service's `type` and `types` on a new invite (a package's invite names
+  its app), and the store's clock option, which is `payments.now` for the
+  payouts and the books that still read it.

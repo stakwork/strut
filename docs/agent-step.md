@@ -218,13 +218,10 @@ index. A change in this area updates this file, not AGENTS.md.
     Resolved through the runner-populated **`ctx.registry`** (see Key
     concepts) — keeps the AI-SDK loop in the step rather than promoting `agent`
     to a container step. Merged ON TOP of the built-ins (not subject to
-    `toolFilter`); unknown types are skipped. Strut's own task store's steps (`task/*`) are not
-    offered where a package answers the `human` step
-    (`ctx.services.humanAsks.provider()`, src/human-provider.ts): the work by
-    people is that package's there, and the store they read is the one the
-    box moved off (docs/tasks.md). That work is read and changed by the
-    steps the package's Concept page names, run by name (`meta/run-step`,
-    docs/builder.md). This is what lets mcp's `/lab`
+    `toolFilter`); unknown types are skipped. Work by people is the package's that answers
+    the `human` step (src/human-provider.ts, docs/tasks.md): it is read and
+    changed by the steps that package's Concept page names, run by name
+    (`meta/run-step`, docs/builder.md). This is what lets mcp's `/lab`
     `gitsee-setup-and-run` drive a QA harness (boot/browser/observe/assess) as
     the core `agent` instead of a forked loop.
     A tool-step the model must SEE — a `browser/screenshot` step's frame —

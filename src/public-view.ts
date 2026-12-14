@@ -196,7 +196,7 @@ export async function publicViewNeeds(deps: PublicViewDeps, q: { app?: string; v
 // (plans/public-surface.md §2 "The door", ruled 2026-11-13.) The public view
 // is a person's decision. The builder or the orchestrator may ASK to add an
 // app to it with `app/make-public`, a proposal only an ADMIN accepts, as
-// `app/grant`, `package/install` and `task/set-type` are. The door behind it
+// `app/grant` and `package/install` are. The door behind it
 // opens only for that accepted record on disk, adds the app the way the
 // Public view tab does (the lines `publicViewNeeds` pre-checks, held at the
 // version asked) and writes through `PUT /public-view`'s own save. It

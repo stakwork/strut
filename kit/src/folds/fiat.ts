@@ -1,11 +1,11 @@
 import type { Formats } from "./words.js";
 
-/** The exchange rate `task/me` answers: units of each currency per bitcoin by ISO 4217 code. */
+/** The exchange rate `<package>/me` answers: units of each currency per bitcoin by ISO 4217 code. */
 export interface FiatRate {
   perBtc: Record<string, number>;
 }
 
-/** What `msat` is worth in `currency` at a `task/me` rate, or undefined
+/** What `msat` is worth in `currency` at a `<package>/me` rate, or undefined
  *  when the rate has no figure for it. */
 export function fiatOfMsat(msat: number, rate: FiatRate | undefined, currency = "USD"): number | undefined {
   const perBtc = rate?.perBtc[currency.toUpperCase()];

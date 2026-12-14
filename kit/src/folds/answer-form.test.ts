@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { answerOf, contentToSubmit, fieldsOf, formProblem, initialContent, missingRequired, type FormSchema } from "./answer-form.js";
 
-/** A task type's answer, as an admin saved it (src/tasks/answer-schema.ts's subset). */
+/** A task type's answer, as an admin saved it (answer-schema.ts's subset). */
 const MATCH: FormSchema = {
   type: "object",
   properties: {

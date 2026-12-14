@@ -159,7 +159,6 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
         jamie: false,
         knowledge: false,
         earnings: false,
-        tasksApp: false,
         ...quiet,
       });
       const app = join(dir, "trials-src");
@@ -218,7 +217,7 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
           return { result: "ok", object: { text: "ok", artifacts: [] }, steps: 1, usage: {}, cost: 0 };
         },
       });
-      const strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), registry: await createRegistry([fakeAgent]), kit: await kitForTests(), views: false, jamie: false, knowledge: false, earnings: false, tasksApp: false, ...quiet });
+      const strut = await createStrut({ workspace: new WorkspaceManager(join(dir, "ws")), registry: await createRegistry([fakeAgent]), kit: await kitForTests(), views: false, jamie: false, knowledge: false, earnings: false, ...quiet });
       for (const wf of ["acme/a", "acme/b"]) await strut.workspace.publishWorkflow(wf, "v1", { steps: [{ id: "a", type: "log", config: { message: "x" } }] });
       const app = join(dir, "ops-src");
       await mkdir(join(app, "src"), { recursive: true });

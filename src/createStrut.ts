@@ -2143,7 +2143,7 @@ export async function createStrut<TServices = unknown>(
   // Earnings (plans/paid-runs.md §8) and a worker's balance
   // (plans/human-steps.md §8.1): a READ opens the ledger only where one
   // already is, so looking at an empty Earnings tab, or a worker with
-  // nothing earned asking `task/me`, never makes the file.
+  // nothing earned asking `<package>/me`, never makes the file.
   const ledgerIfAny = async (): Promise<LedgerStore | null> =>
     ledgerOpen || store instanceof MemoryRunStore || existsSync(ledgerPath(dataDir)) ? ledger() : null;
   /** A CUSTOMER (plans/task-owners.md): a member whose account an admin
@@ -2210,7 +2210,7 @@ export async function createStrut<TServices = unknown>(
   // (one `withdrawal` entry) or fails.
   // Ruling 7 (plans/human-steps.md §8.2): a send that is not a worker's is
   // refused when it would leave the wallet short of what workers are owed —
-  // read where a ledger is, by the task store's clock.
+  // read where a ledger is, by the payouts' clock.
   const withdrawals = createWithdrawals({
     payer: () => payments.payer(),
     ledger,
@@ -5333,7 +5333,7 @@ export async function createStrut<TServices = unknown>(
   // plans/public-surface.md §2 "The door", ruled 2026-11-13): the card's
   // reads, and an add that opens only for an ACCEPTED proposal of that step
   // on disk (an admin's) for the app and version — the record is the proof,
-  // as for package/install and task/set-type — written through the route's
+  // as for package/install — written through the route's
   // own save. A host's own `publicView` wins.
   if (!(services as Record<string, unknown>)["publicView"]) {
     (services as Record<string, unknown>)["publicView"] = Object.freeze(

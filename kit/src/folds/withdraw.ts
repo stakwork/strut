@@ -1,10 +1,10 @@
 /** WITHDRAW (plans/human-steps.md §8.2): whether a worker can withdraw now,
- *  read off `task/me` — the one decision the host's account widget and the
+ *  read off `<package>/me` — the one decision the host's account widget and the
  *  Tasks app both draw from, so the two never disagree on one page. A
  *  Withdraw is offered only when one can go through; otherwise why not, and
  *  nothing at all when there is nothing to withdraw. Pure. */
 
-/** What `task/me`'s `payout` says (src/payments/payouts.ts `view`), read
+/** What `<package>/me`'s `payout` says (src/payments/payouts.ts `view`), read
  *  loosely: a host reads the raw answer. */
 export interface PayoutRead {
   on?: unknown;

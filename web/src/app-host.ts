@@ -90,7 +90,7 @@ export interface AppHostHandlers {
    *  (plans/browser-workers.md): their sign-in has no Sphinx address, so the
    *  HOST asks where it goes — the sheet — and sends it. Answer the
    *  withdrawal, or null when they closed the sheet. With it, the host
-   *  answers the page's `task/withdraw` itself: the page names an amount,
+   *  answers the page's `<package>/withdraw` itself: the page names an amount,
    *  never a destination. Absent, that call goes to the server as it is. */
   onWithdraw?: (ask: WithdrawAsk) => Promise<WithdrawAnswer | null>;
   /** A VISITOR's page asks to sign the visitor in (plans/app-repos.md §5):
@@ -193,7 +193,7 @@ export interface AppHostOptions {
 
 /** What the host's withdraw sheet is asked: the amount the page named (when
  *  it did), and the least and the most one withdrawal may ask now, with the
- *  rate to show fiat by (`task/me`). */
+ *  rate to show fiat by (`<package>/me`). */
 export interface WithdrawAsk {
   msat?: number;
   minMsat: number;
@@ -202,7 +202,7 @@ export interface WithdrawAsk {
 }
 
 /** How the host answers a page whose visitor closed the withdraw sheet: a
- *  refusal in `task/withdraw`'s own form (`code: sentence`), so a page that
+ *  refusal in `<package>/withdraw`'s own form (`code: sentence`), so a page that
  *  knows the code says nothing. */
 export const WITHDRAW_CANCELLED = "cancelled: nothing was withdrawn";
 
@@ -219,7 +219,7 @@ export interface AccountApi {
    *  Peel's wallet first); absent where the server offers no sign-in. */
   signIn?: () => Promise<VisitorSession | null>;
   /** The host's own withdraw sheet, for a visitor who signed in with this
-   *  browser's key (`task/me`'s `payout.to` is `lightning`): the withdrawal,
+   *  browser's key (`<package>/me`'s `payout.to` is `lightning`): the withdrawal,
    *  or null when they closed it. Absent where the host draws none. */
   withdraw?: (msat?: number) => Promise<WithdrawAnswer | null>;
 }

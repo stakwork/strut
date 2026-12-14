@@ -127,8 +127,10 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   dependencies of the reads that show those types). Grant the step in
   `grants.steps`. A WORKER's page (`plans/human-steps.md` §5.3: a person
   answering a workflow's `human` step), the worker always the page's
-  signed-in viewer: `useTask(type?)` → `{ task, submit(answer), skip(reason?),
-  status, empty, error }` (`task/next` one at a time and none while the page
+  signed-in viewer, its steps those of the package its `app.yaml` names
+  (`worker: <publisher>/<name>`; the hooks refuse without it):
+  `useTask(type?)` → `{ task, submit(answer), skip(reason?),
+  status, empty, error }` (`<package>/next` one at a time and none while the page
   is hidden: the first answered at once, `empty` once it says there is
   none — until then the page is loading — the rest held on the server
   (`wait`); `task` is `{ lease, type, show, files,
@@ -136,7 +138,7 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   the answer earns, locked when it was taken; dropped when its lease runs
   out or the server says it is gone, and the next asked for; `submit` and
   `skip` read `useWorker()` and `useTaskHistory()` again),
-  `useOpenTasks(type?)` (`task/list`: `{ tasks: [{ task, type, show,
+  `useOpenTasks(type?)` (`<package>/list`: `{ tasks: [{ task, type, show,
   payMsat }], more? }`, the tasks the viewer may pick from, of the app's
   task types saved `pick: true` — each with what it asks, `OpenTask`; a type
   not saved `pick` lists nothing) and `useTask(type, { task })`, which takes
@@ -160,10 +162,10 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   answer or the one given; `discard` deletes one in progress.
   `useKeptTask(lease)` is one kept task with every file in order (`{
   answer?, files }`, shown anew after each `save` with no second read), each
-  file drawn with `useTaskFileUrl({ lease }, file.path)`. Grant `task/next`,
-  `task/save`, `task/submit`, `task/skip`, `task/file` and `task/history`.
+  file drawn with `useTaskFileUrl({ lease }, file.path)`. Grant `<package>/next`,
+  `<package>/save`, `<package>/submit`, `<package>/skip`, `<package>/file` and `<package>/history`.
   `useWorker()`
-  (`task/me`: `status`, the `types` held in this app, each with its
+  (`<package>/me`: `status`, the `types` held in this app, each with its
   `payMsat`, `standing` and `waiting` — how many wait that they could take —
   `holding`, the task in their hand, and `balance` — `{ heldMsat,
   withdrawableMsat, totalMsat, nextReleaseAt? }`, what the worker is owed
@@ -172,20 +174,20 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   is paid, `fiatOfMsat(msat, rate, "EUR")` what to show beside them;
   `useWorker({ all: true })` lists every app's types
   the viewer can open here, each with its `app`), `useTaskHistory()`
-  (`task/history`, `{ all }` likewise: their own
+  (`<package>/history`, `{ all }` likewise: their own
   newest tasks here, each with its `ask`, how it ended and what it earned,
-  the group the workflow put it in (`group`, `task/reply`'s) and staff's
+  the group the workflow put it in (`group`, `<package>/reply`'s) and staff's
   verdict (`review { verdict, why?, at }`: a rejection's `why` is what to
   fix), `WorkerHistoryItem`; `{ group }` every answer of theirs in one
   group, `{ groups: true }` also their groups, `WorkerTaskGroup`, each with
   its answers, `ok`, `rejected`, `unreviewed` and the `status` staff set
-  (`open` or `done`, with `statusAt` and `why`); grant `task/history`) and
+  (`open` or `done`, with `statusAt` and `why`); grant `<package>/history`) and
   `useTaskFile(task, path)` / `useTaskFileUrl(task, path, { small? })`
-  (`task/file`: one of `task.files`, `run/files`' shape; the URL is the
+  (`<package>/file`: one of `task.files`, `run/files`' shape; the URL is the
   file's own link where the server hands them out — kept by the phone,
   `small` a picture's 360 px copy, `fileLinkUrl(link)` for a link a step
-  handed out otherwise — else a `blob:` URL); grant `task/next`,
-  `task/submit`, `task/skip`, `task/file`, `task/me`. SQL and automation
+  handed out otherwise — else a `blob:` URL); grant `<package>/next`,
+  `<package>/submit`, `<package>/skip`, `<package>/file`, `<package>/me`. SQL and automation
   hooks are later work items.
 - **`src/channel-hooks.ts`** — `useChannel(name, { onMessage?, enabled? })`
   → `{ available, ready, client, members, states, events, error, send(data,

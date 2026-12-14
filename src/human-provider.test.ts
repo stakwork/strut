@@ -189,7 +189,7 @@ describe("provides.human in strut.yaml", () => {
     assert.deepEqual(info.human, { ask: "acme/people/ask", settled: "acme/people/settled", cancel: "acme/people/cancel" });
     const bare = await readPackage(await writeTree(join(root, "bare"), { ...PEOPLE, "strut.yaml": "package: acme/people\nversion: 0.1.0\nprovides:\n  human:\n    ask: ask\n    settled: settled\n" }));
     assert.deepEqual(bare.human, { ask: "acme/people/ask", settled: "acme/people/settled" });
-    // `declare`, the kinds of work an app on the package declares (src/tasks/app-types.ts).
+    // `declare`, the kinds of work an app on the package declares (`tasks:` in its app.yaml).
     const takes = await readPackage(await writeTree(join(root, "takes"), { ...PEOPLE, "strut.yaml": MANIFEST + "    declare: answer\n" }));
     assert.equal(takes.human?.declare, "acme/people/answer");
   });

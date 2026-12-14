@@ -9,14 +9,14 @@ import { useHostFormats, useHostWords } from "../use-host-words";
 // Over a public app's frame, never in it. A worker who signed in with this
 // browser's own key has no Sphinx address for a payout to go to, so the HOST
 // asks where it goes: the app's page asked only for an amount
-// (`task/withdraw`), and never sees what is typed here. One field takes a
+// (`<package>/withdraw`), and never sees what is typed here. One field takes a
 // Lightning address or an invoice (../withdraw-to reads it); the address is
 // remembered in this browser. The withdrawal is signed by the key that
 // signed them in (../visitor-signin `withdrawTo`). Close answers the page
 // that nothing was withdrawn. In the page's language (../words).
 
 export function WithdrawSheet(props: {
-  /** The most and the least one withdrawal may ask now (`task/me`). */
+  /** The most and the least one withdrawal may ask now (`<package>/me`). */
   maxMsat: number;
   minMsat: number;
   /** What the page asked for, when it named an amount. */

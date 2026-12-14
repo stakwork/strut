@@ -9,7 +9,7 @@ import { proposalsOf } from "../../../proposals.js";
  * ADMIN says yes (plans/public-surface.md §2 "The door", ruled 2026-11-13).
  * The public view is a person's decision, as a sealed grant is: the step
  * runs ONLY as a proposal an admin accepted (`ctx.proposal`, `approver:
- * "admin"`), as `app/grant`, `package/install` and `task/set-type` do. A
+ * "admin"`), as `app/grant` and `package/install` do. A
  * direct tool call, a workflow's step, `meta/run-step` and a subflow are
  * refused, and the door behind it (`ctx.services.publicView.addApp`,
  * src/public-view.ts) checks the accepted record on disk for this app and

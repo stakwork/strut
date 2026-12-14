@@ -90,7 +90,6 @@ describe("a journey's copy books its package's pay and invites on itself, never 
       views: false,
       concepts: false,
       stt: false,
-      tasksApp: false,
     });
   /** The package, and an app that calls its step, online in the public view (an invite opens it). */
   const setUp = async (s: Strut) => {

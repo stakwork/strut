@@ -117,7 +117,6 @@ const boot = (workspace: GraphWorkspaceStore, dataDir: string) =>
     views: false,
     concepts: false,
     stt: false,
-    tasksApp: false,
   });
 
 for (const tb of testBackends()) {
