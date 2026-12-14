@@ -58,11 +58,18 @@ export async function fromGit(cfg: EditCfg, ctx: StepContext<StrutCapabilities>)
   const now = await sources.pageOf(source.name);
   if (!now) return undefined;
   const at = `${source.set}${source.file}`;
+  const repo = source.repository;
+  // Where its text comes from, and the two ways to change it: there, by a
+  // person who can, else a page under it here (src/concept-sources.ts).
   const skipped = (why: string) => ({
     status: "skipped",
     page: source.name,
     source: at,
-    note: `Nothing changed: the text of ${source.name} comes from git (${at}), and ${why}. Say so (in the lesson's change, when you are writing one), and do not change this Concept another way. A change meant for this server goes on a NEW Concept under ${source.name}, made here, with a description that says when to open it.`,
+    ...(repo ? { repository: repo } : {}),
+    note:
+      `Nothing changed: the text of ${source.name} comes from git (${at}${repo ? `, in ${repo}` : ""}), and ${why}. ` +
+      (repo ? `When the person can change ${repo} (git/repositories lists it), the change is a code change there. Otherwise it` : "A change meant for this server") +
+      ` goes on a NEW Concept under ${source.name}, made here, with a description that says when to open it. Say so (in the lesson's change, when you are writing one).`,
   });
   if (typeof cfg.node_data?.["name"] === "string" && cfg.node_data["name"] !== source.name) return skipped("a Concept from git keeps its name");
   // The page as it would read with the edit: what its file is to hold.

@@ -151,7 +151,7 @@ describe("the orchestrator workflow strut ships", () => {
     assert.doesNotMatch(system, /workflow: builder/, "the orchestrator no longer picks a workflow");
     // Anything of a package installed or opened here is changed here (§7;
     // the Packages page), even when the person names its repository.
-    assert.ok(system.includes("The one exception is anything of a PACKAGE installed or opened here (Recent Packages, an item's line saying `package …` or `repo …, opened here`, `GET /packages`): it is changed on this server, in place, even when the person names its repository or says *fork*."), system);
+    assert.ok(system.includes("The one exception is anything of a PACKAGE installed or opened here (Recent Packages, an item's line saying `package …` or `repo …, opened here`, `package/recent`): it is changed on this server, in place, even when the person names its repository or says *fork*."), system);
     assert.ok(system.includes("Start it as kind `Workflow Builder` with \"follow the Packages Concept\" in the brief, and never with that repository in `repos`."), system);
     // Code in a repository is a code job's, whatever the person calls it
     // and whichever peer holds it: "an interface for peel" (a phone app)
@@ -178,10 +178,13 @@ describe("the orchestrator workflow strut ships", () => {
       system,
     );
     // A page from git: asked to change `Plan`, the assistant offered a pull
-    // request to strut's repository (a real model, 2026-11-25). The dream's
-    // rule again: the change goes on a page under it.
+    // request to strut's repository (a real model, 2026-11-25), and on peel
+    // (2026-12-14) it would not change its own package's page in the
+    // repository it follows. The change goes where the page comes from, for
+    // a person who can change that repository; for anyone else, on a page
+    // under it.
     assert.ok(
-      system.includes("A Concept whose text comes from git (one this server ships, or a package's) is put back on every start, so a change to it is skipped: put the change on a new Concept under it, made for this server, with a description that says when to open it."),
+      system.includes("A Concept whose text comes from git (one this server ships, or a package's) is put back on every start, so knowledge/edit-page skips a change to it and names the repository it comes from. When the person can change that repository (git/repositories lists it), the change is a code change there; otherwise put it on a new Concept under it, made for this server, with a description that says when to open it."),
       system,
     );
     // Every reply matches the person's tone: technical only with a technical person, and brief.
