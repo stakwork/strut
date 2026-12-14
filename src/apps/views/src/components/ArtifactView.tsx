@@ -19,6 +19,8 @@ export interface ArtifactViewProps {
   runId: string;
   /** The file: relative to the run's files, or the served path a step's output names (`/artifacts/<runId>/…`, `/jobs/<job>/files/…`). */
   path: string;
+  /** Human-readable title for the artifact (e.g. shown in an expanded image modal). */
+  title?: string;
   /** Draw this file instead of reading it. */
   file?: RunFile;
   className?: string;
