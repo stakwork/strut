@@ -34,6 +34,7 @@ import { createDrain, DrainingError, parseDrainBody } from "./drain.js";
 import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, readClaimsBlock, versionLabelOrder, type PublishOptions, type WorkspaceStore } from "./workspace.js";
 import type { InputBlock } from "./input-block.js";
 import { buildRegistry, resolveStep } from "./steps/registry.js";
+import { seedBuiltinSteps } from "./graph/workspace-store.js";
 import { flowCacheTtlMs } from "./steps/core/agent.js";
 import { parseStepRef } from "./step-ref.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
@@ -2962,6 +2963,13 @@ export async function createStrut<TServices = unknown>(
 
   if (!registryWasInjected) {
     await rebuildRegistry();
+  }
+  if (graph && Object.keys(stepSources).length > 0) {
+    try {
+      await seedBuiltinSteps(graph, registry, stepSources);
+    } catch (err) {
+      console.warn(`[steps] could not seed built-in step types:`, err instanceof Error ? err.message : err);
+    }
   }
 
   // The workflows strut ships: `job` (plans/jobs.md §5; src/job-seed.ts),

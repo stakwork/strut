@@ -47,7 +47,7 @@ export const MERGE_TYPE = "Merge";
 export const SCHEMA_TYPE = "Schema";
 
 /** The Strut types in the file (plans/ladybug-backend.md §3). */
-export const LADYBUG_STRUT_TYPES: readonly string[] = ["StrutWorkflow", "StrutWorkflowVersion", "StrutStep", "StrutStepVersion", "StrutApp", "StrutAppVersion", "StrutRun", "StrutJob", "StrutArtifact", "StrutProposal"];
+export const LADYBUG_STRUT_TYPES: readonly string[] = ["StrutWorkflow", "StrutWorkflowVersion", "StrutWorkflowStep", "StrutStep", "StrutStepVersion", "StrutApp", "StrutAppVersion", "StrutRun", "StrutJob", "StrutArtifact", "StrutProposal"];
 
 /** Thing's attributes nothing on the desktop reads: not in the table. */
 const THING_VESTIGES = ["weight", "is_muted", "unique_source_id", "image_url"];
@@ -337,6 +337,7 @@ function seedFlat(s: NodeSchema): Record<string, unknown> {
     ...(s.title_key ? { title_key: s.title_key } : {}),
     ...(s.description_key ? { description_key: s.description_key } : {}),
     embed: s.embed,
+    ...(s.untyped_search === false ? { untyped_search: false } : {}),
     ...(s.exact_key ? { exact_key: true } : {}),
     ...(s.role ? { role: s.role } : {}),
     ...(s.identifiers?.length ? { identifiers: [...s.identifiers] } : {}),

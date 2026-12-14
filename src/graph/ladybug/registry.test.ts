@@ -76,7 +76,11 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.ok(ladybugEdge("ACCESSED", "StrutRun", "Concept"), "what a run read, from the run itself");
     assert.ok(ladybugEdge("PUBLISHED_BY", "StrutStepVersion", "Person"), "the Strut row to Person, now that the file has Person");
     assert.equal(ladybugEdge("RELATED_TO", "Concept", "Concept"), null, "no jarvis allowlist");
-    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "HAS_ARTIFACT", "HAS_SOURCE", "IN_JOB", "IN_RUN", "LAUNCHED", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "PUBLISHED_BY", "STARTED", "SUPERSEDES", "TESTS", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
+    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "FIRST_STEP", "HAS_ARTIFACT", "HAS_CHILD_STEP", "HAS_SOURCE", "IN_JOB", "IN_RUN", "LAUNCHED", "NEXT", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "PUBLISHED_BY", "STARTED", "STEP_TYPE", "SUPERSEDES", "TESTS", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
+    assert.ok(ladybugEdge("FIRST_STEP", "StrutWorkflowVersion", "StrutWorkflowStep"));
+    assert.ok(ladybugEdge("NEXT", "StrutWorkflowStep", "StrutWorkflowStep"));
+    assert.ok(ladybugEdge("STEP_TYPE", "StrutWorkflowStep", "StrutStep"));
+    assert.ok(ladybugEdge("HAS_CHILD_STEP", "StrutWorkflowStep", "StrutWorkflowStep"));
     assert.ok(ladybugEdge("LAUNCHED", "Person", "StrutRun"), "who launched a run themself");
     assert.ok(ladybugEdge("STARTED", "Person", "StrutJob"), "who started a job");
     // Apps (plans/apps.md §1.3): the version → app pair and the workflows a version's grants name.
@@ -91,13 +95,20 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.equal(cols["freshness_days"], "INT64");
     assert.equal(cols["sample_rate"], "DOUBLE");
     assert.equal(cols["max_run_cost_usd"], "DOUBLE");
+    assert.equal(cols["tier"], "STRING");
+    assert.equal(cols["step_id"], "STRING");
+    assert.equal(cols["step_path"], "STRING");
+    assert.equal(cols["step_index"], "INT64");
+    assert.equal(cols["when_gate"], "BOOL");
+    assert.equal(cols["parent_step_id"], "STRING");
+    assert.equal(cols["config_json"], "STRING");
     assert.equal(cols["unique_source_id"], "STRING", "a seeded Concept's stamp (concept-seed.ts)");
     for (const k of ["is_deleted", "is_muted", "relevancy_score", "weight", "_search_fields_used", "input_embeddings", "attrs"]) assert.ok(!(k in cols), k);
     for (const k of Object.keys(GENERIC_COLUMNS)) assert.ok(cols[k], k);
     for (const [k, t] of Object.entries(SCHEMA_COLUMNS)) assert.equal(cols[k], t, `the Schema field ${k}`);
     assert.equal(cols["attributes"], "STRING", "a type's declared attributes are one JSON column");
     assert.equal(cols["aliases"], "STRING[]");
-    assert.ok(Object.keys(cols).length > 80 && Object.keys(cols).length < 160, `${Object.keys(cols).length} columns`);
+    assert.ok(Object.keys(cols).length > 80 && Object.keys(cols).length < 200, `${Object.keys(cols).length} columns`);
     assert.deepEqual(Object.keys(EDGE_COLUMNS), ["ref_id", "edge_key", "namespace", "created_by", "created_at", "updated_at", "deleted_at", "weight", "importance"]);
     assert.deepEqual(EDGE_TYPE_COLUMNS, { EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" }, HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" } }, "the claim columns, on the claim edges only");
     assert.ok(!("cardinality" in SCHEMA_COLUMNS), "cardinality is an edge type's rule, never a node type's");
@@ -116,6 +127,10 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.equal(run["domain"], "Strut");
     assert.equal(run["run_id"], "string", "attributes flat beside the core keys");
     assert.equal(run["embed"], true);
+    const wfStep = seed.schemas.find((s) => s["type"] === "StrutWorkflowStep")!;
+    assert.equal(wfStep["exact_key"], true);
+    assert.equal(wfStep["embed"], false);
+    assert.equal(wfStep["untyped_search"], false);
     assert.equal(seed.schemas.find((s) => s["type"] === "StrutStep")!["exact_key"], true);
     assert.equal(seed.schemas.find((s) => s["type"] === "Claim")!["domain"], undefined);
     assert.equal(seed.edges, LADYBUG_EDGES);
@@ -125,7 +140,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:8187bf18c1203d2e");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:ca9eb8d2cf0e00a2");
   });
 
   it("holds the types and edge rules both engines seed (seed-types.ts), in place", () => {

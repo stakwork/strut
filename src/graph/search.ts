@@ -361,6 +361,7 @@ export interface UntypedRow {
   parent?: unknown;
   domain?: unknown;
   untyped_search?: unknown;
+  embed?: unknown;
 }
 
 /** What an untyped search (no `type`, no `domains`) leaves out. */
@@ -1300,9 +1301,14 @@ export class Neo4jReader implements GraphReader {
       // them with types that stay, or the global index, read when a domain
       // the search needs has no index online yet or a type that stays has no
       // domain. Only then does the read widen.
-      const out = !types?.length && !domains.length ? untypedOut(await this.schemaRows(tx)) : null;
+      const schemaList = !types?.length && !domains.length ? await this.schemaRows(tx) : null;
+      const out = schemaList ? untypedOut(schemaList) : null;
+      const schemaByType = schemaList ? new Map(schemaList.map((r) => [r.type, r])) : null;
+      const vecNeedsOut = out
+        ? out.types.some((t) => schemaByType?.get(t)?.embed !== false && getStrutSchema(t)?.embed !== false)
+        : false;
       const outRoute = (name: (d: string) => string): { indexes: string[]; dropped: boolean } | null => {
-        if (!out) return null;
+        if (!out || out.closed.length === 0) return null;
         const closed = new Set(out.closed);
         const indexes = visibleDomains.filter((d) => !closed.has(d)).map(name);
         return !out.undomained && indexes.every((i) => online.has(i)) ? { indexes, dropped: out.mixed.length > 0 } : null;
@@ -1345,9 +1351,9 @@ export class Neo4jReader implements GraphReader {
           ? [SEARCH_TEXT_INDEX]
           : routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_attribute_index_v2", global: DATA_BANK_FULLTEXT_INDEX_V2 });
       const ftFiltered = postFilter || (searchText && Boolean(types?.length || domains.length)) || Boolean(out && (!ftOut || ftOut.dropped));
-      const vecOut = outRoute((d) => `domain_${d}_vector_index`);
+      const vecOut = vecNeedsOut ? outRoute((d) => `domain_${d}_vector_index`) : null;
       const vecIndexes = vecOut ? vecOut.indexes : routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_vector_index", global: GLOBAL_VECTOR_INDEX });
-      const vecFiltered = postFilter || Boolean(out && (!vecOut || vecOut.dropped));
+      const vecFiltered = postFilter || Boolean(vecNeedsOut && (!vecOut || vecOut.dropped));
 
       let fulltext: Hit[] = [];
       let semantic: Hit[] = [];
@@ -1565,9 +1571,9 @@ export class Neo4jReader implements GraphReader {
   private async schemaRows(tx?: ManagedTransaction): Promise<UntypedRow[]> {
     const rows = await this.rows(tx,
       `MATCH (s:Schema) WHERE s.type IS NOT NULL AND (s.is_deleted IS NULL OR s.is_deleted = false)
-       RETURN s.type AS type, s.parent AS parent, s.domain AS domain, s.untyped_search AS untyped_search`,
+       RETURN s.type AS type, s.parent AS parent, s.domain AS domain, s.untyped_search AS untyped_search, s.embed AS embed`,
     );
-    return rows.map((r) => ({ type: String(r["type"]), parent: r["parent"], domain: r["domain"], untyped_search: r["untyped_search"] }));
+    return rows.map((r) => ({ type: String(r["type"]), parent: r["parent"], domain: r["domain"], untyped_search: r["untyped_search"], embed: r["embed"] }));
   }
 
   private async typeDomains(types: string[]): Promise<Map<string, string | null>> {

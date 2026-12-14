@@ -15,9 +15,23 @@ const cfg = testGraphConfig();
 describe("strut-schemas (pure)", () => {
   it("library is well-formed", () => {
     assertLibraryWellFormed();
-    assert.equal(STRUT_SCHEMAS.length, 14);
-    assert.equal(STRUT_EDGES.length, 26);
+    assert.equal(STRUT_SCHEMAS.length, 15);
+    assert.equal(STRUT_EDGES.length, 30);
     assert.deepEqual(STRUT_EDGES.filter((e) => e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ["StrutRun-[ACCESSED]->Thing"]);
+    const wfStep = STRUT_SCHEMAS.find((s) => s.type === "StrutWorkflowStep")!;
+    assert.equal(wfStep.key_spec, "strutworkflowstep-workflow_name-content_hash-step_path");
+    assert.equal(wfStep.exact_key, true);
+    assert.equal(wfStep.embed, false);
+    assert.equal(wfStep.untyped_search, false);
+    assert.equal(STRUT_SCHEMAS.find((s) => s.type === "StrutStep")!.attributes["tier"], "?string");
+    for (const [edge, source, target] of [
+      ["FIRST_STEP", "StrutWorkflowVersion", "StrutWorkflowStep"],
+      ["NEXT", "StrutWorkflowStep", "StrutWorkflowStep"],
+      ["STEP_TYPE", "StrutWorkflowStep", "StrutStep"],
+      ["HAS_CHILD_STEP", "StrutWorkflowStep", "StrutWorkflowStep"],
+    ]) {
+      assert.ok(STRUT_EDGES.some((e) => e.edge === edge && e.source === source && e.target === target), `${source}-[${edge}]->${target}`);
+    }
   });
 
   it("flattens attributes onto the top level with no attributes blob", () => {
@@ -97,6 +111,14 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     assert.equal(run.properties["parent"], "Thing");
     assert.equal(run.properties["run_id"], "string");
     assert.deepEqual(run.properties["index"], ["workflow_name", "run_status", "summary"]);
+    const wfStep = schemas.find((s) => s.properties["type"] === "StrutWorkflowStep")!;
+    assert.equal(wfStep.properties["domain"], "Strut");
+    assert.equal(wfStep.properties["node_key"], "strutworkflowstep-workflow_name-content_hash-step_path");
+    assert.equal(wfStep.properties["untyped_search"], false);
+    assert.equal(wfStep.properties["step_index"], "int");
+    assert.equal(wfStep.properties["when_gate"], "?boolean");
+    const stepSchema = schemas.find((s) => s.properties["type"] === "StrutStep")!;
+    assert.equal(stepSchema.properties["tier"], "?string");
     const claim = schemas.find((s) => s.properties["type"] === "Claim")!;
     assert.equal(claim.properties["node_key"], "claim-id");
     assert.equal(claim.properties["domain"], "Epistemic");
@@ -213,7 +235,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     const r = await seedStrutDomain(bolt);
     assert.equal(r.mode, "shared");
     // Every seed type but jarvis's Person, which is keyed by its name: not ours.
-    assert.equal(r.createdSchemas.length, 13 + SEED_TYPES.length - 1 + VOCABULARY_TYPES.length);
+    assert.equal(r.createdSchemas.length, STRUT_SCHEMAS.length - 1 + SEED_TYPES.length - 1 + VOCABULARY_TYPES.length);
     assert.ok(!r.createdSchemas.includes("StrutRun") && !r.createdSchemas.includes("Person"));
     assert.deepEqual(r.foreign, { Person: "Person: keyed by person-name, not ref_id" });
     assert.ok(!r.createdEdgeSchemas.some((e) => e.startsWith("Person-[LAUNCHED]") || e.startsWith("Person-[STARTED]")), "no rule of ours on a Person that is not ours");

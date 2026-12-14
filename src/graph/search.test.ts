@@ -607,7 +607,7 @@ for (const tb of testBackends()) {
 
     it("ontology: listSchemas and getSchema mirror jarvis's shapes", { skip: neoOnly("the Schema meta-graph with Thing") }, async () => {
       const { schemas, edges } = await reader.listSchemas();
-      assert.equal(schemas.length, 23, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person) and dictation's (Lingo, Mishearing)");
+      assert.equal(schemas.length, 24, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person) and dictation's (Lingo, Mishearing)");
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
       assert.equal(run["parent"], "Thing");
@@ -622,7 +622,7 @@ for (const tb of testBackends()) {
       assert.ok(edges.some((e) => e.edge_type === "ACCESSED" && e.target_type === "Thing"));
 
       const only = await reader.listSchemas({ domains: ["STRUT"] });
-      assert.equal(only.schemas.length, 14);
+      assert.equal(only.schemas.length, 15);
       assert.ok(only.edges.every((e) => e.source_type !== "Thing" && e.target_type !== "Thing"), "Thing is outside the domain and not a wildcard");
       assert.ok(!only.edges.some((e) => e.edge_type === "ACCESSED" || e.edge_type === "CHILD_OF"));
       assert.ok(only.edges.some((e) => e.edge_type === "IN_RUN"));
@@ -640,9 +640,9 @@ for (const tb of testBackends()) {
       assert.equal(await reader.getSchema("Nope"), null);
     });
 
-    it("ontology: the registry's twenty types and twenty-four edges, in jarvis's shapes", { skip: neo && "ladybug only" }, async () => {
+    it("ontology: the registry's twenty-one types and twenty-eight edges, in jarvis's shapes", { skip: neo && "ladybug only" }, async () => {
       const { schemas, edges } = await reader.listSchemas();
-      assert.deepEqual(schemas.map((s) => s.type).sort(), ["Check", "Claim", "Concept", "EdgeText", "Evidence", "Lingo", "Merge", "Mishearing", "Person", "StrutApp", "StrutAppVersion", "StrutArtifact", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion", "StrutWorkflow", "StrutWorkflowVersion", "TestCase"]);
+      assert.deepEqual(schemas.map((s) => s.type).sort(), ["Check", "Claim", "Concept", "EdgeText", "Evidence", "Lingo", "Merge", "Mishearing", "Person", "StrutApp", "StrutAppVersion", "StrutArtifact", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion", "StrutWorkflow", "StrutWorkflowStep", "StrutWorkflowVersion", "TestCase"]);
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
       assert.equal(run["parent"], "Thing");
@@ -655,7 +655,11 @@ for (const tb of testBackends()) {
       assert.equal(concept["domain"], undefined);
       assert.equal(concept["key_spec"], "concept-name");
       assert.equal(concept.attributes["file"], "?string");
-      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 24);
+      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 28);
+      assert.ok(edges.some((e) => e.edge_type === "FIRST_STEP" && e.source_type === "StrutWorkflowVersion" && e.target_type === "StrutWorkflowStep"));
+      assert.ok(edges.some((e) => e.edge_type === "NEXT" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutWorkflowStep"));
+      assert.ok(edges.some((e) => e.edge_type === "STEP_TYPE" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutStep"));
+      assert.ok(edges.some((e) => e.edge_type === "HAS_CHILD_STEP" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "LAUNCHED" && e.source_type === "Person" && e.target_type === "StrutRun"));
       assert.ok(edges.some((e) => e.edge_type === "STARTED" && e.source_type === "Person" && e.target_type === "StrutJob"));
       assert.ok(edges.some((e) => e.edge_type === "CHILD_OF" && e.source_type === "Concept" && e.target_type === "Concept"));
@@ -665,7 +669,7 @@ for (const tb of testBackends()) {
       assert.ok(edges.some((e) => e.edge_type === "IN_RUN" && e.source_type === "StrutProposal" && e.target_type === "StrutRun"));
 
       const only = await reader.listSchemas({ domains: ["STRUT"] });
-      assert.equal(only.schemas.length, 10);
+      assert.equal(only.schemas.length, 11);
       assert.ok(only.edges.every((e) => e.source_type.startsWith("Strut") && e.target_type.startsWith("Strut")));
 
       const single = await reader.getSchema("strutrun");
@@ -972,7 +976,15 @@ describe("exclude: leaving results out by path (live Neo4j)", { skip: cfg ? fals
     calls.length = 0;
     const all = await reader.search({ q: Q, limit: 20 });
     assert.equal(all.nodes.length, 7, names(all).join(", "));
-    assert.deepEqual(calls, [{ index: "data_bank_attribute_index_v2", k: 120 }, { index: "text_embeddings_vector_index", k: 120 }], "no exclude: as before");
+    assert.deepEqual(
+      calls,
+      [
+        { index: "data_bank_attribute_index_v2", k: 1200 },
+        { index: "data_bank_attribute_index_v2", k: 2000 },
+        { index: "text_embeddings_vector_index", k: 120 },
+      ],
+      "no exclude: vector skips over-fetch (StrutWorkflowStep is non-embedded); keyword over-fetches past untyped_search:false types",
+    );
     calls.length = 0;
     // `src` leaves out every function here; the concept has no `file`.
     const r = await reader.search({ q: Q, limit: 20, exclude: ["src"] });
@@ -1240,7 +1252,7 @@ for (const tb of testBackends()) {
       const { default: step } = await import("../steps/lib/graph/get-ontology.js");
       const out = (await step.run({}, { services: { graph: b } } as never)) as { node_types: Record<string, Array<{ type: string; untyped_search?: false }>> };
       const marked = Object.values(out.node_types).flat().filter((t) => t.untyped_search === false).map((t) => t.type).sort();
-      assert.deepEqual(marked, ["Snippet", "SubSnippet"]);
+      assert.deepEqual(marked, ["Snippet", "StrutWorkflowStep", "SubSnippet"]);
     });
 
     it("a type that shares a domain with types that stay is dropped after the read", async () => {

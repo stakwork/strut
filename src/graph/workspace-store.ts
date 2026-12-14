@@ -40,7 +40,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import yaml from "js-yaml";
 import type { Automation } from "../automations.js";
-import type { Flow } from "../core.js";
+import type { Flow, StepRegistry } from "../core.js";
 import {
   assertValidWorkflowYaml,
   flowFromYaml,
@@ -79,7 +79,7 @@ import {
 } from "../workspace.js";
 import type { AppManifest } from "../apps/manifest.js";
 import { appVersionDir, validateAppName } from "../apps/files.js";
-import { readStepSourceFromDisk, type StepSource } from "../steps/registry.js";
+import { readStepSourceFromDisk, type StepSource, type StepSources } from "../steps/registry.js";
 import { contentHash, nextVersionLabel } from "../version.js";
 import type { GraphBackend } from "./backend.js";
 import { WORKFLOW_USAGE_FIELDS } from "./strut-schemas.js";
@@ -148,6 +148,7 @@ interface VersionRow {
 interface StepRow {
   ref_id: string;
   step_type: string;
+  tier?: StepSource;
   description?: string;
   publisher?: string;
   active_version?: string;
@@ -216,7 +217,10 @@ function parseJson<T>(text: string | undefined): T | undefined {
 
 const WORKFLOW_FIELDS = ["ref_id", "name", "description", "category", "publisher", "active_version", "automations", "owner", "max_run_cost_usd", "disabled", ...WORKFLOW_USAGE_FIELDS] as const;
 const VERSION_FIELDS = ["ref_id", "name", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "upstream", "created_at"] as const;
-const STEP_FIELDS = ["ref_id", "step_type", "description", "publisher", "active_version"] as const;
+const STEP_FIELDS = ["ref_id", "step_type", "tier", "description", "publisher", "active_version"] as const;
+/** Predicate selecting custom-tier `StrutStep` nodes (including legacy nodes
+ *  written before `tier` existed, whose `tier` is NULL). */
+const CUSTOM_STEP = "(s.tier IS NULL OR s.tier = 'custom')";
 const STEP_VERSION_FIELDS = ["ref_id", "step_type", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "upstream", "created_at"] as const;
 /** A version's fields for its metadata record: all but the source. */
 const META_VERSION_FIELDS = VERSION_FIELDS.filter((f) => f !== "source");
@@ -803,7 +807,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
   private async stepRow(type: string): Promise<StepRow | null> {
     const d = this.d;
     const rows = await this.rows<StepRow>(
-      `MATCH ${d.node("s", "StrutStep", { namespace: "$ns", step_type: "$type" })} WHERE ${d.live("s")} RETURN ${d.project("s", STEP_FIELDS)} AS p LIMIT 1`,
+      `MATCH ${d.node("s", "StrutStep", { namespace: "$ns", step_type: "$type" })} WHERE ${d.live("s")} AND ${CUSTOM_STEP} RETURN ${d.project("s", STEP_FIELDS)} AS p LIMIT 1`,
       { ns: this.ns, type },
     );
     return rows[0] ?? null;
@@ -819,18 +823,19 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     return rows.sort(byCreation);
   }
 
-  /** Every visible step with its active version's row (null when the
-   *  pointer dangles). Helpers (`_`-prefixed segments) included. Two
-   *  statements joined here (see `listWorkflows`). */
+  /** Every visible custom step with its active version's row (null when the
+   *  pointer dangles). Helpers (`_`-prefixed segments) included; built-in
+   *  `core`/`lib` step nodes are excluded. Two statements joined here (see
+   *  `listWorkflows`). */
   private async stepsWithActive(): Promise<Array<{ step: StepRow; active: StepVersionRow | null }>> {
     const d = this.d;
     const steps = await this.rows<StepRow>(
-      `MATCH ${d.node("s", "StrutStep", { namespace: "$ns" })} WHERE ${d.live("s")} RETURN ${d.project("s", STEP_FIELDS)} AS p`,
+      `MATCH ${d.node("s", "StrutStep", { namespace: "$ns" })} WHERE ${d.live("s")} AND ${CUSTOM_STEP} RETURN ${d.project("s", STEP_FIELDS)} AS p`,
       { ns: this.ns },
     );
     const actives = await this.backend.query(
       `MATCH ${d.node("v", "StrutStepVersion", { namespace: "$ns" })}-[:VERSION_OF]->${d.node("s", "StrutStep", { namespace: "$ns" })}
-       WHERE ${d.live("v")} AND ${d.live("s")} AND v.content_hash = s.active_version
+       WHERE ${d.live("v")} AND ${d.live("s")} AND ${CUSTOM_STEP} AND v.content_hash = s.active_version
        RETURN s.ref_id AS step, ${d.project("v", STEP_VERSION_FIELDS)} AS p`,
       { ns: this.ns },
     );
@@ -866,7 +871,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     // ACTIVE_VERSION edge), so this is one read of the step nodes.
     const d = this.d;
     const rows = await this.backend.query(
-      `MATCH ${d.node("s", "StrutStep", { namespace: "$ns" })} WHERE ${d.live("s")} AND s.active_version IS NOT NULL
+      `MATCH ${d.node("s", "StrutStep", { namespace: "$ns" })} WHERE ${d.live("s")} AND s.active_version IS NOT NULL AND ${CUSTOM_STEP}
        RETURN s.step_type AS type, s.active_version AS hash`,
       { ns: this.ns },
     );
@@ -895,7 +900,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
   async listStepMetadata(): Promise<Record<string, StepInfo>> {
     const d = this.d;
     const steps = await this.rows<StepRow>(
-      `MATCH ${d.node("s", "StrutStep", { namespace: "$ns" })} WHERE ${d.live("s")} RETURN ${d.project("s", STEP_FIELDS)} AS p`,
+      `MATCH ${d.node("s", "StrutStep", { namespace: "$ns" })} WHERE ${d.live("s")} AND ${CUSTOM_STEP} RETURN ${d.project("s", STEP_FIELDS)} AS p`,
       { ns: this.ns },
     );
     const versions = await this.rows<StepVersionRow>(
@@ -1002,12 +1007,13 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     if (!existing) {
       const s = await nodes.write({
         type: "StrutStep",
-        data: compact({ step_type: name, description, publisher, active_version: hash }),
+        data: compact({ step_type: name, tier: "custom", description, publisher, active_version: hash }),
       });
       stepRef = s.ref_id;
     } else {
       stepRef = existing.ref_id;
       const desired: Record<string, unknown> = move ? { active_version: hash, description } : {};
+      if (!existing.tier) desired["tier"] = "custom";
       if (publisher !== undefined) desired["publisher"] = publisher;
       const patch = patchFor(existing as unknown as Record<string, unknown>, desired);
       if (patch) await nodes.update(stepRef, patch);
@@ -1356,6 +1362,65 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     }
     return dir;
   }
+
+  /** Seed/upsert built-in (`core` and `lib`) step types into this graph. */
+  async seedBuiltinSteps(registry: StepRegistry, sources: StepSources): Promise<{ seeded: number; updated: number }> {
+    return seedBuiltinSteps(this.backend, registry, sources);
+  }
+}
+
+/**
+ * Seed/upsert built-in (`core` and `lib`) step types as `StrutStep` nodes so
+ * `StrutWorkflowStep -[:STEP_TYPE]-> StrutStep` can link to every step type.
+ * Built-in nodes carry `tier: "core" | "lib"` and no `active_version`, so
+ * custom-step queries ignore them. Existing custom steps are never overwritten,
+ * and unchanged built-in steps are skipped so repeat boots are a single read.
+ */
+export async function seedBuiltinSteps(
+  backend: GraphBackend,
+  registry: StepRegistry,
+  sources: StepSources,
+): Promise<{ seeded: number; updated: number }> {
+  const d = backend.dialect;
+  const ns = backend.namespace;
+  const rows = await backend.query(
+    `MATCH ${d.node("s", "StrutStep", { namespace: "$ns" })} WHERE ${d.live("s")}
+     RETURN s.step_type AS step_type, s.tier AS tier, s.description AS description, s.active_version AS active_version`,
+    { ns },
+  );
+  const existing = new Map<string, { tier?: string; description?: string; active_version?: string }>();
+  for (const r of rows) {
+    const t = typeof r["step_type"] === "string" ? r["step_type"] : undefined;
+    if (!t) continue;
+    existing.set(t, {
+      tier: typeof r["tier"] === "string" ? r["tier"] : undefined,
+      description: typeof r["description"] === "string" ? r["description"] : undefined,
+      active_version: typeof r["active_version"] === "string" ? r["active_version"] : undefined,
+    });
+  }
+
+  const toWrite: Array<{ type: "StrutStep"; data: Record<string, unknown> }> = [];
+  let seeded = 0;
+  let updated = 0;
+  for (const [stepType, tier] of Object.entries(sources)) {
+    if (tier !== "core" && tier !== "lib") continue;
+    const def = registry[stepType];
+    const description = typeof def?.description === "string" && def.description.trim() ? def.description.trim() : undefined;
+    const prev = existing.get(stepType);
+    if (prev) {
+      // Never overwrite a custom step node (explicit tier="custom", legacy null tier, or has an active version).
+      if (!prev.tier || prev.tier === "custom" || prev.active_version) continue;
+      if (prev.tier === tier && prev.description === description) continue;
+      updated++;
+    } else {
+      seeded++;
+    }
+    toWrite.push({ type: "StrutStep", data: compact({ step_type: stepType, tier, description }) });
+  }
+  if (toWrite.length > 0) {
+    await backend.nodes.writeMany(toWrite, "upsert", { embed: "later" });
+  }
+  return { seeded, updated };
 }
 
 async function walkTs(dir: string): Promise<string[]> {

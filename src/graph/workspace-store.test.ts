@@ -281,6 +281,67 @@ for (const tb of testBackends()) {
         const dir = await ws.materializeCustomSteps();
         assert.deepEqual((await readdir(join(dir, "ns"))).sort(), ["_shared.ts", "real.ts"]);
       });
+
+      it("seeds built-in core/lib StrutStep nodes idempotently and excludes them from custom-step queries and materialization", async () => {
+        // One published custom step (tier="custom") + one legacy custom step (tier=null).
+        await ws.publishStep("custom/one", STEP("custom/one"), "Custom one");
+        await ws.publishStep("custom/legacy", STEP("custom/legacy"), "Legacy custom");
+        await rawWrite(
+          backend,
+          `MATCH ${d().node("s", "StrutStep", { namespace: "$ns", step_type: "$type" })} SET s.tier = NULL`,
+          { ns: backend.namespace, type: "custom/legacy" },
+        );
+
+        const fakeDef = (type: string, description?: string) => ({ type, description, input: {} as never, output: {} as never, run: async () => null });
+        const reg = {
+          http: fakeDef("http", "Make an HTTP request"),
+          log: fakeDef("log", "Log a message"),
+          "git/checkout": fakeDef("git/checkout", "Check out a repository"),
+          "custom/one": fakeDef("custom/one", "Should be ignored"),
+        };
+        const sources = {
+          http: "core" as const,
+          log: "core" as const,
+          "git/checkout": "lib" as const,
+          "custom/one": "custom" as const,
+        };
+
+        const r1 = await ws.seedBuiltinSteps(reg, sources);
+        assert.deepEqual(r1, { seeded: 3, updated: 0 });
+        // Second call is a complete no-op.
+        const r2 = await ws.seedBuiltinSteps(reg, sources);
+        assert.deepEqual(r2, { seeded: 0, updated: 0 });
+        // Updating a built-in description upserts only that step.
+        const r3 = await ws.seedBuiltinSteps({ ...reg, http: fakeDef("http", "HTTP request v2") }, sources);
+        assert.deepEqual(r3, { seeded: 0, updated: 1 });
+
+        // Built-in StrutStep nodes exist in the graph with their tier and no active_version.
+        const allSteps = await backend.query(
+          `MATCH ${d().node("s", "StrutStep", { namespace: "$ns" })} WHERE ${d().live("s")}
+           RETURN s.step_type AS type, s.tier AS tier, s.description AS description, s.active_version AS active`,
+          { ns: backend.namespace },
+        );
+        const byType = new Map(allSteps.map((r) => [String(r["type"]), r]));
+        assert.equal(byType.get("http")?.["tier"], "core");
+        assert.equal(byType.get("http")?.["description"], "HTTP request v2");
+        assert.equal(byType.get("http")?.["active"], null);
+        assert.equal(byType.get("git/checkout")?.["tier"], "lib");
+        assert.equal(byType.get("custom/one")?.["tier"], "custom");
+
+        // Custom-step queries exclude core/lib steps and include both custom + legacy-null steps.
+        assert.deepEqual((await ws.listSteps()).map((s) => s.type), ["custom/legacy", "custom/one"]);
+        assert.deepEqual(Object.keys(await ws.getActiveStepHashes()).sort(), ["custom/legacy", "custom/one"]);
+        assert.deepEqual(Object.keys(await ws.listStepMetadata()).sort(), ["custom/legacy", "custom/one"]);
+        assert.equal(await ws.getStepMetadata("http"), null);
+        assert.equal(await ws.getStepMetadata("git/checkout"), null);
+        await assert.rejects(ws.listStepVersions("http"), /not found/);
+        assert.equal(await ws.deleteStep("http"), false, "never soft-deletes a built-in step");
+
+        // Materialization writes only custom steps to disk, never built-in steps.
+        const dir = await ws.materializeCustomSteps();
+        assert.deepEqual((await readdir(dir)).sort(), ["custom", "package.json"]);
+        assert.deepEqual((await readdir(join(dir, "custom"))).sort(), ["legacy.ts", "one.ts"]);
+      });
     });
   });
 }

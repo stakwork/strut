@@ -106,4 +106,45 @@ describe("ladybugWorkspaceFromEnv → createStrut", { skip: ladybugSkip }, () =>
       await backend.close();
     }
   });
+
+  it("seeds built-in core and lib StrutStep nodes at boot and keeps them out of listSteps", async () => {
+    const bootDir = await mkdtemp(join(tmpdir(), "strut-lbug-builtins-"));
+    try {
+      const env = { STRUT_WORKSPACE_BACKEND: "ladybug", STRUT_WORKSPACE: bootDir, STRUT_GRAPH_EMBEDDINGS: "off" };
+      const { backend, workspace } = await ladybugWorkspaceFromEnv(env);
+      try {
+        const strut = await createStrut({
+          workspace,
+          dataDir: bootDir,
+          store: new MemoryRunStore(),
+          serveUi: false,
+          enableChat: false,
+          stt: false,
+          scheduler: false,
+          job: false,
+          orchestrator: false,
+          builder: false,
+          concepts: false,
+        });
+        try {
+          const rows = await backend.query(
+            `MATCH ${backend.dialect.node("s", "StrutStep", { namespace: "$ns" })} WHERE ${backend.dialect.live("s")}
+             RETURN s.step_type AS type, s.tier AS tier`,
+            { ns: backend.namespace },
+          );
+          const byType = new Map(rows.map((r) => [String(r["type"]), r["tier"]]));
+          assert.equal(byType.get("http"), "core");
+          assert.equal(byType.get("log"), "core");
+          assert.equal(byType.get("git/checkout"), "lib");
+          assert.deepEqual(await workspace.listSteps(), [], "built-in steps never appear in custom listSteps");
+        } finally {
+          await strut.close();
+        }
+      } finally {
+        await backend.close();
+      }
+    } finally {
+      await rm(bootDir, { recursive: true, force: true });
+    }
+  });
 });

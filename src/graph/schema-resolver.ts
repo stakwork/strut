@@ -123,6 +123,9 @@ export interface NodeSchema {
    *  `Data_Bank` but computes no `text_embeddings`, and the pass removes any
    *  vector such a node holds. */
   embed: boolean;
+  /** False when the schema carries `untyped_search: false` — excluded from
+   *  searches that name no type and no domain. */
+  untyped_search?: false;
   /** Attribute name → type string (`?`-prefixed = optional). Includes
    *  everything inherited via CHILD_OF. Never a core attribute the writer
    *  owns (`GENERIC_NODE_PROPERTIES`), except a `created_at` a type outside
@@ -438,6 +441,7 @@ export function fromStrut(strut: StrutSchema, hidden?: { domains: Set<string>; t
     index: [...strut.index],
     vector_index: [...(strut.vector_index ?? [])],
     embed: strut.embed !== false,
+    ...(strut.untyped_search === false ? { untyped_search: false as const } : {}),
     attributes: { ...effectiveAttributes(strut) },
     title_key: strut.title_key,
     description_key: strut.description_key,
