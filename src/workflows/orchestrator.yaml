@@ -390,6 +390,16 @@ params:
     # two lists that close the prompt (their `tool`), when what it says is
     # needed to talk the person through a request of that kind. A read.
     - graph/graph-get
+    # A step run BY NAME (plans/admin-asks-assistant.md): what this server
+    # keeps, read inside the turn by the step a Concept page names for it
+    # (a package's own records: the work by people, where a package keeps
+    # it), so a package adds no tool to this list. In a turn meta/run-step
+    # runs only a step that reads (`effect: read`); one only an admin
+    # approves (`approver`) is proposed, a card; any other is refused as a
+    # job's. meta/search-steps finds a step, meta/get-step reads its fields.
+    - meta/search-steps
+    - meta/get-step
+    - meta/run-step
     # A page of this server's knowledge (a Concept), changed or added when
     # the person asks: the two steps the dream tends the tree with. Each
     # call is a proposal the person accepts on a card (below), since a page
@@ -449,7 +459,8 @@ params:
     # A CUSTOMER (a member whose account an admin opened) sees their own
     # types alone, and reads what pays for them (task/account). Not offered
     # where a package answers `human`: the work is that package's there
-    # (src/agent-tools.ts).
+    # (src/agent-tools.ts), read and changed by the steps its page names
+    # (meta/run-step, above).
     - task/types
     - task/report
     - task/account

@@ -709,6 +709,16 @@ export async function adminStanding(ctx: StepContext, cap: ProposalsCapability |
   return cap?.personIsAdmin ? cap.personIsAdmin(ctx.runId).catch(() => undefined) : undefined;
 }
 
+/** `adminStanding` for any step, exported from `"strut"`: is the person this
+ *  step runs for an ADMIN of this strut server? True on an admin's page
+ *  call, in a turn an admin's page started, and in a job that turn started;
+ *  false for a member, a person token, a host and a public visitor;
+ *  undefined when nothing says (a launch with the key, an automation). A
+ *  package's step that only an admin may read asks it, so the step answers
+ *  an admin who asks the assistant as it answers the package's own admin
+ *  page (plans/admin-asks-assistant.md). */
+export const isAdmin = (ctx: StepContext): Promise<boolean | undefined> => adminStanding(ctx, proposalsOf(ctx.services));
+
 /** `<agent path>#<call>` for a tool call (the agent's journal slice), else
  *  `<path>#propose`; undefined outside a run. */
 function journalKeyOf(ctx: StepContext): string | undefined {

@@ -227,6 +227,21 @@ container in the compose (strut and any service that registers steps).
   "Is this session the key's equal" is an ALLOWLIST (`fullSession`: the
   key login's, no role, or an admin's) — never "not a member" — so a role
   strut adds later opens nothing by default.
+- **A step asks whether its person is an admin** (`isAdmin(ctx)`, exported
+  from `"strut"`: src/proposals.ts `adminStanding`;
+  plans/admin-asks-assistant.md; `src/admin-asks-assistant.test.ts`). The
+  answer a proposal only an admin accepts already uses. A page's call says
+  (`ctx.app.admin`, the app door's stamp, which a run the page launches and
+  a step it runs by name carry too); any other run asks its records
+  (createStrut's `personIsAdmin`, over the root's `run.start`): true for a
+  job an admin's page turn started and a wake of it, false for a peer's
+  launch (a person token names a person, never a role), a host's and a
+  public visitor's, and undefined when nothing says (a launch with the key,
+  an automation), which is never a yes. A package's admin-only READ asks
+  it, so it answers an admin who asks the assistant from a job, whose run
+  carries no page. A WRITE never rests on it: it runs on its page's own
+  call, or as the apply of a card an admin accepted (`approver: "admin"`,
+  `ctx.proposal` checked against the record).
 - **Visitors — a public app's players** (plans/app-repos.md §5;
   specs/API.md §13.2; src/visitors.ts). A public app's visitor may sign in
   by SIGNING strut's challenge with a key and is then that key's actor

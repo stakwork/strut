@@ -67,6 +67,9 @@ describe("the orchestrator workflow strut ships", () => {
     assert.doesNotMatch(promptOf(text), /under your reply|shown under `text`/);
     assert.match(promptOf(text), /Never refer to deliverables, cards, or links as "below"/);
     assert.match(promptOf(text), /open its Concept in the second list \(`Worker Tasks`, where\s+this server has one\)/, "work by people: the page the person's decisions are on, before the build");
+    // Where a package keeps that work, "the work" asked about is that work, read by the steps its page names, in the turn (plans/admin-asks-assistant.md).
+    assert.match(promptOf(text), /is about THAT work, never your jobs, unless it names one: open\s+that package's Concept in the second list before you answer, and read\s+with the steps it names, in the turn\./);
+    assert.match(promptOf(text), /run the step by name\s+\(meta\/run-step; meta\/get-step reads a step's fields, meta\/search-steps\s+finds one\), in the turn\./);
     // A host that grants it too (stakgraph's lab, Peel) does not list it twice.
     const hosted = paramsOf(await orchestratorWorkflowYaml({ tools: ["graph/graph-get", "graph/graph-search"] })).tools;
     assert.equal(hosted.filter((t) => t === "graph/graph-get").length, 1);
@@ -118,8 +121,11 @@ describe("the orchestrator workflow strut ships", () => {
 
     const { tools } = paramsOf(text);
     for (const t of ["job/start", "job/continue", "job/cancel", "job/list", "job/get", "job/read"]) assert.ok(tools.includes(t), t);
-    // The one meta read it holds: a run, here or on a peer, read inside the turn.
-    assert.ok(tools.includes("meta/get-run"));
+    // The meta steps it holds: a run, here or on a peer, read inside the turn;
+    // and a step found, read and run BY NAME (what a Concept page names: a
+    // package's own reads; in a turn meta/run-step runs only a step that
+    // reads, and proposes one only an admin approves).
+    assert.deepEqual(tools.filter((t) => t.startsWith("meta/")).sort(), ["meta/get-run", "meta/get-step", "meta/run-step", "meta/search-steps"]);
     assert.ok(!tools.includes("meta/*"), "never the authoring surface");
     // Memory is a host's, per person (Peel grants it): one store for a whole
     // workspace is nobody's.

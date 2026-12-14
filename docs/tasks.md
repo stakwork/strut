@@ -21,6 +21,16 @@ is not offered the `task/*` steps it is granted: they read the store the box
 moved off, so it looks for the work in the package instead (`buildRegistryTools`,
 src/agent-tools.ts; docs/agent-step.md).
 
+**An admin asks the assistant** (plans/admin-asks-assistant.md,
+`src/admin-asks-assistant.test.ts`; 2026-12-13). The package brings the
+assistant no tool. Its Concept page names its own steps, and the assistant
+runs them BY NAME with `meta/run-step`, in its turn (docs/jobs.md
+"A step by name, in the turn"): a read answers at once, a step that
+declares `approver` becomes a card (docs/builder.md, run-step). The
+package's admin-only step asks strut who its person is with `isAdmin(ctx)`,
+exported from `"strut"` (docs/security.md): a page's own mark
+(`ctx.app.admin`) says nothing in a job's run, which carries no page.
+
 ## Key concepts
 
 - **The task store — people as a step of a workflow** (`plans/human-steps.md`
