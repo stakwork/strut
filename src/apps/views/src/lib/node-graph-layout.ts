@@ -85,17 +85,16 @@ export interface SwimlaneLayout {
 
 /**
  * Column index for a newly discovered neighbor of a node at `fromCol`.
- * Centre (0) splits incoming (`reverse`) to -1 and outgoing (`forward`) to +1;
- * outer columns always expand outward away from the centre.
+ * Incoming (`reverse`, e.g. parent -> node) always moves one column left (`fromCol - 1`);
+ * outgoing (`forward`, e.g. node -> child) always moves one column right (`fromCol + 1`).
  */
 export function columnForNeighbor(fromCol: number, direction: "forward" | "reverse"): number {
-  if (fromCol === 0) return direction === "reverse" ? -1 : 1;
-  return fromCol < 0 ? fromCol - 1 : fromCol + 1;
+  return direction === "reverse" ? fromCol - 1 : fromCol + 1;
 }
 
-/** Left X coordinate of a column. */
+/** Left X coordinate of a column's swimlanes. */
 export function columnX(col: number): number {
-  if (col === 0) return 0;
+  if (col === 0) return (CENTER_WIDTH - LANE_WIDTH) / 2;
   if (col > 0) return CENTER_WIDTH + COL_GAP + (col - 1) * (LANE_WIDTH + COL_GAP);
   return -(COL_GAP + LANE_WIDTH) + (col + 1) * (LANE_WIDTH + COL_GAP);
 }
@@ -132,79 +131,85 @@ export function layoutSwimlanes(opts: {
   const nodeLane = new Map<string, string>();
   const lanes: PositionedLane[] = [];
   const trunkEdges: TrunkEdge[] = [];
-  const byCol = new Map<number, LayoutNodeInput[]>();
 
-  let center: PositionedNode | null = null;
-  for (const n of nodes) {
-    if (n.ref_id === rootId) {
-      center = {
-        ...n,
-        col: 0,
-        x: 0,
-        y: -CENTER_HEIGHT / 2,
-        width: CENTER_WIDTH,
-        height: CENTER_HEIGHT,
-      };
-      nodePositions.set(n.ref_id, center);
-    } else {
-      let bucket = byCol.get(n.col);
-      if (!bucket) byCol.set(n.col, (bucket = []));
-      bucket.push(n);
-    }
+  const nodeById = new Map<string, LayoutNodeInput>();
+  for (const n of nodes) nodeById.set(n.ref_id, n);
+
+  const rootInput = nodeById.get(rootId);
+  const depthById = new Map<string, number>();
+  if (rootInput) depthById.set(rootId, 0);
+
+  const depthOf = (id: string, visiting = new Set<string>()): number => {
+    const cached = depthById.get(id);
+    if (cached !== undefined) return cached;
+    if (visiting.has(id)) return Infinity;
+    const n = nodeById.get(id);
+    if (!n) return Infinity;
+    visiting.add(id);
+    const parentId = n.from ?? rootId;
+    const pd = parentId === id ? Infinity : depthOf(parentId, visiting);
+    const d = Number.isFinite(pd) ? pd + 1 : Infinity;
+    depthById.set(id, d);
+    return d;
+  };
+
+  const byDepth = new Map<number, LayoutNodeInput[]>();
+  for (const n of nodeById.values()) {
+    if (n.ref_id === rootId) continue;
+    const d = depthOf(n.ref_id);
+    if (!Number.isFinite(d)) continue;
+    let bucket = byDepth.get(d);
+    if (!bucket) byDepth.set(d, (bucket = []));
+    bucket.push(n);
   }
 
-  // Primary edges already represented by a swimlane trunk (so we don't duplicate them as cross-edges).
-  const primaryEdges = new Set<string>();
+  interface LaneSpec {
+    groupKey: string;
+    col: number;
+    parentId: string;
+    parentIds: string[];
+    edgeType: string;
+    side: "incoming" | "outgoing";
+    totalCount: number;
+    visibleItems: LayoutNodeInput[];
+    hiddenCount: number;
+    collapsed: boolean;
+    scrollable: boolean;
+    height: number;
+  }
 
-  // Process columns outward from centre: -1, -2, ... then +1, +2, ...
-  // so a collapsed inner swimlane also hides lanes expanded from its nodes.
-  const negCols = [...byCol.keys()].filter((c) => c < 0).sort((a, b) => b - a);
-  const posCols = [...byCol.keys()].filter((c) => c > 0).sort((a, b) => a - b);
-  const sortedCols = [...negCols, ...posCols];
-  for (const col of sortedCols) {
-    const colNodes = byCol.get(col)!.filter((n) => nodePositions.has(n.from ?? rootId));
-    if (!colNodes.length) continue;
-    const side: "incoming" | "outgoing" = col < 0 ? "incoming" : "outgoing";
+  // Phase 1: resolve visibility (collapse / scrolling) in from-tree depth order
+  // so hiding a swimlane also hides any lanes expanded from its nodes, regardless of column.
+  const visibleNodeIds = new Set<string>(rootInput ? [rootId] : []);
+  const specsByCol = new Map<number, LaneSpec[]>();
+  const sortedDepths = [...byDepth.keys()].sort((a, b) => a - b);
 
-    // Group within this column by edgeType so items of the same type share one
-    // swimlane box (capped at defaultLimit with "View more") instead of stacking
-    // separate 1-item boxes per parent.
-    const groups = new Map<string, { parentIds: Set<string>; edgeType: string; items: LayoutNodeInput[] }>();
-    for (const n of colNodes) {
+  for (const d of sortedDepths) {
+    const depthNodes = byDepth.get(d)!.filter((n) => visibleNodeIds.has(n.from ?? rootId));
+    if (!depthNodes.length) continue;
+
+    // Group by (col, side, edgeType) so items of the same edge type in a column
+    // share one scrollable swimlane box instead of stacking separate 1-item boxes per parent.
+    const groups = new Map<string, { col: number; side: "incoming" | "outgoing"; parentIds: Set<string>; edgeType: string; items: LayoutNodeInput[] }>();
+    for (const n of depthNodes) {
       const parentId = n.from ?? rootId;
+      const parentCol = parentId === rootId ? 0 : (nodeById.get(parentId)?.col ?? 0);
+      const side: "incoming" | "outgoing" = n.col < parentCol ? "incoming" : "outgoing";
       const edgeType = n.edgeType ?? "RELATED";
-      const key = `${col}:${edgeType}`;
+      const key = `${n.col}:${side}:${edgeType}`;
       let g = groups.get(key);
-      if (!g) groups.set(key, (g = { parentIds: new Set(), edgeType, items: [] }));
+      if (!g) groups.set(key, (g = { col: n.col, side, parentIds: new Set(), edgeType, items: [] }));
       g.parentIds.add(parentId);
       g.items.push(n);
     }
 
-    const minParentY = (parentIds: ReadonlySet<string>): number => {
-      let min = Infinity;
-      for (const pid of parentIds) {
-        const py = nodePositions.get(pid)?.y ?? 0;
-        if (py < min) min = py;
-      }
-      return Number.isFinite(min) ? min : 0;
-    };
-
-    const orderedGroups = [...groups.entries()].sort(([, a], [, b]) => {
-      // In outer columns (|col| >= 2), order swimlanes by their earliest parent's Y position first
-      // so trunk wires between adjacent columns don't cross.
-      if (Math.abs(col) >= 2) {
-        const ay = minParentY(a.parentIds);
-        const by = minParentY(b.parentIds);
-        if (ay !== by) return ay - by;
-      }
-      return compareEdgeTypes(a.edgeType, b.edgeType, a.items.length, b.items.length);
-    });
-
-    const laneSpecs = orderedGroups.map(([groupKey, g]) => {
+    for (const [groupKey, g] of groups) {
       const sortedItems = [...g.items].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
-      const parentIds = [...g.parentIds].sort((a, b) => (nodePositions.get(a)?.y ?? 0) - (nodePositions.get(b)?.y ?? 0));
+      const parentIds = [...g.parentIds];
       const collapsed = collapsedGroups.has(groupKey);
       const visibleItems = collapsed ? [] : sortedItems;
+      for (const item of visibleItems) visibleNodeIds.add(item.ref_id);
+
       const hiddenCount = collapsed ? sortedItems.length : 0;
       const scrollable = !collapsed && sortedItems.length > defaultLimit;
       const visibleRows = Math.min(visibleItems.length, defaultLimit);
@@ -215,26 +220,73 @@ export function layoutSwimlanes(opts: {
           Math.max(0, visibleRows - 1) * NODE_GAP +
           LANE_PAD_BOTTOM;
 
-      return {
+      let colSpecs = specsByCol.get(g.col);
+      if (!colSpecs) specsByCol.set(g.col, (colSpecs = []));
+      colSpecs.push({
         groupKey,
+        col: g.col,
         parentId: parentIds[0] ?? rootId,
         parentIds,
         edgeType: g.edgeType,
+        side: g.side,
         totalCount: sortedItems.length,
         visibleItems,
         hiddenCount,
         collapsed,
         scrollable,
         height,
-      };
+      });
+    }
+  }
+
+  // Primary edges already represented by a swimlane trunk (so we don't duplicate them as cross-edges).
+  const primaryEdges = new Set<string>();
+
+  // Phase 2: position the centre node and each column's swimlanes.
+  let center: PositionedNode | null = null;
+  const col0Specs = specsByCol.get(0) ?? [];
+  if (rootInput) {
+    const col0LanesHeight =
+      col0Specs.reduce((sum, l) => sum + l.height, 0) + Math.max(0, col0Specs.length - 1) * LANE_GAP;
+    const totalCol0Height = col0Specs.length > 0 ? CENTER_HEIGHT + LANE_GAP + col0LanesHeight : CENTER_HEIGHT;
+    center = {
+      ...rootInput,
+      col: 0,
+      x: 0,
+      y: -totalCol0Height / 2,
+      width: CENTER_WIDTH,
+      height: CENTER_HEIGHT,
+    };
+    nodePositions.set(rootInput.ref_id, center);
+  }
+
+  const negCols = [...specsByCol.keys()].filter((c) => c < 0).sort((a, b) => b - a);
+  const posCols = [...specsByCol.keys()].filter((c) => c > 0).sort((a, b) => a - b);
+  const sortedCols = [...negCols, ...posCols, ...(col0Specs.length > 0 ? [0] : [])];
+
+  for (const col of sortedCols) {
+    const specs = specsByCol.get(col);
+    if (!specs?.length) continue;
+
+    const orderedSpecs = [...specs].sort((a, b) => {
+      // Order swimlanes by their parent's Y position first when parents are positioned
+      // so trunk wires between adjacent columns don't cross.
+      if (a.parentId !== b.parentId) {
+        const aParent = nodePositions.get(a.parentId);
+        const bParent = nodePositions.get(b.parentId);
+        if (aParent && bParent && aParent.y !== bParent.y) return aParent.y - bParent.y;
+      }
+      const byEdge = compareEdgeTypes(a.edgeType, b.edgeType, a.totalCount, b.totalCount);
+      if (byEdge !== 0) return byEdge;
+      return a.parentId.localeCompare(b.parentId);
     });
 
     const totalColHeight =
-      laneSpecs.reduce((sum, l) => sum + l.height, 0) + Math.max(0, laneSpecs.length - 1) * LANE_GAP;
+      orderedSpecs.reduce((sum, l) => sum + l.height, 0) + Math.max(0, orderedSpecs.length - 1) * LANE_GAP;
     const x = columnX(col);
-    let y = -totalColHeight / 2;
+    let y = col === 0 && center ? center.y + CENTER_HEIGHT + LANE_GAP : -totalColHeight / 2;
 
-    for (const spec of laneSpecs) {
+    for (const spec of orderedSpecs) {
       const laneId = `lane:${spec.groupKey}`;
       const placedInLane: PositionedNode[] = [];
 
@@ -262,7 +314,7 @@ export function layoutSwimlanes(opts: {
         parentId: spec.parentId,
         parentIds: spec.parentIds,
         edgeType: spec.edgeType,
-        side,
+        side: spec.side,
         x,
         y,
         width: LANE_WIDTH,
@@ -275,39 +327,42 @@ export function layoutSwimlanes(opts: {
         nodes: placedInLane,
       });
 
-      // Trunk wire connects the swimlane to each distinct parent anchor (centre node or parent lane).
-      const anchors = new Set<string>();
-      for (const pid of spec.parentIds) {
-        anchors.add(nodeLane.get(pid) ?? pid);
-      }
-      for (const anchor of anchors) {
-        const edgeId = anchors.size === 1 ? `trunk:${laneId}` : `trunk:${laneId}:${anchor}`;
-        if (side === "incoming") {
-          trunkEdges.push({
-            id: edgeId,
-            source: laneId,
-            target: anchor,
-            sourceHandle: "right",
-            targetHandle: "left",
-            edgeType: spec.edgeType,
-            side,
-            count: spec.totalCount,
-          });
-        } else {
-          trunkEdges.push({
-            id: edgeId,
-            source: anchor,
-            target: laneId,
-            sourceHandle: "right",
-            targetHandle: "left",
-            edgeType: spec.edgeType,
-            side,
-            count: spec.totalCount,
-          });
-        }
-      }
-
       y += spec.height + LANE_GAP;
+    }
+  }
+
+  // Trunk wires connect each swimlane to each distinct parent anchor (centre node or parent lane).
+  for (const lane of lanes) {
+    const anchors = new Set<string>();
+    for (const pid of lane.parentIds) {
+      anchors.add(nodeLane.get(pid) ?? pid);
+    }
+    for (const anchor of anchors) {
+      if (anchor === lane.id) continue;
+      const edgeId = anchors.size === 1 ? `trunk:${lane.id}` : `trunk:${lane.id}:${anchor}`;
+      if (lane.side === "incoming") {
+        trunkEdges.push({
+          id: edgeId,
+          source: lane.id,
+          target: anchor,
+          sourceHandle: "right",
+          targetHandle: "left",
+          edgeType: lane.edgeType,
+          side: lane.side,
+          count: lane.totalCount,
+        });
+      } else {
+        trunkEdges.push({
+          id: edgeId,
+          source: anchor,
+          target: lane.id,
+          sourceHandle: "right",
+          targetHandle: "left",
+          edgeType: lane.edgeType,
+          side: lane.side,
+          count: lane.totalCount,
+        });
+      }
     }
   }
 
@@ -522,6 +577,11 @@ export async function expandNeighborhood(opts: {
       break;
     }
 
+    nextFrontier.sort((a, b) => {
+      const aParent = placed.get(a)?.edgeType === "PARENT_OF" ? 0 : 1;
+      const bParent = placed.get(b)?.edgeType === "PARENT_OF" ? 0 : 1;
+      return aParent - bParent;
+    });
     frontier = nextFrontier;
   }
 

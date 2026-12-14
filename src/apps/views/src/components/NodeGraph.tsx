@@ -758,12 +758,24 @@ export function NodeGraph({ refId, edgeTypes, hiddenTypes, maxNodes = DEFAULT_MA
 
   const layerDepth = useMemo(() => {
     let max = 0;
+    const depthCache = new Map<string, number>([[refId, 0]]);
+    const depthOf = (id: string, seen = new Set<string>()): number => {
+      const cached = depthCache.get(id);
+      if (cached !== undefined) return cached;
+      if (seen.has(id)) return 0;
+      const node = layout.nodePositions.get(id);
+      if (!node) return 0;
+      seen.add(id);
+      const d = node.from ? depthOf(node.from, seen) + 1 : Math.abs(node.col);
+      depthCache.set(id, d);
+      return d;
+    };
     for (const p of layout.nodePositions.values()) {
-      const d = Math.abs(p.col);
+      const d = Math.max(Math.abs(p.col), depthOf(p.ref_id));
       if (d > max) max = d;
     }
     return max;
-  }, [layout]);
+  }, [layout, refId]);
 
   const placedCount = useMemo(
     () => [...visible.values()].filter((p) => reachable.has(p.ref_id)).length,
