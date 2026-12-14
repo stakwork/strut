@@ -114,12 +114,12 @@ function SamplePanel({ sample, admin }: { sample: Sample; admin: boolean }) {
           </div>
           <div>
             <p className="text-muted-foreground">Reply</p>
-            <p className="whitespace-pre-wrap break-words font-serif text-sm">{readableText(replyOf(q.data), { multiline: true })}</p>
+            <p className="artifact-surface whitespace-pre-wrap break-words text-sm">{readableText(replyOf(q.data), { multiline: true })}</p>
           </div>
           {ask && (
             <div data-testid="check-sample-ask">
               <p className="text-muted-foreground">Question</p>
-              <p className="whitespace-pre-wrap break-words font-serif text-sm">{readableText(ask, { multiline: true })}</p>
+              <p className="artifact-surface whitespace-pre-wrap break-words text-sm">{readableText(ask, { multiline: true })}</p>
             </div>
           )}
           {held && (

@@ -8,14 +8,16 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useStrutClient } from "@strut/kit";
-import { detectBodyKind, DocumentView, readableLabel, readableText, useNode } from "strut/views";
+import { detectBodyKind, readableLabel, readableText, useNode } from "strut/views";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { parseJsonValue } from "../lib/content";
 import { textOf } from "../lib/ontology";
 import { TREE_TYPE, type ConceptTree } from "../lib/tree";
+import { ArtifactJson, ArtifactMarkdown } from "./ArtifactContent";
 import { SectionLabel, type Picked } from "./bits";
 
 /** Docs as the card draws them: the card scrolls, so they are not a box of their own. */
@@ -23,16 +25,20 @@ export function Docs({ text }: { text: string | null | undefined }) {
   if (!text) return <p className="text-sm text-muted-foreground">Nothing written on this yet.</p>;
   const kind = detectBodyKind(text);
   if (kind === "json") {
+    const parsed = parseJsonValue(text);
+    if (parsed.ok) {
+      return <ArtifactJson data={parsed.data} data-testid="docs-json" />;
+    }
     const formatted = readableText(text, { multiline: true });
     return formatted ? (
-      <div className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground" data-testid="docs-json">
+      <div className="artifact-surface whitespace-pre-wrap break-words text-[15px] leading-relaxed text-[var(--ads-ink)]" data-testid="docs-json">
         {formatted}
       </div>
     ) : (
       <p className="text-sm text-muted-foreground">Nothing written on this yet.</p>
     );
   }
-  return <DocumentView text={text} kind={kind} className="[&>div]:max-h-none [&>div]:overflow-visible [&>div]:border-0 [&>div]:p-0" />;
+  return <ArtifactMarkdown text={text} kind={kind} />;
 }
 
 /** Each Concept on `path` (root first, the card's own last), with its whole text. */
@@ -53,17 +59,17 @@ function PathPage({ id, depth, own, name, onSelect }: { id: string; depth: numbe
   const title = readableLabel(rawTitle) || id.slice(0, 8);
   const desc = t?.description ? readableText(t.description) : null;
   return (
-    <section className={cn("space-y-2 border-l-2 pl-4", own ? "border-primary" : "border-border")} data-testid="parent-page">
+    <section className={cn("artifact-surface space-y-2.5 border-l-2 pl-4", own ? "border-[var(--ads-accent)]" : "border-[var(--ads-line)]")} data-testid="parent-page">
       <SectionLabel>{own ? "This concept" : depth === 0 ? "Root" : `Parent, ${depth} below the root`}</SectionLabel>
       {own ? (
-        <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+        <h2 className="text-[20px] font-semibold leading-snug tracking-[-0.02em] text-[var(--ads-ink)]">{title}</h2>
       ) : (
-        <button type="button" onClick={() => onSelect({ ref_id: id, node_type: TREE_TYPE, name: rawTitle })} className="text-left text-lg font-semibold tracking-tight hover:underline">
+        <button type="button" onClick={() => onSelect({ ref_id: id, node_type: TREE_TYPE, name: rawTitle })} className="text-left text-[20px] font-semibold leading-snug tracking-[-0.02em] text-[var(--ads-ink)] hover:text-[var(--ads-accent)]">
           {title}
         </button>
       )}
       {q.isLoading && <Skeleton className="h-16" />}
-      {desc && <p className="text-sm leading-relaxed text-muted-foreground">{desc}</p>}
+      {desc && <p className="text-[15px] leading-relaxed text-[var(--ads-grey)]">{desc}</p>}
       {q.data && <Docs text={t?.docs} />}
     </section>
   );

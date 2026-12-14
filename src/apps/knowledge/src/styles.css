@@ -1,0 +1,307 @@
+/* Artifact Design Style tokens and typography for Markdown & JSON content
+ * rendered from the knowledge graph in strut/knowledge.
+ *
+ * Apple-like: generous white space, Inter sans-serif type (no serif fonts),
+ * quiet colour palette, light grey panels without borders, one accent. */
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/npm/@fontsource/inter/files/inter-latin-400-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/npm/@fontsource/inter/files/inter-latin-500-normal.woff2") format("woff2");
+}
+
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("https://cdn.jsdelivr.net/npm/@fontsource/inter/files/inter-latin-600-normal.woff2") format("woff2");
+}
+
+:root {
+  --ads-white: #fbfbfd;
+  --ads-ink: #1d1d1f;
+  --ads-grey: #6e6e73;
+  --ads-soft: #86868b;
+  --ads-line: #d2d2d7;
+  --ads-panel: #f5f5f7;
+  --ads-pill: #ffffff;
+  --ads-black: #000000;
+  --ads-accent: #0071e3;
+  --ads-font: "Inter", -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif;
+  --ads-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+}
+
+.dark,
+[data-theme="dark"] {
+  --ads-white: #1c1c1e;
+  --ads-ink: #f5f5f7;
+  --ads-grey: #a1a1a6;
+  --ads-soft: #86868b;
+  --ads-line: #38383a;
+  --ads-panel: #2c2c2e;
+  --ads-pill: #1c1c1e;
+  --ads-black: #000000;
+  --ads-accent: #2997ff;
+}
+
+.artifact-surface {
+  font-family: var(--ads-font);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Markdown & HTML documents from graph nodes */
+.artifact-prose {
+  font-family: var(--ads-font);
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--ads-ink);
+  -webkit-font-smoothing: antialiased;
+}
+
+.artifact-prose > div > div > :first-child {
+  margin-top: 0;
+}
+
+.artifact-prose > div > div > :last-child {
+  margin-bottom: 0;
+}
+
+.artifact-prose h1 {
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--ads-ink);
+  margin: 1.5em 0 0.6em;
+}
+
+.artifact-prose h2 {
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+  color: var(--ads-ink);
+  margin: 1.75em 0 0.75em;
+  padding-bottom: 0.4em;
+  border-bottom: 1px solid var(--ads-line);
+}
+
+.artifact-prose h3 {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.4;
+  color: var(--ads-ink);
+  margin: 1.35em 0 0.5em;
+}
+
+.artifact-prose h4,
+.artifact-prose h5,
+.artifact-prose h6 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--ads-grey);
+  margin: 1.15em 0 0.4em;
+}
+
+.artifact-prose p {
+  margin: 0.75em 0;
+}
+
+.artifact-prose strong {
+  font-weight: 600;
+  color: var(--ads-ink);
+}
+
+.artifact-prose em {
+  color: var(--ads-ink);
+}
+
+.artifact-prose a {
+  color: var(--ads-accent);
+  text-decoration: none;
+}
+
+.artifact-prose a:hover {
+  text-decoration: underline;
+}
+
+.artifact-prose ul,
+.artifact-prose ol {
+  margin: 0.75em 0;
+  padding-left: 1.4em;
+}
+
+.artifact-prose ul {
+  list-style-type: disc;
+}
+
+.artifact-prose ol {
+  list-style-type: decimal;
+}
+
+.artifact-prose li {
+  margin: 0.35em 0;
+  margin-left: 0;
+  padding-left: 0.15em;
+}
+
+.artifact-prose li > ul,
+.artifact-prose li > ol {
+  margin: 0.35em 0;
+}
+
+.artifact-prose li::marker {
+  color: var(--ads-soft);
+}
+
+.artifact-prose :not(pre) > code {
+  font-family: var(--ads-mono);
+  font-size: 0.85em;
+  font-weight: 400;
+  background-color: var(--ads-panel);
+  color: var(--ads-ink);
+  border-radius: 5px;
+  padding: 0.15em 0.4em;
+}
+
+.artifact-prose pre {
+  background-color: var(--ads-panel);
+  color: var(--ads-ink);
+  border: none;
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin: 1em 0;
+  overflow-x: auto;
+  font-family: var(--ads-mono);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.artifact-prose pre code {
+  background-color: transparent;
+  padding: 0;
+  border-radius: 0;
+  font-size: inherit;
+  color: inherit;
+}
+
+.artifact-prose blockquote {
+  border-left: 2px solid var(--ads-line);
+  padding: 0.1em 0 0.1em 1em;
+  margin: 1em 0;
+  color: var(--ads-grey);
+}
+
+.artifact-prose hr {
+  border: none;
+  border-top: 1px solid var(--ads-line);
+  margin: 1.5em 0;
+}
+
+.artifact-prose table {
+  display: table;
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1em 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+}
+
+.artifact-prose th,
+.artifact-prose td {
+  border: 1px solid var(--ads-line);
+  padding: 8px 12px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.artifact-prose th {
+  background-color: var(--ads-panel);
+  font-weight: 600;
+  color: var(--ads-ink);
+}
+
+/* Compact prose variant for attribute values */
+.artifact-prose-compact {
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.artifact-prose-compact h1 {
+  font-size: 18px;
+  margin: 1em 0 0.4em;
+}
+
+.artifact-prose-compact h2 {
+  font-size: 15px;
+  margin: 1.1em 0 0.5em;
+  padding-bottom: 0.3em;
+}
+
+.artifact-prose-compact h3 {
+  font-size: 14px;
+  margin: 0.9em 0 0.35em;
+}
+
+.artifact-prose-compact p,
+.artifact-prose-compact ul,
+.artifact-prose-compact ol {
+  margin: 0.5em 0;
+}
+
+.artifact-prose-compact pre {
+  padding: 10px 12px;
+  margin: 0.65em 0;
+  font-size: 12.5px;
+}
+
+/* Structured JSON panel */
+.artifact-json {
+  font-family: var(--ads-font);
+  background-color: var(--ads-panel);
+  color: var(--ads-ink);
+  border-radius: 10px;
+  font-size: 13.5px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+.artifact-json-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.artifact-json-table th,
+.artifact-json-table td {
+  border: 1px solid var(--ads-line);
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.artifact-json-table th {
+  background-color: var(--ads-white);
+  font-weight: 600;
+  color: var(--ads-grey);
+  font-size: 12px;
+}
+
+.artifact-json-table td {
+  background-color: var(--ads-pill);
+  color: var(--ads-ink);
+}

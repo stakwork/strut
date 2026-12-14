@@ -37,6 +37,7 @@ import { groupLinks, isSystemType, linkLabel, orderTypes, textOf, typeDescriptio
 import {
   attrLabel, buildCreateData, buildEditPayload, conceptMeta, displayAttributes, editableFields, formatAttrValue, formatConceptTime, initialDraft, isSystemAttribute, parseAttrValue,
 } from "./knowledge/src/lib/attributes.js";
+import { isHttpUrl, isRichAttribute, looksLikeMarkdown, parseJsonValue, uniformTableColumns } from "./knowledge/src/lib/content.js";
 import { momentOf } from "./knowledge/src/lib/moments.js";
 import {
   byStatus, changesByConcept, claimsUnavailable, conceptOfChange, evidenceLine, waitingAcross, waitingWords, DREAM, type PageClaim, type PendingChange,
@@ -368,6 +369,48 @@ describe("strut/knowledge: editable attributes and CRUD payloads", () => {
     // When Concept has no docs yet, node_data.docs is used.
     const emptyDocs = buildEditPayload("Concept", fields, { name: "Apps" }, { ...initialDraft(fields, { name: "Apps" }), docs: "# First" });
     assert.deepEqual(emptyDocs, { changed: true, payload: { node_data: { docs: "# First" } } });
+  });
+});
+
+describe("strut/knowledge: Artifact Design Style content helpers", () => {
+  it("parses JSON objects and arrays from both JS values and JSON strings, ignoring scalars and invalid JSON", () => {
+    assert.deepEqual(parseJsonValue({ a: 1 }), { ok: true, data: { a: 1 } });
+    assert.deepEqual(parseJsonValue([1, 2]), { ok: true, data: [1, 2] });
+    assert.deepEqual(parseJsonValue('{"pod": 3000, "admin": 3001}'), { ok: true, data: { pod: 3000, admin: 3001 } });
+    assert.deepEqual(parseJsonValue('  ["a", "b"]  '), { ok: true, data: ["a", "b"] });
+    assert.deepEqual(parseJsonValue("plain text"), { ok: false });
+    assert.deepEqual(parseJsonValue("{not json}"), { ok: false });
+    assert.deepEqual(parseJsonValue(42), { ok: false });
+    assert.deepEqual(parseJsonValue(null), { ok: false });
+  });
+
+  it("detects Markdown structure without triggering on plain scalar strings", () => {
+    assert.equal(looksLikeMarkdown("## Heading\n\nBody"), true);
+    assert.equal(looksLikeMarkdown("- item one\n- item two"), true);
+    assert.equal(looksLikeMarkdown("Use `pod up` to start."), true);
+    assert.equal(looksLikeMarkdown("```yaml\nclaim: test\n```"), true);
+    assert.equal(looksLikeMarkdown("First paragraph.\n\nSecond paragraph."), true);
+    assert.equal(looksLikeMarkdown("plain_snake_case"), false);
+    assert.equal(looksLikeMarkdown("https://github.com/stakwork/strut"), false);
+    assert.equal(looksLikeMarkdown("active"), false);
+  });
+
+  it("classifies rich attributes and detects uniform object arrays for tables", () => {
+    assert.equal(isRichAttribute({ status: "ok" }), "json");
+    assert.equal(isRichAttribute('{"a": 1}'), "json");
+    assert.equal(isRichAttribute("## Notes\n- one"), "markdown");
+    assert.equal(isRichAttribute("simple value"), null);
+    assert.deepEqual(
+      uniformTableColumns([
+        { name: "Alice", role: "admin" },
+        { name: "Bob", role: "member", active: true },
+      ]),
+      ["name", "role", "active"],
+    );
+    assert.equal(uniformTableColumns([{ name: "Only one" }]), null);
+    assert.equal(uniformTableColumns([{ a: { nested: 1 } }, { a: { nested: 2 } }]), null);
+    assert.equal(isHttpUrl("https://github.com/stakwork/strut"), true);
+    assert.equal(isHttpUrl("not a url"), false);
   });
 });
 
