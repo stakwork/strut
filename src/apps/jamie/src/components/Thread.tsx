@@ -28,7 +28,7 @@ import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
-import { conceptsReadBy, conversationDeliverables, conversationLive } from "../lib/trace";
+import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns } from "../lib/trace";
 import type { ConversationTurn, WakeMark } from "../lib/types";
 import { useConversation, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
@@ -126,6 +126,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
     () => conversationDeliverables(turns, convJobs.jobsById),
     [turns, convJobs.jobsById],
   );
+  // Every run it made, its jobs' included: the panel's trace.
+  const traceRuns = useMemo(() => conversationRuns(turns, convJobs.jobsById), [turns, convJobs.jobsById]);
   // One card per pull request, and per Requirements card: the newest turn that names it shows it.
   const cards = useMemo(() => threadCards(turns), [turns]);
   // Each job's newest card in the thread (it follows the job's newer turns),
@@ -310,8 +312,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
               type="button"
               onClick={() => setPanel((cur) => (cur ? null : "index"))}
               aria-pressed={!!panel}
-              aria-label={panel ? "Hide artifacts" : "Show artifacts"}
-              title={panel ? "Hide artifacts" : "Show artifacts"}
+              aria-label={panel ? "Hide artifacts and trace" : "Show artifacts and trace"}
+              title={panel ? "Hide artifacts and trace" : "Show artifacts and trace"}
               data-testid="toggle-conversation-panel"
               className={cn(
                 "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors",
@@ -425,6 +427,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
             live={live}
             deliverables={allDeliverables.items}
             runs={allDeliverables.runs}
+            trace={traceRuns}
           />
         )}
       </div>

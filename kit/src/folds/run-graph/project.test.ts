@@ -25,6 +25,7 @@ import { describe } from "node:test";
 import { expect, it } from "./_expect.js";
 import {
   accessOf,
+  calledStep,
   distinctNodeRefs,
   isSearch,
   projectRunGraphCalls,
@@ -232,6 +233,28 @@ describe("accessOf", () => {
     ["graph_move_node", "write"],
   ])("%s is a %s", (tool, access) => {
     expect(accessOf(tool)).toBe(access);
+  });
+});
+
+describe("calledStep", () => {
+  it.each([
+    ["meta_run_step", { type: "stadeum/pods/claim", config: {} }, "stadeum/pods/claim"],
+    ["meta/run-step", { type: "graph/edit-node" }, "graph/edit-node"],
+    // The log keeps a long input as JSON text, maybe cut short.
+    ["meta_run_step", '{"type":"graph/graph-get","config":{"ref_id":"a"', "graph/graph-get"],
+    ["meta_run_step", {}, "meta_run_step"],
+    ["meta_run_step", { type: "not a step type" }, "meta_run_step"],
+    ["graph_graph_get", { type: "Concept" }, "graph_graph_get"],
+  ])("%s %j is %s", (tool, input, step) => {
+    expect(calledStep(tool, input)).toBe(step);
+  });
+
+  it("names a step runner's call by the step it ran, and reads or writes as that step does", () => {
+    const calls = projectRunGraphCalls([
+      start("wf/a/001-meta_run_step", "tool:meta_run_step", { type: "graph/edit-node", config: { ref_id: "a" } }),
+      end("wf/a/001-meta_run_step", "tool:meta_run_step", { nodes: [{ ref_id: "a", node_type: "Concept" }] }),
+    ]);
+    expect(calls.map((c) => [c.tool, c.access])).toEqual([["graph/edit-node", "write"]]);
   });
 });
 
