@@ -261,8 +261,9 @@ params:
   # (someone's code into this strut), package/commit (this server's edits pushed
   # to a repo with a person's credential), remote/buy-credit (this server's
   # sats to another strut), task/set-type and task/set-own-type (a task
-  # type: what workers are shown and paid) and app/make-public (an app in the public view: what
-  # anyone sees). A deployment that wants a hand on
+  # type: what workers are shown and paid), app/make-public (an app in the public view: what
+  # anyone sees) and app/grant (what an app's manifest may name past a
+  # model's publish: a sealed workflow, schedules it manages). A deployment that wants a hand on
   # every publish names meta/publish-workflow, meta/create-step and
   # meta/edit-step here through its delta.
   approve:
@@ -274,6 +275,7 @@ params:
     - task/set-type
     - task/set-own-type
     - app/make-public
+    - app/grant
   # The agent's system prompt. What is the JOB's — who the agent is, the
   # kinds, the reply — is written here, around ONE line the
   # seed replaces with strut's rules for building (src/builder-seed.ts):

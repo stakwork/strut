@@ -242,8 +242,9 @@ params:
     - browser/walkthrough
     # Apps: found, looked at, and built — a front-end project over
     # workflows, its files written by the editor in the job's directory.
-    # app/make-public among them ASKS to put an app in the public view (a
-    # proposal, below).
+    # app/make-public among them ASKS to put an app in the public view, and
+    # app/grant for what a publish was refused (a grants.automations the
+    # live version does not hold): each a proposal, below.
     - app/*
     - strut/list-peers
     - strut/run-workflow
@@ -312,9 +313,10 @@ params:
   # to a repo with a person's credential), remote/buy-credit (this server's
   # sats to another strut), task/set-type and task/set-own-type (a task
   # type: what workers are shown and paid), app/make-public (an app in the public view: what
-  # anyone sees), a Concept page and graph/create-schema (a node type in
-  # the server's ontology). A host appends its gated writes
-  # (`createStrut({ job: { approve } })`).
+  # anyone sees), app/grant (what an app's manifest may name past a model's
+  # publish: a sealed workflow, schedules it manages), a Concept page and
+  # graph/create-schema (a node type in the server's ontology). A host
+  # appends its gated writes (`createStrut({ job: { approve } })`).
   approve:
     - package/install
     - package/commit
@@ -324,6 +326,7 @@ params:
     - task/set-type
     - task/set-own-type
     - app/make-public
+    - app/grant
     - knowledge/edit-page
     - knowledge/add-page
     - graph/create-schema

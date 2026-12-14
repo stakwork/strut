@@ -143,10 +143,16 @@ index. A change in this area updates this file, not AGENTS.md.
   whom it runs as. A package's schedule takes pause and resume only, a delete
   or edit is the layer's own refusal. Never served: `automation/run-now` (a
   fire off-schedule), a `callback` (its URL is a credential, HTTP only) and a
-  chosen `id`. A host's or a visitor's call is refused, and a model-written
-  publish (`surface: "ai"`) is refused a `grants.automations`: a person
-  publishes it (POST /apps, a package install), and the store's app card shows
-  it ("Manages the schedules of"). A package's STEPS still get no
+  chosen `id`. A host's or a visitor's call is refused. A model-written
+  publish (`surface: "ai"`) keeps the `grants.automations` the app's active
+  version holds, or less (an entry under one of its globs counts); anything
+  more is refused, naming the new entries, until a person grants them:
+  `app/grant { name, automations }`, a proposal only an ADMIN accepts (job,
+  builder and orchestrator hold it behind `approve:`), records a grant of kind
+  `automations` per workflow on the app's name (src/apps/grants.ts), and the
+  build publishes again. A person's own publish (POST /apps, a package
+  install) names any. The store's app card shows it ("Manages the schedules
+  of"). A package's STEPS still get no
   `automations` (src/packages/fence.ts).
 
 ## Files

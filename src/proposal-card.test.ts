@@ -179,6 +179,10 @@ describe("proposal card", () => {
     assert.deepEqual(g.fields, [{ label: "Workflow", value: "orchestrator", kind: "ref" }]);
     assert.deepEqual(g.actions, { accept: "Grant", reject: "Don't grant" });
     assert.match((await describeOf(appGrant, { name: "todo", workflow: "other" })).title, /run other/);
+    const auto = await describeOf(appGrant, { name: "sec", automations: ["acme/a", "acme/b"] });
+    assert.equal(auto.title, "Let app sec manage the schedules of 2 workflows");
+    assert.deepEqual(auto.fields, [{ label: "Workflows", value: "acme/a, acme/b" }]);
+    assert.equal((await describeOf(appGrant, { name: "sec", automations: ["acme/a"] })).title, "Let app sec manage the schedules of acme/a");
   });
 
   it("package/install: the title, the package's description under it, the facts under Details", async () => {

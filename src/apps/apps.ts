@@ -9,11 +9,13 @@
  * written. Under the meta surface's rules (`surface: "ai"` — `app/publish`,
  * a model's door) a manifest may not grant a sealed workflow or step, nor
  * `llm`, `agent` or `exec` as direct step grants (§5.1, §9): the workflow
- * is the unit of spend, nor name `hosts:` (plans/people-and-hosts.md §3). A
+ * is the unit of spend, nor widen `hosts:` (plans/people-and-hosts.md §3) or
+ * `grants.automations` past what the active version holds. A
  * person's `POST /apps` (`surface: "person"`) may grant anything, the
  * `peer: true` precedent — and a person may lift the
- * seal for one app and one workflow (./grants.ts: `app/grant`, accepted as
- * a proposal), after which the meta surface's publishes may name it. Built
+ * seal for one app and one workflow, or let it manage a workflow's
+ * schedules (./grants.ts: `app/grant`, accepted as a proposal), after which
+ * the meta surface's publishes may name it. Built
  * by `createStrut` into
  * `ctx.services.apps`; an embedder builds one with `createApps`.
  *
@@ -62,7 +64,7 @@ import { newestVersion, versionLabelOrder, type AppListEntry, type AppRecord, ty
 import type { GraphBackend } from "../graph/backend.js";
 import { buildApp, readBuildInfo, type BuildDeps, type BuildInfo, type BuildResult, type InstalledApp } from "./build.js";
 import { copyAppDir, isEmptyDir, isPreviewLabel, listAppFiles, reservedAppName, validateAppName } from "./files.js";
-import { memoryAppGrants, type AppGrant, type AppGrantStore } from "./grants.js";
+import { memoryAppGrants, type AppGrant, type AppGrantKind, type AppGrantStore } from "./grants.js";
 import { removeAppState } from "./state.js";
 import { checkAppGraph, registerAppGraph, type RegisteredGraph } from "./graph-types.js";
 import type { AppDatabases } from "./data.js";
@@ -397,11 +399,15 @@ export interface AppsCapability {
   grantsOf(name: string): Promise<AppGrant[]>;
   /** A PERSON's grant of a sealed workflow to one app — `app/grant` on an
    *  accepted proposal, or `POST /apps/:name/grants`. Refused for a workflow
-   *  that is not there or not sealed (a manifest grants that itself). */
-  grant(name: string, workflow: string, opts?: { by?: string; proposal?: string }): Promise<AppGrant>;
+   *  that is not there or not sealed (a manifest grants that itself). With
+   *  `kind: "automations"`, a workflow (or a `*` glob) whose schedules the
+   *  app's pages may manage: its `grants.automations` may name it. */
+  grant(name: string, workflow: string, opts?: { by?: string; proposal?: string; kind?: AppGrantKind }): Promise<AppGrant>;
   /** Take a grant back; false when there was none. The app's published
-   *  versions keep naming it, and their calls to it are refused. */
-  revoke(name: string, workflow: string): Promise<boolean>;
+   *  versions keep naming it: their calls to a sealed workflow are refused,
+   *  and a model's publish may no longer add an automations entry on its
+   *  strength (the active version's own entries it may keep). */
+  revoke(name: string, workflow: string, kind?: AppGrantKind): Promise<boolean>;
   /** Strut's template names. */
   templates(): Promise<string[]>;
   /** The build's dependencies, for a caller that builds elsewhere. */
@@ -676,12 +682,15 @@ export function createApps(deps: AppsDeps): AppsCapability {
    *  workflow a person granted `name` aside (./grants.ts). */
   const refusedGrants = async (manifest: AppManifest, name: string): Promise<string[]> => {
     const out: string[] = [];
+    // What the active version holds no model wrote: a person (or strut's
+    // seed, or a package install) did. Read once, when a rule below needs it.
+    let activeManifest: Promise<AppManifest | undefined> | undefined;
+    const activeOf = () => (activeManifest ??= workspace.getApp(name).then((r) => r?.manifest, () => undefined));
     // Which host may call the app's tools, as whom, is a person's call (as
     // `peer:` on a workflow): plans/people-and-hosts.md §3. A model's
-    // version keeps what the active version has, or less: no model ever
-    // wrote that, so a person (or strut's seed) did.
+    // version keeps what the active version has, or less.
     if (manifest.hosts && Object.keys(manifest.hosts).length) {
-      const active = (await workspace.getApp(name).catch(() => null))?.manifest.hosts;
+      const active = (await activeOf())?.hosts;
       const added = hostsAdded(manifest.hosts, active);
       if (added.length) {
         out.push(
@@ -703,9 +712,21 @@ export function createApps(deps: AppsDeps): AppsCapability {
       if (sealed) out.push(`grants.steps: "${g}" ${sealed === g ? "is" : `reaches "${sealed}",`} sealed — a person may grant it (POST /apps); the meta surface may not (plans/apps.md §9)`);
     }
     // Managing schedules as the viewer is a person's grant, like a host (above):
-    // a publish through the person's door (POST /apps, a package install) carries it.
+    // a model's version names what the active version names (a glob covering
+    // a narrower entry), or what a person granted the app (./grants.ts, kind
+    // `automations`: `app/grant { automations }` on their yes). Anything more
+    // waits for that grant.
     if (manifest.grants.automations.length) {
-      out.push(`grants.automations: only a person may let an app manage schedules (they run workflows unattended, as their owner) — drop the key and say in your reply that ${name} needs grants.automations: [${manifest.grants.automations.join(", ")}]; a person publishes it (POST /apps)`);
+      const granted = (await grants.list(name)).filter((g) => g.kind === "automations").map((g) => g.workflow);
+      const approved = [...((await activeOf())?.grants.automations ?? []), ...granted].map(globToRegExp);
+      const added = manifest.grants.automations.filter((w) => !approved.some((re) => re.test(w)));
+      if (added.length) {
+        const list = added.map((w) => JSON.stringify(w)).join(", ");
+        out.push(
+          `grants.automations: ${list} — only a person lets an app manage a workflow's schedules (they run unattended, as its owner), and neither the active version of ${name} nor a person's grant covers ${added.length === 1 ? "it" : "them"}. ` +
+            `Ask for it with app/grant { name: "${name}", automations: [${list}] }: a person approves it on a card (where you hold no app/grant, say in your reply that ${name} needs it: the assistant asks). Once approved, publish again`,
+        );
+      }
     }
     for (const wf of manifest.grants.workflows) {
       const flow = await workspace.getWorkflow(wf).catch(() => null);
@@ -1104,18 +1125,22 @@ export function createApps(deps: AppsDeps): AppsCapability {
 
     async grant(name, workflow, opts) {
       validateAppName(name);
-      const flow = await workspace.getWorkflow(workflow).catch(() => null);
-      if (!flow) throw new Error(`no workflow "${workflow}" on this strut server`);
-      if (!flow.sealed) throw new Error(`"${workflow}" is not sealed: an app's manifest grants it in grants.workflows, no person's grant needed`);
+      const automations = opts?.kind === "automations";
+      if (!automations) {
+        const flow = await workspace.getWorkflow(workflow).catch(() => null);
+        if (!flow) throw new Error(`no workflow "${workflow}" on this strut server`);
+        if (!flow.sealed) throw new Error(`"${workflow}" is not sealed: an app's manifest grants it in grants.workflows, no person's grant needed`);
+      }
       return grants.add(name, {
         workflow,
+        ...(automations ? { kind: "automations" as const } : {}),
         at: (deps.now ? deps.now() : new Date()).toISOString(),
         ...(opts?.by ? { by: opts.by } : {}),
         ...(opts?.proposal ? { proposal: opts.proposal } : {}),
       });
     },
 
-    revoke: (name, workflow) => grants.remove(name, workflow),
+    revoke: (name, workflow, kind) => grants.remove(name, workflow, kind),
 
     async templates() {
       const { readdir } = await import("node:fs/promises");

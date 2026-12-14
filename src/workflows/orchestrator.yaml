@@ -468,7 +468,8 @@ params:
   # Tools among the grants that need the PERSON's approval
   # (plans/proposals.md): a call records a proposal instead of running the
   # step, and strut runs it when they accept. Strut's own: app/grant (an
-  # app's pages talking to this assistant, src/apps/grants.ts),
+  # app's pages talking to this assistant, or managing schedules,
+  # src/apps/grants.ts),
   # app/make-public (an app in the public view, an admin's yes),
   # package/install (someone's code into this strut), package/commit (this
   # server's edits pushed to a repo) and remote/buy-credit
