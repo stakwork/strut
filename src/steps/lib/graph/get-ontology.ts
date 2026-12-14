@@ -9,7 +9,13 @@ import { keptTypes, withoutPrivate } from "../../../graph/scope.js";
  *  node types by (lowercased) domain ("ungrouped" for null), derive the
  *  sorted domains list, and optionally append deduped compact edge triples
  *  sorted by edge_type. */
-function buildOntologyPayload(schemaData: any, includeEdges: boolean, includeAttributes: boolean, kept: ReadonlyMap<string, string> = new Map()) {
+function buildOntologyPayload(
+  schemaData: any,
+  includeEdges: boolean,
+  includeAttributes: boolean,
+  kept: ReadonlyMap<string, string> = new Map(),
+  includeRaw = false,
+) {
   const schemas: any[] = schemaData?.schemas ?? [];
   const rawEdges: any[] = schemaData?.edges ?? [];
   // The types a search must name (or name the domain of) to find: their own
@@ -17,8 +23,8 @@ function buildOntologyPayload(schemaData: any, includeEdges: boolean, includeAtt
   const named = new Set(untypedOut(schemas.filter((s: any) => typeof s.type === "string" && !s.is_deleted))?.types ?? []);
 
   const nodeTypes = schemas
-    // Thing is the hidden root, never a type to file a node under.
-    .filter((s: any) => s.type && s.type !== "*" && s.type !== THING_TYPE && !s.is_deleted)
+    // Thing is the hidden root, never a type to file a node under (shown when include_raw is set).
+    .filter((s: any) => s.type && s.type !== "*" && (includeRaw || (s.type !== THING_TYPE && !s.is_deleted)))
     .map((s: any) => {
       const td = (s.type_description as string) ?? "";
       const desc = (s.description as string) ?? "";
@@ -32,6 +38,10 @@ function buildOntologyPayload(schemaData: any, includeEdges: boolean, includeAtt
         ...(includeAttributes && {
           attributes: (s.attributes ?? {}) as Record<string, string>,
           inherited_attributes: (s.inherited_attributes ?? {}) as Record<string, string>,
+        }),
+        ...(includeRaw && {
+          raw: s,
+          ...(s.is_deleted ? { is_deleted: true } : {}),
         }),
       };
     });
@@ -49,7 +59,7 @@ function buildOntologyPayload(schemaData: any, includeEdges: boolean, includeAtt
   const edgeSeen = new Set<string>();
   const edges: Array<{ edge_type: string; source_type: string; target_type: string }> = [];
   for (const e of rawEdges) {
-    if (e.source_type === THING_TYPE || e.target_type === THING_TYPE) continue;
+    if (!includeRaw && (e.source_type === THING_TYPE || e.target_type === THING_TYPE)) continue;
     const triple = { edge_type: e.edge_type as string, source_type: e.source_type as string, target_type: e.target_type as string };
     const key = `${triple.edge_type}|${triple.source_type}|${triple.target_type}`;
     if (!edgeSeen.has(key)) {
@@ -101,15 +111,30 @@ export default defineStep({
         "Include each node type's attribute schema maps (`attributes` and `inherited_attributes`). " +
         "Off by default to keep the payload lean. A `?` prefix on a value type (e.g. '?string') means optional.",
       ),
+    include_raw: z
+      .boolean()
+      .optional()
+      .default(false)
+      .describe(
+        "Include the unfiltered raw schema envelope as stored in the graph (core properties, Thing root, deleted schemas). " +
+        "Off by default to keep the payload lean.",
+      ),
   }),
   output: z.any(),
   async run(cfg, ctx) {
     try {
       const b = await graphCtx(ctx as StepContext<StrutCapabilities>);
       const domains = cfg.domains?.split(",").map((d) => d.trim()).filter(Boolean);
+      const includeRaw = cfg.include_raw ?? false;
       // Another package's private domains are not this caller's to see (src/graph/scope.ts).
-      const data = withoutPrivate(b, await b.reader.listSchemas(domains && domains.length ? { domains } : {}));
-      return buildOntologyPayload(data, cfg.include_edges ?? false, cfg.include_attributes ?? false, keptTypes(b, data.schemas));
+      const data = withoutPrivate(
+        b,
+        await b.reader.listSchemas({
+          ...(domains && domains.length ? { domains } : {}),
+          ...(includeRaw ? { includeDeleted: true } : {}),
+        }),
+      );
+      return buildOntologyPayload(data, cfg.include_edges ?? false, cfg.include_attributes ?? false, keptTypes(b, data.schemas), includeRaw);
     } catch (e) {
       return errText("graph/get-ontology", e);
     }
