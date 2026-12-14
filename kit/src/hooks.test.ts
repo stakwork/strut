@@ -859,7 +859,8 @@ describe("useAppState: what this viewer's page remembers", () => {
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
     try {
       document.dispatchEvent(new Event("visibilitychange"));
-      await until(() => calls.length === 2, "flushed on hidden", 500);
+      // Well inside the batch delay, so only the hidden page can have sent it.
+      await until(() => calls.length === 2, "flushed on hidden", APP_STATE_WRITE_MS / 5);
       assert.deepEqual(calls[1], { type: APP_STATE_STEP, config: { set: { draft: "hello" } } });
     } finally {
       if (desc) Object.defineProperty(document, "visibilityState", desc);
