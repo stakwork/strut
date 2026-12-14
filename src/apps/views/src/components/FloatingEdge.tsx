@@ -1,7 +1,47 @@
 import { BaseEdge, EdgeLabelRenderer, getStraightPath, useInternalNode, type Edge, type EdgeProps, type InternalNode } from "@xyflow/react";
+import { edgeArrowBadgeOnLine, type EdgeArrowBadge } from "../lib/node-graph-layout";
 
 interface FloatingEdgeData extends Record<string, unknown> {
   offset?: number;
+}
+
+/** Circular directional chevron badge placed along an edge line and rotated to its tangent. */
+export function EdgeDirectionCircle({
+  badge,
+  color,
+  edgeType,
+  radius = 9.5,
+  opacity,
+}: {
+  badge: EdgeArrowBadge;
+  color?: string;
+  edgeType?: string;
+  radius?: number;
+  opacity?: number;
+}) {
+  const fill = color ? `color-mix(in oklab, ${color} 14%, var(--background))` : "var(--background)";
+  const border = color ? `color-mix(in oklab, ${color} 55%, var(--border))` : "var(--border)";
+  const chevron = color ? `color-mix(in oklab, ${color} 80%, var(--foreground))` : "var(--foreground)";
+  return (
+    <g
+      data-testid="edge-direction-badge"
+      data-edge-type={edgeType || undefined}
+      data-angle={Math.round(badge.angle)}
+      transform={`translate(${badge.x}, ${badge.y}) rotate(${badge.angle})`}
+      opacity={opacity}
+      className="pointer-events-none"
+    >
+      <circle r={radius} fill={fill} stroke={border} strokeWidth={1.5} />
+      <path
+        d="M -2.2 -3.8 L 2.6 0 L -2.2 3.8"
+        fill="none"
+        stroke={chevron}
+        strokeWidth={1.9}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </g>
+  );
 }
 
 /** Where the line from `a`'s centre towards `b`'s centre leaves `a`'s box. */
@@ -20,19 +60,12 @@ function border(a: InternalNode, b: InternalNode): { x: number; y: number } {
   return { x: ax + dx * t, y: ay + dy * t };
 }
 
-function directionArrow(from: { x: number; y: number }, to: { x: number; y: number }): string {
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-  if (Math.abs(dx) >= Math.abs(dy)) return dx >= 0 ? "→" : "←";
-  return dy >= 0 ? "↓" : "↑";
-}
-
 /**
  * A straight edge between two nodes' borders, whichever side faces the
  * other — nodes placed round a ring never meet top-to-bottom, so a
  * handle-to-handle edge loops round them.
  */
-export function FloatingEdge({ id, source, target, markerEnd, style, label, data }: EdgeProps<Edge<FloatingEdgeData>>) {
+export function FloatingEdge({ id, source, target, style, label, data }: EdgeProps<Edge<FloatingEdgeData>>) {
   const s = useInternalNode(source);
   const t = useInternalNode(target);
   if (!s || !t) return null;
@@ -52,21 +85,24 @@ export function FloatingEdge({ id, source, target, markerEnd, style, label, data
     }
   }
   const [path, lx, ly] = getStraightPath({ sourceX: from.x, sourceY: from.y, targetX: to.x, targetY: to.y });
-  const arrow = directionArrow(from, to);
+  const color = typeof style?.stroke === "string" ? style.stroke : undefined;
+  const text = typeof label === "string" ? label : "";
+  const badge = edgeArrowBadgeOnLine(from, to, lx, ly, text);
+  const edgeOpacity = typeof style?.opacity === "number" ? style.opacity : undefined;
   return (
     <>
-      <BaseEdge id={id} path={path} {...(markerEnd ? { markerEnd } : {})} {...(style ? { style } : {})} />
-      {label ? (
+      <BaseEdge id={id} path={path} {...(style ? { style } : {})} />
+      <EdgeDirectionCircle badge={badge} color={color} edgeType={text} radius={8} opacity={edgeOpacity} />
+      {text ? (
         <EdgeLabelRenderer>
           <span
-            className="nodrag nopan absolute inline-flex items-center gap-0.5 rounded bg-background px-1 text-[10px] text-muted-foreground"
+            className="nodrag nopan absolute rounded bg-background px-1 text-[10px] text-muted-foreground"
             style={{
               transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)`,
-              opacity: typeof style?.opacity === "number" ? style.opacity : undefined,
+              opacity: edgeOpacity,
             }}
           >
-            <span>{label}</span>
-            <span aria-hidden="true">{arrow}</span>
+            {text}
           </span>
         </EdgeLabelRenderer>
       ) : null}

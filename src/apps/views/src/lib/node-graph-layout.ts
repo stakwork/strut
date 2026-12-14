@@ -18,6 +18,118 @@ export const COL_GAP = 152;
 export const EDGE_ANCHOR_INSET = 12;
 export const EDGE_ANCHOR_STEP = 22;
 
+export interface EdgeArrowBadge {
+  x: number;
+  y: number;
+  /** Angle in degrees (0 = right, 90 = down, -90 = up, 180 = left) along source -> target. */
+  angle: number;
+}
+
+const EDGE_BADGE_RADIUS = 10;
+const EDGE_BADGE_GAP = 6;
+const EDGE_PILL_HALF_HEIGHT = 11;
+
+function pillHalfWidth(label: string): number {
+  if (!label) return 0;
+  return Math.min(120, Math.max(40, label.length * 6.5 + 16)) / 2;
+}
+
+function clearsLabelPill(x: number, y: number, lx: number, ly: number, halfW: number, halfH: number): boolean {
+  if (halfW <= 0) return true;
+  const qx = Math.max(0, Math.abs(x - lx) - halfW);
+  const qy = Math.max(0, Math.abs(y - ly) - halfH);
+  return Math.hypot(qx, qy) >= EDGE_BADGE_RADIUS + EDGE_BADGE_GAP;
+}
+
+/**
+ * Sample a cubic Bezier SVG path (`M x0,y0 C cx1,cy1 cx2,cy2 x1,y1`) to place a
+ * circular directional arrow badge on the curve above the word label pill, aligned
+ * with the curve's tangent in the source -> target direction.
+ */
+export function edgeArrowBadgeOnCubicBezier(
+  path: string,
+  lx: number,
+  ly: number,
+  label = "",
+): EdgeArrowBadge | null {
+  const m = path.match(
+    /^M\s*([-\d.eE]+)[,\s]+([-\d.eE]+)\s*C\s*([-\d.eE]+)[,\s]+([-\d.eE]+)[,\s]+([-\d.eE]+)[,\s]+([-\d.eE]+)[,\s]+([-\d.eE]+)[,\s]+([-\d.eE]+)/,
+  );
+  if (!m) return null;
+  const [x0, y0, cx1, cy1, cx2, cy2, x1, y1] = m.slice(1, 9).map(Number) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  if (![x0, y0, cx1, cy1, cx2, cy2, x1, y1].every(Number.isFinite)) return null;
+
+  const evalAt = (t: number) => {
+    const u = 1 - t;
+    const x = u * u * u * x0 + 3 * u * u * t * cx1 + 3 * u * t * t * cx2 + t * t * t * x1;
+    const y = u * u * u * y0 + 3 * u * u * t * cy1 + 3 * u * t * t * cy2 + t * t * t * y1;
+    const dx = 3 * u * u * (cx1 - x0) + 6 * u * t * (cx2 - cx1) + 3 * t * t * (x1 - cx2);
+    const dy = 3 * u * u * (cy1 - y0) + 6 * u * t * (cy2 - cy1) + 3 * t * t * (y1 - cy2);
+    return { x, y, dx, dy };
+  };
+
+  const halfW = pillHalfWidth(label);
+  if (halfW <= 0) {
+    const mid = evalAt(0.5);
+    return { x: mid.x, y: mid.y, angle: (Math.atan2(mid.dy, mid.dx) * 180) / Math.PI };
+  }
+
+  // Step toward whichever end lies above the label (smaller y); for nearly flat edges, step toward target.
+  const dir = y0 < y1 - 4 ? -1 : 1;
+  let chosen = evalAt(dir < 0 ? 0.16 : 0.84);
+  for (let i = 1; i <= 34; i++) {
+    const t = 0.5 + dir * i * 0.01;
+    const pt = evalAt(t);
+    if (clearsLabelPill(pt.x, pt.y, lx, ly, halfW, EDGE_PILL_HALF_HEIGHT)) {
+      chosen = pt;
+      break;
+    }
+  }
+  return { x: chosen.x, y: chosen.y, angle: (Math.atan2(chosen.dy, chosen.dx) * 180) / Math.PI };
+}
+
+/**
+ * Place a circular directional arrow badge along a straight edge segment (`from` -> `to`)
+ * above the word label pill (or toward target on flat edges), aligned with the edge direction.
+ */
+export function edgeArrowBadgeOnLine(
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  lx: number,
+  ly: number,
+  label = "",
+): EdgeArrowBadge {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const halfW = pillHalfWidth(label);
+  if (halfW <= 0) return { x: lx, y: ly, angle };
+
+  const dir = from.y < to.y - 4 ? -1 : 1;
+  let chosenX = from.x + dx * (dir < 0 ? 0.18 : 0.82);
+  let chosenY = from.y + dy * (dir < 0 ? 0.18 : 0.82);
+  for (let i = 1; i <= 32; i++) {
+    const t = 0.5 + dir * i * 0.01;
+    const x = from.x + dx * t;
+    const y = from.y + dy * t;
+    if (clearsLabelPill(x, y, lx, ly, halfW, EDGE_PILL_HALF_HEIGHT)) {
+      chosenX = x;
+      chosenY = y;
+      break;
+    }
+  }
+  return { x: chosenX, y: chosenY, angle };
+}
+
 export interface LayoutNodeInput {
   ref_id: string;
   node_type: string;
