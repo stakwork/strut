@@ -174,7 +174,8 @@ export const STRUT_CONCEPTS: ConceptSet = {
   legacyPrefixes: ["lab/builder/concepts/", "lab/job/concepts/"],
   // `Worker Tasks`: work by people, strut's until 2026-12; the package
   // that holds the Workers app ships it now (src/apps/workers-app.ts).
-  retired: ["Workflow Build.md", "Job App.md", "Worker Tasks.md"],
+  // `HTML Artifact Design Style`: retired from strut's seeded Concepts.
+  retired: ["Workflow Build.md", "Job App.md", "Worker Tasks.md", "HTML Artifact Design Style.md"],
 };
 
 /** The root page's name (src/concepts/personal/Personal.md). */
