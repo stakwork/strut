@@ -474,7 +474,7 @@ export function createWithdrawals(deps: WithdrawalsDeps): Withdrawals {
 
   const api: Withdrawals = {
     async withdraw(o) {
-      if (o.purpose === "worker") throw new WithdrawError(400, "worker_send", "a worker's payout is their own withdrawal (task/withdraw, POST /visitors/withdraw), never an admin's send");
+      if (o.purpose === "worker") throw new WithdrawError(400, "worker_send", "a worker's payout is their own withdrawal (their page's Withdraw, POST /visitors/withdraw), never an admin's send");
       let inv;
       try {
         inv = decodeBolt11(o.invoice);

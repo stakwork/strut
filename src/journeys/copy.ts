@@ -15,9 +15,9 @@
  *   one of a package's apps), each installed from the server's own release
  *   of it, and a graph of its own (a LadybugDB file) when one of them keeps
  *   graph types: the server's graph is never the copy's.
- * - The SEED: task types copied from the server (and the workflow each
- *   starts), the personas granted them; each package's own setup, by its
- *   `provides.journey` steps (./package-seed.ts); files and app state.
+ * - The SEED: each package's own setup, by its `provides.journey` steps
+ *   (./package-seed.ts), with the kinds of work the journey names handed to
+ *   the package that answers `human`; files and app state.
  * - Model calls through a `Recorder` (./recorded.ts). Pay, tasks, ledgers
  *   and app databases are the copy's own, gone with it — and so is its
  *   DATA ROOT (`ctx.dataRoot`, `STRUT_DATA_ROOT`), where steps keep data
@@ -41,7 +41,6 @@ import yaml from "js-yaml";
 import { inProcessRequest } from "../auth.js";
 import type { StrutFetch } from "../browser/service.js";
 import type { Upstream, WorkspaceStore } from "../workspace.js";
-import type { TaskTypeInput } from "../tasks/tasks.js";
 import { pathInside } from "../links.js";
 import { PERSONAS, type Journey, type Persona } from "./journey.js";
 import type { Recorder } from "./recorded.js";
@@ -244,13 +243,7 @@ export async function openCopy(
       }
     }
 
-    // ── Task types, from the server, and the personas they invite.
     const seed = o.journey.seed ?? {};
-    for (const t of closure.taskTypes) {
-      const name = String(t["name"]);
-      await call("PUT", `/tasks/types/${encodeURIComponent(name)}`, typeInput(t));
-      for (const p of Object.values(personas)) if (p.invited) await call("PUT", `/tasks/workers/${encodeURIComponent(p.actor)}/grants/${encodeURIComponent(name)}`, {});
-    }
     for (const [to, file] of Object.entries(seed.files ?? {})) {
       const at = pathInside(copy.dataDir, to);
       await mkdir(dirname(at), { recursive: true });
@@ -321,7 +314,6 @@ interface CopyClosure {
   /** Custom steps the workflows reach: the server's, run as they are now. */
   steps: Set<string>;
   /** Task types as the server lists them, or as the journey writes them. */
-  taskTypes: Array<Record<string, unknown>>;
   /** The journey's own workflows (`seed.workflows`), as written in its fixtures. */
   seedWorkflows: Map<string, string>;
   /** The server's packages the journey reaches, installed in the copy. */
@@ -333,7 +325,7 @@ interface CopyClosure {
 }
 
 async function closureOf(source: JourneySource, apps: CopiedApp[], journey: Journey, fixtures: string): Promise<CopyClosure> {
-  const out: CopyClosure = { apps: [], workflows: new Map(), steps: new Set(), taskTypes: [], seedWorkflows: new Map(), packages: [], setups: new Map() };
+  const out: CopyClosure = { apps: [], workflows: new Map(), steps: new Set(), seedWorkflows: new Map(), packages: [], setups: new Map() };
   /** The packages an app's work is (`worker:`). */
   const workers = new Set<string>();
   for (const [name, file] of Object.entries(journey.seed?.workflows ?? {})) {
@@ -405,23 +397,8 @@ async function closureOf(source: JourneySource, apps: CopiedApp[], journey: Jour
     }
     out.setups.set(p.package, setup);
   }
-  if (provider && wanted.length) return out;
-  let types: Array<Record<string, unknown>> | undefined;
-  for (const want of wanted) {
-    let t: Record<string, unknown> | undefined;
-    if (typeof want === "string") {
-      if (!types) {
-        const res = await source.request("/tasks/types");
-        if (!res.ok) throw new Error(`journey copy: this server's task types could not be read (${res.status})`);
-        types = ((await res.json()) as { types: Array<Record<string, unknown>> }).types;
-      }
-      t = types.find((x) => x["name"] === want);
-      if (!t) throw new Error(`journey copy: no task type "${want}" on this server`);
-    } else t = want;
-    // The workflows it starts: the journey's own, or the server's.
-    const starts = [t["standing"], t["round"], t["onGroupSubmit"]].flatMap((w) => (w && typeof w === "object" && "workflow" in w ? [String(w.workflow)] : []));
-    await lockOf(starts.filter((w) => !out.seedWorkflows.has(w)));
-    out.taskTypes.push(t);
+  if (wanted.length && !provider) {
+    throw new Error("journey copy: seed.task_types names kinds of work, and nothing this journey opens reaches a package that answers the human step and sets itself up for a journey (provides.human and provides.journey in its strut.yaml)");
   }
   return out;
 }
@@ -449,24 +426,3 @@ async function guard(source: JourneySource, closure: CopyClosure): Promise<void>
   if (findings.length) throw new LiveDataError(findings);
 }
 
-/** A type's fields the copy takes as the server has them. */
-const COPIED = ["app", "answer", "title", "intro", "leaseSeconds", "withinHours", "enabled", "starter", "retake", "pick", "paySats", "payUnit", "payPer", "holdHours", "payOn", "limits", "copies", "attachments", "standing", "round", "onGroupSubmit", "check", "keep"] as const satisfies ReadonlyArray<keyof TaskTypeInput>;
-/** The ones it sets itself: no tests (they are the server's), closed (only
- *  the personas it grants take tasks), no owner (the server's owners have no
- *  account in the copy, so its pay is the house's). */
-const SET_HERE = ["tests", "open", "owner"] as const satisfies ReadonlyArray<keyof TaskTypeInput>;
-/** Every field a type takes is copied or set here: a field added to
- *  `TaskTypeInput` and not here fails to compile, so the copy never drops a
- *  setting the app depends on (`keep`, `payPer` and `payUnit` were). */
-type FieldsMissed = Exclude<keyof TaskTypeInput, (typeof COPIED)[number] | (typeof SET_HERE)[number]>;
-const everyTypeField: [FieldsMissed] extends [never] ? true : FieldsMissed = true;
-void everyTypeField;
-
-/** A task type as the server lists it → what `PUT /tasks/types/:name` takes. */
-function typeInput(t: Record<string, unknown>): Record<string, unknown> {
-  const out: Record<string, unknown> = {};
-  for (const k of COPIED) if (t[k] !== undefined) out[k] = t[k];
-  out["tests"] = null;
-  out["open"] = false;
-  return out;
-}

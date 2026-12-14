@@ -848,20 +848,17 @@ export function useGraphChanges(types: readonly string[] | undefined, opts: UseG
 // A worker app draws tasks: a `human` step in a workflow made one, a signed-in
 // worker the app's page shows takes it, answers it, and the run goes on. The
 // worker is always the page's viewer — the steps read it from the session,
-// never from the page. Grant `task/next`, `task/submit`, `task/skip`,
-// `task/file` and `task/me` in app.yaml's `grants.steps` (`task/history` for
-// a list of what they did, `task/withdraw` to take their earnings out,
-// `task/list` for a list of tasks they pick from, `task/save` for a KEPT type's
-// task, saved to as they go: `useKept`). A page whose app.yaml names a
-// package (`worker: acme/work`) calls that package's worker steps instead,
-// `acme/work/next` and so on (`useWorkerSteps`), and grants those.
-
-/** Strut's own worker steps (`task/*`). */
-export const TASK_STEPS: WorkerSteps = workerSteps();
+// never from the page. The work is a package's, the one that answers the
+// `human` step on the server: the page's app.yaml names it (`worker:
+// acme/work`) and grants its worker steps in `grants.steps`:
+// `acme/work/next`, `submit`, `skip`, `file` and `me` (`history` for a list
+// of what they did, `withdraw` to take their earnings out, `list` for a
+// list of tasks they pick from, `save` for work saved as it goes:
+// `useKept`). A page that names no package has no worker steps, and a
+// worker hook says so (`no_worker:`).
 
 /** The worker steps this page calls: those of the package its app.yaml
- *  names (`worker:`), else strut's own `task/*` (`TASK_STEPS`). Every worker
- *  hook calls through these. */
+ *  names (`worker:`). Every worker hook calls through these. */
 export function useWorkerSteps(): WorkerSteps {
   return useMemo(() => workerSteps(workerPackage()), []);
 }

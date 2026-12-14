@@ -5,7 +5,8 @@
  * Lightning address and an amount — to `POST /visitors/withdraw`, signed by
  * that key over a fresh challenge. The session says who; the signature says
  * the holder of their key asked for this destination. The page's own
- * `task/withdraw` still takes an amount and nothing else.
+ * withdraw step (its package's, through the payouts door) still takes an
+ * amount and nothing else.
  *
  * The pay is written to the ledger directly, as payout-routes.test.ts does;
  * the checks behind the route are payouts.test.ts's.
@@ -19,16 +20,13 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createStrut } from "../createStrut.js";
 import { WorkspaceManager } from "../workspace.js";
 import { MemoryRunStore } from "../store.js";
-import { RUN_STEP_FLOW } from "../run-step.js";
 import type { HttpCapability } from "../capabilities.js";
-import { encodeBolt11 } from "../payments/bolt11.js";
-import { FakePayer, FakeWallet } from "../payments/fake-wallet.js";
-import { lightningCapability } from "../payments/lightning.js";
-import { payoutMessage } from "../payments/payouts.js";
-import { WALLET_ENV } from "../payments/settings.js";
+import { encodeBolt11 } from "./bolt11.js";
+import { FakePayer, FakeWallet } from "./fake-wallet.js";
+import { lightningCapability } from "./lightning.js";
+import { payoutMessage } from "./payouts.js";
+import { WALLET_ENV } from "./settings.js";
 import { p256Key, p256Sign, setEnv, sphinxSignIn } from "../test-util/public-door.js";
-import withdrawStep from "../steps/lib/task/withdraw.js";
-import meStep from "../steps/lib/task/me.js";
 
 const KEY = "browser-withdraw-key";
 const json = { "content-type": "application/json" };
@@ -84,7 +82,6 @@ describe("a browser key's withdrawal on a server (plans/browser-workers.md)", ()
       autoResume: false,
       services: { lightning: lightningCapability(wallet) } as never,
       payments: { rate: async () => RATE, payer, http },
-      tasks: { now: () => now },
     });
     await (await strut.ledger()).deposit({ msat: 100_000_000, paymentHash: "seed", at: T0 - HOUR });
     // Who may sign in: this browser's key, and a Sphinx account.
@@ -132,13 +129,11 @@ describe("a browser key's withdrawal on a server (plans/browser-workers.md)", ()
     });
     return { status: res.status, body: (await res.json()) as Record<string, any> };
   };
-  /** A worker step's own call on the app door, as a page's is: the worker's calls and their own payouts door. */
-  const workerCtx = (actor: string) => ({ app: { name: "workers", version: "v1" }, actor, workflow: RUN_STEP_FLOW, services: { tasks: strut.tasks.worker, payouts: strut.payouts.of(actor) } });
 
   it("an invoice, signed by the key that signed them in, is paid: the amount is the invoice's, and the fee the worker's", async () => {
     const w = await browser();
-    const me = (await meStep.run({}, workerCtx(w.actor) as never)) as { payout: Record<string, unknown> };
-    assert.deepEqual([me.payout["on"], me.payout["to"]], [true, "lightning"], "task/me says the host asks where it goes");
+    const me = (await strut.payouts.of(w.actor).view()) as unknown as { payout: Record<string, unknown> };
+    assert.deepEqual([me.payout["on"], me.payout["to"]], [true, "lightning"], "their payouts door says the host asks where it goes");
     const inv = invoice(2_000_000);
     const got = await withdraw(w, { invoice: inv.invoice });
     assert.equal(got.status, 200, JSON.stringify(got.body));
@@ -148,7 +143,7 @@ describe("a browser key's withdrawal on a server (plans/browser-workers.md)", ()
     const list = (await (await req("/tasks/payouts", { headers: keyed })).json()) as { payouts: Array<Record<string, unknown>> };
     assert.deepEqual(list.payouts.map((p) => [p["key"], p["worker"], p["address"], p["state"]]), [[inv.hash, w.actor, inv.invoice, "paid"]]);
     // The page's own step still names only an amount, and is told where to go.
-    await assert.rejects(withdrawStep.run({ msat: 2_000_000 }, workerCtx(w.actor) as never), /no_address: .*host asks you for a Lightning invoice/);
+    await assert.rejects(strut.payouts.of(w.actor).withdraw({ msat: 2_000_000 }), /no_address: .*host asks you for a Lightning invoice/);
   });
 
   it("the session alone moves nothing: no session, another key, another destination, a spent or foreign challenge, and a Sphinx sign-in are refused", async () => {

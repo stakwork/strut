@@ -67,8 +67,8 @@ export function inProcessDoor(send: (req: Request, actor?: string) => Promise<Re
   });
 }
 
-/** What the `staff/*` door reaches (plans/human-steps.md §9.3): `/tasks…`. */
-export const STAFF_ROUTES = /^\/tasks(\/|\?|$)/;
+/** What the `staff/payout*` door reaches: `/tasks/payouts…` (src/payments/payout-routes.ts). */
+export const STAFF_ROUTES = /^\/tasks\/payouts(\/|\?|$)/;
 /** What the `earnings/*` door reaches: `/earnings…`, `/remote/credit`, `/remote/purchases`. */
 export const EARNINGS_ROUTES = /^\/(earnings|remote\/credit|remote\/purchases)(\/|\?|$)/;
 

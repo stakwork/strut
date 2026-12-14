@@ -24,10 +24,12 @@
  * recorded (./graph-types.ts), on Neo4j and on a LadybugDB file alike; on
  * the filesystem workspace, which has no graph, it does not build.
  *
- * An app that declares task types (`tasks:`, src/tasks/app-types.ts) has
- * them checked at every build and made or updated at publish, before the
- * version is recorded — in the task store, or, for an app on a package
- * (`worker:`), by that package; without `taskTypes` it does not build.
+ * An app that declares kinds of work (`tasks:`) names the package whose
+ * work they are (`worker:`, src/human-provider.ts): they are checked at
+ * every build and handed to that package at publish, before the version is
+ * recorded; without `taskTypes` it does not build. A page that grants a
+ * `task/*` step is one written for the task store strut once kept, and
+ * does not build either.
  *
  * An app's own SQLite (./data.ts, plans/apps.md §4.4): a publish applies the
  * directory's `db/*.sql` migrations to the app's database after the build
@@ -211,8 +213,8 @@ export type AppPublishResult =
     }
   | { ok: false; errors: string[]; warnings: string[] };
 
-/** Where an app's `tasks:` go (src/tasks/app-types.ts): the task store, or
- *  the package an app on a package (`worker:`) names. */
+/** Where an app's `tasks:` go: the package it names (`worker:`,
+ *  src/human-provider.ts). */
 export interface AppTaskTypes {
   /** What is wrong with what `manifest` declares, one line each. */
   check(manifest: AppManifest, app?: string): Promise<string[]>;
@@ -430,8 +432,8 @@ export interface AppsDeps {
   /** The graph an app's declared types are checked against and registered
    *  on (./graph-types.ts). Absent: an app that declares any does not build. */
   graph?: GraphBackend;
-  /** The task store an app's `tasks:` are checked against and saved in
-   *  (src/tasks/app-types.ts). Absent: an app that declares any does not build. */
+  /** The package an app's `tasks:` are checked against and handed to
+   *  (src/human-provider.ts). Absent: an app that declares any does not build. */
   taskTypes?: AppTaskTypes;
   /** A person's grants of sealed workflows (./grants.ts). Default: in memory. */
   grants?: AppGrantStore;
@@ -659,16 +661,25 @@ export function createApps(deps: AppsDeps): AppsCapability {
   };
 
   /** What a build checks of the manifest: the graph types (./graph-types.ts),
-   *  the task types (src/tasks/app-types.ts) and the granted steps a
-   *  visitor cannot run (`pastVisitor`). */
+   *  the kinds of work it declares (src/human-provider.ts), a grant of a
+   *  step of the task store strut once kept, and the granted steps a visitor
+   *  cannot run (`pastVisitor`). */
   const manifestCheck = async (manifest: AppManifest, name?: string) => {
     const graph = await checkAppGraph(manifest, deps.graph, name);
     const tasks = !Object.keys(manifest.tasks ?? {}).length
       ? []
       : deps.taskTypes
         ? await deps.taskTypes.check(manifest, name)
-        : [`${MANIFEST_FILE}: tasks: this strut server keeps no task store, so an app here declares no task types`];
-    return { errors: [...graph.errors, ...tasks], warnings: [...graph.warnings, ...(await pastVisitor(manifest))] };
+        : [`${MANIFEST_FILE}: tasks: this strut server hands no kinds of work to a package, so an app here declares none`];
+    // A worker's page calls its package's worker steps: `task/*` were the
+    // steps of a task store strut no longer keeps.
+    const old = manifest.grants.steps.filter((t) => t.startsWith("task/"));
+    const gone = old.length
+      ? [
+          `${MANIFEST_FILE}: grants.steps: ${old.join(", ")} ${old.length === 1 ? "is" : "are"} not ${old.length === 1 ? "a step" : "steps"} here — work by people is a package's: name it (worker: <publisher>/<name>) and grant its steps (<publisher>/<name>/${old[0]!.slice("task/".length)})`,
+        ]
+      : [];
+    return { errors: [...graph.errors, ...tasks, ...gone], warnings: [...graph.warnings, ...(await pastVisitor(manifest))] };
   };
 
   /** The check a build of `dir` runs; nothing when its manifest does not

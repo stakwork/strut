@@ -178,7 +178,7 @@ export interface AppHostOptions {
   /** The package whose worker steps answer the page (its `worker:`,
    *  `<meta name="strut-worker">`): the account widget reads and withdraws
    *  through its `me` and `withdraw`, and the withdraw sheet answers its
-   *  `withdraw`, where they use strut's own `task/me` and `task/withdraw`. */
+   *  `withdraw`. Absent: the page is no worker's page, and neither is drawn. */
   worker?: string;
   /** The address of the page a person opens this app on — strut's own
    *  (`?app=<key>`), or the framing host's (./embed `embedPage`) — handed to
@@ -213,7 +213,7 @@ export interface AccountApi {
   /** The host's own `step_run` as the app's viewer (the grants and the visitor's
    *  rules apply as for the page); throws the refusal. Absent without the app's identity. */
   run?: (type: string, config: Record<string, unknown>) => Promise<unknown>;
-  /** The page's worker steps (`me`, `withdraw`): its package's, or strut's own `task/*`. */
+  /** The page's worker steps (`me`, `withdraw`): its package's. Absent on a page that names none. */
   steps?: WorkerSteps;
   /** The same sign-in flow the page's `useVisitor().signIn` draws (the sheet,
    *  Peel's wallet first); absent where the server offers no sign-in. */
@@ -616,8 +616,8 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   if (!win) throw new Error("the frame has no window yet");
   await bridge.connect(new PostMessageTransport(win, win));
   const identity = opts.identity;
-  /** The page's worker steps: its package's, or strut's own `task/*`. */
-  const steps = workerSteps(opts.worker);
+  /** The page's worker steps: its package's, when it names one. */
+  const steps = opts.worker ? workerSteps(opts.worker) : undefined;
   /** The host's own `step_run` as the app's viewer. */
   const stepRun = async (type: string, config: Record<string, unknown>): Promise<unknown> => {
     const r = (await client.request({ method: "tools/call", params: { name: "step_run", arguments: { type, config, app: identity } } })) as CallResult;
@@ -632,10 +632,10 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
   };
   // A visitor who signed in with this browser's key withdraws through the
   // host's sheet (plans/browser-workers.md): it reads what they may ask now,
-  // then asks them where it goes. The page's `task/withdraw` (or its
-  // package's `withdraw`) and the account widget's button are the one flow.
-  const onWithdraw = opts.visitor && identity ? opts.handlers.onWithdraw : undefined;
-  const hostWithdraw = onWithdraw
+  // then asks them where it goes. The page's own call of its package's
+  // `withdraw` and the account widget's button are the one flow.
+  const onWithdraw = opts.visitor && identity && steps ? opts.handlers.onWithdraw : undefined;
+  const hostWithdraw = onWithdraw && steps
     ? async (msat?: number): Promise<WithdrawAnswer | null> => {
         const me = (await stepRun(steps.me, {})) as { payout?: { minMsat?: number; maxMsat?: number }; rate?: { perBtc?: Record<string, number> } } | undefined;
         const maxMsat = typeof me?.payout?.maxMsat === "number" ? me.payout.maxMsat : 0;
@@ -650,7 +650,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
       }
     : undefined;
   /** Is this call the page's own withdrawal, which the host answers? */
-  const hostsWithdrawal = (p: CallParams) => !!hostWithdraw && isWithdrawal(p, steps.withdraw) && signedInWithKey(from);
+  const hostsWithdrawal = (p: CallParams) => !!hostWithdraw && !!steps && isWithdrawal(p, steps.withdraw) && signedInWithKey(from);
   // A visitor's page: every call passes through as it is, but a priced
   // launch is paid for here and sent again (./visitor-pay `callPaying`).
   // Set once connected — `connect` sets the plain forwarder — and still
@@ -721,7 +721,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
           return a ? creditOf(a.status, a.body) : null;
         },
         ...(identity ? { run: stepRun } : {}),
-        steps,
+        ...(steps ? { steps } : {}),
         ...(signInFlow ? { signIn: signInFlow } : {}),
         ...(hostWithdraw ? { withdraw: hostWithdraw } : {}),
       }

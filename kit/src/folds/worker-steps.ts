@@ -15,9 +15,14 @@ export type WorkerSteps = Readonly<Record<WorkerJob, string>>;
  *  with (src/apps/build.ts): the kit and the host read it there. */
 export const WORKER_META = "strut-worker";
 
-/** The worker's steps: `<worker>/<job>` for the package a page names,
- *  strut's own `task/<job>` without one. */
-export function workerSteps(worker?: string | null): WorkerSteps {
-  const base = worker?.trim() || "task";
+/** What a page that names no package is told when it calls a worker hook. */
+export const NO_WORKER = "no_worker: this page names no package for its worker steps — add `worker: <publisher>/<name>` to app.yaml (the package that answers the human step on this server) and grant its steps";
+
+/** The worker's steps: `<worker>/<job>` for the package a page names
+ *  (`worker:` in its app.yaml). A page that names none has none: this
+ *  throws `no_worker:`. */
+export function workerSteps(worker: string | null | undefined): WorkerSteps {
+  const base = worker?.trim();
+  if (!base) throw new Error(NO_WORKER);
   return Object.fromEntries(WORKER_JOBS.map((job) => [job, `${base}/${job}`])) as unknown as WorkerSteps;
 }

@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { inviteOf } from "../auth.js";
-import { TASKS_APP } from "../apps/tasks-seed.js";
+import { TASKS_APP } from "../apps/tasks-link.js";
 import { flow, step } from "../core.js";
 import { createStrut, type Strut } from "../createStrut.js";
 import { readPackage } from "../packages/format.js";
@@ -88,15 +88,13 @@ describe("the invite door", () => {
   });
   after(() => restoreEnv?.());
 
-  const setup = (online = [`${WORK}/tasks`, `${OTHER}/tasks`, TASKS_APP, "court"], o: { humanProvider?: string; takenBy?: Record<string, string> } = {}) => {
+  const setup = (online = [`${WORK}/tasks`, `${OTHER}/tasks`, TASKS_APP, "court"], o: { humanProvider?: string } = {}) => {
     const { payer, made } = daemon();
     const invites = createInvites({
       payer: async () => payer,
       inviteSats: async () => 100,
       publicApps: async () => online,
-      typeApp: async () => TASKS_APP,
       notes: memoryInviteNotes(),
-      ...(o.takenBy ? { takenBy: async (code: string) => o.takenBy![code] } : {}),
     });
     const door = invitesDoor({ invites: () => invites, base: () => BASE, ...(o.humanProvider ? { humanProvider: () => o.humanProvider } : {}) });
     const admin = (pkg: string) => door(pkg, { actor: "staff-1", app: { name: `${pkg}/desk`, admin: true } });
@@ -207,7 +205,6 @@ describe("the invite door", () => {
 
     assert.deepEqual((await person(WORK, "p256:ada").take()).invites.map((i) => i.code), [w.code]);
     assert.deepEqual((await person(OTHER, "p256:ada").take()).invites, [], "another package's door");
-    assert.equal(await invites.ofPerson("p256:ada"), undefined, "strut's task store gives nothing by a package's invite");
     const listed = (await admin(WORK).list()).invites.find((i) => i.code === w.code)!;
     assert.equal(listed.status, "active");
     assert.equal(listed.takenBy, "p256:ada");
@@ -219,20 +216,20 @@ describe("the invite door", () => {
   });
 
   it("strut's own invites count as the package's that answers human here: its admin lists and cancels them, a person comes in by one", async () => {
-    const takenBy: Record<string, string> = {};
-    const { admin, person, invites } = setup(undefined, { humanProvider: WORK, takenBy });
-    // Staff's, made before the package answered human: a Peel invite, one
-    // someone already came in by in strut's task store, and a web invite.
-    const peel = await invites.create({ base: BASE, types: ["is-it-a-bird"] });
-    const used = await invites.create({ base: BASE, types: ["is-it-a-bird"] });
-    takenBy[used.code] = "dan";
-    const web = await invites.create({ base: BASE, peel: false, name: "Cy", types: ["is-it-a-bird"] });
+    const { admin, person, invites, made } = setup(undefined, { humanProvider: WORK });
+    // Made by no package, while strut kept a task store of its own: a Peel
+    // invite, one someone already came in by back then (strut cancelled it
+    // at the daemon, for its sats), and a web invite.
+    const peel = await invites.create({ base: BASE });
+    const used = await invites.create({ base: BASE });
+    made.find((i) => i.code === used.code)!.status = "cancelled";
+    const web = await invites.create({ base: BASE, peel: false, name: "Cy" });
     const mine = await admin(WORK).create({ app: `${WORK}/tasks` });
     const theirs = await admin(OTHER).create({ app: `${OTHER}/tasks` });
 
     const listed = (await admin(WORK).list()).invites;
     assert.deepEqual(new Set(listed.map((i) => i.code)), new Set([peel.code, used.code, web.code, mine.code]), "strut's own beside its own, never another package's");
-    assert.equal(listed.find((i) => i.code === used.code)!.takenBy, "dan", "who came in by it in the task store");
+    assert.equal(listed.find((i) => i.code === used.code)!.status, "cancelled");
     assert.ok(listed.every((i) => !("types" in i) && !("type" in i)), "a package's view names no work");
     assert.deepEqual((await admin(OTHER).list()).invites.map((i) => i.code), [theirs.code], "only the package that answers human");
 
@@ -241,17 +238,15 @@ describe("the invite door", () => {
     assert.deepEqual(ada.invites.map((i) => [i.code, i.app]), [[peel.code, TASKS_APP]]);
     assert.deepEqual((await person(WORK, "bob").take({ token: tokenOf(peel.link!, TASKS_APP) })).invites, [], "nobody after her");
     assert.equal((await admin(WORK).list()).invites.find((i) => i.code === peel.code)!.takenBy, "ada");
-    // One someone came in by in the task store stays theirs.
+    // One someone came in by back then lets nobody in now: the daemon holds it no more.
     assert.deepEqual((await person(WORK, "bob").take({ token: tokenOf(used.link!, TASKS_APP) })).invites, []);
-    assert.deepEqual((await person(WORK, "dan").take({ token: tokenOf(used.link!, TASKS_APP) })).invites.map((i) => i.code), [used.code]);
     // Another package's door hands out none of them.
     assert.deepEqual((await person(OTHER, "eve").take({ token: tokenOf(used.link!, TASKS_APP) })).invites, []);
 
-    // Cy opens the web invite: its person comes in by it there, and strut's task store still gives its work.
+    // Cy opens the web invite: its person comes in by it there.
     const short = web.shortLink!.split("/public/i/")[1]!;
     assert.deepEqual(await invites.claimKey(short, "p256:cy"), { ok: true, person: "p256:cy" });
     assert.deepEqual((await person(WORK, "p256:cy").take()).invites.map((i) => [i.code, i.app]), [[web.code, TASKS_APP]]);
-    assert.deepEqual(await invites.ofPerson("p256:cy"), { code: web.code, app: TASKS_APP, types: ["is-it-a-bird"] });
 
     await assert.rejects(admin(OTHER).cancel(web.code), refused("unknown_invite"));
     assert.deepEqual(await admin(WORK).cancel(web.code), { code: web.code, status: "revoked" });
@@ -283,7 +278,7 @@ describe("a customer's own invites through the invite door", () => {
       await ledger.openAccount({ owner });
       await ledger.accountCredit({ owner, kind: "deposit", msat: 1_000_000, key: "seed" });
     }
-    const invites = createInvites({ payer: async () => payer, inviteSats: async () => 100, publicApps: async () => [app, `${OTHER}/tasks`], typeApp: async () => TASKS_APP, notes: memoryInviteNotes(), ledger: async () => ledger });
+    const invites = createInvites({ payer: async () => payer, inviteSats: async () => 100, publicApps: async () => [app, `${OTHER}/tasks`], notes: memoryInviteNotes(), ledger: async () => ledger });
     const door = invitesDoor({ invites: () => invites, base: () => BASE, customer: async (actor) => !!(await ledger.account(actor)) });
     const customer = (actor: string) => door(WORK, { actor, app: { name: `${WORK}/customer` } });
     const admin = door(WORK, { actor: "staff-1", app: { name: `${WORK}/desk`, admin: true } });
@@ -436,7 +431,6 @@ describe("requires.invites on a real strut", () => {
       stt: false,
       jamie: false,
       earnings: false,
-      tasksApp: false,
       publicUrl: BASE,
     });
     await install({ "strut.yaml": "package: acme/inviter\nversion: 0.1.0\nrequires:\n  invites: true\n", "steps/invite.ts": INVITE_STEP("acme/inviter/invite") }, "inviter");

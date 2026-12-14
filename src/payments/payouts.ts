@@ -73,6 +73,11 @@ import { sphinxAddressLsp, type Payer } from "./payer.js";
 import { levelOf, type Level } from "./levels.js";
 import { KEYSEND_STALE_MS, WithdrawError, type WithdrawAnswer, type Withdrawals } from "./withdrawals.js";
 
+/** The key a door hands a worker step the session's Sphinx address under,
+ *  on that call's bag alone (createStrut's `workerServicesOf`), beside the
+ *  caller's own payouts door. */
+export const WORKER_ADDRESS = "workerAddress";
+
 /** How long the solvency check waits for the wallet's balance. */
 export const PAYOUT_BALANCE_MS = 5_000;
 /** A payout `out` in the ledger this long, on no pending list, was never

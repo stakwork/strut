@@ -161,7 +161,7 @@ export function appIdentityOf(html: string): string | undefined {
 /** The package whose worker steps answer the page (its app.yaml's
  *  `worker:`, `<meta name="strut-worker">`, src/apps/build.ts), when it
  *  names one: the account widget and the withdraw sheet use its `me` and
- *  `withdraw` in the place of strut's own `task/*`. */
+ *  `withdraw`. */
 export function workerPackageOf(html: string): string | undefined {
   return metaOf(html, WORKER_META)?.trim() || undefined;
 }

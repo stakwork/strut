@@ -320,8 +320,8 @@ export interface PublicViewDoorDeps {
    *  the share links; undefined when not known yet. */
   base?(): string | undefined;
   /** The app that opens in place of `name` while `name` is out of the
-   *  public view (for Tasks, the box's worker page: tasks-seed.ts
-   *  `tasksStandIn`), or none. */
+   *  public view (for an old Tasks link, the box's worker page:
+   *  src/apps/tasks-link.ts), or none. */
   standIn?(name: string): Promise<string | null | undefined>;
 }
 

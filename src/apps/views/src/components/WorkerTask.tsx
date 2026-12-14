@@ -84,7 +84,7 @@ async function shrink(file: File): Promise<File> {
 }
 
 /** msat as sats with their fiat beside them (`50 sats (≈ $0.03)`) at the
- *  server's rate (`task/me`'s `rate`), in `currency` (USD by default); the
+ *  server's rate (`me`'s `rate`), in `currency` (USD by default); the
  *  sats alone when no rate can be read. */
 export function useSatsWithFiat(currency?: string): (msat: number) => string {
   const fmt = useFormats();
@@ -95,7 +95,7 @@ export function useSatsWithFiat(currency?: string): (msat: number) => string {
 /** What a task pays, in the accent's fill: `⚡ 50 sats / page (≈ $0.03)`
  *  (or `/ answer` when no unit is set), or `+50 sats` once earned. A pill on
  *  a row; `big`, the card a task and what it earned lead with. The fiat is
- *  the server's rate (`task/me`'s `rate`) in `currency` (USD by default),
+ *  the server's rate (`me`'s `rate`) in `currency` (USD by default),
  *  left off when no rate can be read. */
 export function PayPill({ msat, unit, earned = false, big = false, currency, className }: { msat: number; unit?: LocalText; earned?: boolean; big?: boolean; currency?: string; className?: string }) {
   const w = useWorkerWords();
@@ -413,9 +413,9 @@ export interface WorkerPageProps {
    *  them to sign in); a line saying so in the page's language without one. */
   intro?: ReactNode;
   /** The dashboard lists the task types of EVERY app the worker can open
-   *  here (`task/me { all }`), not this app's alone: a type another app
+   *  here (`me { all }`), not this app's alone: a type another app
    *  draws opens that app on it when tapped (`appLink(app, { type })`),
-   *  whose Back returns here. strut/tasks's, the server's one work link. */
+   *  whose Back returns here. For a package's one worker page, the server's work link. */
   everyApp?: boolean;
   /** Show the top-level header (icon and title) when not inside a task.
    *  Default true. When false, the header only appears when navigating back
@@ -445,7 +445,7 @@ interface Sent {
   answer: Record<string, unknown>;
   schema: unknown;
   photos: File[];
-  /** Practice feedback returned by `task/submit` when this was a practice task. */
+  /** Practice feedback returned by `submit` when this was a practice task. */
   practice?: PracticeFeedback;
   /** True when this submission was a practice test. */
   isPractice?: boolean;
@@ -460,7 +460,7 @@ interface Sent {
 
 /** A first-time worker's starter run: the welcome, then the normal task flow
  *  on the starter type under a progress bar, until they take the starter
- *  tasks or go to the dashboard. Held in state, not read from `task/me`, so
+ *  tasks or go to the dashboard. Held in state, not read from `me`, so
  *  the first answer (which makes `completedTasks` 1) does not end it. */
 interface OnboardingState {
   type: string;
@@ -479,10 +479,11 @@ interface OnboardingState {
  * with them; what the last answer earned (held until it clears), with the
  * answer as given and Next task; and while there is no task, that it is
  * looking, or why the viewer may take none here. Back returns to the
- * dashboard; a task left in hand waits there as Continue. The app grants
- * `task/next`, `task/submit`, `task/skip` and `task/me` (`task/file` to show
- * a task's files; `task/history` for what they did; `task/withdraw` for the
- * account widget's Withdraw) and lists `camera` in `permissions:` for Take a
+ * dashboard; a task left in hand waits there as Continue. The app names
+ * the package whose work it is (`worker:` in app.yaml) and grants that
+ * package's `next`, `submit`, `skip` and `me` (`file` to show a task's
+ * files; `history` for what they did; `withdraw` for the account widget's
+ * Withdraw), and lists `camera` in `permissions:` for Take a
  * photo. A visitor (the public view) signs in on the page; a member or an
  * admin — the page shown in their assistant's chat — is signed in already,
  * and works and earns as themselves.
@@ -499,7 +500,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   const { title, subtitle } = workerHeading({ named, line, server: host.name, words: w });
   // A member's or an admin's page — the app in their assistant's chat, or
   // strut's own UI — is not the public view: strut knows who is looking
-  // already, and `task/me` says who. Only a visitor signs in on the page.
+  // already, and `me` says who. Only a visitor signs in on the page.
   const known = !host.public;
   const me = useWorker({ enabled: !!visitor.actor || known, all: everyApp });
   const signedIn = !!visitor.actor || (known && !!me.data?.actor);
@@ -524,7 +525,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   }, [known, visitor.available, visitor.actor]);
   /** What they are working on: a type, every type (`null`), or nothing yet — the dashboard. */
   const [working, setWorking] = useState<string | null | undefined>(undefined);
-  /** Explicitly requesting practice tests via `task/next({ practice: true })`. */
+  /** Explicitly requesting practice tests via `next({ practice: true })`. */
   const [practiceMode, setPracticeMode] = useState(false);
   /** The one task they opened (`home`'s `start(type, task)`): that one alone, then their work again. */
   const [picked, setPicked] = useState<string>();
@@ -595,7 +596,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   // A first-time worker (level 0, no task done) starts with the starter run
   // however they came. A kind the page was opened on (an invite's) waits:
   // first on the dashboard when the run ends, or the starter itself when it
-  // has practice of its own. Decided before the first paint with `task/me`'s
+  // has practice of its own. Decided before the first paint with `me`'s
   // answer, so the dashboard never shows for a frame before the welcome.
   useLayoutEffect(() => {
     if (!signedIn || !me.data || onboardingInit.current) return;
@@ -614,7 +615,7 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
     if (!account.available) return;
     void account.setPlacement({ collapsed: inOnboarding }).catch(() => undefined);
   }, [account.available, inOnboarding]);
-  // Once `task/me` has answered — an invite's grant made by then — and only
+  // Once `me` has answered — an invite's grant made by then — and only
   // when the worker may do it: else the dashboard, which says what they can.
   // A kind another app draws is NOT opened from here: it goes first on the
   // dashboard, and the worker's tap opens that app. A page that opens another
@@ -1050,7 +1051,7 @@ export function WorkHome({
 /**
  * Their wallet, on top: what they can withdraw now, with Withdraw beside it
  * (`withdrawState`, the same decision as the host's account widget: a button
- * only when a withdrawal can go through, for the most `task/me` says one may
+ * only when a withdrawal can go through, for the most `me` says one may
  * ask now; the server picks the address), what is still in review, and why
  * none can go when one can't. Under it their level (plans/worker-progress.md):
  * XP is every sat they ever earned here, so it is the same money, smaller.
@@ -1153,7 +1154,7 @@ const LEVEL_STEPS = 5;
 /**
  * Their level along the wallet's foot: the bar, in steps, from where this level starts
  * to where the next does, what a type that pays on OK would add drawn faint
- * after it. Drawn only when `task/me` says it: a missing XP is not Level 0.
+ * after it. Drawn only when `me` says it: a missing XP is not Level 0.
  * Still, as numbers are: nothing moves on the dashboard.
  */
 function LevelStrip({ xp, pendingMsat }: { xp: NonNullable<WorkerInfo["xp"]>; pendingMsat?: number }) {
@@ -1203,7 +1204,7 @@ const ALREADY_GONE = new Set(["no_lease", "lease_closed", "lease_expired", "task
 /**
  * The task in their hand: Continue, and Let go — asked first, in place (a
  * framed page has no modals) — which frees it whichever app draws it
- * (`task/skip { lease, all: true }`), so the other kinds of work open again.
+ * (`skip { lease, all: true }`), so the other kinds of work open again.
  */
 function InHand({ holding, title, onContinue, onGone }: { holding: NonNullable<WorkerInfo["holding"]>; title?: LocalText | undefined; onContinue: () => void; onGone: () => void }) {
   const w = useWorkerWords();
@@ -1407,7 +1408,7 @@ function HistoryRow({ item, title }: { item: WorkerHistoryItem; title?: LocalTex
   );
 }
 
-/** Their grouped work (`task/reply`'s `group`: a book its pages): one row a
+/** Their grouped work (`reply`'s `group`: a book its pages): one row a
  *  group, the ones still going first, the finished ones under their own
  *  heading when both exist. `appOf`: the app that draws a type, when it is
  *  another one — its groups open there. */
@@ -1518,12 +1519,12 @@ function WorkReply({ item, reply, said }: { item: Pick<WorkerHistoryItem, "lease
 }
 
 /**
- * What a workflow told the worker after their answer (its `task/reply`):
+ * What a workflow told the worker after their answer (its `reply`):
  * `show.ask` or `show.title` as a line, `show`'s other plain fields, its
  * pictures drawn and any other file named. Its files are read through the
  * answered lease (`useTaskFile(item, path)`); a page whose answers' replies
- * it shows grants `task/history` and `task/file`. A page that reads them
- * another way (the Workers app, through `staff/file`) passes `file`, which draws
+ * it shows grants `history` and `file`. A page that reads them
+ * another way (an admin's page, through its own step) passes `file`, which draws
  * each one, and no `item`. `plain`: for the worker, only its fields in words
  * (`plainFields`), never a workflow's codes.
  */

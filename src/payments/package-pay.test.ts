@@ -34,7 +34,7 @@ const impls: Array<{ name: string; make(dir: string): Promise<LedgerStore> }> = 
 
 const HOUR = 60 * 60 * 1000;
 const T0 = Date.UTC(2026, 11, 10, 12);
-/** A task store's lease and task: 32 hex, as src/tasks/tasks.ts makes them. */
+/** A lease's and a task's id as a package makes them: 32 hex. */
 const LEASE = "a".repeat(32);
 const TASK = "b".repeat(32);
 
@@ -325,7 +325,6 @@ describe("requires.pay on a real strut", () => {
       stt: false,
       jamie: false,
       earnings: false,
-      tasksApp: false,
     });
     await install({ "strut.yaml": "package: acme/payer\nversion: 0.1.0\nrequires:\n  pay: true\n", "steps/pay.ts": PAY_STEP("acme/payer/pay") }, "payer");
     await install({ "strut.yaml": "package: acme/plain\nversion: 0.1.0\n", "steps/pay.ts": PAY_STEP("acme/plain/pay") }, "plain");
@@ -369,9 +368,9 @@ describe("requires.pay on a real strut", () => {
     assert.deepEqual(((await call("acme/payer/pay", "balance", "ada")).output as { result: unknown }).result, { totalMsat: 4_000, heldMsat: 0, withdrawableMsat: 4_000 });
   });
 
-  it("a person only a package paid sees it in task/me, and the payout's reserve takes it", async () => {
+  it("a person a package paid sees it through their payouts door, and the payout's reserve takes it", async () => {
     // ada was booked 4,000 msat above, by the package alone.
-    const me = await strut.tasks.worker.me("ada", {});
+    const me = await strut.payouts.of("ada").view();
     assert.equal(me.balance.withdrawableMsat, 4_000);
     const ledger = await strut.ledger();
     await ledger.setPayoutSettings({ on: true, minSats: 1, workerDaySats: 1_000, serverDaySats: 1_000, by: "admin" });

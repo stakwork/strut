@@ -119,7 +119,6 @@ for (const tb of testBackends()) {
         views: false,
         concepts: false,
         stt: false,
-        tasksApp: false,
       });
       const res = await strut.app.request("/packages/install", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ref: `file:${await writeTree(join(root, "src", "notes"), NOTES)}` }) });
       assert.equal(res.status, 201, await res.text());
@@ -170,9 +169,6 @@ for (const tb of testBackends()) {
         assert.equal((await copy.request("/workflows/note-flow")).status, 200);
         const runs = (await (await copy.request("/workflows/note-flow/runs")).json()) as { runs?: Array<{ status: string }> } | Array<{ status: string }>;
         assert.deepEqual((Array.isArray(runs) ? runs : (runs.runs ?? [])).map((r) => r.status), ["success"]);
-        // The task types were the package's: none went to strut's own task store.
-        const types = (await (await copy.request("/tasks/types")).json()) as { types: Array<{ name: string }> };
-        assert.equal(types.types.some((t) => t.name === "scan"), false);
       } finally {
         await copy.close();
       }

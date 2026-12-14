@@ -79,12 +79,6 @@ export interface PublicRouteDeps {
   liveStatus: (workflow: string, runId: string) => string;
   /** Requests per visitor address per minute (`PUBLIC_REQUESTS_PER_MINUTE`). */
   ratePerMinute?: number;
-  /** Whose budget a request counts against when it is not its address's:
-   *  a key and that key's limit a minute. createStrut's counts a request
-   *  carrying an ACTIVE worker's visitor session under that worker
-   *  (plans/human-steps.md §5.2, `TASK_REQUESTS_PER_MINUTE`), so a room of
-   *  workers behind one address is not one budget. Undefined: the address's. */
-  budgetKey?: (c: Context) => { key: string; limit: number } | undefined;
   /** Who a request is from (src/visitor-address.ts): the socket's peer, or
    *  `x-forwarded-for` read through the TRUSTED proxies createStrut was
    *  booted with. Absent: the default set. */
@@ -102,8 +96,8 @@ export interface PublicRouteDeps {
   /** The headers an app's document is served with (it runs: it is the app). */
   documentHeaders?: (path: string) => Record<string, string>;
   /** The app that opens in place of `name` while `name` is not in the public
-   *  view: for `strut/tasks`, the box's worker page (src/apps/tasks-seed.ts
-   *  `tasksStandIn`). Null or left out: none. */
+   *  view: for `strut/tasks`, the box's worker page (src/apps/tasks-link.ts
+   *  `boxWorkerPage`). Null or left out: none. */
   standIn?: (name: string) => Promise<string | null | undefined>;
   /** A worker invite's short link (`GET /public/i/:code`): active with its full join link, claimed when already used, or expired otherwise. */
   inviteLink?: (short: string, base: string) => Promise<ShortInviteResolution | undefined>;
@@ -409,10 +403,10 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     // Reads, a visitor's page calling its app (`POST /public/mcp`), and a
     // launch and its cancel (plans/paid-runs.md §3).
     if (method !== "GET" && method !== "HEAD" && !(method === "POST" && PUBLIC_POST.test(c.req.path))) return next();
-    // A file link's read counts against its run's link budget; an active
-    // worker's against their own (a key no address can be), else the address's.
+    // A file link's read counts against its run's link budget (a key no
+    // address can be), else the address's.
     const linked = fileLinkOf(c);
-    const own = linked ? { key: `files:${linked.runId}`, limit: FILE_LINK_READS_PER_MINUTE } : deps.budgetKey?.(c);
+    const own = linked ? { key: `files:${linked.runId}`, limit: FILE_LINK_READS_PER_MINUTE } : undefined;
     if (own ? overRequestBudget(`\0${own.key}`, own.limit) : overRequestBudget(visitorAddress(c))) {
       return c.json({ error: `too many requests: ${own?.limit ?? limit} a minute` }, 429, { "access-control-allow-origin": "*", "retry-after": "60" });
     }

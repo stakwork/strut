@@ -24,15 +24,11 @@
  * skipped, one whose file changed is a warning. The same from one package's
  * Workers app to another's: on a box with none of strut/workers' left, an
  * install's publish of one that comes before the box's Workers app of now
- * by name takes that one's database and state (`takesOverFrom`). And the CUSTOMERS strut's
- * task store kept from 2026-12-01 until then: a boot copies them into the
- * Workers app's own tables once, while those are empty, and leaves strut's
- * as they were (`takeCustomers`).
+ * by name takes that one's database and state (`takesOverFrom`).
  */
 import { existsSync } from "node:fs";
 import { mkdir, rename } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import type { Upstream } from "../workspace.js";
 import type { AppVersionManifest } from "./apps.js";
 import { appDir, appsRoot, isFirstPartyName } from "./files.js";
@@ -89,57 +85,4 @@ export async function moveAppState(dataDir: string, from: string, to: string): P
   await mkdir(dirname(dst), { recursive: true });
   await rename(src, dst);
   return true;
-}
-
-/** The customer tables, by the columns both sides have. */
-const CUSTOMER_TABLES = {
-  customers: ["id", "name", "status", "contact_name", "contact_email", "billing_address", "self_serve", "note", "created_at", "changed_at", "changed_by"],
-  customer_deposits: ["id", "customer_id", "amount_msat", "kind", "reference", "note", "created_at", "created_by"],
-  customer_requests: ["id", "customer_id", "title", "description", "status", "task_type", "budget_sats", "created_at", "changed_at", "changed_by"],
-} as const;
-
-const hasTable = (db: DatabaseSync, name: string): boolean => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name);
-const count = (db: DatabaseSync, table: string): number => Number((db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n);
-
-export type TakeCustomers = { copied: { customers: number; deposits: number; requests: number; types: number } } | { skipped: "none" | "no_tables" | "has_its_own" };
-
-/**
- * The customers in the task store's file (`from`: `customers`,
- * `customer_deposits`, `customer_requests`, and a task type's
- * `customer_id`) copied into the Workers app's database (`to`: the same
- * three tables, and `customer_types` for the types) in one transaction —
- * only while the app's four tables are empty, so it happens once. A row the
- * app's schema refuses rolls the whole copy back and throws: strut's rows
- * stay where they are, and the next boot tries again.
- */
-export function takeCustomers(from: DatabaseSync, to: DatabaseSync): TakeCustomers {
-  if (!hasTable(from, "customers") || count(from, "customers") === 0) return { skipped: "none" };
-  const targets = [...Object.keys(CUSTOMER_TABLES), "customer_types"];
-  if (!targets.every((t) => hasTable(to, t))) return { skipped: "no_tables" };
-  if (targets.some((t) => count(to, t) > 0)) return { skipped: "has_its_own" };
-  const rows = (table: string, cols: readonly string[]) =>
-    hasTable(from, table) ? (from.prepare(`SELECT ${cols.join(", ")} FROM ${table}`).all() as Array<Record<string, SQLInputValue>>) : [];
-  const typeCols = (from.prepare("SELECT name FROM pragma_table_info('task_types')").all() as Array<{ name: string }>).map((c) => c.name);
-  const types = typeCols.includes("customer_id")
-    ? (from.prepare("SELECT name AS type, customer_id, changed_at, changed_by FROM task_types WHERE customer_id IS NOT NULL").all() as Array<Record<string, SQLInputValue>>)
-    : [];
-  const put = (table: string, cols: readonly string[], list: Array<Record<string, SQLInputValue>>) => {
-    const insert = to.prepare(`INSERT INTO ${table} (${cols.join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`);
-    for (const r of list) insert.run(...cols.map((c) => r[c] ?? null));
-    return list.length;
-  };
-  to.exec("BEGIN IMMEDIATE");
-  try {
-    const copied = {
-      customers: put("customers", CUSTOMER_TABLES.customers, rows("customers", CUSTOMER_TABLES.customers)),
-      deposits: put("customer_deposits", CUSTOMER_TABLES.customer_deposits, rows("customer_deposits", CUSTOMER_TABLES.customer_deposits)),
-      requests: put("customer_requests", CUSTOMER_TABLES.customer_requests, rows("customer_requests", CUSTOMER_TABLES.customer_requests)),
-      types: put("customer_types", ["type", "customer_id", "changed_at", "changed_by"], types),
-    };
-    to.exec("COMMIT");
-    return { copied };
-  } catch (err) {
-    to.exec("ROLLBACK");
-    throw err;
-  }
 }

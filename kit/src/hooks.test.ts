@@ -1,5 +1,5 @@
 import { teardownDom, useActEnvironment } from "./test-dom.js";
-import { after, describe, it, mock } from "node:test";
+import { after, afterEach, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -16,7 +16,7 @@ import {
   useAssistant, assistantJobs, useJobUpdates, useGraphChanges, FEED_WAIT_MS,
   useAppState, APP_STATE_STEP, APP_STATE_WRITE_MS,
   useRunFile, useRunFileUrl, runFileBlob, type RunFile,
-  useTask, useWorker, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, useTaskFileUrl, taskErrorCode, TASK_STEPS, TASK_WAIT_S, useWorkerSteps,
+  useTask, useWorker, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, useTaskFileUrl, taskErrorCode, TASK_WAIT_S, useWorkerSteps,
 } from "./hooks.js";
 import { WORKER_META, workerSteps } from "./folds/worker-steps.js";
 import { workerPackage } from "./client.js";
@@ -869,7 +869,20 @@ describe("the live helpers", () => {
 
 after(() => teardownDom());
 
-describe("a worker's page (plans/human-steps.md §5.3)", () => {
+/** The package the test page names (`worker:` in its app.yaml), and its worker steps. */
+const WORK = "acme/work";
+const TASK_STEPS = workerSteps(WORK);
+
+describe("a worker's page", () => {
+  let workerMeta: HTMLMetaElement;
+  beforeEach(() => {
+    workerMeta = document.createElement("meta");
+    workerMeta.setAttribute("name", WORKER_META);
+    workerMeta.setAttribute("content", WORK);
+    document.head.appendChild(workerMeta);
+  });
+  afterEach(() => workerMeta.remove());
+
   const TASK = { lease: "l1", type: "pet-match", show: { guess: "dog" }, files: ["found.jpg"], expires: Date.now() + 600_000, answer: { type: "object" } };
   const setVisibility = (state: "hidden" | "visible") => {
     Object.defineProperty(document, "visibilityState", { value: state, configurable: true });
@@ -900,13 +913,13 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
       setVisibility("visible");
       await until(() => h.result().task?.lease === "l1", "the task");
       assert.equal(h.result().status, "working");
-      assert.deepEqual(calls.slice(0, 2), [{ type: "task/next", config: {} }, { type: "task/next", config: { wait: TASK_WAIT_S } }], "the first answered at once, the next held");
+      assert.deepEqual(calls.slice(0, 2), [{ type: "acme/work/next", config: {} }, { type: "acme/work/next", config: { wait: TASK_WAIT_S } }], "the first answered at once, the next held");
       assert.equal(most, 1, "one held call at a time");
       await act(async () => { await h.result().submit({ same: true }); });
-      assert.deepEqual(calls[2], { type: "task/submit", config: { lease: "l1", answer: { same: true } } });
+      assert.deepEqual(calls[2], { type: "acme/work/submit", config: { lease: "l1", answer: { same: true } } });
       assert.equal(h.result().task, null);
       await until(() => calls.length === 4, "the next ask");
-      assert.deepEqual(calls[3], { type: "task/next", config: {} }, "after a task, the first ask answers at once again");
+      assert.deepEqual(calls[3], { type: "acme/work/next", config: {} }, "after a task, the first ask answers at once again");
       assert.equal(h.result().status, "waiting");
       assert.equal(h.result().empty, false, "loading, not empty, until the server says none");
       await h.unmount();
@@ -943,8 +956,8 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     assert.deepEqual(h.result().task?.attachments, { max: 1, min: 1, types: ["image/*"] }, "what the type takes");
     const photo = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 1, 2])], "page 1.jpg", { type: "image/jpeg" });
     await act(async () => { await h.result().submit({ pages: 1 }, [photo]); });
-    assert.deepEqual(calls.find((c) => c.type === "task/submit"), {
-      type: "task/submit",
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/submit"), {
+      type: "acme/work/submit",
       config: { lease: "l1", answer: { pages: 1 }, attachments: [{ name: "page 1.jpg", mediaType: "image/jpeg", data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString("base64") }] },
     });
     await h.unmount();
@@ -995,7 +1008,7 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     assert.equal(h.result().me.data!.balance.heldMsat, 0);
     await act(async () => { await h.result().t.submit({ same: true }); });
     await until(() => h.result().me.data?.balance.heldMsat === 21_000, "the balance read again");
-    assert.equal(calls.filter((c) => c.type === "task/me").length, 2);
+    assert.equal(calls.filter((c) => c.type === "acme/work/me").length, 2);
     await h.unmount();
   });
 
@@ -1048,13 +1061,13 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
       [TASK_STEPS.next]: () => new Promise((resolve) => setTimeout(() => resolve({ none: true }), 30)),
     });
     const h = await renderHook(() => ({ me: useWorker(), t: useTask() }), { client, host });
-    await until(() => calls.some((c) => c.type === "task/me") && calls.some((c) => c.type === "task/next"), "asked without one");
-    assert.deepEqual(calls.find((c) => c.type === "task/me")!.config, {}, "no invite: nothing sent");
-    assert.equal((calls.find((c) => c.type === "task/next")!.config as { invite?: string }).invite, undefined);
+    await until(() => calls.some((c) => c.type === "acme/work/me") && calls.some((c) => c.type === "acme/work/next"), "asked without one");
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/me")!.config, {}, "no invite: nothing sent");
+    assert.equal((calls.find((c) => c.type === "acme/work/next")!.config as { invite?: string }).invite, undefined);
     await act(async () => { host.setToolInput({ invite: "strut-invite.x.y" }); });
-    await until(() => calls.filter((c) => c.type === "task/me").length >= 2 && calls.some((c) => (c.config as { invite?: string } | undefined)?.invite && c.type === "task/next"), "asked with it");
-    assert.deepEqual(calls.filter((c) => c.type === "task/me").at(-1)!.config, { invite: "strut-invite.x.y" });
-    assert.equal((calls.filter((c) => c.type === "task/next").at(-1)!.config as { invite?: string }).invite, "strut-invite.x.y");
+    await until(() => calls.filter((c) => c.type === "acme/work/me").length >= 2 && calls.some((c) => (c.config as { invite?: string } | undefined)?.invite && c.type === "acme/work/next"), "asked with it");
+    assert.deepEqual(calls.filter((c) => c.type === "acme/work/me").at(-1)!.config, { invite: "strut-invite.x.y" });
+    assert.equal((calls.filter((c) => c.type === "acme/work/next").at(-1)!.config as { invite?: string }).invite, "strut-invite.x.y");
     await h.unmount();
   });
 
@@ -1068,8 +1081,8 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     assert.equal(h.result().me.data!.status, "active");
     assert.equal(h.result().file.data!.text, "hi");
     assert.equal(h.result().none.fetchStatus, "idle");
-    assert.deepEqual(calls.map((c) => c.type).sort(), ["task/file", "task/me"]);
-    assert.deepEqual(calls.find((c) => c.type === "task/file")!.config, { lease: "l1", path: "found.jpg" });
+    assert.deepEqual(calls.map((c) => c.type).sort(), ["acme/work/file", "acme/work/me"]);
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/file")!.config, { lease: "l1", path: "found.jpg" });
     await h.unmount();
   });
 
@@ -1109,31 +1122,25 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     }
   });
 
-  it("a page whose app.yaml names a package (`worker:`, its document's meta) calls that package's worker steps, every hook alike; without one, strut's own task/*", async () => {
-    assert.deepEqual(workerSteps(), TASK_STEPS);
-    assert.deepEqual([workerSteps("acme/work").next, workerSteps(" acme/work ").withdraw, workerSteps("").me], ["acme/work/next", "acme/work/withdraw", "task/me"]);
-    const meta = document.createElement("meta");
-    meta.setAttribute("name", WORKER_META);
-    meta.setAttribute("content", "acme/work");
-    document.head.appendChild(meta);
-    try {
-      assert.equal(workerPackage(), "acme/work");
-      const { client, calls } = fakeClient({
-        "acme/work/me": () => ({ actor: "p256:ab", status: "active", types: [], balance: { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 } }),
-        "acme/work/next": () => TASK,
-        "acme/work/file": () => ({ path: "found.jpg", mediaType: "text/plain", bytes: 2, text: "hi" }),
-        "acme/work/history": () => ({ items: [] }),
-        "acme/work/submit": () => ({ ok: true }),
-      });
-      const h = await renderHook(() => ({ steps: useWorkerSteps(), me: useWorker(), work: useTask(), file: useTaskFile(TASK, "found.jpg"), history: useTaskHistory() }), { client });
-      await until(() => !!h.result().work.task && h.result().me.data !== undefined && h.result().file.data !== undefined && h.result().history.data !== undefined, "all four");
-      assert.equal(h.result().steps.skip, "acme/work/skip");
-      await h.result().work.submit({ guess: "dog" });
-      assert.deepEqual([...new Set(calls.map((c) => c.type))].sort(), ["acme/work/file", "acme/work/history", "acme/work/me", "acme/work/next", "acme/work/submit"]);
-      await h.unmount();
-    } finally {
-      meta.remove();
-    }
+  it("a page names its package (`worker:`, its document's meta) and every hook calls that package's worker steps; a page that names none has none", async () => {
+    assert.deepEqual([workerSteps("acme/work").next, workerSteps(" acme/work ").withdraw], ["acme/work/next", "acme/work/withdraw"]);
+    assert.throws(() => workerSteps(""), /^Error: no_worker: this page names no package for its worker steps/);
+    assert.throws(() => workerSteps(undefined), /no_worker:/);
+    assert.equal(workerPackage(), "acme/work");
+    const { client, calls } = fakeClient({
+      "acme/work/me": () => ({ actor: "p256:ab", status: "active", types: [], balance: { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 } }),
+      "acme/work/next": () => TASK,
+      "acme/work/file": () => ({ path: "found.jpg", mediaType: "text/plain", bytes: 2, text: "hi" }),
+      "acme/work/history": () => ({ items: [] }),
+      "acme/work/submit": () => ({ ok: true }),
+    });
+    const h = await renderHook(() => ({ steps: useWorkerSteps(), me: useWorker(), work: useTask(), file: useTaskFile(TASK, "found.jpg"), history: useTaskHistory() }), { client });
+    await until(() => !!h.result().work.task && h.result().me.data !== undefined && h.result().file.data !== undefined && h.result().history.data !== undefined, "all four");
+    assert.equal(h.result().steps.skip, "acme/work/skip");
+    await h.result().work.submit({ guess: "dog" });
+    assert.deepEqual([...new Set(calls.map((c) => c.type))].sort(), ["acme/work/file", "acme/work/history", "acme/work/me", "acme/work/next", "acme/work/submit"]);
+    await h.unmount();
+    workerMeta.remove();
     assert.equal(workerPackage(), undefined);
   });
 
@@ -1156,7 +1163,7 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     await until(() => h.result().history.data?.items.length === 1, "the history read again");
     await until(() => h.result().me.data?.types[0]?.waiting === 0, "the counts read again");
     assert.equal(h.result().history.data!.items[0]!.status, "skipped");
-    assert.equal(calls.filter((c) => c.type === "task/history").length, 2);
+    assert.equal(calls.filter((c) => c.type === "acme/work/history").length, 2);
     await h.unmount();
   });
 
@@ -1175,24 +1182,24 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     const h = await renderHook(() => ({ open: useOpenTasks("errand"), t: useTask("errand", { enabled: !!picked, task: picked }) }), { client });
     await until(() => h.result().open.data !== undefined, "the list");
     assert.deepEqual(h.result().open.data, { tasks: open });
-    assert.deepEqual(calls, [{ type: "task/list", config: { type: "errand" } }], "nothing is taken by listing");
+    assert.deepEqual(calls, [{ type: "acme/work/list", config: { type: "errand" } }], "nothing is taken by listing");
 
     // The viewer picks the second: that one, with no wait.
     picked = "t2";
     await h.rerender();
     await until(() => h.result().t.task?.lease === "l2", "the picked task");
-    assert.deepEqual(calls[1], { type: "task/next", config: { type: "errand", task: "t2" } });
+    assert.deepEqual(calls[1], { type: "acme/work/next", config: { type: "errand", task: "t2" } });
     await act(async () => { await h.result().t.submit({ same: true }); });
     await until(() => h.result().t.empty, "answered: nothing more of it");
     await until(() => h.result().open.data?.tasks.length === 1, "the list is read again");
-    assert.deepEqual(calls.filter((c) => c.type === "task/next").length, 1, "the picked task is never asked for again, and no other is taken");
+    assert.deepEqual(calls.filter((c) => c.type === "acme/work/next").length, 1, "the picked task is never asked for again, and no other is taken");
 
     // One that cannot be theirs: empty at once, and not asked again.
     picked = "t1";
     await h.rerender();
-    await until(() => h.result().t.empty && calls.filter((c) => c.type === "task/next").length === 2, "none");
+    await until(() => h.result().t.empty && calls.filter((c) => c.type === "acme/work/next").length === 2, "none");
     await act(async () => { await sleep(30); });
-    assert.deepEqual(calls.filter((c) => c.type === "task/next").map((c) => c.config), [{ type: "errand", task: "t2" }, { type: "errand", task: "t1" }]);
+    assert.deepEqual(calls.filter((c) => c.type === "acme/work/next").map((c) => c.config), [{ type: "errand", task: "t2" }, { type: "errand", task: "t1" }]);
     assert.equal(h.result().t.task, null);
     await h.unmount();
   });
@@ -1219,36 +1226,36 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     const h = await renderHook(() => ({ kept: useKept("scan"), one: useKeptTask("k1") }), { client });
     await until(() => !h.result().kept.loading && h.result().one.data !== undefined, "the list and the task");
     assert.deepEqual(h.result().kept.items.map((i) => i.lease), ["k1"], "this type's kept tasks alone");
-    assert.deepEqual(calls.find((c) => c.type === "task/history" && !c.config?.lease)?.config, { kept: true });
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/history" && !c.config?.lease)?.config, { kept: true });
     assert.deepEqual(h.result().one.data, { files: [file("p1.jpg")] });
 
     // A new one: asked for by type, nothing waited for.
     let started: { lease: string; kept?: true } | undefined;
     await act(async () => { started = await h.result().kept.start(); });
     assert.equal(started?.lease, "k2");
-    assert.deepEqual(calls.find((c) => c.type === "task/next")?.config, { type: "scan" });
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/next")?.config, { type: "scan" });
 
     // A page added, a retake put in the first one's place, the answer so far.
-    const reads = calls.filter((c) => c.type === "task/history" && c.config?.lease).length;
+    const reads = calls.filter((c) => c.type === "acme/work/history" && c.config?.lease).length;
     await act(async () => {
       await h.result().kept.save("k1", { add: [new File([new Uint8Array([1, 2, 3])], "p2.jpg", { type: "image/jpeg" })] });
       await h.result().kept.save("k1", { remove: ["tasks/t1/p1.jpg"], add: [{ file: new File([new Uint8Array([4])], "p1b.jpg", { type: "image/jpeg" }), at: 0 }], answer: { title: "On Scanning" } });
     });
-    const saves = calls.filter((c) => c.type === "task/save").map((c) => c.config);
+    const saves = calls.filter((c) => c.type === "acme/work/save").map((c) => c.config);
     assert.deepEqual(saves[0], { lease: "k1", add: [{ name: "p2.jpg", mediaType: "image/jpeg", data: "AQID" }] });
     assert.deepEqual(saves[1], { lease: "k1", answer: { title: "On Scanning" }, add: [{ name: "p1b.jpg", mediaType: "image/jpeg", data: "BA==", at: 0 }], remove: ["tasks/t1/p1.jpg"] });
     await until(() => h.result().one.data?.files.length === 2 && h.result().one.data?.answer !== undefined, "the save shown");
     assert.deepEqual(h.result().one.data, { answer: { title: "On Scanning" }, files: [file("p1b.jpg"), file("p2.jpg")] });
-    assert.equal(calls.filter((c) => c.type === "task/history" && c.config?.lease).length, reads, "what a save answers is shown as it is: no second read of the task");
+    assert.equal(calls.filter((c) => c.type === "acme/work/history" && c.config?.lease).length, reads, "what a save answers is shown as it is: no second read of the task");
     assert.deepEqual(h.result().kept.items[0]!.kept, { count: 2, first: file("p1b.jpg"), answer: { title: "On Scanning" }, files: [file("p1b.jpg"), file("p2.jpg")] }, "and on the list");
-    assert.equal(calls.filter((c) => c.type === "task/history" && !c.config?.lease).length, 2, "the list was read at the start and after starting one: never for a save");
+    assert.equal(calls.filter((c) => c.type === "acme/work/history" && !c.config?.lease).length, 2, "the list was read at the start and after starting one: never for a save");
 
     // Handed in with what was saved; the list is read again.
     await act(async () => { await h.result().kept.submit("k1"); });
-    assert.deepEqual(calls.find((c) => c.type === "task/submit")?.config, { lease: "k1" });
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/submit")?.config, { lease: "k1" });
     await until(() => h.result().kept.items[0]?.status === "submitted", "the list read again");
     await act(async () => { await h.result().kept.discard("k2"); });
-    assert.deepEqual(calls.find((c) => c.type === "task/skip")?.config, { lease: "k2" });
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/skip")?.config, { lease: "k2" });
     await h.unmount();
   });
 
@@ -1261,7 +1268,7 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     await until(() => h.result().task?.lease === "k1", "the kept task");
     await act(async () => { await sleep(60); });
     assert.equal(h.result().task?.lease, "k1", "still in hand");
-    assert.equal(calls.filter((c) => c.type === "task/next").length, 1, "never asked for again");
+    assert.equal(calls.filter((c) => c.type === "acme/work/next").length, 1, "never asked for again");
     await h.unmount();
   });
 
@@ -1310,7 +1317,7 @@ describe("a worker's page (plans/human-steps.md §5.3)", () => {
     const h = await renderHook(() => ({ t: useTask("pet-match", { practice: true }), me: useWorker(), history: useTaskHistory() }), { client });
     await until(() => h.result().t.task !== null && h.result().me.data !== undefined && h.result().history.data !== undefined, "loaded");
     assert.equal(h.result().t.task!.practice, true);
-    assert.deepEqual(calls.find((c) => c.type === "task/next")!.config, { type: "pet-match", practice: true });
+    assert.deepEqual(calls.find((c) => c.type === "acme/work/next")!.config, { type: "pet-match", practice: true });
     assert.equal(h.result().me.data!.completedTasks, 0);
     assert.equal(h.result().me.data!.types[0]!.phase, "practicing");
     assert.equal(h.result().me.data!.types[0]!.practice?.available, 3);

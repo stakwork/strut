@@ -13,8 +13,8 @@
  * and `graph/graph-search` in `grants.steps` for the graph views, `sheets/get-values` for SheetView
  * over a Google sheet; SpotCheck reads `run/provenance`, on the run's workflow; ConceptDiff reads
  * `history/read` (and `proposal/get` + `graph/graph-get-batched` for a proposal); TaskForm only draws a task's answer
- * schema — the page's `useTask().submit` sends it; PrdCard only draws a Requirements card — its `onGo` sends the message (`task/submit` in grants.steps); WorkerPage, WorkerTask, TaskPhotos and TaskReplyView (a workflow's reply after an answer: `task/history`, `task/file`) are a worker app's pieces
- * (`task/next`, `task/submit`, `task/skip`, and `camera` in `permissions:` for a photo). The folds they draw are
+ * schema — the page's `useTask().submit` sends it; PrdCard only draws a Requirements card — its `onGo` sends the message (its package's `submit` in grants.steps); WorkerPage, WorkerTask, TaskPhotos and TaskReplyView (a workflow's reply after an answer: its package's `history` and `file`) are a worker app's pieces
+ * (`worker: <package>` in app.yaml, with that package's `next`, `submit` and `skip` in grants.steps, and `camera` in `permissions:` for a photo). The folds they draw are
  * `@strut/kit`'s. Its own page is the gallery: every component over fixtures
  * but MermaidDiagram, which would put Mermaid (2.85 MB) in the gallery's
  * document — an app that draws diagrams wraps itself in MermaidDiagrams and

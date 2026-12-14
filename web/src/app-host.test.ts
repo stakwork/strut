@@ -280,11 +280,10 @@ describe("the app host", () => {
     assert.equal(publicAppHop({ wf: "x" }, "strut/tasks", page), null);
   });
 
-  it("a page's withdrawal, which the host's sheet answers for a browser-key visitor, is its own worker steps' withdraw: strut's task/withdraw, or its package's", () => {
+  it("a page's withdrawal, which the host's sheet answers for a browser-key visitor, is its package's withdraw step", () => {
     const call = (type: string) => ({ name: "step_run", arguments: { type, config: { msat: 5_000 } } });
-    assert.equal(isWithdrawal(call("task/withdraw"), workerSteps().withdraw), true);
     assert.equal(isWithdrawal(call("acme/work/withdraw"), workerSteps("acme/work").withdraw), true);
-    assert.equal(isWithdrawal(call("task/withdraw"), workerSteps("acme/work").withdraw), false, "a package's page withdraws by its package's step");
+    assert.equal(isWithdrawal(call("other/pkg/withdraw"), workerSteps("acme/work").withdraw), false, "a page withdraws by its own package's step");
     assert.equal(isWithdrawal(call("acme/work/me"), workerSteps("acme/work").withdraw), false);
     assert.equal(isWithdrawal({ name: "launch", arguments: { type: "acme/work/withdraw" } }, workerSteps("acme/work").withdraw), false);
   });

@@ -115,11 +115,8 @@ export interface InstalledPackage {
    *  package's `strut.yaml`. `missing` is absent when strut keeps no secrets
    *  capability, and for a package that reads none (`secrets` absent).
    *  `images`: the names of `images` that do not answer on strut's network
-   *  (src/packages/images.ts), present when it declares any. `types`: the
-   *  task types its apps declare (`tasks:`, src/tasks/app-types.ts) that
-   *  are not here or not turned on, present when they declare any — and
-   *  then on a package that reads no secret too. */
-  missing?: { secrets: string[]; binaries?: string[]; runtimes?: string[]; images?: string[]; types?: string[] };
+   *  (src/packages/images.ts), present when it declares any. */
+  missing?: { secrets: string[]; binaries?: string[]; runtimes?: string[]; images?: string[] };
   /** `requires.images`, as its `strut.yaml` declares them
    *  (plans/package-images.md §1): what a host that can run a container
    *  offers an admin to add. Read with `missing`, and absent when it
@@ -296,16 +293,11 @@ export interface MissingDeps {
   /** Of these images, the names that do not answer (src/packages/images.ts);
    *  without it, every one. */
   imagesMissing?: (images: readonly DeclaredImage[]) => Promise<string[]>;
-  /** Of the task types these apps declare, the ones not turned on here
-   *  (src/tasks/app-types.ts); undefined when they declare none. Without
-   *  it, none is reported. */
-  typesMissing?: (apps: readonly string[]) => Promise<string[] | undefined>;
 }
 
 /** Each package with its `missing` (`InstalledPackage.missing`): the
- *  secrets it requires that `get` has no value for, the binaries and
- *  runtimes it requires that this server lacks, and the task types its apps
- *  declare that are not turned on. Unchanged without a `get`. */
+ *  secrets it requires that `get` has no value for, and the binaries and
+ *  runtimes it requires that this server lacks. Unchanged without a `get`. */
 export async function withMissing(packages: InstalledPackage[], deps: MissingDeps): Promise<InstalledPackage[]> {
   const { get } = deps;
   if (!get) return packages;
@@ -317,12 +309,9 @@ export async function withMissing(packages: InstalledPackage[], deps: MissingDep
   const has = pathLookup(deps.path);
   const out: InstalledPackage[] = [];
   for (const p of packages) {
-    const apps = p.items.filter((i) => i.kind === "app").map((i) => i.name);
-    const types = apps.length && deps.typesMissing ? await deps.typesMissing(apps) : undefined;
-    // A package of Concepts alone reads no secret: nothing to report but
-    // the task types its apps declare.
+    // A package of Concepts alone reads no secret: nothing to report.
     if (!p.secrets) {
-      out.push(types ? { ...p, missing: { secrets: [], types } } : p);
+      out.push(p);
       continue;
     }
     const required = p.secrets.filter((s) => !p.optional?.includes(s));
@@ -334,7 +323,7 @@ export async function withMissing(packages: InstalledPackage[], deps: MissingDep
     out.push({
       ...p,
       ...(images.length ? { images } : {}),
-      missing: { secrets, ...(tools ? await lackedTools(tools, has) : {}), ...(lackedImages ? { images: lackedImages } : {}), ...(types ? { types } : {}) },
+      missing: { secrets, ...(tools ? await lackedTools(tools, has) : {}), ...(lackedImages ? { images: lackedImages } : {}) },
     });
   }
   return out;

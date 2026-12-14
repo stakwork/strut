@@ -84,15 +84,12 @@ describe("retireRenamedApps, carryRenamedRecords", () => {
     }
   });
 
-  it("retypes the task types and puts the new name in the public view, in place, or drops the old one when the new is there", async () => {
-    const types = [{ name: "labels", app: "strut/worker" }, { name: "pages", app: "pages-app" }];
+  it("puts the new name in the public view, in place, or drops the old one when the new is there", async () => {
     let view = surface([{ name: "pages-app" }, { name: "strut/worker", reads: ["x/read"] }]);
     const deps = {
-      retypeApp: async (from: string, to: string) => types.filter((t) => t.app === from).map((t) => ((t.app = to), t.name)),
       publicView: { get: async () => view, set: async (next: PublicSurface) => (view = next) },
     };
-    assert.deepEqual(await carryRenamedRecords(deps), ["strut/worker → strut/tasks: task types labels", "strut/worker → strut/tasks: the public view"]);
-    assert.deepEqual(types.map((t) => t.app), ["strut/tasks", "pages-app"]);
+    assert.deepEqual(await carryRenamedRecords(deps), ["strut/worker → strut/tasks: the public view"]);
     assert.deepEqual(view.apps, [{ name: "pages-app" }, { name: "strut/tasks", reads: ["x/read"] }]);
     assert.deepEqual(await carryRenamedRecords(deps), [], "done once");
     view = surface([{ name: "strut/tasks" }, { name: "strut/worker" }]);
@@ -102,22 +99,19 @@ describe("retireRenamedApps, carryRenamedRecords", () => {
 });
 
 describe("a box that ran strut/staff and strut/worker", () => {
-  it("boots with strut/workers and strut/tasks: Support's rows, the task types and the public view carried over, the old apps gone, an old link opens the new name", async () => {
+  it("boots with strut/workers: Support's rows carried over and the old apps gone; the old Tasks page is no app now and leaves the public view", async () => {
     const KEY = "renamed-key";
     const admin = { authorization: `Bearer ${KEY}`, "content-type": "application/json" };
     const restoreEnv = setEnv({ STRUT_API_KEY: KEY, STRUT_PEER_KEY: undefined });
     const root = await mkdtemp(join(tmpdir(), "strut-renamed-boot-"));
     const quiet = { serveUi: false, enableChat: false, enableMcp: false, scheduler: false, autoResume: false } as const;
-    // The new apps stay out: the hello fixture stands in for strut/tasks.
-    const seedsOff = { views: false, jamie: false, knowledge: false, earnings: false, tasksApp: false, job: false, orchestrator: false, builder: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, concepts: false, systemWorkflows: false } as const;
+    const seedsOff = { views: false, jamie: false, knowledge: false, earnings: false, job: false, orchestrator: false, builder: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, concepts: false, systemWorkflows: false } as const;
     const boot = () => createStrut({ ...quiet, ...seedsOff, workspace: new WorkspaceManager(root) });
     try {
       const kit = await kitForTests();
-      // What the last release left: a task type and the public view naming
-      // strut/worker (written through the routes as an admin would) …
+      // What the last release left: the public view naming strut/worker
+      // (written through the route as an admin would) …
       let strut = await boot();
-      const put = await strut.app.request("/tasks/types/labels", { method: "PUT", headers: admin, body: JSON.stringify({ app: "strut/worker", answer: { type: "object", properties: { product: { type: "string" } } } }) });
-      assert.equal(put.status, 200, await put.text());
       const pv = await strut.app.request("/public-view", { method: "PUT", headers: admin, body: JSON.stringify(surface([{ name: "strut/worker" }])) });
       assert.equal(pv.status, 200, await pv.text());
       await strut.close?.();
@@ -144,14 +138,11 @@ describe("a box that ran strut/staff and strut/worker", () => {
         assert.deepEqual(moved.prepare("SELECT id FROM conversations").all().map((r) => r["id"]), ["ann"]);
         moved.close();
         assert.ok(!existsSync(join(root, "apps", "strut", "staff", "data.db")), "the old app is gone before the seeded migrations run");
-        const types = (await (await strut.app.request("/tasks/types", { headers: admin })).json()) as { types: Array<{ name: string; app: string }> };
-        assert.deepEqual(types.types.map((t) => [t.name, t.app]), [["labels", "strut/tasks"]]);
+        assert.equal(await strut.workspace.getApp("strut/tasks").catch(() => null), null, "strut ships no Tasks page now");
         const view = (await (await strut.app.request("/public-view", { headers: admin })).json()) as { surface: PublicSurface };
-        assert.deepEqual(view.surface.apps.map((a) => a.name), ["strut/tasks"]);
-        const old = await strut.app.request("/public/apps/strut/worker");
-        assert.equal(old.status, 200);
-        assert.equal(((await old.json()) as { name: string }).name, "strut/tasks");
-        assert.equal((await strut.app.request("/public/apps/strut/worker/document")).status, 200);
+        assert.deepEqual(view.surface.apps.map((a) => a.name), [], "strut/worker became strut/tasks, which is no app: out of the view");
+        // No package's worker page stands in here (src/packages/worker-steps.test.ts has one): an old link opens nothing.
+        assert.equal((await strut.app.request("/public/apps/strut/worker")).status, 404);
       } finally {
         await strut.close?.();
       }

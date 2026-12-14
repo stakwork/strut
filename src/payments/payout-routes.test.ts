@@ -1,12 +1,11 @@
 /**
- * Withdraw on a real server (plans/human-steps.md §8.2): the `/tasks/payouts`
- * routes, full scope only, and the `staff/*` steps that reach them through
- * the staff's door; the worker's own withdrawal through their own payouts
- * door (`ctx.services.payouts`) — `task/me`'s `payout`, `task/withdraw`, the
- * address from the session alone, any status, two at once — and the books
- * beside the wallet. The pay is
- * written to the ledger directly; the worker's door end to end is
- * worker-door.test.ts's.
+ * Withdraw on a real server: the `/tasks/payouts` routes
+ * (./payout-routes.ts), full scope only, and the `staff/payout*` steps that
+ * reach them through the staff's door; the worker's own withdrawal through
+ * their own payouts door (`strut.payouts.of`, what a package's worker step
+ * holds as `ctx.services.payouts`) — the address from the session alone,
+ * two at once — and the books beside the wallet. The pay is written to the
+ * ledger directly, as a package's pay door books it.
  */
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
@@ -18,18 +17,14 @@ import { createStrut } from "../createStrut.js";
 import { WorkspaceManager } from "../workspace.js";
 import { MemoryRunStore } from "../store.js";
 import { inProcessRequest, signInTicket } from "../auth.js";
-import { RUN_STEP_FLOW } from "../run-step.js";
-import { FakePayer, FakeWallet } from "../payments/fake-wallet.js";
-import { lightningCapability } from "../payments/lightning.js";
-import { WALLET_ENV } from "../payments/settings.js";
-import { PayoutError } from "../payments/payouts.js";
-import type { EarningsView } from "../payments/earnings.js";
+import { FakePayer, FakeWallet } from "./fake-wallet.js";
+import { lightningCapability } from "./lightning.js";
+import { WALLET_ENV } from "./settings.js";
+import { PayoutError } from "./payouts.js";
+import type { EarningsView } from "./earnings.js";
 import { inProcessDoor, STAFF_ROUTES } from "../steps/lib/_admin-door.js";
 
 import { setEnv } from "../test-util/public-door.js";
-import { WORKER_ADDRESS } from "../steps/lib/task/_shared.js";
-import withdrawStep from "../steps/lib/task/withdraw.js";
-import meStep from "../steps/lib/task/me.js";
 import payoutsStep from "../steps/lib/staff/payouts.js";
 import savePayoutsStep from "../steps/lib/staff/save-payouts.js";
 import payoutReadStep from "../steps/lib/staff/payout-read.js";
@@ -48,7 +43,7 @@ const ACTOR = `secp:${X}`;
 const ADDRESS = `02${X}_03${"d".repeat(64)}_1099511627776`;
 const ON = { on: true, minSats: 1_000, workerDaySats: 1_000_000, serverDaySats: 10_000_000 };
 
-describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
+describe("withdraw on a server", () => {
   let dir: string;
   let restoreEnv: () => void;
   let strut: Awaited<ReturnType<typeof createStrut>>;
@@ -71,8 +66,7 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
       scheduler: false,
       autoResume: false,
       services: { lightning: lightningCapability(wallet) } as never,
-      payments: { rate: async () => RATE, payer },
-      tasks: { now: () => now },
+      payments: { rate: async () => RATE, payer, now: () => now },
     });
     // The wallet's sats were paid in by hand: the books know them.
     await (await strut.ledger()).deposit({ msat: 100_000_000, paymentHash: "seed", at: T0 - HOUR });
@@ -103,13 +97,6 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
     app: { name: "acme/staff/workers", version: "v1", packageAdmin: true, admin: true },
     actor,
     services: { staffAdmin: inProcessDoor((r, a) => Promise.resolve(strut.app.fetch(inProcessRequest(r, a))), STAFF_ROUTES, "staff") },
-  });
-  /** A worker step's own call on an app door: the worker's calls, and their own payouts door with the address the session carries, when it carries one. */
-  const workerCtx = (actor: string, address?: string) => ({
-    app: { name: "workers", version: "v1" },
-    actor,
-    workflow: RUN_STEP_FLOW,
-    services: { tasks: strut.tasks.worker, payouts: strut.payouts.of(actor, address), ...(address ? { [WORKER_ADDRESS]: address } : {}) },
   });
   /** The worker's own payouts door, with the session's address. */
   const door = () => strut.payouts.of(ACTOR, ADDRESS);
@@ -174,7 +161,7 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
     await assert.rejects(() => payoutsStep.run({}, { app: { name: "workers", version: "v1" }, services: {} } as never), /an admin's/);
   });
 
-  it("the worker withdraws through their own payouts door: task/me says it is open and how much; the session's address is paid; the books stay balanced", async () => {
+  it("the worker withdraws through their own payouts door: its view says it is open and how much; the session's address is paid; the books stay balanced", async () => {
     await earned(10_000_000);
     const closed = await door().view();
     assert.deepEqual(closed.payout, { on: false, why: "off", minMsat: 1_000_000, dayLeftMsat: 1_000_000_000, maxMsat: 0 });
@@ -183,12 +170,12 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
     assert.equal(open.payout.on, true);
     assert.ok(open.payout.maxMsat > 9_900_000 && open.payout.maxMsat < 10_000_000, "the most whose fee cap still fits");
     assert.deepEqual((await strut.payouts.of(ACTOR).view()).payout, { on: false, why: "no_address", minMsat: 1_000_000, dayLeftMsat: 1_000_000_000, maxMsat: 0 });
-    // The step: the address from the call's bag, never its input.
-    const paid = await withdrawStep.run({ msat: 4_000_000 }, workerCtx(ACTOR, ADDRESS) as never);
+    // The address is the door's (the session's), never the call's.
+    const paid = await door().withdraw({ msat: 4_000_000 });
     assert.deepEqual([paid.state, paid.msat, paid.feeMsat, paid.maxFeeMsat], ["settled", 4_000_000, 4_000, 20_000]);
     assert.deepEqual(payer.keysends().map((k) => [k.address, k.msat]), [[ADDRESS, 4_000_000]]);
-    await assert.rejects(() => withdrawStep.run({ msat: 4_000_000 }, workerCtx(ACTOR) as never), /^PayoutError: no_address: /);
-    const me = (await meStep.run({}, workerCtx(ACTOR, ADDRESS) as never)) as { balance: { totalMsat: number }; payout: { on: boolean; dayLeftMsat: number } };
+    await assert.rejects(() => strut.payouts.of(ACTOR).withdraw({ msat: 4_000_000 }), (err) => err instanceof PayoutError && err.code === "no_address");
+    const me = await door().view();
     assert.deepEqual([me.balance.totalMsat, me.payout.on, me.payout.dayLeftMsat], [10_000_000 - 4_004_000, true, 996_000_000]);
     // The books beside the wallet: every send counted, the cover unmoved.
     const view = (await (await req("/earnings?wallet=1", { headers: keyed })).json()) as EarningsView;
@@ -209,30 +196,9 @@ describe("withdraw on a server (plans/human-steps.md §8.2)", () => {
     assert.equal(payer.keysends().length, 1);
   });
 
-  it("a suspended or banned worker may withdraw what passed its hold", async () => {
-    await turnOn();
-    await earned(10_000_000);
-    await strut.tasks.worker.me(ACTOR);
-    for (const status of ["suspended", "banned"] as const) {
-      await strut.tasks.capability.setWorker(ACTOR, { status }, "admin-1");
-      const me = (await meStep.run({}, workerCtx(ACTOR, ADDRESS) as never)) as { status: string; payout: { on: boolean } };
-      assert.deepEqual([me.status, me.payout.on], [status, true]);
-      assert.equal((await withdrawStep.run({ msat: 1_000_000 }, workerCtx(ACTOR, ADDRESS) as never)).state, "settled", status);
-    }
-  });
-
-  it("a host's own task store pays nobody: task/withdraw answers not_here, and task/me says so", async () => {
-    const w = strut.tasks.worker;
-    const host = { next: w.next, submit: w.submit, skip: w.skip, file: w.file, me: w.me };
-    const ctx = { ...workerCtx(ACTOR, ADDRESS), services: { tasks: host, [WORKER_ADDRESS]: ADDRESS } };
-    await assert.rejects(() => withdrawStep.run({ msat: 1_000_000 }, ctx as never), /^Error: not_here: /);
-    const me = (await meStep.run({}, ctx as never)) as { payout: unknown };
-    assert.deepEqual(me.payout, { on: false, why: "not_here", minMsat: 1_000_000, dayLeftMsat: 0, maxMsat: 0 });
-  });
-
   it("no step on the shared bag reaches a payout, its settings or the payer", async () => {
     const bag = strut.services as Record<string, unknown>;
-    assert.deepEqual(Object.keys(bag["tasks"] as object), ["ensure", "reply", "groupStatus", "runAdjust", "runLeases"]);
+    assert.equal(bag["tasks"], undefined, "strut keeps no task store");
     for (const [k, v] of Object.entries(bag)) {
       if (!v || typeof v !== "object") continue;
       for (const name of ["withdraw", "pay", "reservePayout", "saveSettings", "setPayoutSettings", "keysend"]) {

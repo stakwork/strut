@@ -204,7 +204,8 @@ describe("concept files (pure)", () => {
     // package that holds it ships them, under Workflow Builder. App keeps a
     // pointer, true where no such package is installed too.
     assert.ok(!existsSync(join(STRUT_CONCEPTS.dir, "Worker Tasks.md")), "strut ships no Worker Tasks page");
-    assert.ok(app.docs!.includes("## Worker apps") && app.docs!.includes("`strut/tasks`") && app.docs!.includes("on the `Worker Tasks` Concept under `Workflow"), "App points to it");
+    assert.ok(app.docs!.includes("## Worker apps") && app.docs!.includes("`worker: <publisher>/<name>`") && app.docs!.includes("is on the `Worker Tasks`\nConcept under `Workflow Builder`"), "App points to it");
+    assert.ok(!app.docs!.includes("strut/tasks") && !app.docs!.includes("task/"), "and names no step or page of the task store strut once kept");
     assert.ok(!app.docs!.includes("## Worker apps: people as a step of a workflow") && !app.docs!.includes("strut/workers"), "and no longer carries it");
     // No job side of an app (retired 2026-10-22, with the `Job App` page):
     // an app is the builder's, handed over by NAME — the job agent passes
