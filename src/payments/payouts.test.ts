@@ -345,7 +345,7 @@ for (const impl of impls) {
       assert.equal(await total(OTHER), 30_000_000 - max - Math.ceil(max * 0.001));
     });
 
-    it("to an address on the wallet's own LSP the fee cap is 1 sat: 5,350 sats withdraw as 5,349, not 5,323; a wallet that names no LSP, or another, keeps the LSP's limit", async () => {
+    it("to an address on the wallet's own LSP nothing is held back for a fee: 5,350 sats withdraw as 5,350, not 5,323, and leave nothing; a wallet that names no LSP, or another, keeps the LSP's limit", async () => {
       await payouts.saveSettings(ON);
       await earned(5_350_000);
       const view = async () => (await payouts.of(ACTOR, ADDRESS).view()).payout.maxMsat;
@@ -354,16 +354,15 @@ for (const impl of impls) {
       // Another LSP's account: the payment leaves it, so the same.
       payer.lspPubkey = `02${"f".repeat(64)}`;
       assert.equal(await view(), 5_323_384);
-      // The worker's address is on the wallet's own LSP: all but 1 sat.
+      // The worker's address is on the wallet's own LSP: all of it.
       payer.lspPubkey = `03${"d".repeat(64)}`;
-      assert.equal(await view(), 5_349_000);
-      const over = await payouts.pay(ACTOR, { address: ADDRESS, msat: 5_349_001 }).catch((e: unknown) => e as PayoutError);
-      assert.deepEqual([(over as PayoutError).code, (over as PayoutError).detail.maxMsat], ["over_balance", 5_349_000], "the reserve counts 1 sat too");
-      const out = await payouts.pay(ACTOR, { address: ADDRESS, msat: 5_349_000 });
-      assert.deepEqual([out.state, out.maxFeeMsat], ["settled", 1_000]);
-      assert.equal(payer.calls.filter((c) => c.method === "keysend").at(-1)!.maxFeeMsat, 1_000, "the daemon is given the 1-sat cap");
-      assert.equal(await total(), 5_350_000 - 5_349_000 - out.feeMsat);
-      assert.ok(out.feeMsat <= 1_000);
+      assert.equal(await view(), 5_350_000);
+      const over = await payouts.pay(ACTOR, { address: ADDRESS, msat: 5_350_001 }).catch((e: unknown) => e as PayoutError);
+      assert.deepEqual([(over as PayoutError).code, (over as PayoutError).detail.maxMsat], ["over_balance", 5_350_000], "the reserve holds nothing back either");
+      const out = await payouts.pay(ACTOR, { address: ADDRESS, msat: 5_350_000 });
+      assert.deepEqual([out.state, out.maxFeeMsat, out.feeMsat], ["settled", 0, 0]);
+      assert.equal(payer.calls.filter((c) => c.method === "keysend").at(-1)!.maxFeeMsat, 0, "the daemon is given a cap of none");
+      assert.equal(await total(), 0, "nothing is left behind");
     });
 
     // ── To an invoice: a sign-in with a browser's own key (plans/browser-workers.md) ──
