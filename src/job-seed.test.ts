@@ -301,7 +301,7 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
       "A check runs on its own; never one that waits on the person's look.",
       "When it still cannot be checked, write no claim for it",
       "Never a check that reads your own diff or code",
-      "Never one on a pull request's CI, nor waiting for it",
+      "Never one on a repository's CI, nor waiting for it",
       "hang your check on their claim rather than writing a second",
       "call meta/verify-job",
       "Refuted means not done — fix the work (or a wrong check, meta/edit-check), verify again, and only then answer.",
