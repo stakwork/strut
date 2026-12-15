@@ -406,6 +406,9 @@ export interface AppToolDeps {
   /** The graph's reader, for the node reads a write check needs. Default:
    *  the bag's `graph`, when the server wired one. */
   reader?: Pick<GraphReader, "getNode">;
+  /** The apps this connection may call, by name: a person token minted for
+   *  those alone (`POST /peers/tokens { apps: [...] }`). Absent: any. */
+  onlyApps?: readonly string[];
   /** A LINKED BOX's pages copied here (./peer-pages.ts,
    *  plans/peer-work-pages.md): which version of an app is a copy, and the
    *  door to their box for the calls a copy relays. `refusal`: why this
@@ -689,6 +692,9 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     }
     const named = deps.visitor ? deps.visitor.identity(identity) : appOfIdentity(identity);
     if (!named) return { error: "step_run: `app` is not a valid app identity — the token the served document carries in <meta name=\"strut-app-token\">; a token for a run's or a job's files, a forged or unsigned one, opens nothing" };
+    if (deps.onlyApps && !deps.onlyApps.includes(named.name)) {
+      return { error: `step_run refused: this connection calls ${deps.onlyApps.join(", ")} alone, not ${named.name}` };
+    }
     const found = await appOf(named, deps);
     if ("error" in found) return found;
     const app: AppRef = {
