@@ -43,7 +43,7 @@ import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from 
 import { RunController, runLineage } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { principalRequired } from "./auth.js";
-import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
+import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
 import { archivedArtifacts, type ArchivedArtifacts } from "./artifacts-archive.js";
@@ -281,6 +281,8 @@ const LLMS_TXT_CACHE_MS = 30_000;
  *  (`app/upload`, 10 MB each), never in one request. An anonymous request
  *  stays at the SDK's 4 MB (`MCP_BODY_MAX_BYTES`). */
 const APP_DOOR_BODY_MAX_BYTES = PUBLIC_RUN_FILES_BODY_MAX_BYTES;
+/** The most apps a person token may name (`POST /peers/tokens { apps: [...] }`). */
+const PERSON_TOKEN_APPS_MAX = 100;
 /** The most a HOST's call on `POST /mcp` may be (plans/people-and-hosts.md
  *  §3): a 25 MiB file as base64 (about 33.4 MiB), with room for the rest of
  *  the message. Every other caller keeps its own cap. */
@@ -3400,6 +3402,19 @@ export async function createStrut<TServices = unknown>(
    *  the file token its listing minted (`?t=`, open to whoever holds it),
    *  never by naming a run. */
   const appsTokenMay = (method: string, path: string) => memberMay(method, path) && !/^\/(?:artifacts|jobs)\//.test(path);
+  /** The app a route under `/apps/<name>/…` names, its segment decoded
+   *  (`stakwork%2Fstakwork%2Fcustomer`); `""` for one that does not decode,
+   *  which names no app a token was minted for; undefined for any other
+   *  route, `GET /apps` among them. */
+  const appNamedBy = (path: string): string | undefined => {
+    const segment = path.match(/^\/apps\/([^/]+)\//)?.[1];
+    if (segment === undefined) return undefined;
+    try {
+      return decodeURIComponent(segment);
+    } catch {
+      return "";
+    }
+  };
   /** What a VISITOR's session may call past what is open to anyone (the
    *  public apps' pages and files, `POST /public/mcp`, `/visitors/*`): who
    *  it is, and its app's channel ticket — which names it, for a public
@@ -3471,6 +3486,17 @@ export async function createStrut<TServices = unknown>(
     // its `/mcp` is an app's `step_run` alone, as the person it names.
     if (person?.apps && !appsTokenMay(c.req.method, path)) {
       return c.json({ error: "forbidden: this person token opens the apps here and nothing else" }, 403);
+    }
+    // Minted for apps by name (`{ apps: [...] }`): of the apps, those
+    // alone — every route that names one (its versions, its files and
+    // document, its channel ticket); `GET /apps` lists them alone and the
+    // app door takes their identities alone (`namedAppsOf`).
+    const named = namedAppsOf(person);
+    if (named) {
+      const app = appNamedBy(path);
+      if (app !== undefined && !named.includes(app)) {
+        return c.json({ error: `forbidden: this person token opens ${named.join(", ")} here and nothing else` }, 403);
+      }
     }
     // A HOST key (plans/jamie-in-tribes.md §5.1): `HOST_ROUTES` alone, as the
     // person its `x-strut-account` names. Read here once: `resolveActor`
@@ -5435,9 +5461,11 @@ export async function createStrut<TServices = unknown>(
     // marked for full scope alone (src/apps/workers-app.ts).
     const box = await workersApp().catch(() => null);
     const listed = (await apps.list()).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
+    // A person token minted for apps by name lists those alone.
+    const named = namedAppsOf(personOf(c));
     // No Cache-Control: the UI reads the list again right after a publish,
     // set-live or pin, and a cached copy would hide the change.
-    return c.json({ apps: full ? listed : listed.filter((a) => !a.admin) });
+    return c.json({ apps: full ? listed : listed.filter((a) => !a.admin && (!named || named.includes(a.name))) });
   });
   const adminAppRefusal = async (c: Context, name: string, version?: string): Promise<Response | null> => {
     if (version && isPreviewLabel(version)) return null;
@@ -9261,8 +9289,10 @@ export async function createStrut<TServices = unknown>(
   // off every POST but a launch); nothing is stored, and rotating the
   // signing secret revokes every one. `apps: true` mints one for the apps
   // alone (the gate's `appsTokenMay`): another box's account that uses this
-  // one's apps, and never reads its runs, peers or secrets. The answer says
-  // `apps: true` back, so a caller can tell this strut took it.
+  // one's apps, and never reads its runs, peers or secrets. A list of app
+  // names mints one for those apps alone (the gate's `appNamedBy`, `GET
+  // /apps`, the app door), never an admin's. The answer says `apps` back,
+  // so a caller can tell this strut took it.
   app.post("/peers/tokens", async (c) => {
     const body = await c.req.json<{ actor?: unknown; days?: unknown; apps?: unknown }>().catch(() => ({}) as { actor?: unknown; days?: unknown; apps?: unknown });
     const actor = typeof body.actor === "string" ? body.actor.trim() : "";
@@ -9271,11 +9301,30 @@ export async function createStrut<TServices = unknown>(
     }
     const days = body.days ?? PERSON_TOKEN_DAYS;
     if (typeof days !== "number" || !(days > 0) || days > 365) return c.json({ error: "days must be a positive number, at most 365" }, 400);
-    if (body.apps !== undefined && typeof body.apps !== "boolean") return c.json({ error: "apps must be true or false: true mints a token for this server's apps alone" }, 400);
-    const apps = body.apps === true;
-    const minted = personToken(actor, days * 86_400_000, { apps });
+    if (body.apps !== undefined && typeof body.apps !== "boolean" && !Array.isArray(body.apps)) {
+      return c.json({ error: "apps must be true, false or a list of app names: true mints a token for this server's apps alone, a list for those apps alone" }, 400);
+    }
+    let forApps: true | string[] | undefined = body.apps === true ? true : undefined;
+    if (Array.isArray(body.apps)) {
+      const names = body.apps as unknown[];
+      if (!names.length) return c.json({ error: "apps: name at least one app, or say true for every app here" }, 400);
+      if (names.length > PERSON_TOKEN_APPS_MAX) return c.json({ error: `apps: at most ${PERSON_TOKEN_APPS_MAX} apps` }, 400);
+      for (const name of names) {
+        if (typeof name !== "string") return c.json({ error: "apps: each is an app's name, a string" }, 400);
+        try {
+          validateAppName(name);
+        } catch (err) {
+          return c.json({ error: `apps: ${err instanceof Error ? err.message : String(err)}` }, 400);
+        }
+        if ((await apps.manifestOf(name).catch(() => null))?.manifest.admin === true) {
+          return c.json({ error: `apps: ${name} is an admin's app, which no person token opens` }, 400);
+        }
+      }
+      forApps = [...new Set(names as string[])];
+    }
+    const minted = personToken(actor, days * 86_400_000, forApps ? { apps: forApps } : {});
     if (!minted) return c.json({ error: "nothing to sign a person token with: set STRUT_API_KEY or STRUT_SECRET_KEY" }, 400);
-    return c.json({ token: minted.token, actor, exp: minted.exp, ...(apps ? { apps: true } : {}) });
+    return c.json({ token: minted.token, actor, exp: minted.exp, ...(forApps ? { apps: forApps } : {}) });
   });
 
   app.put("/peers/:id", async (c) => {
@@ -13025,11 +13074,14 @@ export async function createStrut<TServices = unknown>(
      *  when the connection holds full scope (plans/member-rights.md). */
     const appDoor = async (c: Context, actor: string | undefined, scope: Scope) => {
       const { buildAppTools, APP_TOOL_META } = await import("./apps/tools.js");
+      // A person token minted for apps by name calls those apps alone.
+      const named = namedAppsOf(personOf(c));
       const appTools = buildAppTools({
         apps,
         registry,
         services: requestServices(c),
         ...(actor ? { actor } : {}),
+        ...(named ? { onlyApps: named } : {}),
         admin: scope === "full",
         workspace,
         // And the `sphinx` capability (plans/people-and-hosts.md §4): Support's

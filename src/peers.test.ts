@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 
 import { createStrut, type Strut } from "./createStrut.js";
+import { kitForTests } from "./test-util/app-kit.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { MemorySecretStore, FileSecretStore } from "./secret-store.js";
@@ -1789,5 +1790,120 @@ describe("a person's own link to a peer, across two struts (plans/peer-person-li
       const where = seen.findIndex((text) => text.includes(token));
       assert.equal(where, -1, `${name} token in answer ${where}: ${seen[where]?.slice(0, 200)}`);
     }
+  });
+});
+
+// ── a person token for apps by name ───────────────────────────────────────
+
+describe("a person token minted for apps by name opens those apps alone, directly and through a peer", () => {
+  const KEY = "named-apps-key";
+  const saved = process.env["STRUT_API_KEY"];
+  const MCP_HEADERS = { "content-type": "application/json", accept: "application/json, text/event-stream" };
+  const DOOR = "stakwork/door";
+  const app = (title: string, more = "") => ({ "app.yaml": `title: ${title}\ngrants:\n  steps: [pack]\n${more}`, "src/App.tsx": `export default function App() { return <p>${title}</p>; }\n` });
+  let root = "";
+  /** B: the box with the apps. */
+  let there: Strut;
+  /** A: the box that links B with the token. */
+  let here: Strut;
+  let token = "";
+
+  const onB = async (path: string, o: { method?: string; body?: unknown; key?: string } = {}) => {
+    const res = await there.app.request(path, {
+      method: o.method ?? "GET",
+      headers: { authorization: `Bearer ${o.key ?? token}`, ...MCP_HEADERS },
+      ...(o.body !== undefined ? { body: JSON.stringify(o.body) } : {}),
+    });
+    return { status: res.status, text: await res.text() };
+  };
+  const mint = (apps: unknown) => onB("/peers/tokens", { method: "POST", key: KEY, body: { actor: "acme", apps } });
+  /** The identity an app's document carries, read with `key`'s listing. */
+  const identityOf = async (name: string, key: string) => {
+    const listing = await onB(`/apps/${encodeURIComponent(name)}/v1/files`, { key });
+    assert.equal(listing.status, 200, listing.text);
+    const t = (JSON.parse(listing.text) as { token: string }).token;
+    const doc = await there.app.request(`/apps/${encodeURIComponent(name)}/v1/files/dist/index.html?t=${encodeURIComponent(t)}`);
+    return (await doc.text()).match(/<meta name="strut-app-token" content="([^"]+)">/)![1]!.replace(/&amp;/g, "&");
+  };
+  const stepRun = (identity: string) =>
+    onB("/mcp", { method: "POST", body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "step_run", arguments: { app: identity, type: "pack", config: { said: "hi" } } } } });
+
+  before(async () => {
+    process.env["STRUT_API_KEY"] = KEY;
+    root = join(tmpdir(), `strut-named-apps-${randomUUID()}`);
+    const kit = await kitForTests();
+    const quiet = { serveUi: false, enableChat: false, enableMcp: true, scheduler: false, job: false, orchestrator: false, builder: false, kit } as const;
+    there = await createStrut({ workspace: new WorkspaceManager(join(root, "b")), store: new MemoryRunStore(), ...quiet });
+    for (const [name, files] of [[DOOR, app("Door")], ["other", app("Other")], ["secret", app("Secret", "admin: true\n")]] as const) {
+      const res = await there.app.request("/apps", { method: "POST", headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" }, body: JSON.stringify({ name, files }) });
+      assert.equal(res.status, 201, await res.text());
+    }
+    const minted = await mint([DOOR, DOOR]);
+    assert.equal(minted.status, 200, minted.text);
+    const body = JSON.parse(minted.text) as { token: string; apps: unknown };
+    assert.deepEqual(body.apps, [DOOR], "the answer says the list back, each name once");
+    token = body.token;
+    const baseUrl = `http://127.0.0.1:${await there.listen(0, "127.0.0.1")}`;
+    here = await createStrut({ workspace: new WorkspaceManager(join(root, "a")), store: new MemoryRunStore(), ...quiet, peers: [{ id: "b", baseUrl, token, label: "B" }] });
+  });
+  after(async () => {
+    await here?.close();
+    await there?.close();
+    await rm(root, { recursive: true, force: true });
+    if (saved === undefined) delete process.env["STRUT_API_KEY"];
+    else process.env["STRUT_API_KEY"] = saved;
+  });
+
+  it("refuses a list that names no app, a name that is not one, and an admin's app", async () => {
+    for (const apps of [[], [1], [""], ["a//b"], ["secret"], "yes"]) {
+      const r = await mint(apps);
+      assert.equal(r.status, 400, `${JSON.stringify(apps)}: ${r.text}`);
+    }
+    assert.match((await mint(["secret"])).text, /secret is an admin's app/);
+    // `apps: true` is as it was.
+    assert.equal(JSON.parse((await mint(true)).text).apps, true);
+  });
+
+  it("lists, serves and calls its own app", async () => {
+    const listed = JSON.parse((await onB("/apps")).text) as { apps: Array<{ name: string }> };
+    assert.deepEqual(listed.apps.map((a) => a.name), [DOOR]);
+    assert.equal((await onB(`/apps/${encodeURIComponent(DOOR)}/versions`)).status, 200);
+    const run = await stepRun(await identityOf(DOOR, token));
+    assert.equal(run.status, 200, run.text);
+    assert.match(run.text, /\\"said\\":\\"hi\\"/);
+    assert.doesNotMatch(run.text, /"isError":true/);
+    const ticket = await onB(`/apps/${encodeURIComponent(DOOR)}/channel-ticket`, { method: "POST", body: { version: "v1" } });
+    assert.equal(ticket.status, 200, ticket.text);
+  });
+
+  it("opens no other app: its versions, files, document, channel ticket and step_run are refused", async () => {
+    for (const path of ["/apps/other/versions", "/apps/other/v1/files", "/apps/other/v1/files/dist/index.html", "/apps/secret/v1/files"]) {
+      const r = await onB(path);
+      assert.equal(r.status, 403, `${path}: ${r.text}`);
+      assert.match(r.text, /opens stakwork\/door here and nothing else/);
+    }
+    assert.equal((await onB("/apps/other/channel-ticket", { method: "POST", body: { version: "v1" } })).status, 403);
+    // Another app's identity, read with the key: its call is refused on this token.
+    const other = await stepRun(await identityOf("other", KEY));
+    assert.equal(other.status, 200);
+    assert.match(other.text, /"isError":true/);
+    assert.match(other.text, /calls stakwork\/door alone, not other/);
+    // And the rest is as for `apps: true`: nothing but the apps.
+    for (const path of ["/workflows", "/peers", "/secrets"]) assert.equal((await onB(path)).status, 403, path);
+  });
+
+  it("through a peer: A's read-through and relay reach the named app alone", async () => {
+    const res = await here.app.request("/peers/b/apps", { headers: { authorization: `Bearer ${KEY}` } });
+    assert.equal(res.status, 200);
+    assert.deepEqual(((await res.json()) as { apps: Array<{ name: string }> }).apps.map((a) => a.name), [DOOR]);
+    const files = await here.app.request(`/peers/b/apps/${encodeURIComponent(DOOR)}/v1/files`, { headers: { authorization: `Bearer ${KEY}` } });
+    assert.equal(files.status, 200);
+    assert.equal((await here.app.request("/peers/b/apps/other/v1/files", { headers: { authorization: `Bearer ${KEY}` } })).status, 403);
+    const relayed = await here.app.request("/peers/b/mcp", {
+      method: "POST",
+      headers: { authorization: `Bearer ${KEY}`, ...MCP_HEADERS },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "step_run", arguments: { app: await identityOf("other", KEY), type: "pack", config: {} } } }),
+    });
+    assert.match(await relayed.text(), /calls stakwork\/door alone, not other/);
   });
 });
