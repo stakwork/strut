@@ -2034,6 +2034,13 @@ class AppStateStore {
 
   constructor(private client: StrutClient) {
     if (typeof window !== "undefined") window.addEventListener("pagehide", () => this.flush());
+    // Mobile browsers fire visibilitychange (hidden) as soon as a user switches apps,
+    // before the OS suspends or discards the tab — pagehide may fire too late or not at all.
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") this.flush();
+      });
+    }
   }
 
   subscribe = (fn: () => void) => {

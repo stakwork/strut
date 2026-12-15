@@ -193,8 +193,8 @@ const DRAFT_SAVE_MS = 300;
  * for the viewer (lib/chat.ts `draftKey`) so it is there again when they
  * come back: after another chat, or a reload. What is typed shows at once
  * and is kept once typing pauses, or at once when the slot changes or the
- * page goes; emptied (deleted, or sent) it is dropped at once. The setter
- * writes the slot it was made in.
+ * page goes or is hidden; emptied (deleted, or sent) it is dropped at once.
+ * The setter writes the slot it was made in.
  */
 export function useDraft(slot: string): [string, (text: string) => void] {
   const [saved, save] = useAppState<Draft | undefined>(draftKey(slot), undefined);
@@ -208,11 +208,19 @@ export function useDraft(slot: string): [string, (text: string) => void] {
   }, []);
   // Leaving a slot keeps what was typed in it.
   useEffect(() => flush, [slot, flush]);
-  // So does the page going: capturing, this runs ahead of the kit's own
-  // `pagehide`, which sends what is still unsent.
+  // So does the page going or being hidden (a phone switching apps may never
+  // fire `pagehide`): capturing on the window, this runs ahead of the kit's
+  // own listeners, which send what is still unsent.
   useEffect(() => {
+    const hidden = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
     window.addEventListener("pagehide", flush, true);
-    return () => window.removeEventListener("pagehide", flush, true);
+    window.addEventListener("visibilitychange", hidden, true);
+    return () => {
+      window.removeEventListener("pagehide", flush, true);
+      window.removeEventListener("visibilitychange", hidden, true);
+    };
   }, [flush]);
   const set = useCallback(
     (text: string) => {
