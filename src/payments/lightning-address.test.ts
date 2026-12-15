@@ -1,6 +1,6 @@
 /**
  * A Lightning address, read and asked for an invoice (plans/browser-workers.md).
- * The checks on what its server answers are src/tasks/browser-withdraw.test.ts's,
+ * The checks on what its server answers are browser-withdraw.test.ts's,
  * through the route; here, what counts as an address and what is asked.
  */
 import { describe, it } from "node:test";

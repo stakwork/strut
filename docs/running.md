@@ -335,13 +335,12 @@ What else a paid flow needs, each learned the hard way:
   the Workers app, or `PUT /tasks/payouts/settings { "on": true, "minSats":
   1000, "workerDaySats": 1000000, "serverDaySats": 10000000 }` (all four;
   `inviteSats` beside them is an invite's default, 100 when left out).
-- **Inviting a worker** (plans/human-steps.md §5.8): Invite a worker in
-  the Workers app (its header, on every tab, or a type's page), or `POST
-  /tasks/invites {}` (`{ "type": "<type>" }` for one kind of work), asks the
+- **Inviting a worker**: Invite a worker in the Workers app (the page of
+  the package that answers `human`, through its invite door) asks the
   stand-in's `POST /invite` (with the pay token; it debits the sats and its
   price, `INVITE_PRICE_SATS`, 10) and answers the join link, which opens
-  Tasks. It needs Tasks in the public view (`no_worker_app` otherwise; the
-  panel's Put Tasks online, or `POST /tasks/online`). The stand-in's invite is `ready`
+  the package's worker page. It needs that page in the public view
+  (`no_worker_app` otherwise). The stand-in's invite is `ready`
   at once (`/next-payout` `pending` holds it `sending` until `POST
   /settle/:code`; `failed` fails it), `POST /use-invite/:code` marks it
   used, and `GET /invites` and `POST /invite/:code/cancel` answer as the

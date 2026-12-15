@@ -51,13 +51,11 @@ let strutInstance: Strut | null = null;
  *  Peel in its own settings (`StrutOptions.jamieConnect`; a key of its own,
  *  since an older strut takes `"jamie"` only as false), and
  *  `publicRuns?: { principal? }`, who pays for a stranger's run
- *  (`StrutOptions.publicRuns`, plans/paid-runs.md §6), and `tasks?: {
- *  principal? }`, who a step grader of test answers is billed to
- *  (`StrutOptions.tasks`, plans/human-steps.md §7.12).
+ *  (`StrutOptions.publicRuns`, plans/paid-runs.md §6).
  *  Nothing when unset.
  *  A file that cannot be read or parsed fails the boot, rather than
  *  seeding the workflows without the host's tools. */
-export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "jamieConnect" | "knowledge" | "earnings" | "tasksApp" | "publicRuns" | "tasks"> {
+export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "jamieConnect" | "knowledge" | "earnings" | "publicRuns"> {
   const file = env["STRUT_HOST_CONFIG"];
   if (!file) return {};
   let raw: unknown;
@@ -66,7 +64,7 @@ export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<Stru
   } catch (err) {
     throw new Error(`STRUT_HOST_CONFIG: could not read ${file}: ${err instanceof Error ? err.message : err}`);
   }
-  const out: Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "jamieConnect" | "knowledge" | "earnings" | "tasksApp" | "publicRuns" | "tasks"> = {};
+  const out: Pick<StrutOptions, "job" | "orchestrator" | "builder" | "automation" | "settings" | "graphReaders" | "concepts" | "jamie" | "jamieConnect" | "knowledge" | "earnings" | "publicRuns"> = {};
   for (const key of ["job", "orchestrator", "builder"] as const) {
     const delta = (raw as Record<string, unknown> | null)?.[key];
     if (delta === undefined) continue;
@@ -122,16 +120,6 @@ export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<Stru
     ) throw new Error(`STRUT_HOST_CONFIG: ${file}: "publicRuns" must be { principal?: string }`);
     out.publicRuns = principal !== undefined ? { principal: principal as string } : {};
   }
-  const tasks = (raw as Record<string, unknown> | null)?.["tasks"];
-  if (tasks !== undefined) {
-    const principal = (tasks as { principal?: unknown } | null)?.principal;
-    if (
-      !tasks || typeof tasks !== "object" || Array.isArray(tasks) ||
-      Object.keys(tasks).some((k) => k !== "principal") ||
-      (principal !== undefined && (typeof principal !== "string" || !principal.trim()))
-    ) throw new Error(`STRUT_HOST_CONFIG: ${file}: "tasks" must be { principal?: string }`);
-    out.tasks = principal !== undefined ? { principal: principal as string } : {};
-  }
   const knowledge = (raw as Record<string, unknown> | null)?.["knowledge"];
   if (knowledge !== undefined && knowledge !== false) throw new Error(`STRUT_HOST_CONFIG: ${file}: "knowledge" must be false`);
   if (knowledge === false) out.knowledge = false;
@@ -142,9 +130,6 @@ export function hostConfigFromEnv(env: NodeJS.ProcessEnv = bootEnv()): Pick<Stru
   if (workersApp !== undefined && workersApp !== false) throw new Error(`STRUT_HOST_CONFIG: ${file}: "workersApp" must be false`);
   // Strut ships no Workers app since 2026-12 (src/apps/workers-app.ts):
   // `"workersApp": false` is still taken, and changes nothing.
-  const tasksApp = (raw as Record<string, unknown> | null)?.["tasksApp"];
-  if (tasksApp !== undefined && tasksApp !== false) throw new Error(`STRUT_HOST_CONFIG: ${file}: "tasksApp" must be false`);
-  if (tasksApp === false) out.tasksApp = false;
   const automation = (raw as Record<string, unknown> | null)?.["automation"];
   if (automation !== undefined) {
     const { workflow, approve, grants } = (automation ?? {}) as { workflow?: unknown; approve?: unknown; grants?: unknown };

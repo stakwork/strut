@@ -346,9 +346,8 @@ export function createVisitorBudget(now: () => number = Date.now): VisitorBudget
   };
 }
 
-/** Is this call one a visitor's write budget counts? Not a worker's step
- *  (`task/*`, plans/human-steps.md §5.2): the task store keeps its own
- *  count per worker (`TASK_CALLS_PER_MINUTE`). */
+/** Is this call one a visitor's write budget counts? Not a worker's step:
+ *  its package keeps its own rules for how often a worker may ask. */
 export function visitorWrite(type: string, config: Record<string, unknown>): boolean {
   if (type === "app/state") return !!config["set"] && typeof config["set"] === "object" && Object.keys(config["set"] as object).length > 0;
   return type === "app/report-error" || GRAPH_WRITES.has(type);

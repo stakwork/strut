@@ -31,7 +31,7 @@
  * - `declare` is handed the kinds of work an app declares (`tasks:` in its
  *   app.yaml) when the app's `worker:` names this package: `{ app, title,
  *   tasks }`, the app's name and title and each declaration as it wrote it, at the app's publish, before its
- *   version is recorded (src/tasks/app-types.ts). It answers `{ created,
+ *   version is recorded (`declareToPackage`, below). It answers `{ created,
  *   changed }` (`humanDeclared`), the names it made and the ones whose
  *   app's fields it changed; a throw refuses the publish with its message.
  *   Which fields an app may write, and what a new one starts as, are the
@@ -64,6 +64,12 @@ import type { RunControl } from "./run-control.js";
 
 /** What a `human` step asked of a package parks on: `human:<package>:<id>`. */
 export const HUMAN_PARK_PREFIX = "human";
+
+/** The most a `human` step may ask for: files a worker may open, hours a
+ *  task may wait, and workers answering one task. */
+export const FILES_MAX = 200;
+export const WITHIN_HOURS_MAX = 365 * 24;
+export const COPIES_MAX = 10;
 
 /** The steps a `provides.human` entry names. */
 export const HUMAN_STEPS = ["ask", "settled", "cancel", "declare"] as const;
@@ -234,4 +240,50 @@ export function firstAsk(flow: Pick<Flow, "name" | "steps">, task: string): stri
   };
   for (let i = 1; i < steps.length; i++) if (!waitsOnFirst(i, new Set())) return undefined;
   return `${flow.name}/${first.id}`;
+}
+
+// ── The kinds of work an app declares (`tasks:` in its app.yaml) ────────────
+//
+// An app's page takes and answers tasks through a package's worker steps
+// (`worker: <package>` in its app.yaml), and the kinds of work it declares
+// are that package's: handed to its `declare` step when the app is
+// published, which says which fields an app may write and what a new one
+// starts as.
+
+/** What a publish did to the kinds of work its app declares. */
+export interface DeclaredTaskTypes {
+  /** Made, as the package makes a new one: an admin turns each on. */
+  created: string[];
+  /** Of this app's, the ones whose declared fields changed. */
+  changed: string[];
+}
+
+/** What is wrong with the kinds of work an app declares, one line each: it
+ *  names no package (`worker:`), that package is not the one that answers
+ *  `human` here, or it names no `declare` step. `provider` is the box's.
+ *  Empty when nothing is. */
+export function packageTaskProblems(manifest: { worker?: string | undefined; tasks?: Record<string, unknown> | undefined }, provider: HumanProvider | undefined): string[] {
+  if (!Object.keys(manifest.tasks ?? {}).length) return [];
+  const pkg = manifest.worker;
+  if (!pkg) return ["app.yaml: tasks: the kinds of work an app declares are a package's: name it (worker: <publisher>/<name>, the package that answers the human step here)"];
+  if (provider?.package === pkg && provider.declare) return [];
+  const why = provider?.package === pkg ? "it names no step that takes them (provides.human.declare)" : "it does not answer the human step here (provides.human)";
+  return [`app.yaml: tasks: this app's work is ${pkg}'s (worker:), which takes no kinds of work an app declares: ${why}`];
+}
+
+/** Hand the kinds of work an app declares to its package's `declare` step.
+ *  `run` runs one of its steps as strut's own call, in its package, and
+ *  answers the step's output. */
+export async function declareToPackage(
+  run: (type: string, pkg: string, input: HumanDeclare) => Promise<unknown>,
+  provider: HumanProvider | undefined,
+  app: string,
+  manifest: { title: string; worker?: string | undefined; tasks?: Record<string, unknown> | undefined },
+): Promise<DeclaredTaskTypes> {
+  const problems = packageTaskProblems(manifest, provider);
+  if (problems.length) throw new Error(problems.join("; "));
+  const step = provider!.declare!;
+  const out = humanDeclared.safeParse(await run(step, provider!.package, { app, title: manifest.title, tasks: (manifest.tasks ?? {}) as HumanDeclare["tasks"] }));
+  if (!out.success) throw new Error(`${step} answered something that is not { created, changed } — ${out.error.issues.map((i) => `${i.path.join(".") || "answer"}: ${i.message}`).join("; ")}`);
+  return out.data;
 }

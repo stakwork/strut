@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { APP_STATE_STEP, filesData, useAppState, useStrutClient, type StrutClient } from "@strut/kit";
 import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
+import { GOAL_TYPES, parseGoalNode, type GoalCard, type RawGraphNode } from "./lib/goals";
 import { conversationJobIds } from "./lib/trace";
 import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
 
@@ -294,6 +295,37 @@ export function useConceptPage(name: string | undefined) {
       } catch {
         return null;
       }
+    },
+  });
+}
+
+/** Live Infinite Canvas goal cards (`Feature`, `Milestone`, `Initiative`) read
+ *  via `graph/find`. Shared across the thread header and every job card; types
+ *  missing from the server's ontology (or servers without a graph) return empty. */
+export function useLinkedGoals(enabled = true) {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["assistant", "linked-goals"],
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => {
+      const lists = await Promise.all(
+        GOAL_TYPES.map(async (node_type) => {
+          try {
+            const r = await client.run<{ nodes?: RawGraphNode[] }>("graph/find", {
+              node_type,
+              limit: 500,
+            });
+            return (r.nodes ?? [])
+              .map((n) => parseGoalNode(n, node_type))
+              .filter((g): g is GoalCard => g !== null);
+          } catch {
+            return [];
+          }
+        }),
+      );
+      return lists.flat();
     },
   });
 }

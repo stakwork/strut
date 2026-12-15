@@ -20,4 +20,6 @@ docs.
 A `human` step asks a PERSON, and the run waits until a worker answers.
 Before you write one, open the `Worker Tasks` Concept under this one, where
 this server has one: the task type the step names, the worker app its
-tasks are answered in, a round, and work a worker starts are all there.
+tasks are answered in, and work a worker starts are all there. It is the
+page of the package that answers the `human` step here. Where there is
+none, no package does, and the step fails: say so before you build.

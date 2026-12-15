@@ -16,13 +16,29 @@ import { LARGE_RUN_EVENTS, LARGE_RUN_ID, largeRunNeighbors, largeRunNode } from 
 import { provenanceFixture } from "./provenance";
 import { PROPOSALS, historyFixture, historyNode } from "./history";
 
-/** The worker's one group of work (`task/reply`'s `group`): a book. */
+/** The worker's one group of work (the `group` its workflow's reply names): a book. */
 const BOOK = "Thinking Fast and Slow · DK";
 
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** `latencyMs`: how long each call takes, so the gallery reads like a real strut (120 ms); a test passes 0. */
+/** The gallery's stand-in for a worker package: a real worker page names
+ *  its own (`worker:` in app.yaml), and its worker components call
+ *  `<package>/<job>`. The gallery's are answered below. */
+export const FIXTURE_WORKER = "demo/work";
+
+/** The gallery page names that package, as a built worker page's document
+ *  does (`<meta name="strut-worker">`). */
+function nameFixtureWorker(): void {
+  if (typeof document === "undefined" || document.querySelector('meta[name="strut-worker"]')) return;
+  const meta = document.createElement("meta");
+  meta.setAttribute("name", "strut-worker");
+  meta.setAttribute("content", FIXTURE_WORKER);
+  document.head.appendChild(meta);
+}
+
 export function createFixtureClient({ latencyMs = 120 }: { latencyMs?: number } = {}): StrutClient {
+  nameFixtureWorker();
   const launched = new Map<string, string>();
   let next = 1790000001000;
   // The live run: each read of its log reveals a little more, as a run in
@@ -126,13 +142,13 @@ export function createFixtureClient({ latencyMs = 120 }: { latencyMs?: number } 
         return historyFixture(c);
       // A worker's dashboard: the work, what they earned, their level, and the
       // exchange rate a pay pill, a balance and their XP show fiat from.
-      case "task/me":
+      case `${FIXTURE_WORKER}/me`:
         return {
           actor: "ada-7f3c",
           status: "active",
           types: [
-            { name: "label-photo", title: "Label photos", app: "strut/tasks", payMsat: 50_000, qualifying: false, standing: false, waiting: 4 },
-            { name: "spam-check", title: "Spam check", app: "strut/tasks", payMsat: 5_000, qualifying: false, standing: true },
+            { name: "label-photo", title: "Label photos", app: "demo/work/tasks", payMsat: 50_000, qualifying: false, standing: false, waiting: 4 },
+            { name: "spam-check", title: "Spam check", app: "demo/work/tasks", payMsat: 5_000, qualifying: false, standing: true },
             // Drawn by another app: its groups open there.
             { name: "page-photo", title: "Scan book", app: "book-scanner", payMsat: 50_000, payUnit: "page", qualifying: false, standing: true },
           ],
@@ -141,7 +157,7 @@ export function createFixtureClient({ latencyMs = 120 }: { latencyMs?: number } 
           xp: { sats: 1_970, level: 2, fromSats: 1_000, toSats: 2_500 },
           rate: { perBtc: { USD: 60_000, EUR: 55_000 }, at: new Date(1790000000000).toISOString(), source: "fixture" },
         };
-      case "task/history":
+      case `${FIXTURE_WORKER}/history`:
         // One group's answers: one the run sent back with its reply, one a
         // person sent back, one OK'd.
         if (c["group"] === BOOK)
@@ -171,7 +187,7 @@ export function createFixtureClient({ latencyMs = 120 }: { latencyMs?: number } 
             { lease: "h9", type: "spam-check", ask: "Is this post spam?", taken: 1789950000000, closed: 1789950030000, status: "submitted", feedback: { kind: "check", passed: false, note: "Look for links to shops." } },
           ],
         };
-      case "task/file":
+      case `${FIXTURE_WORKER}/file`:
         // A reply's photo: a page-shaped picture.
         return { path: String(c["path"]), mediaType: "image/svg+xml", bytes: 0, base64: btoa('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="400"><rect width="300" height="400" fill="#c9b79c"/><rect x="80" y="70" width="140" height="260" fill="#f4f1ea"/><rect x="100" y="110" width="100" height="40" fill="#222"/></svg>') };
       case "proposal/get": {
@@ -197,8 +213,8 @@ export function createFixtureClient({ latencyMs = 120 }: { latencyMs?: number } 
     }
   };
   return {
-    // The worker pieces draw as strut/tasks's page: a kind another app draws opens there.
-    app: { name: "strut/tasks", version: "fixture" },
+    // The worker pieces draw as a worker page's: a kind another app draws opens there.
+    app: { name: "demo/work/tasks", version: "fixture" },
     async run<T>(type: string, config: Record<string, unknown> = {}): Promise<T> {
       if (latencyMs > 0) await pause(latencyMs);
       return answer(type, config) as T;

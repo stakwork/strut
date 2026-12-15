@@ -2,6 +2,8 @@ import type { GraphLink } from "./node-graph-filter";
 
 export const DEFAULT_GROUP_LIMIT = 5;
 export const DEFAULT_MAX_NODES = 50;
+export const DEFAULT_MIN_LAYERS = 2;
+export const DEFAULT_MIN_LAYER_BUDGET = 25;
 export const CENTER_WIDTH = 204;
 export const CENTER_HEIGHT = 64;
 export const LANE_WIDTH = 236;
@@ -13,12 +15,127 @@ export const LANE_PAD_BOTTOM = 10;
 export const NODE_GAP = 8;
 export const LANE_GAP = 16;
 export const COL_GAP = 152;
+export const EDGE_ANCHOR_INSET = 12;
+export const EDGE_ANCHOR_STEP = 22;
+
+export interface EdgeArrowBadge {
+  x: number;
+  y: number;
+  /** Angle in degrees (0 = right, 90 = down, -90 = up, 180 = left) along source -> target. */
+  angle: number;
+}
+
+const EDGE_BADGE_RADIUS = 10;
+const EDGE_BADGE_GAP = 6;
+const EDGE_PILL_HALF_HEIGHT = 11;
+
+function pillHalfWidth(label: string): number {
+  if (!label) return 0;
+  return Math.min(120, Math.max(40, label.length * 6.5 + 16)) / 2;
+}
+
+function clearsLabelPill(x: number, y: number, lx: number, ly: number, halfW: number, halfH: number): boolean {
+  if (halfW <= 0) return true;
+  const qx = Math.max(0, Math.abs(x - lx) - halfW);
+  const qy = Math.max(0, Math.abs(y - ly) - halfH);
+  return Math.hypot(qx, qy) >= EDGE_BADGE_RADIUS + EDGE_BADGE_GAP;
+}
+
+/**
+ * Sample a cubic Bezier SVG path (`M x0,y0 C cx1,cy1 cx2,cy2 x1,y1`) to place a
+ * circular directional arrow badge on the curve above the word label pill, aligned
+ * with the curve's tangent in the source -> target direction.
+ */
+export function edgeArrowBadgeOnCubicBezier(
+  path: string,
+  lx: number,
+  ly: number,
+  label = "",
+): EdgeArrowBadge | null {
+  const m = path.match(
+    /^M\s*([-\d.eE]+)[,\s]+([-\d.eE]+)\s*C\s*([-\d.eE]+)[,\s]+([-\d.eE]+)[,\s]+([-\d.eE]+)[,\s]+([-\d.eE]+)[,\s]+([-\d.eE]+)[,\s]+([-\d.eE]+)/,
+  );
+  if (!m) return null;
+  const [x0, y0, cx1, cy1, cx2, cy2, x1, y1] = m.slice(1, 9).map(Number) as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ];
+  if (![x0, y0, cx1, cy1, cx2, cy2, x1, y1].every(Number.isFinite)) return null;
+
+  const evalAt = (t: number) => {
+    const u = 1 - t;
+    const x = u * u * u * x0 + 3 * u * u * t * cx1 + 3 * u * t * t * cx2 + t * t * t * x1;
+    const y = u * u * u * y0 + 3 * u * u * t * cy1 + 3 * u * t * t * cy2 + t * t * t * y1;
+    const dx = 3 * u * u * (cx1 - x0) + 6 * u * t * (cx2 - cx1) + 3 * t * t * (x1 - cx2);
+    const dy = 3 * u * u * (cy1 - y0) + 6 * u * t * (cy2 - cy1) + 3 * t * t * (y1 - cy2);
+    return { x, y, dx, dy };
+  };
+
+  const halfW = pillHalfWidth(label);
+  if (halfW <= 0) {
+    const mid = evalAt(0.5);
+    return { x: mid.x, y: mid.y, angle: (Math.atan2(mid.dy, mid.dx) * 180) / Math.PI };
+  }
+
+  // Step toward whichever end lies above the label (smaller y); for nearly flat edges, step toward target.
+  const dir = y0 < y1 - 4 ? -1 : 1;
+  let chosen = evalAt(dir < 0 ? 0.16 : 0.84);
+  for (let i = 1; i <= 34; i++) {
+    const t = 0.5 + dir * i * 0.01;
+    const pt = evalAt(t);
+    if (clearsLabelPill(pt.x, pt.y, lx, ly, halfW, EDGE_PILL_HALF_HEIGHT)) {
+      chosen = pt;
+      break;
+    }
+  }
+  return { x: chosen.x, y: chosen.y, angle: (Math.atan2(chosen.dy, chosen.dx) * 180) / Math.PI };
+}
+
+/**
+ * Place a circular directional arrow badge along a straight edge segment (`from` -> `to`)
+ * above the word label pill (or toward target on flat edges), aligned with the edge direction.
+ */
+export function edgeArrowBadgeOnLine(
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  lx: number,
+  ly: number,
+  label = "",
+): EdgeArrowBadge {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const halfW = pillHalfWidth(label);
+  if (halfW <= 0) return { x: lx, y: ly, angle };
+
+  const dir = from.y < to.y - 4 ? -1 : 1;
+  let chosenX = from.x + dx * (dir < 0 ? 0.18 : 0.82);
+  let chosenY = from.y + dy * (dir < 0 ? 0.18 : 0.82);
+  for (let i = 1; i <= 32; i++) {
+    const t = 0.5 + dir * i * 0.01;
+    const x = from.x + dx * t;
+    const y = from.y + dy * t;
+    if (clearsLabelPill(x, y, lx, ly, halfW, EDGE_PILL_HALF_HEIGHT)) {
+      chosenX = x;
+      chosenY = y;
+      break;
+    }
+  }
+  return { x: chosenX, y: chosenY, angle };
+}
 
 export interface LayoutNodeInput {
   ref_id: string;
   node_type: string;
   name: string;
   degree: number;
+  edges?: Record<string, number>;
   from?: string;
   col: number;
   edgeType?: string;
@@ -29,6 +146,7 @@ export interface PositionedNode {
   node_type: string;
   name: string;
   degree: number;
+  edges?: Record<string, number>;
   from?: string;
   col: number;
   edgeType?: string;
@@ -70,6 +188,10 @@ export interface TrunkEdge {
   sourceHandle: "left" | "right";
   /** React Flow handle on target side. */
   targetHandle: "left" | "right";
+  /** Vertical offset (px) from the source handle centre so parallel edges stay distinct. */
+  sourceOffsetY: number;
+  /** Vertical offset (px) from the target handle centre so arrowheads never overlap. */
+  targetOffsetY: number;
   edgeType: string;
   side: "incoming" | "outgoing";
   count: number;
@@ -104,6 +226,56 @@ function compareEdgeTypes(a: string, b: string, countA: number, countB: number):
   if (b === "PARENT_OF" && a !== "PARENT_OF") return 1;
   if (countB !== countA) return countB - countA;
   return a.localeCompare(b);
+}
+
+/**
+ * Distribute vertical anchor offsets on each `(nodeId, handle)` endpoint shared by
+ * multiple trunk edges, ordered top-to-bottom by the opposite endpoint's vertical
+ * centre so curves do not cross and arrowheads at the target border stay distinct.
+ */
+function assignTrunkAnchorOffsets(
+  trunkEdges: TrunkEdge[],
+  bounds: ReadonlyMap<string, { y: number; height: number }>,
+): void {
+  const spread = (side: "source" | "target") => {
+    const groups = new Map<string, TrunkEdge[]>();
+    for (const edge of trunkEdges) {
+      const nodeId = side === "source" ? edge.source : edge.target;
+      const handle = side === "source" ? edge.sourceHandle : edge.targetHandle;
+      const key = `${nodeId}:${handle}`;
+      let list = groups.get(key);
+      if (!list) groups.set(key, (list = []));
+      list.push(edge);
+    }
+
+    for (const group of groups.values()) {
+      if (group.length <= 1) continue;
+      const nodeId = side === "source" ? group[0]!.source : group[0]!.target;
+      const box = bounds.get(nodeId);
+      const height = box?.height ?? CENTER_HEIGHT;
+      const inset = Math.min(EDGE_ANCHOR_INSET, height * 0.22);
+      const maxSpan = Math.max(0, height - inset * 2);
+      const span = Math.min(maxSpan, (group.length - 1) * EDGE_ANCHOR_STEP);
+
+      const ordered = [...group].sort((a, b) => {
+        const otherA = bounds.get(side === "source" ? a.target : a.source);
+        const otherB = bounds.get(side === "source" ? b.target : b.source);
+        const cyA = otherA ? otherA.y + otherA.height / 2 : 0;
+        const cyB = otherB ? otherB.y + otherB.height / 2 : 0;
+        if (cyA !== cyB) return cyA - cyB;
+        return a.id.localeCompare(b.id);
+      });
+
+      ordered.forEach((edge, idx) => {
+        const offset = -span / 2 + (idx * span) / (ordered.length - 1);
+        if (side === "source") edge.sourceOffsetY = offset;
+        else edge.targetOffsetY = offset;
+      });
+    }
+  };
+
+  spread("source");
+  spread("target");
 }
 
 /**
@@ -347,6 +519,8 @@ export function layoutSwimlanes(opts: {
           target: anchor,
           sourceHandle: "right",
           targetHandle: "left",
+          sourceOffsetY: 0,
+          targetOffsetY: 0,
           edgeType: lane.edgeType,
           side: lane.side,
           count: lane.totalCount,
@@ -358,6 +532,8 @@ export function layoutSwimlanes(opts: {
           target: lane.id,
           sourceHandle: "right",
           targetHandle: "left",
+          sourceOffsetY: 0,
+          targetOffsetY: 0,
           edgeType: lane.edgeType,
           side: lane.side,
           count: lane.totalCount,
@@ -365,6 +541,13 @@ export function layoutSwimlanes(opts: {
       }
     }
   }
+
+  // Spread vertical anchor offsets wherever multiple trunk edges share a node handle
+  // so curves do not cross and each edge's arrowhead stays clearly visible.
+  const flowBounds = new Map<string, { y: number; height: number }>();
+  if (center) flowBounds.set(center.ref_id, { y: center.y, height: center.height });
+  for (const lane of lanes) flowBounds.set(lane.id, { y: lane.y, height: lane.height });
+  assignTrunkAnchorOffsets(trunkEdges, flowBounds);
 
   // Secondary/cross edges between two currently visible nodes that aren't already drawn by a trunk wire.
   const crossEdges: GraphLink[] = [];
@@ -475,15 +658,17 @@ export async function fetchAllEdgeTypeNeighbors(opts: {
  * Breadth-first multi-layer neighbourhood expansion around `root`, placing
  * layers outward (`col ± 1`) until either no more connected nodes remain,
  * `maxLayers` hops have been traversed, or `maxNodes` (default 50) nodes
- * are placed. All direct neighbours of `root` are always kept so parent,
- * child, and other edge types are never dropped behind a high-volume edge type.
+ * are placed. All direct neighbours of `root` are always kept, and at least
+ * `minLayers` (default 2, capped by `maxLayers`) are expanded even when a hub
+ * root's direct neighbours already exceed `maxNodes`.
  */
 export async function expandNeighborhood(opts: {
   root: LayoutNodeInput;
-  fetchNeighbors: (id: string) => Promise<NeighborRecord[]>;
+  fetchNeighbors: (id: string, edges?: Record<string, number>) => Promise<NeighborRecord[]>;
   degreeOf: (edges: Record<string, number> | undefined) => number;
   maxNodes?: number;
   maxLayers?: number;
+  minLayers?: number;
   hiddenTypes?: ReadonlySet<string>;
   isAlive?: () => boolean;
 }): Promise<ExpandedNeighborhood> {
@@ -493,6 +678,7 @@ export async function expandNeighborhood(opts: {
     degreeOf,
     maxNodes = DEFAULT_MAX_NODES,
     maxLayers = Infinity,
+    minLayers = Math.min(DEFAULT_MIN_LAYERS, maxLayers),
     hiddenTypes,
     isAlive = () => true,
   } = opts;
@@ -513,9 +699,15 @@ export async function expandNeighborhood(opts: {
 
   let frontier: string[] = [root.ref_id];
   let layer = 0;
+  let layer1Size = 1;
 
   while (frontier.length > 0 && layer < maxLayers && isAlive()) {
     layer++;
+    const layerMaxNodes =
+      layer <= minLayers
+        ? Math.max(maxNodes, layer1Size + Math.min(maxNodes, DEFAULT_MIN_LAYER_BUDGET))
+        : maxNodes;
+
     const toFetch = frontier.filter((id) => {
       const p = placed.get(id);
       if (!p) return false;
@@ -530,7 +722,9 @@ export async function expandNeighborhood(opts: {
     for (let i = 0; i < toFetch.length; i += BFS_CONCURRENCY) {
       if (!isAlive()) break;
       const batch = toFetch.slice(i, i + BFS_CONCURRENCY);
-      const results = await Promise.all(batch.map(async (id) => ({ id, around: await fetchNeighbors(id) })));
+      const results = await Promise.all(
+        batch.map(async (id) => ({ id, around: await fetchNeighbors(id, placed.get(id)?.edges) })),
+      );
       if (!isAlive()) break;
 
       for (const { id, around } of results) {
@@ -545,7 +739,7 @@ export async function expandNeighborhood(opts: {
             continue;
           }
           if (hiddenTypes?.has(n.node_type)) continue;
-          if (id !== root.ref_id && placed.size >= maxNodes) {
+          if (id !== root.ref_id && placed.size >= layerMaxNodes) {
             droppedAny = true;
             limitReached = true;
             continue;
@@ -555,6 +749,7 @@ export async function expandNeighborhood(opts: {
             node_type: n.node_type,
             name: n.name,
             degree: degreeOf(n.edges),
+            edges: n.edges,
             from: id,
             col: columnForNeighbor(from.col, n.direction),
             edgeType: n.edge_type,
@@ -567,10 +762,12 @@ export async function expandNeighborhood(opts: {
         if (!droppedAny) expanded.add(id);
       }
 
-      if (placed.size >= maxNodes) break;
+      if (layer > 1 && placed.size >= layerMaxNodes) break;
     }
 
-    if (placed.size >= maxNodes) {
+    if (layer === 1) layer1Size = placed.size;
+
+    if (layer >= minLayers && placed.size >= maxNodes) {
       if (nextFrontier.some((id) => (placed.get(id)?.degree ?? 0) > (knownDegree.get(id) ?? 0))) {
         limitReached = true;
       }
@@ -586,4 +783,121 @@ export async function expandNeighborhood(opts: {
   }
 
   return { placed, links, expanded, limitReached };
+}
+
+export interface MergedExpansion {
+  placed: Map<string, LayoutNodeInput>;
+  links: Map<string, GraphLink>;
+  addedNodeIds: Set<string>;
+  addedLinkKeys: Set<string>;
+}
+
+/**
+ * Merge `nodeId`'s fetched neighbours into a copy of `(placed, links)`,
+ * placing newly discovered nodes one column left (incoming) or right (outgoing)
+ * of `nodeId`. Used both for temporary hover previews and for committing
+ * linked nodes and edges when a node is tapped/clicked or expanded.
+ */
+export function mergeNeighborExpansion(opts: {
+  nodeId: string;
+  around: readonly NeighborRecord[];
+  placed: ReadonlyMap<string, LayoutNodeInput>;
+  links: ReadonlyMap<string, GraphLink>;
+  degreeOf: (edges: Record<string, number> | undefined) => number;
+}): MergedExpansion {
+  const { nodeId, around, placed, links, degreeOf } = opts;
+  const nextPlaced = new Map(placed);
+  const nextLinks = new Map(links);
+  const addedNodeIds = new Set<string>();
+  const addedLinkKeys = new Set<string>();
+  const from = nextPlaced.get(nodeId);
+  if (!from) return { placed: nextPlaced, links: nextLinks, addedNodeIds, addedLinkKeys };
+
+  for (const n of around) {
+    if (!nextPlaced.has(n.ref_id)) {
+      nextPlaced.set(n.ref_id, {
+        ref_id: n.ref_id,
+        node_type: n.node_type,
+        name: n.name,
+        degree: degreeOf(n.edges),
+        edges: n.edges,
+        from: nodeId,
+        col: columnForNeighbor(from.col, n.direction),
+        edgeType: n.edge_type,
+      });
+      addedNodeIds.add(n.ref_id);
+    }
+    const [source, target] = n.direction === "forward" ? [nodeId, n.ref_id] : [n.ref_id, nodeId];
+    const key = `${source}|${n.edge_type}|${target}`;
+    if (!nextLinks.has(key)) {
+      nextLinks.set(key, { source, target, type: n.edge_type });
+      addedLinkKeys.add(key);
+    }
+  }
+
+  return { placed: nextPlaced, links: nextLinks, addedNodeIds, addedLinkKeys };
+}
+
+export interface FocusHighlight {
+  focusId: string;
+  linkedNodeIds: Set<string>;
+  linkedLaneIds: Set<string>;
+  linkedEdgeIds: Set<string>;
+}
+
+/**
+ * Compute the nodes, swimlanes, trunk edges, and cross edges directly linked
+ * to `focusId` in the current layout so hover previews and pinned selections
+ * clearly emphasize a node's connected neighbourhood.
+ */
+export function computeFocusHighlight(
+  focusId: string,
+  layout: SwimlaneLayout,
+  links: Iterable<GraphLink>,
+): FocusHighlight {
+  const linkedNodeIds = new Set<string>([focusId]);
+  const incidentLinks: GraphLink[] = [];
+  for (const link of links) {
+    if (link.source === focusId) {
+      linkedNodeIds.add(link.target);
+      incidentLinks.push(link);
+    } else if (link.target === focusId) {
+      linkedNodeIds.add(link.source);
+      incidentLinks.push(link);
+    }
+  }
+
+  const nodeToFlowId = new Map<string, string>();
+  if (layout.center) nodeToFlowId.set(layout.center.ref_id, layout.center.ref_id);
+  const linkedLaneIds = new Set<string>();
+  for (const lane of layout.lanes) {
+    let hasLinked = false;
+    for (const n of lane.nodes) {
+      nodeToFlowId.set(n.ref_id, lane.id);
+      if (linkedNodeIds.has(n.ref_id)) hasLinked = true;
+    }
+    if (hasLinked) linkedLaneIds.add(lane.id);
+  }
+
+  const incidentFlowPairs = new Set<string>();
+  for (const link of incidentLinks) {
+    const s = nodeToFlowId.get(link.source);
+    const t = nodeToFlowId.get(link.target);
+    if (s && t) incidentFlowPairs.add(`${s}|${link.type}|${t}`);
+  }
+
+  const linkedEdgeIds = new Set<string>();
+  for (const trunk of layout.trunkEdges) {
+    if (incidentFlowPairs.has(`${trunk.source}|${trunk.edgeType}|${trunk.target}`)) {
+      linkedEdgeIds.add(trunk.id);
+    }
+  }
+  for (const e of layout.crossEdges) {
+    if (e.source !== focusId && e.target !== focusId) continue;
+    const s = nodeToFlowId.get(e.source);
+    const t = nodeToFlowId.get(e.target);
+    if (s && t && s !== t) linkedEdgeIds.add(`cross:${s}|${e.type}|${t}`);
+  }
+
+  return { focusId, linkedNodeIds, linkedLaneIds, linkedEdgeIds };
 }

@@ -1,5 +1,10 @@
 # Task owners: who pays for a task type, and who may use it
 
+> **2026-12-14: strut keeps no task store of its own now** (plans/retire-task-store.md).
+> The store this plan built, its `task/*`, `grade/*` and `staff/*` steps and the
+> `strut/tasks` app are gone; the package that answers the `human` step keeps
+> the work. What stays in strut is in docs/tasks.md. The rest is a record.
+
 Status: part 1 (the money) built, stakwork/strut#1069. Part 2 (access)
 built as customers below; it replaces stakwork/strut#1072's design (a people
 list per owner with its own roles, and an owner's door for app pages), ruled

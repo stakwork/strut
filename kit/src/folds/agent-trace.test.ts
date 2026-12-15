@@ -275,6 +275,41 @@ describe("foldAgentTrace — batches", () => {
     assert.equal((m.agents[0]!.rows.find((r) => r.kind === "agent") as Extract<TraceRow, { kind: "agent" }>).status, "running");
   });
 
+  it("shows a meta_run_step call as the step it ran: its name, read or write, and the tool it went through", () => {
+    const m = foldAgentTrace([
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { prompt: "Go." } },
+      { type: "step.start", path: `${WF}/a/001-meta_run_step`, stepType: "tool:meta_run_step", toolCallId: "m1", ts: T(2), input: { type: "graph/edit-node", config: { ref_id: "k1" } } },
+      { type: "step.end", path: `${WF}/a/001-meta_run_step`, stepType: "tool:meta_run_step", toolCallId: "m1", ts: T(3), output: "{}", nodes: [{ ref_id: "k1", node_type: "Concept", name: "Rules" }] },
+      { type: "step.start", path: `${WF}/a/002-meta_run_step`, stepType: "tool:meta_run_step", toolCallId: "m2", ts: T(4), input: { type: "stadeum/pods/bash", config: { command: "ls" } } },
+      { type: "step.end", path: `${WF}/a/002-meta_run_step`, stepType: "tool:meta_run_step", toolCallId: "m2", ts: T(5), output: "ok" },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(6), output: { result: "Done." } },
+      { type: "run.end", path: WF, ts: T(7) },
+    ]);
+    const calls = m.sessions[0]!.turns.filter((t) => t.kind === "call");
+    assert.deepEqual(calls.map((t) => [t.tool, t.via, t.access]), [
+      ["graph/edit-node", "meta_run_step", "write"],
+      ["stadeum/pods/bash", "meta_run_step", "read"],
+    ]);
+    const rows = m.agents[0]!.rows;
+    assert.ok(rows.some((r) => r.kind === "node" && r.verb === "edited" && r.tool === "graph/edit-node"));
+    const pill = rows.find((r): r is Extract<TraceRow, { kind: "pill" }> => r.kind === "pill")!;
+    assert.deepEqual(pill.mix, [{ tool: "stadeum/pods/bash", count: 1 }]);
+  });
+
+  it("answers with a structured reply's text, and with the whole object when it has none", () => {
+    const answer = (output: unknown) =>
+      foldAgentTrace([
+        { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { prompt: "Go." } },
+        { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(2), output },
+      ]).sessions[0]!.response;
+    assert.equal(answer({ object: { text: "I started a job.", artifacts: [] } }), "I started a job.");
+    // The agent's `result` is the same reply as JSON text: the object's text wins.
+    assert.equal(answer({ result: '{"text":"I started a job.","artifacts":[]}', object: { text: "I started a job.", artifacts: [] } }), "I started a job.");
+    assert.equal(answer('{"object":{"text":"As JSON text","artifacts":[]}}'), "As JSON text");
+    assert.equal(answer({ object: { verdict: "pass" } }), '{"verdict":"pass"}');
+  });
+
   it("refolds a growing log to the same model as the whole log", () => {
     const whole = foldAgentTrace(ingest);
     for (let n = 0; n <= ingest.length; n++) foldAgentTrace(ingest.slice(0, n));

@@ -1,8 +1,9 @@
 // A PACKAGE ANSWERS THE `human` STEP (src/human-provider.ts): its
 // `provides.human` in strut.yaml, the ask handed to its own step, the run
 // parked on `human:<package>:<id>`, the package's wake, and what strut asks
-// it after a park, at boot and at a cancel. A task type the package does
-// not hold is still strut's task store's.
+// it after a park, at boot and at a cancel. A kind of work the package does
+// not hold, a server with no package, and a run that may not ask a person
+// each fail the step, saying why.
 
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +12,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 
-import { buildRegistryTools } from "./agent-tools.js";
 import type { RunSummary } from "./core.js";
 import { createStrut, type Strut } from "./createStrut.js";
 import { boxHumanProvider, firstAsk, humanProviderProblems, humanTarget, humanTargetOf } from "./human-provider.js";
@@ -128,7 +128,6 @@ async function makeServer(dir: string) {
     stt: false,
     jamie: false,
     earnings: false,
-    tasksApp: false,
   });
   return { strut, workspace, dir };
 }
@@ -190,7 +189,7 @@ describe("provides.human in strut.yaml", () => {
     assert.deepEqual(info.human, { ask: "acme/people/ask", settled: "acme/people/settled", cancel: "acme/people/cancel" });
     const bare = await readPackage(await writeTree(join(root, "bare"), { ...PEOPLE, "strut.yaml": "package: acme/people\nversion: 0.1.0\nprovides:\n  human:\n    ask: ask\n    settled: settled\n" }));
     assert.deepEqual(bare.human, { ask: "acme/people/ask", settled: "acme/people/settled" });
-    // `declare`, the kinds of work an app on the package declares (src/tasks/app-types.ts).
+    // `declare`, the kinds of work an app on the package declares (`tasks:` in its app.yaml).
     const takes = await readPackage(await writeTree(join(root, "takes"), { ...PEOPLE, "strut.yaml": MANIFEST + "    declare: answer\n" }));
     assert.equal(takes.human?.declare, "acme/people/answer");
   });
@@ -256,15 +255,6 @@ describe("a package answers the human step", () => {
     assert.deepEqual(packages.find((p) => p.package === "acme/people")!.provides, { human: { ask: "acme/people/ask", settled: "acme/people/settled", cancel: "acme/people/cancel" } });
   });
 
-  it("an agent is not offered strut's own task store's steps (task/*): the work by people is the package's", () => {
-    const offered = (services: unknown) =>
-      Object.keys(buildRegistryTools(["task/types", "task/report", "task/grant", "task/*", "job/list"], strut.getRegistry(), { runId: "r", path: "orchestrator/turn", scope: {}, input: undefined, emit: async () => {}, services } as never, (d: unknown) => d));
-    assert.deepEqual(offered(strut.services), ["job_list"]);
-    // A box where no package answers `human`: strut's store is where the work is.
-    const none = offered({ humanAsks: { provider: () => undefined } });
-    for (const t of ["task_types", "task_report", "task_grant", "task_set_type", "job_list"]) assert.ok(none.includes(t), `${t} in ${none.join()}`);
-  });
-
   it("a second package that answers is refused at install", async () => {
     const other: Record<string, string> = {
       "strut.yaml": "package: acme/crowd\nversion: 0.1.0\nprovides:\n  human:\n    ask: ask\n    settled: settled\n",
@@ -285,7 +275,6 @@ describe("a package answers the human step", () => {
     assert.deepEqual([ask.task, ask.workflow, ask.path, ask.show, ask.status], ["match", "pets", "pets/review", { lost: "rex.jpg" }, "open"]);
     assert.equal((ask as unknown as { withinHours: number }).withinHours, 2);
     assert.deepEqual(s.waitingOn, [`human:acme/people:${ask.id}`]);
-    assert.deepEqual(await strut.tasks.capability.list({ runId }), [], "strut's own store made no task");
     // The step ran in its own package, with no person of its own.
     assert.deepEqual((await storeOf(strut)).calls.find((c) => c["step"] === "ask"), { step: "ask", package: "acme/people", actor: null });
 
@@ -320,22 +309,13 @@ describe("a package answers the human step", () => {
     assert.equal((await ended(strut, "pets", runId)).status, "success");
   });
 
-  it("a task type the package does not hold is strut's own task store's", async () => {
-    const t = strut.tasks.capability;
-    await t.setType("house-type", { app: "workers", answer: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } });
-    await t.grant("bob", "house-type");
+  it("a kind of work the package does not hold fails the step, saying so", async () => {
     await workspace.publishWorkflow("house", "v1", { steps: [{ id: "ask", type: "human", config: { task: "house-type" } }] });
     const runId = await launch(strut, "house");
-    const s = await waiting(strut, "house", runId);
-    const [task] = await t.list({ runId });
-    assert.ok(task);
-    assert.deepEqual(s.waitingOn, [`task:${task.id}`]);
-    assert.equal((await storeOf(strut)).asks.filter((a) => a.runId === runId).length, 0);
-    const got = await t.next("bob", { type: "house-type" });
-    assert.ok(!("none" in got));
-    await t.submit("bob", { lease: got.lease, answer: { ok: true } });
     const done = await ended(strut, "house", runId);
-    assert.deepEqual(done.output, { answer: { ok: true }, by: "bob", task: task.id });
+    assert.equal(done.status, "error");
+    assert.match(done.error!.message, /^unknown_type: acme\/people holds no kind of work "house-type" on this server/);
+    assert.equal((await storeOf(strut)).asks.filter((a) => a.runId === runId).length, 0, "nothing was made");
   });
 
   it("the package's refusal fails the step with its message, and onError runs", async () => {
@@ -439,7 +419,7 @@ describe("a run that may not ask a package's people", () => {
     else process.env["STRUT_PEER_KEY"] = saved;
   });
 
-  it("a run another strut launched with no person's credential never reaches the package: the task store's own rule answers it", async () => {
+  it("a run another strut launched with no person's credential never reaches the package: it is refused", async () => {
     const dir = join(tmpdir(), `strut-human-provider-${randomUUID()}`);
     const { strut, workspace } = await makeServer(join(dir, "ws"));
     try {
@@ -450,8 +430,25 @@ describe("a run that may not ask a package's people", () => {
       const { runId } = (await res.json()) as { runId: string };
       const done = await ended(strut, "peer-ask", runId);
       assert.equal(done.status, "error");
-      assert.match(done.error!.message, /^refused: a stranger's free public run, a run another strut launched without a person's credential/);
+      assert.match(done.error!.message, /^park_refused: a run anyone may start, a run another strut launched without a person's credential, or a run either started cannot ask a person/);
       assert.deepEqual((await storeOf(strut)).asks, [], "the package was never asked");
+    } finally {
+      await strut.close().catch(() => {});
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+    }
+  });
+});
+
+describe("a server where no package answers the human step", () => {
+  it("fails the step at once, saying to install one", async () => {
+    const dir = join(tmpdir(), `strut-human-provider-${randomUUID()}`);
+    const { strut, workspace } = await makeServer(join(dir, "ws"));
+    try {
+      await workspace.publishWorkflow("alone", "v1", { steps: [{ id: "ask", type: "human", config: { task: "match" } }] });
+      const runId = await launch(strut, "alone");
+      const done = await ended(strut, "alone", runId);
+      assert.equal(done.status, "error");
+      assert.match(done.error!.message, /^no_provider: no package answers the human step on this server — install one that does/);
     } finally {
       await strut.close().catch(() => {});
       await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });

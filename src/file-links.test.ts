@@ -42,8 +42,6 @@ describe("file links", () => {
       artifacts: artifacts(),
       fileHeaders: (path) => ({ "content-type": path.endsWith(".jpg") ? "image/jpeg" : "text/plain; charset=utf-8", "content-security-policy": "sandbox" }),
       liveStatus: () => "stale",
-      // A worker's page has two requests a minute.
-      budgetKey: (c) => (c.req.header("x-test-worker") ? { key: `worker:${c.req.header("x-test-worker")}`, limit: 2 } : undefined),
     });
   });
   after(async () => {
@@ -100,13 +98,25 @@ describe("file links", () => {
     assert.equal(links.link("run-ana", "notes.txt").small, undefined);
   });
 
-  it("a scan's pages by link cost the worker none of their requests", async () => {
-    const as = { headers: { "x-test-worker": "ana" } };
-    for (let i = 1; i <= 2; i++) for (const p of ["page-1.jpg", "page-2.jpg"]) assert.equal((await app.request(links.link("run-ana", `tasks/t1/${p}`).small!, as)).status, 200);
-    // Ana still has her two requests this minute.
-    assert.notEqual((await app.request("/public", as)).status, 429);
-    assert.notEqual((await app.request("/public", as)).status, 429);
-    assert.equal((await app.request("/public", as)).status, 429);
+  it("a scan's pages by link cost the worker's address none of its requests", async () => {
+    // A door of its own, whose address has two requests a minute.
+    const tight = new Hono();
+    publicRoutes(tight, {
+      surface: createPublicSurface({ dataDir: dir, store: new MemoryRunStore() }),
+      workspace: new WorkspaceManager(join(dir, "ws")),
+      store: new MemoryRunStore(),
+      registry: () => ({}),
+      stepSources: () => ({}),
+      artifacts: artifacts(),
+      fileHeaders: (path) => ({ "content-type": path.endsWith(".jpg") ? "image/jpeg" : "text/plain; charset=utf-8", "content-security-policy": "sandbox" }),
+      liveStatus: () => "stale",
+      ratePerMinute: 2,
+    });
+    for (let i = 1; i <= 2; i++) for (const p of ["page-1.jpg", "page-2.jpg"]) assert.equal((await tight.request(links.link("run-ana", `tasks/t1/${p}`).small!)).status, 200);
+    // The address still has its two requests this minute.
+    assert.notEqual((await tight.request("/public")).status, 429);
+    assert.notEqual((await tight.request("/public")).status, 429);
+    assert.equal((await tight.request("/public")).status, 429);
   });
 
   it("a page may load its own server's file links, and the kit is told where", () => {

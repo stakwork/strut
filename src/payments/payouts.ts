@@ -1,7 +1,7 @@
 /**
  * PAYOUTS (plans/human-steps.md §8.2, item 5b): the payer's THIRD door. A
  * worker withdraws what passed its hold: their page asks for an amount
- * (`task/withdraw { msat }`), and strut keysends it to the Sphinx address
+ * (`<package>/withdraw { msat }`), and strut keysends it to the Sphinx address
  * their sign-in gave, with nobody's yes per payment, inside the switch, the
  * solvency check, the ledger's reserve, the minimum, the day's caps and one
  * payout on its way per worker. Each withdrawal is one payment.
@@ -34,7 +34,7 @@
  * TO AN INVOICE (plans/browser-workers.md, ruled 2026-12-03): a worker who
  * signed in with a browser's key has no Sphinx address. Their host page asks
  * them for an invoice and sends it, signed by that key, to `POST
- * /visitors/withdraw` — never through the page's `task/withdraw`, so a page
+ * /visitors/withdraw` — never through the page's `<package>/withdraw`, so a page
  * still chooses only an amount. `pay` then runs the same checks with these
  * differences: the amount is the invoice's; the wallet need only pay an
  * invoice (an NWC wallet can); the payout's key is the invoice's payment
@@ -73,13 +73,18 @@ import { sphinxAddressLsp, type Payer } from "./payer.js";
 import { levelOf, type Level } from "./levels.js";
 import { KEYSEND_STALE_MS, WithdrawError, type WithdrawAnswer, type Withdrawals } from "./withdrawals.js";
 
+/** The key a door hands a worker step the session's Sphinx address under,
+ *  on that call's bag alone (createStrut's `workerServicesOf`), beside the
+ *  caller's own payouts door. */
+export const WORKER_ADDRESS = "workerAddress";
+
 /** How long the solvency check waits for the wallet's balance. */
 export const PAYOUT_BALANCE_MS = 5_000;
 /** A payout `out` in the ledger this long, on no pending list, was never
  *  sent: the process stopped between its reserve and its send. */
 export const ORPHAN_AFTER_MS = 60_000;
 
-/** Why `task/withdraw` refused, as a code its page reads. */
+/** Why `<package>/withdraw` refused, as a code its page reads. */
 export type PayoutErrorCode =
   | "bad_request"
   | "bad_invoice"
@@ -116,11 +121,11 @@ export class PayoutError extends Error {
   }
 }
 
-/** What `task/me` answers as `payout` (plans/human-steps.md §8.2). */
+/** What `<package>/me` answers as `payout` (plans/human-steps.md §8.2). */
 export interface PayoutView {
   /** Withdrawing is open here now — what strut knows without asking the
    *  wallet: the switch, a pay credential that can keysend, an address in
-   *  the session, strut's own task store. */
+   *  the session. */
   on: boolean;
   why?: "off" | "no_wallet" | "no_keysend" | "no_address" | "not_here";
   /** `lightning`: this sign-in carries no Sphinx address, and its host page
@@ -136,7 +141,7 @@ export interface PayoutView {
   out?: PayoutOut;
 }
 
-/** What `task/withdraw` answers: `settled`, `pending` (on its way: `task/me`
+/** What `<package>/withdraw` answers: `settled`, `pending` (on its way: `<package>/me`
  *  shows it) or `failed` (its reserve back), with the fee the worker was
  *  charged (0 until settled) and its cap. */
 export interface PayoutAnswer {
@@ -168,7 +173,7 @@ export interface PayoutsDeps {
   payer(): Promise<Payer | null>;
   /** The wallet's receive side: its balance, for the solvency check. */
   lightning(): LightningCapability | null;
-  /** The clock earnings are held by (the task store's). */
+  /** The clock earnings are held by. */
   now?(): number;
   balanceMs?: number;
   /** A payout's key: 32 random bytes in hex (a test's: its own). */
@@ -178,7 +183,7 @@ export interface PayoutsDeps {
   rate?(): Promise<{ perBtc?: Record<string, number>; usdPerBtc: number; at: string; source: string }>;
 }
 
-/** How long `view` waits on a rate the server has not read yet: as `task/me`. */
+/** How long `view` waits on a rate the server has not read yet: as `<package>/me`. */
 const RATE_WAIT_MS = 1_500;
 
 /** Their XP (plans/worker-progress.md): everything they ever earned here in
@@ -205,7 +210,7 @@ export type PayoutTo = { address?: string; msat: number } | { invoice: string; t
 export interface PayoutsCapability {
   /** What they are owed here, held and withdrawable, and whether they may
    *  withdraw now and how much; their XP and level, with a ledger; and the
-   *  exchange rate, when one can be read: a worker's page (`task/me`, or a
+   *  exchange rate, when one can be read: a worker's page (`<package>/me`, or a
    *  package's own worker steps) shows what strut's worker screen shows. */
   view(): Promise<{ balance: PayeeBalance; payout: PayoutView; xp?: PayeeXp; rate?: PayeeRate }>;
   /** They withdraw `msat`, what they receive, to the Sphinx address their

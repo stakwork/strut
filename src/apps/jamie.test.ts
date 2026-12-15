@@ -33,7 +33,8 @@ import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverIte
 import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
-import { conceptsReadBy, conversationDeliverables, conversationLive, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
+import { canvasGoalLink, goalStatusDot, goalsForJob, goalsForThread, parseChatSessions, parseGoalNode, parseStringList } from "./jamie/src/lib/goals.js";
+import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -142,6 +143,46 @@ describe("strut/jamie — the pure parts", () => {
     ]);
     assert.deepEqual(convRuns.byJob.get("j1"), { workflow: "job", runId: "r-j1" });
     assert.deepEqual(items.map((x) => x.jobTitle), ["Fix login bug", "Fix login bug", "Fix login bug"]);
+  });
+
+  it("conversationRuns: the trace's runs oldest first — Jamie's turns, each job's own turns numbered, what a job's turn launched under it", () => {
+    const turn = (n: number, runId: string, at: string, extra: Record<string, unknown> = {}) => ({ turn: n, runId, workflow: "orchestrator", at, status: "success", proposals: [], jobs: [], ...extra });
+    const turns = [
+      turn(0, "1000", "2026-12-07T10:00:00Z", { prompt: "Fix the login bug", jobs: [{ job: "j1", runId: "1010", workflow: "job" }] }),
+      turn(1, "3000", "2026-12-07T10:30:00Z", { wake: { job: "j1", runId: "1010" }, delivered: [{ job: "j1", runId: "1010", workflow: "job", artifacts: [] }] }),
+      turn(2, "4000", "2026-12-07T10:40:00Z", { prompt: "Also the signup page", jobs: [{ job: "j1", runId: "4010", workflow: "job" }, { job: "j2", runId: "4020", workflow: "builder" }] }),
+    ];
+    const jobsById = new Map([
+      [
+        "j1",
+        {
+          job: "j1",
+          title: "Fix login bug",
+          // Newest first, as job/get lists them; the browser run was launched by the first turn.
+          runs: [
+            { workflow: "job", runId: "4010", status: "running", at: "2026-12-07T10:40:05Z" },
+            { workflow: "browser-explore", runId: "1020", status: "success", at: "2026-12-07T10:05:00Z", parentRunId: "1010" },
+            { workflow: "job", runId: "1010", status: "success", at: "2026-12-07T10:00:05Z" },
+          ],
+        },
+      ],
+    ]);
+    // j2 is not read yet: the run its turn names.
+    assert.deepEqual(
+      conversationRuns(turns as never, jobsById as never).map((r) => [r.runId, r.workflow, r.job ?? null, r.turn, r.status ?? null, !!r.child, r.prompt ?? (r.wake ? "wake" : null)]),
+      [
+        ["1000", "orchestrator", null, 1, "success", false, "Fix the login bug"],
+        ["1010", "job", "j1", 1, "success", false, null],
+        ["1020", "browser-explore", "j1", 1, "success", true, null],
+        ["3000", "orchestrator", null, 2, "success", false, "wake"],
+        ["4000", "orchestrator", null, 3, "success", false, "Also the signup page"],
+        // At the turn that names it, before j1's run, which started 5 s into that turn.
+        ["4020", "builder", "j2", 1, null, false, null],
+        ["4010", "job", "j1", 2, "running", false, null],
+      ],
+    );
+    assert.equal(conversationRuns(turns as never, jobsById as never).find((r) => r.runId === "1010")?.jobTitle, "Fix login bug");
+    assert.deepEqual(conversationRuns([]), []);
   });
 
   it("groupDeliverables: the artifacts index, a section per job under its title and one for Jamie's own, ordered by their newest", () => {
@@ -1164,6 +1205,74 @@ describe("strut/jamie — the pure parts", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("goals: parses chats/jobs JSON, filters removed cards, matches thread & job, and builds canvas deep links", () => {
+    assert.deepEqual(parseStringList('["job-1", "job-2", "job-1", " "]'), ["job-1", "job-2"]);
+    assert.deepEqual(parseStringList("not-json"), []);
+    assert.deepEqual(
+      parseChatSessions(JSON.stringify([{ session: "s-1", title: "A" }, { session: "s-2" }, { session: "s-1" }, "s-3"])),
+      ["s-1", "s-2", "s-3"],
+    );
+    assert.deepEqual(parseChatSessions("{bad"), []);
+
+    const feat = parseGoalNode(
+      {
+        ref_id: "ref-feat",
+        node_type: "Feature",
+        name: "Reverse Navigation",
+        properties: { status: "active", chats: JSON.stringify([{ session: "chat-1" }]), jobs: JSON.stringify(["job-1"]) },
+      },
+      "Feature",
+    )!;
+    const milestone = parseGoalNode(
+      {
+        ref_id: "ref-ms",
+        node_type: "Milestone",
+        name: "M1: Two-Way Links",
+        properties: { status: "planned", blocked: true, jobs: JSON.stringify(["job-1", "job-2"]) },
+      },
+      "Milestone",
+    )!;
+    const init = parseGoalNode(
+      {
+        ref_id: "ref-init",
+        node_type: "Initiative",
+        name: "Canvas Goal Links",
+        properties: { status: "done", chats: JSON.stringify([{ session: "chat-1" }]) },
+      },
+      "Initiative",
+    )!;
+    const removed = parseGoalNode(
+      {
+        ref_id: "ref-old",
+        node_type: "Feature",
+        name: "Removed Feature",
+        properties: { status: "active", removed_at: 1700000000000, chats: JSON.stringify([{ session: "chat-1" }]) },
+      },
+      "Feature",
+    );
+    assert.equal(removed, null);
+    assert.equal(milestone.blocked, true);
+
+    assert.deepEqual(
+      goalsForThread([init, milestone, feat], "chat-1", ["job-1"]).map((g) => g.ref_id),
+      ["ref-feat", "ref-init", "ref-ms"],
+    );
+    assert.deepEqual(
+      goalsForJob([init, milestone, feat], "job-1").map((g) => g.ref_id),
+      ["ref-feat", "ref-ms"],
+    );
+    assert.deepEqual(goalsForJob([init, milestone, feat], "job-999"), []);
+
+    assert.equal(goalStatusDot("active", false).label, "Active");
+    assert.equal(goalStatusDot("active", true).label, "Blocked");
+    assert.equal(goalStatusDot("done", false).label, "Done");
+    assert.equal(goalStatusDot("dropped", false).label, "Dropped");
+    assert.equal(goalStatusDot("planned", false).label, "Planned");
+
+    assert.equal(canvasGoalLink("ref-feat"), "?app=stadeum/canvas/canvas&input=focus%3Dref-feat");
+    assert.equal(canvasGoalLink("a/b", { open: "tab" }), "?app=stadeum/canvas/canvas&input=focus%3Da%252Fb&open=tab");
   });
 });
 

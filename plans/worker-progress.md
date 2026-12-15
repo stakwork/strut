@@ -1,5 +1,10 @@
 # Worker progress — XP, levels, friendly rejections
 
+> **2026-12-14: strut keeps no task store of its own now** (plans/retire-task-store.md).
+> The store this plan built, its `task/*`, `grade/*` and `staff/*` steps and the
+> `strut/tasks` app are gone; the package that answers the `human` step keeps
+> the work. What stays in strut is in docs/tasks.md. The rest is a record.
+
 Status: BUILDING (2026-11-24). Built: XP and levels on `task/me` (ledger
 `payeeEarned`, `src/payments/levels.ts`) and the level card on top of Tasks
 (card A). Next: the account widget's level, `LevelBadge` / `XpGain` for

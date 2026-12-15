@@ -18,6 +18,9 @@
 //    call is drawn as those nodes; the calls between them fold into pills.
 //  - Turn 0 is the prompt the step (or the caller's call) handed it; the
 //    response is its output.
+//  - A tool that runs another step by name (`meta_run_step { type }`) is
+//    shown as that step: its name, and whether it read or wrote
+//    (`calledStep`); `via` keeps the tool the model called.
 //  - Reasoning is only in the agent's transcript, which strut records when
 //    the agent ends: `transcripts` (by the agent's step path, what
 //    `run/transcript` takes) puts each reasoning text before the call it
@@ -29,7 +32,7 @@
 
 import { DEFAULT_NODE_TYPE, type AccessedNode } from "./accessed-nodes.js";
 import type { TokenUsage } from "./run-overview.js";
-import { accessOf } from "./run-graph/project.js";
+import { accessOf, calledStep } from "./run-graph/project.js";
 
 /** The most of one turn's text the fold keeps. */
 export const TRACE_TEXT_MAX = 4_000;
@@ -62,8 +65,11 @@ export interface TraceTurn {
   /** Its fixed slot (see the header). */
   order: number;
   kind: TraceTurnKind;
-  /** A call's or result's tool, as the model named it (`graph_graph_search`, `bash`, `agent`). */
+  /** A call's or result's tool, as the model named it (`graph_graph_search`, `bash`, `agent`) — or, for a
+   *  tool that runs another step by name (`meta_run_step`), the step it ran (`calledStep`). */
   tool?: string;
+  /** The tool the model called, when it ran another step (`meta_run_step`): `tool` is that step. */
+  via?: string;
   toolCallId?: string;
   /** A call's or result's step path; a sub-agent's call path is its session's. */
   path?: string;
@@ -218,12 +224,15 @@ function errorText(error: unknown): string {
   return asText(error);
 }
 
-/** The agent's answer: its `result`, else its structured `object`, else the output. */
+/** The agent's answer: a structured reply's `text` (its `object`'s), else its `result`, else its structured `object`, else the output. */
 function responseText(output: unknown): string {
+  const parsed = typeof output === "string" ? safeParse(output) : output;
+  const object = isRecord(parsed) ? parsed.object : undefined;
+  const text = field(object, "text");
+  if (text?.trim()) return cap(text);
   const result = field(output, "result");
   if (result?.trim()) return cap(result);
-  const parsed = typeof output === "string" ? safeParse(output) : output;
-  if (isRecord(parsed) && parsed.object !== undefined) return asText(parsed.object);
+  if (object !== undefined) return asText(object);
   return asText(output);
 }
 
@@ -310,10 +319,12 @@ function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<
   const turns: TraceTurn[] = [{ order: 0, kind: "prompt", text: b.prompt, at: ms(b.start.ts) }];
   const children: string[] = [];
   b.calls.forEach(({ start, end }, k) => {
-    const tool = (start.stepType ?? "tool:unknown").slice("tool:".length);
+    const called = (start.stepType ?? "tool:unknown").slice("tool:".length);
+    const tool = calledStep(called, start.input);
+    const via = tool !== called ? { via: called } : {};
     const access = accessOf(tool);
     const id = start.toolCallId;
-    if (tool === SUB_AGENT_TOOL && start.path) children.push(start.path);
+    if (called === SUB_AGENT_TOOL && start.path) children.push(start.path);
     const lead = id ? reasoning?.get(id) : undefined;
     if (lead) turns.push({ order: 3 * k + 1, kind: "reasoning", text: lead, at: ms(start.ts) });
     const nodes = end?.type === "step.end" && end.nodes?.length ? end.nodes : undefined;
@@ -321,6 +332,7 @@ function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<
       order: 3 * k + 2,
       kind: "call",
       tool,
+      ...via,
       ...(id ? { toolCallId: id } : {}),
       ...(start.path ? { path: start.path } : {}),
       text: asText(start.input),
@@ -334,6 +346,7 @@ function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<
       order: 3 * k + 3,
       kind: "result",
       tool,
+      ...via,
       ...(id ? { toolCallId: id } : {}),
       ...(start.path ? { path: start.path } : {}),
       text: failed ? `Error: ${errorText(end.error)}` : asText(end.output),

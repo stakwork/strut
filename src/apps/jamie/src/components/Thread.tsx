@@ -28,14 +28,16 @@ import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
-import { conceptsReadBy, conversationDeliverables, conversationLive } from "../lib/trace";
+import { goalsForThread } from "../lib/goals";
+import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns } from "../lib/trace";
 import type { ConversationTurn, WakeMark } from "../lib/types";
-import { useConversation, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useConversation, useConversationJobs, useFork, useLinkedGoals, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
 import { DetailsLine } from "./DetailsLine";
+import { GoalPill } from "./GoalPill";
 import { ThreadCards } from "./PullRequestCard";
 import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
@@ -121,11 +123,19 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
   // Each job's view, for its artifacts and whether it still runs.
   const convJobs = useConversationJobs(turns, !draft && turns.length > 0);
+  const jobIds = useMemo(() => conversationJobIds(turns), [turns]);
+  const linkedGoals = useLinkedGoals(!draft && !!session);
+  const threadGoals = useMemo(
+    () => goalsForThread(linkedGoals.data ?? [], draft ? null : session, jobIds),
+    [linkedGoals.data, draft, session, jobIds],
+  );
   const live = conversationLive(turns, convJobs.jobsById);
   const allDeliverables = useMemo(
     () => conversationDeliverables(turns, convJobs.jobsById),
     [turns, convJobs.jobsById],
   );
+  // Every run it made, its jobs' included: the panel's trace.
+  const traceRuns = useMemo(() => conversationRuns(turns, convJobs.jobsById), [turns, convJobs.jobsById]);
   // One card per pull request, and per Requirements card: the newest turn that names it shows it.
   const cards = useMemo(() => threadCards(turns), [turns]);
   // Each job's newest card in the thread (it follows the job's newer turns),
@@ -297,6 +307,13 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
         ) : (
           <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>{title}</h1>
         )}
+        {threadGoals.length > 0 && (
+          <div className="flex shrink-0 items-center gap-1" data-testid="thread-goals">
+            {threadGoals.slice(0, 2).map((g) => (
+              <GoalPill key={g.ref_id} goal={g} />
+            ))}
+          </div>
+        )}
         {session && !draft && conv.view && !reading && !solo && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
         {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hostPlace(hosted)}</span>}
         {everyone && owner && owner !== viewer && <span className="shrink-0 text-xs text-muted-foreground">{owner}'s chat</span>}
@@ -310,8 +327,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
               type="button"
               onClick={() => setPanel((cur) => (cur ? null : "index"))}
               aria-pressed={!!panel}
-              aria-label={panel ? "Hide artifacts" : "Show artifacts"}
-              title={panel ? "Hide artifacts" : "Show artifacts"}
+              aria-label={panel ? "Hide artifacts and trace" : "Show artifacts and trace"}
+              title={panel ? "Hide artifacts and trace" : "Show artifacts and trace"}
               data-testid="toggle-conversation-panel"
               className={cn(
                 "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors",
@@ -425,6 +442,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
             live={live}
             deliverables={allDeliverables.items}
             runs={allDeliverables.runs}
+            trace={traceRuns}
           />
         )}
       </div>

@@ -15,7 +15,7 @@ export default defineStep({
   description:
     "One PART of a file an APP page sends (the kit's fileData sends a file over 10 MB this way): `data` (base64) is written at `at`, the size sent so far, " +
     "into the upload `upload` names — a new one when left out, `at` 0. Returns { upload, size }. The page then names the file as { name, mediaType?, upload } " +
-    `where it would send { name, mediaType?, data }: run/launch's attachments, job/upload, task/submit, task/save. At most ${formatBytes(MAX_ATTACHMENT_BYTES)} a file; ` +
+    `where it would send { name, mediaType?, data }: run/launch's attachments, job/upload, a worker step that takes files. At most ${formatBytes(MAX_ATTACHMENT_BYTES)} a file; ` +
     `the call that names it takes it, and one no call names within ${UPLOAD_KEEP_MS / 60_000} minutes is removed. Only from an app's page.`,
   redact: ["data"],
   input: z.object({

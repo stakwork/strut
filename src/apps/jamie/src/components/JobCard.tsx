@@ -18,8 +18,9 @@ import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, nextTurn, runPeer, settledChecklist, sinceWords, type HoldView, type LiveUpdate } from "../lib/jobs";
+import { goalsForJob } from "../lib/goals";
 import { planConcepts } from "../lib/trace";
-import { jobViewQuery, useConceptPage, useStop } from "../hooks";
+import { jobViewQuery, useConceptPage, useLinkedGoals, useStop } from "../hooks";
 import { inFlight } from "../lib/chat";
 import { artifactLink, carded } from "../lib/artifacts";
 import type { ArtifactRef, JobView } from "../lib/types";
@@ -27,6 +28,7 @@ import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ClaimsPanel } from "./ClaimsPanel";
 import { Deliverables } from "./Deliverables";
 import { DetailsLine } from "./DetailsLine";
+import { GoalPill } from "./GoalPill";
 import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
 import { Pill, errorText } from "./bits";
@@ -163,6 +165,8 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
     );
   };
   const actors = view.data?.actors;
+  const linkedGoals = useLinkedGoals(!!job);
+  const jobGoals = goalsForJob(linkedGoals.data ?? [], job);
   const details = showDetails ? view.data?.runs.find((r) => r.runId === runId)?.details : undefined;
   const secret = status === "success" && !peer ? askedSecret(out.ask) : null;
   const secretBox =
@@ -179,6 +183,13 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
           {tag && <span className="shrink-0 text-xs text-muted-foreground">{tag}</span>}
           <Pill tone={look.tone} spin={running}>{isStopping ? "Stopping" : look.label}</Pill>
         </button>
+        {jobGoals.length > 0 && (
+          <div className={cn("flex shrink-0 items-center gap-1", !showStop && "mr-2")} data-testid="job-goals">
+            {jobGoals.slice(0, 2).map((g) => (
+              <GoalPill key={g.ref_id} goal={g} />
+            ))}
+          </div>
+        )}
         {showStop && (
           <button
             type="button"

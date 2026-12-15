@@ -32,7 +32,8 @@ export function NodeReaderBody({ properties }: { properties: Record<string, unkn
   return (
     <>
       {text.prose.map(([key, markdown]) => (
-        <section key={key} data-testid="run-graph-node-prose">
+        // min-w-0: a dialog lays its body out as a grid, where a long line (a code block) would widen it past the screen.
+        <section key={key} className="min-w-0 [overflow-wrap:anywhere]" data-testid="run-graph-node-prose">
           <p className="mb-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{key}</p>
           <SafeMarkdown text={markdown} className="text-sm leading-relaxed text-foreground" />
         </section>
@@ -42,7 +43,7 @@ export function NodeReaderBody({ properties }: { properties: Record<string, unkn
       )}
       {text.rest.length > 0 && (
         <dl
-          className="grid grid-cols-[minmax(0,160px)_minmax(0,1fr)] gap-x-3 gap-y-1 border-t pt-3 text-xs"
+          className="grid min-w-0 grid-cols-[minmax(0,160px)_minmax(0,1fr)] gap-x-3 gap-y-1 border-t pt-3 text-xs"
           data-testid="run-graph-node-attributes"
         >
           {text.rest.map(([key, value]) => (

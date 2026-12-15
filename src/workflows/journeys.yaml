@@ -16,7 +16,7 @@ name: journeys
 #         apps: [{ app, version, journeys: [{ journey, claim, status,
 #         verdict?, walkthrough?, at?, asserted?, played?, notPlayed? }] }] }
 input:
-  apps: { type: json, required: false, description: "only these apps, by name: [\"strut/tasks\"]; every app with journeys when omitted" }
+  apps: { type: json, required: false, description: "only these apps, by name: [\"acme/shop\"]; every app with journeys when omitted" }
   journeys: { type: json, required: false, description: "only these journeys, by name" }
   mode: { type: string, default: full, description: "full (the apps' real AI, judge steps judged; a few cents a journey) or free (deterministic)" }
 steps:

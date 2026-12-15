@@ -3,7 +3,7 @@ import { workerOf, type CreditView, type PlacementController, type WorkerView } 
 import { hostWallet, type AccountApi } from "../app-host";
 import { copyText, inviteCodeOf, inviteUrlOf, urlQrSvg, webAccountMode } from "../link-safety";
 import { signOutVisitor, visitorInfo } from "../visitor-signin";
-import { fiatOfMsat, fiatText, workerSteps } from "@strut/kit/folds";
+import { fiatOfMsat, fiatText } from "@strut/kit/folds";
 import { useHostFormats, useHostWords } from "../use-host-words";
 
 // ── The visitor's account widget ───────────────────────────────────────────
@@ -11,14 +11,15 @@ import { useHostFormats, useHostWords } from "../use-host-words";
 // Strut's own, drawn over a visitor's app (components/AppHost.tsx) and never
 // inside its frame. A pill that opens a panel: who is signed in (the sheet's
 // sign-in flow, the one `useVisitor` draws), the credit held at this seller,
-// and — for a signed-in worker on a site that grants `task/me` (or its page's
-// package's `me`, app.yaml's `worker:`) — what is held
+// and — for a signed-in worker on a page that names its package (app.yaml's
+// `worker:`) and grants its `me` — what is held
 // and what can be withdrawn. Where it sits and whether it is collapsed is the
 // controller's (../account-widget): the app may move or collapse it, but a
 // collapsed widget is a dot that stays on screen and opens on a click.
-// The worker section is the host's own `step_run` of `task/me` and
-// `task/withdraw` as the app's viewer; refused (not granted, not a worker),
-// it is not drawn. In the page's language (../words).
+// The worker section is the host's own `step_run` of that package's `me` and
+// `withdraw` as the app's viewer; refused (not granted, not a worker), or on
+// a page that names no package, it is not drawn. In the page's language
+// (../words).
 
 export function AccountWidget(props: {
   appName: string;
@@ -33,8 +34,8 @@ export function AccountWidget(props: {
   const words = useHostWords();
   const fmt = useHostFormats();
   const { appName, placement, api, from } = props;
-  /** The page's worker steps: its package's (`worker:`), or strut's own `task/*`. */
-  const steps = api.steps ?? workerSteps();
+  /** The page's worker steps: its package's (`worker:`); none on a page that names no package. */
+  const steps = api.steps;
   const [state, setState] = useState(placement.state());
   useEffect(() => placement.subscribe(() => setState(placement.state())), [placement]);
   const [open, setOpen] = useState(false);
@@ -71,7 +72,7 @@ export function AccountWidget(props: {
 
   const readWorker = async () => {
     try {
-      setWorker(api.run ? workerOf(await api.run(steps.me, {}), words, fmt, walletName) : null);
+      setWorker(api.run && steps ? workerOf(await api.run(steps.me, {}), words, fmt, walletName) : null);
     } catch {
       setWorker(null);
     }
@@ -119,7 +120,7 @@ export function AccountWidget(props: {
     props.onSession();
   };
   const withdraw = async () => {
-    if (!worker || !api.run) return;
+    if (!worker || !api.run || !steps) return;
     setBusy(true);
     setNote(null);
     try {

@@ -5,9 +5,8 @@
  * src/packages/format.ts) has `ctx.services.pay` on its steps' bag, and no
  * other step has it: strut hands the door to the registry, and the fence
  * puts it on that package's steps alone (src/packages/fence.ts). It books
- * into the ledger's WORKER PAY (src/payments/ledger.ts), the tables strut's
- * task store books into, so what a package records is part of the one
- * balance a person has here: what `task/me` shows, what a payout draws on,
+ * into the ledger's WORKER PAY (src/payments/ledger.ts), so what a package
+ * records is part of the one balance a person has here: what `<package>/me` shows, what a payout draws on,
  * what the books count as owed to workers.
  *
  * NOTHING ON IT SENDS MONEY. It does not pay out, read the wallet, change
@@ -29,7 +28,7 @@
  * WHO PAYS. Left out, the house: the wallet pays what a person earned, as
  * always. A `payer` on `book` or `adjust` is a CUSTOMER's account
  * (src/payments/accounts.ts, plans/task-owners.md): the account is charged
- * in the same write as the earning, as strut's own task store charges it.
+ * in the same write as the earning.
  * A package sets a task's pay aside first (`hold`, under the ref its
  * booking will name), so a booking takes that hold first, then what is
  * free; what neither covers is the house's (`shortMsat`). An adjustment is
@@ -187,7 +186,7 @@ export interface PayDoorDeps {
   ledger: () => Promise<LedgerStore>;
   /** The ledger when one is open or on disk; reads answer zero without one. */
   ledgerIfAny?: () => Promise<LedgerStore | null | undefined>;
-  /** The clock holds are read by: the task store's. */
+  /** The clock holds are read by: the payouts'. */
   now?: () => number;
 }
 

@@ -2,9 +2,8 @@
  * The box's WORKERS APP (./workers-app.ts): strut ships none; an installed
  * package's app is it. On a box that ran strut's own `strut/workers`, a boot
  * deletes that app (its database stays on disk), the package's install
- * takes its database and viewers' state before its own migrations run, and
- * a boot copies the customers strut's task store kept into the app's own
- * tables, once. The Sphinx daemon's push, which names `strut/staff` or
+ * takes its database and viewers' state before its own migrations run. The
+ * Sphinx daemon's push, which names `strut/staff` or
  * `strut/workers`, reaches the package's app. Its page, shown to an admin,
  * gets strut's staff door and Support's `sphinx`, never the wallet's door;
  * the package's own steps get none of them; and a member is refused every
@@ -22,7 +21,6 @@ import { DatabaseSync } from "node:sqlite";
 import { createStrut, type Strut } from "../createStrut.js";
 import { appIdentity, signInTicket } from "../auth.js";
 import { FileRunStore } from "../store.js";
-import { tasksPath } from "../tasks/tasks.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { setEnv } from "../test-util/public-door.js";
 import { installWorkersPackage, PACKAGE_WORKERS_APP, WORKERS_PACKAGE_DIR } from "../test-util/workers-package.js";
@@ -33,7 +31,7 @@ import type { AppManifest } from "./manifest.js";
 import { appStateFile, readAppState, updateAppState } from "./state.js";
 import { STEP_RUN_TOOL } from "./tools.js";
 import { seedBundledApp } from "./views-seed.js";
-import { mayBeWorkersApp, takeCustomers, takesOverFrom, takesWorkersPlace, WORKERS_APP, workersAppOf } from "./workers-app.js";
+import { mayBeWorkersApp, takesOverFrom, takesWorkersPlace, WORKERS_APP, workersAppOf } from "./workers-app.js";
 
 const HELLO = join(dirname(fileURLToPath(import.meta.url)), "__fixtures__", "hello");
 const APP_DB = join(WORKERS_PACKAGE_DIR, "apps", "workers");
@@ -106,56 +104,13 @@ describe("an app's database moved to another (AppDatabases.move)", () => {
   });
 });
 
-/** The customer tables strut's task store kept (2026-12-01), and a type's `customer_id`. */
-const OLD_CUSTOMERS = `
-CREATE TABLE IF NOT EXISTS customers (id text primary key, name text not null, status text not null, contact_name text, contact_email text, billing_address text, self_serve integer not null default 0, note text, created_at integer not null, changed_at integer not null, changed_by text) strict;
-CREATE TABLE IF NOT EXISTS customer_deposits (id text primary key, customer_id text not null, amount_msat integer not null, kind text not null, reference text, note text, created_at integer not null, created_by text) strict;
-CREATE TABLE IF NOT EXISTS customer_requests (id text primary key, customer_id text not null, title text not null, description text, status text not null, task_type text, budget_sats integer, created_at integer not null, changed_at integer not null, changed_by text) strict;
-`;
-const oldCustomers = (db: DatabaseSync, deposit = 5_000_000) => {
-  db.exec(OLD_CUSTOMERS);
-  db.prepare("INSERT INTO customers (id, name, status, self_serve, created_at, changed_at, changed_by) VALUES ('acme-corp', 'Acme Corp', 'active', 0, 1, 2, 'ada')").run();
-  db.prepare("INSERT INTO customer_deposits (id, customer_id, amount_msat, kind, created_at, created_by) VALUES ('dep_1', 'acme-corp', ?, 'deposit', 3, 'ada')").run(deposit);
-  db.prepare("INSERT INTO customer_requests (id, customer_id, title, status, task_type, budget_sats, created_at, changed_at) VALUES ('req_1', 'acme-corp', 'Label photos', 'open', 'pets', 500, 4, 5)").run();
-};
-const appTables = async () => {
-  const db = new DatabaseSync(":memory:");
-  const r = migrateDb(db, await readMigrations(APP_DB));
-  assert.ok(r.ok, r.errors?.join("; "));
-  return db;
-};
 const rowsOf = (db: DatabaseSync, sql: string) => db.prepare(sql).all().map((r) => ({ ...r }));
-
-describe("the task store's customers, copied into the Workers app (takeCustomers)", () => {
-  it("copies every row and a type's customer once, while the app's tables are empty", async () => {
-    const from = new DatabaseSync(":memory:");
-    from.exec("CREATE TABLE task_types (name TEXT PRIMARY KEY, changed_at INTEGER, changed_by TEXT, customer_id TEXT)");
-    from.exec("INSERT INTO task_types VALUES ('pets', 6, 'ada', 'acme-corp'), ('other', 7, 'bo', NULL)");
-    oldCustomers(from);
-    const to = await appTables();
-    assert.deepEqual(takeCustomers(from, to), { copied: { customers: 1, deposits: 1, requests: 1, types: 1 } });
-    assert.deepEqual(rowsOf(to, "SELECT id, name, status, created_at, changed_by FROM customers"), [{ id: "acme-corp", name: "Acme Corp", status: "active", created_at: 1, changed_by: "ada" }]);
-    assert.deepEqual(rowsOf(to, "SELECT id, amount_msat, kind FROM customer_deposits"), [{ id: "dep_1", amount_msat: 5_000_000, kind: "deposit" }]);
-    assert.deepEqual(rowsOf(to, "SELECT type, customer_id, changed_by FROM customer_types"), [{ type: "pets", customer_id: "acme-corp", changed_by: "ada" }]);
-    assert.deepEqual(takeCustomers(from, to), { skipped: "has_its_own" }, "never twice");
-  });
-
-  it("nothing to copy, no tables to copy into, and a row the app refuses: nothing changes", async () => {
-    assert.deepEqual(takeCustomers(new DatabaseSync(":memory:"), await appTables()), { skipped: "none" });
-    const from = new DatabaseSync(":memory:");
-    oldCustomers(from, 0);
-    assert.deepEqual(takeCustomers(from, new DatabaseSync(":memory:")), { skipped: "no_tables" });
-    const to = await appTables();
-    assert.throws(() => takeCustomers(from, to), /CHECK constraint failed/, "a deposit of nothing is refused");
-    assert.deepEqual(rowsOf(to, "SELECT id FROM customers"), [], "the whole copy rolled back");
-  });
-});
 
 const KEY = "workers-app-key";
 const HOST = "workers-app-host";
 const json = { "content-type": "application/json" };
 const quiet = { serveUi: false, enableChat: false, enableMcp: true, scheduler: false, autoResume: false, wakeDelayMs: 0 } as const;
-const seedsOff = { views: false, jamie: false, knowledge: false, earnings: false, tasksApp: false, job: false, orchestrator: false, builder: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false } as const;
+const seedsOff = { views: false, jamie: false, knowledge: false, earnings: false, job: false, orchestrator: false, builder: false, browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false } as const;
 const pubkey = (n: number) => `0${2 + (n % 2)}${n.toString(16).padStart(2, "0").repeat(32)}`;
 const ADA = pubkey(0xa1);
 const said = (seq: number, who: string, text: string) => ({ seq, id: `${who.slice(0, 8)}-${seq}`, time: "2030-01-01T00:00:00Z", fromMe: false, peer: { pubkey: who }, kind: "message", text });
@@ -201,7 +156,6 @@ describe("a box that ran strut/workers, once a package's app takes its place", (
   const listed = async () => ((await (await strut.app.request("/apps", { headers: { authorization: `Bearer ${KEY}` } })).json()) as { apps: Array<{ name: string; workers?: true }> }).apps;
   const texts = async (app: string) =>
     (await strut.services.appDb!.open(app)).prepare("SELECT text FROM messages WHERE kind = 'message' ORDER BY key").all().map((r) => (r as { text: string }).text);
-  const customersIn = async (app: string) => rowsOf(await strut.services.appDb!.open(app), "SELECT id FROM customers");
 
   before(async () => {
     restoreEnv = setEnv({ STRUT_API_KEY: KEY, STRUT_HOST_KEYS: `sphinx:${HOST}`, STRUT_PEER_KEY: undefined });
@@ -237,15 +191,6 @@ describe("a box that ran strut/workers, once a package's app takes its place", (
   });
 
   it("the install moves strut/workers' database and the viewers' state into the package's app", async () => {
-    // The task store as strut kept customers (2026-12-01): a type, and the rows.
-    assert.equal((await strut.app.request("/tasks/types/pets", { method: "PUT", headers: { authorization: `Bearer ${KEY}`, ...json }, body: JSON.stringify({ app: "acme/staff/workers", answer: { type: "boolean" } }) })).status, 200);
-    await strut.close();
-    const tasks = new DatabaseSync(tasksPath(dataDir));
-    tasks.exec("ALTER TABLE task_types ADD COLUMN customer_id text");
-    oldCustomers(tasks);
-    tasks.exec("UPDATE task_types SET customer_id = 'acme-corp' WHERE name = 'pets'");
-    tasks.close();
-    strut = await boot();
     await installWorkersPackage((path, init) => strut.app.request(path, init), { authorization: `Bearer ${KEY}` });
     assert.deepEqual(await texts(PACKAGE_WORKERS_APP), ["hi from before"], "Support's history came along");
     assert.ok(!existsSync(join(dataDir, "apps", "strut", "workers", "data.db")));
@@ -254,7 +199,6 @@ describe("a box that ran strut/workers, once a package's app takes its place", (
     const db = await strut.services.appDb!.open(PACKAGE_WORKERS_APP);
     assert.deepEqual(rowsOf(db, "SELECT name FROM _strut_migrations ORDER BY name").map((r) => r["name"]), ["001-support.sql", "002-customers.sql"]);
     assert.deepEqual((await listed()).filter((a) => a.workers).map((a) => a.name), [PACKAGE_WORKERS_APP]);
-    assert.deepEqual(await customersIn(PACKAGE_WORKERS_APP), [], "customers come at the next boot");
   });
 
   it("the daemon's push, by either name, reaches the package's app; a host's bag holds no door", async () => {
@@ -268,30 +212,23 @@ describe("a box that ran strut/workers, once a package's app takes its place", (
   });
 
   it("its page, shown to an admin, has strut's staff door and Support's sphinx — never the wallet's; its own steps see none; a member gets nothing", async () => {
-    assert.equal((await page(PACKAGE_WORKERS_APP, "staff/types", {}, admin)).error, undefined);
+    assert.equal((await page(PACKAGE_WORKERS_APP, "staff/payouts", {}, admin)).error, undefined);
     assert.equal((await page(PACKAGE_WORKERS_APP, "earnings/read", { by: "total" }, admin)).error, undefined);
     assert.match((await page(PACKAGE_WORKERS_APP, "earnings/wallet", {}, admin)).error ?? "", /door is not on this call/);
     assert.match((await page(PACKAGE_WORKERS_APP, "support/send", { worker: "secp:nobody", text: "hello" }, admin)).error ?? "", /^no_conversation/, "sphinx is on the bag");
     assert.deepEqual((await page(PACKAGE_WORKERS_APP, "acme/staff/peek", {}, admin)).result, { app: PACKAGE_WORKERS_APP, staff: false, earnings: false, sphinx: false });
     // A member holding the app's token: an admin's app answers an admin alone,
     // its database and Support's files included.
-    for (const [type, config] of [["staff/types", {}], ["sqlite/query", { sql: "SELECT text FROM messages" }], ["support/file", { key: 1 }], ["earnings/read", { by: "total" }]] as const) {
+    for (const [type, config] of [["staff/payouts", {}], ["sqlite/query", { sql: "SELECT text FROM messages" }], ["support/file", { key: 1 }], ["earnings/read", { by: "total" }]] as const) {
       assert.match((await page(PACKAGE_WORKERS_APP, type, config, member)).error ?? "", /is an admin's app/, type);
     }
   });
 
-  it("a restart copies the task store's customers in, once", async () => {
+  it("a restart brings no strut/workers back", async () => {
     await strut.close();
     strut = await boot();
-    assert.deepEqual(await customersIn(PACKAGE_WORKERS_APP), [{ id: "acme-corp" }]);
-    const db = await strut.services.appDb!.open(PACKAGE_WORKERS_APP);
-    assert.deepEqual(rowsOf(db, "SELECT type, customer_id FROM customer_types"), [{ type: "pets", customer_id: "acme-corp" }]);
-    assert.deepEqual(rowsOf(db, "SELECT id FROM customer_deposits"), [{ id: "dep_1" }]);
-    await strut.close();
-    strut = await boot();
-    assert.deepEqual(await customersIn(PACKAGE_WORKERS_APP), [{ id: "acme-corp" }], "never twice");
-    assert.equal(await strut.workspace.getApp(WORKERS_APP).catch(() => null), null, "and no strut/workers comes back");
-    assert.ok((await readFile(tasksPath(dataDir))).byteLength > 0, "strut's own tables stay");
+    assert.equal(await strut.workspace.getApp(WORKERS_APP).catch(() => null), null);
+    assert.deepEqual((await listed()).filter((a) => a.workers).map((a) => a.name), [PACKAGE_WORKERS_APP]);
   });
 
   it("another package's Workers app that comes first by name takes Support over, history and all; one that comes after does not", async () => {
@@ -304,7 +241,6 @@ describe("a box that ran strut/workers, once a package's app takes its place", (
     const NEW = "acme/new/workers";
     assert.deepEqual((await listed()).filter((a) => a.workers).map((a) => a.name), [NEW]);
     assert.deepEqual(await texts(NEW), history, "Support's history came along");
-    assert.deepEqual(await customersIn(NEW), [{ id: "acme-corp" }], "and the customers");
     assert.deepEqual(await readAppState(dataDir, NEW, "ada-admin"), { tab: "support" });
     assert.ok(!existsSync(dbOf(PACKAGE_WORKERS_APP)), "the old app keeps no copy");
     assert.ok(await strut.workspace.getApp(PACKAGE_WORKERS_APP), "and stays installed: an uninstall is a person's");

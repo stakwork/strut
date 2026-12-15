@@ -25,11 +25,10 @@
  * the app too. A write — a graph write, `sqlite/exec` or `sqlite/batch`, an
  * error report — is KEPT under
  * `step:<type>` with the actor and `app` on its summary (§9); a read is
- * not, and a WORKER's step (`worker: true`, the `task/*` steps of
- * plans/human-steps.md §5) never is: its lease and answer are the record.
- * A worker's step is also the only call whose bag carries the worker's
- * calls of the task store (`workerServices`, §9.2): the shared bag holds
- * the `human` step's `ensure` alone.
+ * not, and a WORKER's step (`worker: true`, a package's worker steps)
+ * never is: its package keeps the record.
+ * A worker's step is also the only call whose bag carries the caller's own
+ * payouts door (`workerServices`).
  * A PACKAGE's own `admin: true` app shown to an admin (`packageAdminOf`:
  * the connection holds full scope, and the version is the package's) gets
  * the admin's scope for that package's steps: the call's `secrets` is bound
@@ -217,13 +216,6 @@ export function grantRefusal(
     }
     return null;
   }
-  // The account widget's worker section runs `task/me` and then offers Withdraw
-  // (`task/withdraw`), so a page that grants the first grants the second: it
-  // pays only the calling worker's own withdrawable balance to the address
-  // their session carries (`msat` the one input), which gives the app nothing
-  // new. The page's own list only: a host's list (`hosts.<name>.steps`) stays
-  // exactly what it names.
-  if (type === "task/withdraw" && steps === manifest.grants.steps && granted(steps, "task/me")) return null;
   if (!granted(steps, type)) {
     return `step "${type}" is not granted to this app — its grants.steps: ${steps.length ? steps.join(", ") : "(none)"}`;
   }
@@ -396,11 +388,10 @@ export interface AppToolDeps {
    *  only when the package says `requires.sphinx` (the fence,
    *  src/packages/fence.ts). */
   packageAdminServices?: Record<string, unknown>;
-  /** Services added to the bag for a WORKER's step (`worker: true`, the
-   *  `task/*` steps) and no other: the worker's calls of the task store
-   *  (plans/human-steps.md §5.2, §9.2), `{ tasks }`. Never on the shared
-   *  bag, so no workflow step, agent tool, proposal or other page's step
-   *  reaches them; the step itself takes the worker from the call's
+  /** Services added to the bag for a WORKER's step (`worker: true`) and no
+   *  other: the caller's own payouts door, `{ payouts }`. Never on the
+   *  shared bag, so no workflow step, agent tool, proposal or other page's
+   *  step reaches it; the step itself takes the worker from the call's
    *  viewer. */
   workerServices?: Record<string, unknown>;
   /** A PACKAGE's worker steps (`provides.worker`, src/packages/format.ts):
@@ -502,7 +493,7 @@ export function packageAdminBag(services: unknown, pkg: string): unknown {
  *  call reads is its routes' alone — a test's expected answer, a grader's
  *  note (plans/human-steps.md §7.9), the wallet — and its run's events carry
  *  it, so no listener of every run's events (a host's own, the events sink)
- *  is handed them, as a grader's run is handed none (src/tasks/grade-step.ts). */
+ *  is handed them. */
 export function adminBag(services: unknown, adminServices: Record<string, unknown>): Record<string, unknown> {
   const { onRunEvent: _events, ...rest } = (services ?? {}) as Record<string, unknown>;
   return { ...rest, ...adminServices };
@@ -582,21 +573,19 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
               ? adminBag(packageAdminBag(deps.services, packageAdmin), supportOnWorkers(deps.packageAdminServices, manifest))
               : packageAdminBag(deps.services, packageAdmin)
             : deps.services;
-    // A worker's call leaves nothing behind but its lease and answer: no
+    // A worker's call leaves nothing behind but what its package keeps: no
     // claims read, so nothing makes it a kept run. Its bag alone carries
-    // the worker's calls of the task store.
+    // the caller's own payouts door.
     const worker = deps.registry[base]?.worker === true;
     // A PACKAGE's own worker step (`provides.worker` in its strut.yaml), on
     // a signed-in visitor's call: the server's services, which the step's
     // fence then holds to its package — its private graph domains, a run's
     // files, the wake of a parked run — in place of a visitor's few. The
-    // step decides from its caller, as strut's `task/*` do, and holds the
-    // person's own doors (their payouts, their address) but never strut's
-    // own task store's worker calls, which take any actor.
+    // step decides from its caller, and holds the person's own payouts
+    // door.
     const ownReach = worker && deps.visitor && deps.actor && deps.packageWorker?.has(base) ? deps.packageWorker.services : undefined;
-    const { tasks: _storeCalls, ...personDoors } = (deps.workerServices ?? {}) as Record<string, unknown>;
     const bag = ownReach
-      ? { ...(ownReach as Record<string, unknown>), ...personDoors }
+      ? { ...(ownReach as Record<string, unknown>), ...(deps.workerServices ?? {}) }
       : worker && deps.workerServices && !deps.host
         ? { ...(shared as Record<string, unknown>), ...deps.workerServices }
         : shared;

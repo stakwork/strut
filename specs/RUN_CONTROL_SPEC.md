@@ -573,9 +573,9 @@ of that prefix, or undefined (the `human` step makes no task, SPEC §4.1.9).
 
 **The wake.** A source registers under its prefix in the process
 (`strut.parking.register(prefix, { settled(on), cancelled?(on, run) })`)
-and gets `{ wake(workflow, runId) }`. strut's own is the task store,
-`task` (the `human` step, SPEC §4.1.9): a task that leaves `open` wakes
-its run, and a cancel of the run cancels the task. A wake is the durable resume of §5
+and gets `{ wake(workflow, runId) }`. The package that answers the `human`
+step is one, `human` (SPEC §4.1.9): its own step wakes the run when an ask
+leaves `open`, and a cancel of the run tells its `cancel` step. A wake is the durable resume of §5
 on the run's own version, its `run.resumed` marked `woken: true`:
 - **Coalesced:** wakes for one run within `wakeDelayMs` (1 s) are one
   resume.

@@ -11,12 +11,17 @@ import {
 } from "./views/src/lib/node-graph-filter.js";
 import {
   columnForNeighbor,
+  computeFocusHighlight,
   DEFAULT_GROUP_LIMIT,
   DEFAULT_MAX_NODES,
+  DEFAULT_MIN_LAYERS,
+  edgeArrowBadgeOnCubicBezier,
+  edgeArrowBadgeOnLine,
   edgeGroupsFromCounts,
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
   layoutSwimlanes,
+  mergeNeighborExpansion,
   type LayoutNodeInput,
   type NeighborRecord,
 } from "./views/src/lib/node-graph-layout.js";
@@ -523,7 +528,8 @@ describe("NodeGraph multi-layer BFS expansion", () => {
     assert.ok(!res.placed.has("g1"));
   });
 
-  it("keeps all direct neighbours of the focused root node across every edge type even past maxNodes", async () => {
+  it("keeps all direct neighbours of a hub root and still expands at least 2 layers by default", async () => {
+    assert.equal(DEFAULT_MIN_LAYERS, 2);
     const accessed: NeighborRecord[] = Array.from({ length: 50 }, (_, i) => ({
       ref_id: `call-${i}`,
       node_type: "StrutToolCall",
@@ -539,21 +545,31 @@ describe("NodeGraph multi-layer BFS expansion", () => {
       { ref_id: "child-1", node_type: "Concept", name: "Publishing", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
       { ref_id: "child-2", node_type: "Concept", name: "Installing", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 2 } },
     ];
+    const layer2ByParent: Record<string, NeighborRecord[]> = {
+      job: [
+        { ref_id: "orchestrator", node_type: "Concept", name: "Orchestrator", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 3 } },
+      ],
+      "child-2": [
+        { ref_id: "grandchild-1", node_type: "Concept", name: "Store Install", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 2 } },
+      ],
+    };
 
     const res = await expandNeighborhood({
       root: { ref_id: "packages", node_type: "Concept", name: "Packages", degree: rootNeighbors.length, col: 0 },
-      fetchNeighbors: async (id) => (id === "packages" ? rootNeighbors : []),
+      fetchNeighbors: async (id) => (id === "packages" ? rootNeighbors : (layer2ByParent[id] ?? [])),
       degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
       maxNodes: 50,
     });
 
-    assert.equal(res.placed.size, 55);
+    assert.equal(res.placed.size, 57);
     assert.ok(res.expanded.has("packages"));
     assert.equal(res.placed.get("job")?.col, -1);
     assert.equal(res.placed.get("child-1")?.col, 1);
     assert.equal(res.placed.get("child-2")?.col, 1);
     assert.equal(res.placed.get("derived-1")?.col, -1);
-    assert.equal(res.limitReached, true, "outer layers stop once layer 1 already exceeds maxNodes");
+    assert.equal(res.placed.get("orchestrator")?.col, -2, "layer 2 ancestor is loaded even when layer 1 exceeds maxNodes");
+    assert.equal(res.placed.get("grandchild-1")?.col, 2, "layer 2 descendant is loaded even when layer 1 exceeds maxNodes");
+    assert.equal(res.limitReached, true, "layer 3 stops once guaranteed 2 layers are loaded past maxNodes");
 
     const layout = layoutSwimlanes({
       rootId: "packages",
@@ -561,8 +577,8 @@ describe("NodeGraph multi-layer BFS expansion", () => {
       links: res.links.values(),
       expandedNodes: res.expanded,
     });
-    const leftEdgeTypes = layout.lanes.filter((l) => l.side === "incoming").map((l) => l.edgeType);
-    const rightEdgeTypes = layout.lanes.filter((l) => l.side === "outgoing").map((l) => l.edgeType);
+    const leftEdgeTypes = layout.lanes.filter((l) => l.col === -1 && l.side === "incoming").map((l) => l.edgeType);
+    const rightEdgeTypes = layout.lanes.filter((l) => l.col === 1 && l.side === "outgoing").map((l) => l.edgeType);
     assert.deepEqual(leftEdgeTypes, ["PARENT_OF", "ACCESSED", "DERIVED_FROM"]);
     assert.deepEqual(rightEdgeTypes, ["PARENT_OF"]);
     const accessedLane = layout.lanes.find((l) => l.edgeType === "ACCESSED")!;
@@ -641,3 +657,205 @@ describe("NodeGraph focused-node per-edge-type fetching", () => {
     assert.ok(out.some((n) => n.ref_id === "art" && n.edge_type === "DERIVED_FROM" && n.direction === "reverse"));
   });
 });
+
+describe("NodeGraph trunk edge anchor offsets", () => {
+  it("separates targetOffsetY when multiple incoming edge groups converge on the same node", () => {
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "ws", node_type: "Concept", name: "stadeum workspace", degree: 4, col: 0 },
+      { ref_id: "codebase", node_type: "Concept", name: "Codebase", degree: 1, from: "ws", col: -1, edgeType: "PARENT_OF" },
+      { ref_id: "pod", node_type: "Concept", name: "Pod", degree: 1, from: "ws", col: -1, edgeType: "PARENT_OF" },
+      { ref_id: "call1", node_type: "StrutToolCall", name: "job/work/001", degree: 1, from: "ws", col: -1, edgeType: "ACCESSED" },
+      { ref_id: "call2", node_type: "StrutToolCall", name: "job/work/002", degree: 1, from: "ws", col: -1, edgeType: "ACCESSED" },
+    ];
+    const links: GraphLink[] = [
+      { source: "codebase", target: "ws", type: "PARENT_OF" },
+      { source: "pod", target: "ws", type: "PARENT_OF" },
+      { source: "call1", target: "ws", type: "ACCESSED" },
+      { source: "call2", target: "ws", type: "ACCESSED" },
+    ];
+
+    const layout = layoutSwimlanes({ rootId: "ws", nodes, links });
+    const parentEdge = layout.trunkEdges.find((e) => e.edgeType === "PARENT_OF")!;
+    const accessedEdge = layout.trunkEdges.find((e) => e.edgeType === "ACCESSED")!;
+
+    assert.equal(parentEdge.target, "ws");
+    assert.equal(accessedEdge.target, "ws");
+    assert.equal(parentEdge.sourceOffsetY, 0, "single outgoing edge from PARENT_OF lane stays centred");
+    assert.equal(accessedEdge.sourceOffsetY, 0, "single outgoing edge from ACCESSED lane stays centred");
+    assert.ok(parentEdge.targetOffsetY < 0, "upper PARENT_OF lane anchors above centre on target");
+    assert.ok(accessedEdge.targetOffsetY > 0, "lower ACCESSED lane anchors below centre on target");
+    assert.ok(
+      accessedEdge.targetOffsetY - parentEdge.targetOffsetY >= 16,
+      "incoming arrowheads have distinct vertical separation",
+    );
+  });
+
+  it("separates sourceOffsetY for multiple outgoing edge groups and keeps offsets within node bounds", () => {
+    const edgeTypes = ["PARENT_OF", "ACCESSED", "DERIVED_FROM", "ABOUT", "MENTIONS"];
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "root", node_type: "Concept", name: "Root", degree: edgeTypes.length, col: 0 },
+      ...edgeTypes.map((edgeType, i) => ({
+        ref_id: `out-${i}`,
+        node_type: "Concept",
+        name: `Target ${i}`,
+        degree: 1,
+        from: "root",
+        col: 1,
+        edgeType,
+      })),
+    ];
+    const links: GraphLink[] = edgeTypes.map((type, i) => ({
+      source: "root",
+      target: `out-${i}`,
+      type,
+    }));
+
+    const layout = layoutSwimlanes({ rootId: "root", nodes, links });
+    assert.ok(layout.center);
+    const outgoing = layout.trunkEdges.filter((e) => e.source === "root");
+    assert.equal(outgoing.length, edgeTypes.length);
+
+    // Order by target lane Y and verify sourceOffsetY strictly increases within centre card height.
+    const laneById = new Map(layout.lanes.map((l) => [l.id, l]));
+    const byTargetY = [...outgoing].sort((a, b) => laneById.get(a.target)!.y - laneById.get(b.target)!.y);
+    for (let i = 0; i < byTargetY.length; i++) {
+      const edge = byTargetY[i]!;
+      assert.equal(edge.targetOffsetY, 0, "each target lane has a single incoming trunk");
+      assert.ok(Math.abs(edge.sourceOffsetY) < layout.center.height / 2, "offset stays inside node height");
+      if (i > 0) {
+        assert.ok(
+          edge.sourceOffsetY > byTargetY[i - 1]!.sourceOffsetY,
+          "offsets are strictly increasing in top-to-bottom order",
+        );
+      }
+    }
+  });
+});
+
+describe("NodeGraph hover preview and focus highlighting", () => {
+  it("merges hovered node neighbours into grouped lanes without mutating committed state", () => {
+    const basePlaced = new Map<string, LayoutNodeInput>([
+      ["job", { ref_id: "job", node_type: "Concept", name: "Job", degree: 2, col: 0 }],
+      ["browser", { ref_id: "browser", node_type: "Concept", name: "Browser", degree: 3, from: "job", col: 1, edgeType: "PARENT_OF" }],
+      ["plan", { ref_id: "plan", node_type: "Concept", name: "Plan", degree: 1, from: "job", col: 1, edgeType: "PARENT_OF" }],
+    ]);
+    const baseLinks = new Map<string, GraphLink>([
+      ["job|PARENT_OF|browser", { source: "job", target: "browser", type: "PARENT_OF" }],
+      ["job|PARENT_OF|plan", { source: "job", target: "plan", type: "PARENT_OF" }],
+    ]);
+
+    const around: NeighborRecord[] = [
+      { ref_id: "job", node_type: "Concept", name: "Job", edge_type: "PARENT_OF", direction: "reverse", edges: { PARENT_OF: 2 } },
+      { ref_id: "captcha", node_type: "Concept", name: "Captcha", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
+      { ref_id: "run-1", node_type: "StrutRun", name: "Run 1", edge_type: "ACCESSED", direction: "reverse", edges: { ACCESSED: 1 } },
+      { ref_id: "plan", node_type: "Concept", name: "Plan", edge_type: "RELATED_TO", direction: "forward", edges: { PARENT_OF: 1, RELATED_TO: 1 } },
+    ];
+
+    const preview = mergeNeighborExpansion({
+      nodeId: "browser",
+      around,
+      placed: basePlaced,
+      links: baseLinks,
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+    });
+
+    // Base maps remain untouched (reverting on mouse leave drops preview nodes).
+    assert.equal(basePlaced.size, 3);
+    assert.equal(baseLinks.size, 2);
+
+    // Preview adds new nodes grouped in col ± 1 and cross-link to existing node.
+    assert.equal(preview.placed.size, 5);
+    assert.deepEqual([...preview.addedNodeIds].sort(), ["captcha", "run-1"]);
+    assert.equal(preview.placed.get("captcha")?.col, 2);
+    assert.equal(preview.placed.get("run-1")?.col, 0);
+    assert.ok(preview.links.has("browser|PARENT_OF|captcha"));
+    assert.ok(preview.links.has("run-1|ACCESSED|browser"));
+    assert.ok(preview.links.has("browser|RELATED_TO|plan"));
+
+    // Layout groups the previewed nodes into edge-grouped swimlanes.
+    const layout = layoutSwimlanes({
+      rootId: "job",
+      nodes: preview.placed.values(),
+      links: preview.links.values(),
+    });
+    assert.ok(layout.lanes.some((l) => l.col === 2 && l.edgeType === "PARENT_OF" && l.nodes.some((n) => n.ref_id === "captcha")));
+    assert.ok(layout.lanes.some((l) => l.col === 0 && l.edgeType === "ACCESSED" && l.nodes.some((n) => n.ref_id === "run-1")));
+  });
+
+  it("highlights only nodes, swimlanes, trunk edges, and cross edges directly linked to the focused node", () => {
+    const nodes: LayoutNodeInput[] = [
+      { ref_id: "job", node_type: "Concept", name: "Job", degree: 2, col: 0 },
+      { ref_id: "browser", node_type: "Concept", name: "Browser", degree: 3, from: "job", col: 1, edgeType: "PARENT_OF" },
+      { ref_id: "builder", node_type: "Concept", name: "Workflow Builder", degree: 2, from: "job", col: 1, edgeType: "PARENT_OF" },
+      { ref_id: "app", node_type: "Concept", name: "App", degree: 1, from: "builder", col: 2, edgeType: "PARENT_OF" },
+      { ref_id: "claim1", node_type: "Claim", name: "Opens browser", degree: 1, from: "browser", col: 0, edgeType: "ABOUT" },
+    ];
+    const links: GraphLink[] = [
+      { source: "job", target: "browser", type: "PARENT_OF" },
+      { source: "job", target: "builder", type: "PARENT_OF" },
+      { source: "builder", target: "app", type: "PARENT_OF" },
+      { source: "claim1", target: "browser", type: "ABOUT" },
+    ];
+
+    const layout = layoutSwimlanes({ rootId: "job", nodes, links });
+    const hl = computeFocusHighlight("browser", layout, links);
+
+    assert.equal(hl.focusId, "browser");
+    assert.deepEqual([...hl.linkedNodeIds].sort(), ["browser", "claim1", "job"]);
+    assert.ok(!hl.linkedNodeIds.has("builder"), "sibling in same swimlane is not linked");
+    assert.ok(!hl.linkedNodeIds.has("app"), "unrelated layer-2 node is not linked");
+
+    const col1Lane = layout.lanes.find((l) => l.col === 1)!;
+    const col2Lane = layout.lanes.find((l) => l.col === 2)!;
+    const aboutLane = layout.lanes.find((l) => l.edgeType === "ABOUT")!;
+
+    assert.ok(hl.linkedLaneIds.has(col1Lane.id));
+    assert.ok(hl.linkedLaneIds.has(aboutLane.id));
+    assert.ok(!hl.linkedLaneIds.has(col2Lane.id), "unrelated layer-2 swimlane is dimmed");
+
+    const jobToCol1 = layout.trunkEdges.find((e) => e.source === "job" && e.target === col1Lane.id)!;
+    const aboutToCol1 = layout.trunkEdges.find((e) => e.source === aboutLane.id && e.target === col1Lane.id)!;
+    const col1ToCol2 = layout.trunkEdges.find((e) => e.source === col1Lane.id && e.target === col2Lane.id)!;
+
+    assert.ok(hl.linkedEdgeIds.has(jobToCol1.id));
+    assert.ok(hl.linkedEdgeIds.has(aboutToCol1.id));
+    assert.ok(!hl.linkedEdgeIds.has(col1ToCol2.id), "trunk edge belonging only to Workflow Builder is not highlighted");
+  });
+});
+
+describe("NodeGraph circular directional arrow badge placement", () => {
+  it("places the badge above the word label along a downward-sloping cubic Bezier curve", () => {
+    // Curve going from (0, 0) down-right to (152, 160); midpoint label at (76, 80).
+    const path = "M0,0 C76,0 76,160 152,160";
+    const badge = edgeArrowBadgeOnCubicBezier(path, 76, 80, "PARENT_OF");
+    assert.ok(badge);
+    assert.ok(badge.y < 80 - 20, `expected badge above label (got y=${badge.y})`);
+    assert.ok(badge.angle > 0 && badge.angle < 90, `expected down-right tangent (got ${badge.angle}deg)`);
+  });
+
+  it("places the badge above the word label along an upward-sloping cubic Bezier curve", () => {
+    // Curve going from (0, 160) up-right to (152, 0); midpoint label at (76, 80).
+    const path = "M0,160 C76,160 76,0 152,0";
+    const badge = edgeArrowBadgeOnCubicBezier(path, 76, 80, "ACCESSED");
+    assert.ok(badge);
+    assert.ok(badge.y < 80 - 20, `expected badge above label (got y=${badge.y})`);
+    assert.ok(badge.angle < 0 && badge.angle > -90, `expected up-right tangent (got ${badge.angle}deg)`);
+  });
+
+  it("places the badge along a horizontal edge clear of the label and pointing right", () => {
+    const path = "M0,50 C76,50 76,50 152,50";
+    const badge = edgeArrowBadgeOnCubicBezier(path, 76, 50, "PARENT_OF");
+    assert.ok(badge);
+    assert.equal(badge.y, 50);
+    assert.ok(badge.x > 76 + 35, `expected badge clear of label pill (got x=${badge.x})`);
+    assert.equal(Math.round(badge.angle), 0);
+  });
+
+  it("places the badge along a straight floating edge above the label and aligned with direction", () => {
+    const badge = edgeArrowBadgeOnLine({ x: 0, y: 0 }, { x: 120, y: 120 }, 60, 60, "RELATED");
+    assert.ok(badge.y < 60 - 20, `expected badge above label (got y=${badge.y})`);
+    assert.equal(Math.round(badge.angle), 45);
+  });
+});
+
+
