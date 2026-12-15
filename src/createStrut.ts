@@ -266,7 +266,7 @@ import { seedPrivacyWorkflows } from "./privacy/seed.js";
 import { seedMediaWorkflows } from "./media-seed.js";
 import { HOME_POSTS, homeSyncRole, homeSyncRoutes, seedHomeSyncWorkflow, type HomeSyncRole } from "./home-sync.js";
 import { VOICE_POSTS, voiceConfig, voiceRoutes, warmSpeech, type VoiceConfig } from "./voice.js";
-import { appOfDomain, createPublicSurface, normalizeSurface, signInOf, surfaceProblem, VISIT_HEADER, visitProblem, visitorOfVisit, visitorRefusal, visitorRuns, type PublicSurface } from "./public-surface.js";
+import { appOfDomain, createPublicSurface, normalizeSurface, publicVersionFor, signInOf, surfaceProblem, VISIT_HEADER, visitProblem, visitorOfVisit, visitorRefusal, visitorRuns, type PublicSurface } from "./public-surface.js";
 import { brandProblem, brandStyles, brandStylesFor, normalizeBrand, readBrand, writeBrand } from "./brand.js";
 import { PUBLIC_PATH, PUBLIC_POST, PUBLIC_REQUESTS_PER_MINUTE, publicRoutes } from "./public-routes.js";
 import { DEFAULT_TRUSTED_PROXIES, TRUSTED_PROXIES_ENV, trustedProxies, trustedProxiesFromEnv, visitorAddressFor } from "./visitor-address.js";
@@ -5084,10 +5084,19 @@ export async function createStrut<TServices = unknown>(
     nameInPackageAsync(packagePrefixOf(app), name, async (candidate) => !!(await workspace.getWorkflowMetadata(candidate).catch(() => null)));
   const inAppPackage = async (app: string, config: Record<string, unknown>): Promise<Record<string, unknown>> =>
     typeof config["workflow"] === "string" && config["workflow"] ? { ...config, workflow: await workflowInApp(app, config["workflow"]) } : config;
+  /** The version of a public app a visitor may access: their per-visitor
+   *  override when it exists, else `live`. */
+  const allowedPublicVersion = async (surface: PublicSurface, name: string, live: string | undefined, actor?: string): Promise<string | undefined> => {
+    const overridden = publicVersionFor(surface, name, live, actor);
+    if (!overridden || overridden === live) return live;
+    return (await apps.manifestOf(name, overridden).catch(() => null))?.version ?? live;
+  };
   /** A public app as a visitor's host reads it: the version people open
-   *  (the held release's once the public view holds it). */
-  const publicAppInfo = async (name: string) => {
-    const view = await apps.get(name).catch(() => null);
+   *  (the held release's once the public view holds it, or the visitor's
+   *  assigned draft override when `actor` has one and that version exists). */
+  const publicAppInfo = async (name: string, actor?: string) => {
+    const override = actor ? publicVersionFor(await publicSurface.get(), name, undefined, actor) : undefined;
+    const view = (override ? await apps.get(name, override).catch(() => null) : null) ?? (await apps.get(name).catch(() => null));
     if (!view) return null;
     return {
       name,
@@ -5178,8 +5187,10 @@ export async function createStrut<TServices = unknown>(
     liveStatus,
     apps: {
       info: publicAppInfo,
-      async document(name) {
-        const dir = await apps.versionDir(name);
+      async document(name, actor) {
+        const surface = await publicSurface.get();
+        const override = actor ? publicVersionFor(surface, name, undefined, actor) : undefined;
+        const dir = (override ? await apps.versionDir(name, override).catch(() => null) : null) ?? (await apps.versionDir(name));
         if (!dir) return null;
         const bytes = await readAppFile(dir.path, DOCUMENT_FILE);
         if (!bytes) return null;
@@ -5187,7 +5198,6 @@ export async function createStrut<TServices = unknown>(
         // it grants that anyone may run, under the names it grants them by
         // (a package's own bare), with what a visitor reads of its runs.
         const grants = (await apps.get(name, dir.version).catch(() => null))?.manifest.grants.workflows ?? [];
-        const surface = await publicSurface.get();
         const runnable: Array<{ name: string; results: "output" | "run" }> = [];
         for (const g of grants) {
           const full = await workflowInApp(name, g);
@@ -5612,6 +5622,22 @@ export async function createStrut<TServices = unknown>(
       return c.json({ error: message }, /not found/.test(message) ? 404 : 409);
     }
     const rec = await workspace.getApp(at.name);
+    // Clear any per-visitor draft overrides targeting the newly live version,
+    // while preserving overrides pointing at other drafts.
+    if (rec?.active) {
+      const surface = await publicSurface.get();
+      const entry = surface.apps.find((a) => a.name === at.name);
+      if (entry?.overrides && Object.values(entry.overrides).some((v) => v === rec.active)) {
+        const kept = Object.fromEntries(Object.entries(entry.overrides).filter(([, v]) => v !== rec.active));
+        await publicSurface.set(
+          normalizeSurface({
+            ...surface,
+            apps: surface.apps.map((a) => (a.name === at.name ? { ...a, overrides: kept } : a)),
+          }),
+        );
+        viewChanged();
+      }
+    }
     return c.json({ ok: true, name: at.name, active: rec?.active, live: rec?.live ?? "latest", ...(made ? { release: made } : {}) });
   });
 
@@ -5784,8 +5810,10 @@ export async function createStrut<TServices = unknown>(
     // version the public view serves, here, named as the visitor itself.
     const visitor = visitorOnly(c) ? visitorOf(c) : undefined;
     if (visitor) {
+      const surface = await publicSurface.get();
       const live = (await apps.versionDir(at.name).catch(() => null))?.version;
-      if (peer || !(await publicSurface.get()).apps.some((a) => a.name === at.name) || live !== version) {
+      const allowed = await allowedPublicVersion(surface, at.name, live, visitor.actor);
+      if (peer || !surface.apps.some((a) => a.name === at.name) || allowed !== version) {
         return c.json({ error: `forbidden: a visitor's channels are a public app's, at the version the public view serves` }, 403);
       }
       return c.json(channelTicket({ actor: visitor.actor!, app: at.name, version }));
@@ -13180,7 +13208,8 @@ export async function createStrut<TServices = unknown>(
               if (worker && publicHere) return `${type} is a worker's: sign in first — a worker is the page's signed-in visitor`;
               return visitorRefusal(surface, live, at, type, cfg) ?? (worker ? `${type} is a worker's: sign in first` : null);
             }
-            const no = await signedInRefusal(surface, live, at, type, cfg, {
+            const allowedVersion = await allowedPublicVersion(surface, at.name, live, signedIn);
+            const no = await signedInRefusal(surface, allowedVersion, at, type, cfg, {
               declared: Object.keys(manifest.data?.graph?.types ?? {}),
               spends: async (wf) => (await runnableCan({ kind: "workflow", name: wf }, runnableDeps).catch(() => null))?.spends ?? true,
               worker: (t) => registry[t]?.worker === true,

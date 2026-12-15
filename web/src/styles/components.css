@@ -4718,6 +4718,70 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
 .app-history-list li { display: flex; align-items: center; gap: var(--sp-2); }
 .app-history-list .app-version-name { font-size: 12px; min-width: 0; }
 
+/* Per-visitor draft version overrides in AppVersionsFlyout. */
+.app-overrides {
+  margin-top: var(--sp-4);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+.app-overrides-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.app-overrides-title { font-size: 13px; font-weight: 600; color: var(--text); }
+.app-overrides-empty { font-size: 12px; color: var(--text-dim); }
+.app-overrides-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+.app-override-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 4px var(--sp-1);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.app-override-row:last-child { border-bottom: 0; }
+.app-override-actor {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+.app-override-form {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-1);
+}
+.app-override-input,
+.app-override-select {
+  box-sizing: border-box;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.app-override-input { flex: 1; min-width: 0; }
+.app-override-select { width: auto; flex: none; }
+.app-override-input:focus,
+.app-override-select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+
 /* An app's screenshots (AppScreenshots.tsx), under its versions. */
 .app-shots {
   margin-top: var(--sp-5);

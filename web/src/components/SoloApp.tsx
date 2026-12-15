@@ -1,4 +1,4 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { nativeWalletOf } from "@strut/kit/wallet";
 import * as api from "../api";
 import { appPageAddress, appToolInput, namesApp, pageOpen, publicAppHop, soloPageAddress } from "../app-links";
@@ -204,6 +204,29 @@ export function SoloApp(props: {
     if (history.length > 1) history.back();
     else if (back) location.replace(publicAppHop({ app: back }, shown?.name ?? props.app, location.href, { back: false }) ?? location.href);
   };
+  const activeAppRef = useRef({ app: props.app, mounted: true });
+  activeAppRef.current.app = props.app;
+  useEffect(() => {
+    activeAppRef.current.mounted = true;
+    return () => {
+      activeAppRef.current.mounted = false;
+    };
+  }, []);
+  /** Re-resolve the public app after silent or interactive sign-in / sign-out:
+   *  if a per-visitor draft version override now applies (or was cleared),
+   *  updating `visitorApp.version` reloads the frame with the new version. */
+  const onVisitorSession = visitor && !from
+    ? () => {
+        const requested = props.app;
+        void api.getPublicApp(requested).then(
+          (info) => {
+            if (!info || !activeAppRef.current.mounted || activeAppRef.current.app !== requested) return;
+            setVisitorApp((prev) => (prev && prev.version === info.version ? prev : info));
+          },
+          () => {},
+        );
+      }
+    : undefined;
   return (
     <div class={`app-solo${back && shown ? " has-back" : ""}`} style={brand ?? undefined}>
       {back && shown && (
@@ -217,6 +240,7 @@ export function SoloApp(props: {
             onNavigate={onNavigate}
             {...(toolInput ? { toolInput } : {})}
             {...(visitor ? { visitor: true } : {})}
+            {...(onVisitorSession ? { onVisitorSession } : {})}
             {...(props.theme ? { theme: props.theme } : {})}
             {...(props.noAccount ? { noAccount: true } : {})}
             {...(page ? { page } : {})}

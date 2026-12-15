@@ -5590,7 +5590,7 @@ someone puts it there. The UI's door is the topbar's **Publish** dialog, its
   "workflows": [{ "name": "openlaw-run", "runs": true }, { "name": "harvey-lab-run" }],
   "steps": ["openlaw/list-tasks"],
   "types": [],
-  "apps": [{ "name": "openlaw-benchmarks", "reads": ["openlaw/runs"], "domains": ["openlaw.ai"] }],
+  "apps": [{ "name": "openlaw-benchmarks", "reads": ["openlaw/runs"], "domains": ["openlaw.ai"], "overrides": { "secp:0123...": "v8" } }],
   "runnable": [
     { "kind": "workflow", "name": "cve/scan", "dailyCapUsd": 5 },
     { "kind": "workflow", "name": "voxel/character", "base": 0.1, "markup": 1.2, "capUsd": 5, "results": "run" },
@@ -5608,7 +5608,14 @@ strut's defaults. Absent, the methods are `[sphinx]` once an app is public;
 and a record that says exactly the default is kept as absent. `runs: true` makes a
 workflow's runs public whole: their input, outputs, agents' transcripts
 and files. An app's `reads` are the granted steps its page may call beyond
-runs and the graph (§17.3). A peer's request is a `403`, a malformed body
+runs and the graph (§17.3). An app's `overrides` (optional `Record<string,
+string>`) maps signed-in visitor `actor` IDs (1–512 printable chars, e.g.
+`secp:<hex>`) to published version labels (`vN`), so those visitors receive
+that draft version on `GET /public/apps/:name`, `/document`, `POST /public/mcp`,
+and `POST /apps/:name/channel-ticket` while everyone else gets the live
+version (an override pointing to a missing version falls back to live;
+promoting a version via `PUT /apps/:name/active` clears only overrides
+targeting the newly live version; empty `overrides` maps are omitted on save). A peer's request is a `403`, a malformed body
 a `400`. What the record names that this server does not hold is reported,
 never refused. On a served box (§21) the record is the package's
 `serve.yaml`'s, written at every deploy, and `PUT` is a `409 { error:
@@ -5781,8 +5788,8 @@ a `404`, as if it were not there.
 | `GET /public/concepts/:name` | `{ ref_id, name, properties, parent?, root, children: [{ name, description? }] }` — `properties.docs` is the page |
 | `GET /public/graph/nodes/:ref_id` | as `/graph/nodes/:ref_id` (§9), for a VISIBLE node |
 | `GET /public/apps` | `[{ name, version, title, description?, icon?, permissions?, resourceDomains?, wallet?, account?, link, peelLink }]` — each at the version the public view serves; `link` the visitor's page (`<base>/?app=<name>&solo=1&public=1`, base `STRUT_PUBLIC_URL`, else the request's origin with `x-forwarded-host` / `-proto` / `-prefix`), `peelLink` the same opened in Peel (`peel://open?url=<link, percent-encoded>`); `account` where the visitor's host draws its account widget by default (`app.yaml`'s `account: { corner, style }`, defaults filled; `style: "none"`: the host draws no widget over this app, which draws its own sign-out and wallet); `permissions` what its frame is granted beyond every app's (as `dist/build.json` says); `resourceDomains` the hosts its pictures may come from (`app.yaml`'s `csp.resourceDomains`, as `dist/build.json` says), from which a visitor's host loads a picture for the page when asked; `wallet` the wallet connection the version requests (its `dist/build.json`'s, `app.yaml`'s `wallet:`), which a visitor's host offers the person's wallet on (specs/WALLET.md §1.1). Nothing else of the build |
-| `GET /public/apps/:name` | one of them (an old name answers for the new one; `strut/tasks` out of the view, for the box's worker page, §14.16) |
-| `GET /public/apps/:name/document` | the page: that version's `dist/index.html` with a VISITOR's identity in `<meta name="strut-app-token">` and `<meta name="strut-public-view" content="1">` beside it; its policy's `img-src` takes this server's file links (`<base>/public/files/`), named in `<meta name="strut-files">` |
+| `GET /public/apps/:name` | one of them (an old name answers for the new one; `strut/tasks` out of the view, for the box's worker page, §14.16). Visitor-aware: if the request carries a signed-in visitor session (`Authorization: Bearer`, `x-strut-visitor`, or `strut_visitor` cookie) matching an entry in the app's `overrides`, returns that version's metadata (falling back to live if missing); responds with `Cache-Control: private, no-cache` and `Vary: Authorization, Cookie, x-strut-visitor` |
+| `GET /public/apps/:name/document` | the page: that version's `dist/index.html` with a VISITOR's identity in `<meta name="strut-app-token">` and `<meta name="strut-public-view" content="1">` beside it; its policy's `img-src` takes this server's file links (`<base>/public/files/`), named in `<meta name="strut-files">`. Visitor-aware like `GET /public/apps/:name`: resolves `overrides` for a signed-in visitor, embeds `publicAppIdentity(name, resolvedVersion)`, and sets `Cache-Control: private, no-cache` + `Vary: Authorization, Cookie, x-strut-visitor` |
 | `GET /public/files/<runId>/<path>?u=&t=[&size=small]` | one run file by a FILE LINK a step handed out (`ctx.services.fileLinks`, docs/public.md "src/file-links.ts"): the file, sandboxed as `/artifacts` serves it, `cache-control: private, max-age=<until it runs out>`; `size=small`, a picture's JPEG at most 360 px on its longest side. A link opens its one file for 48 to 96 hours; refused, run out or forged: `404`. Its reads count against the run's own budget (2400 a minute), not the visitor's |
 | `GET /public/domain?domain=<host>` | `{ app }` when a public app lists the host in its `domains` (§17.1; a name in any case), else `404 { error }`. What a proxy in front asks before it fetches a certificate for a name it was never configured with: Caddy's on-demand TLS calls its `ask` URL with `?domain=<name>` and goes on only on a 2xx (a Stadeum box's Caddy does). A listed host's `/` is that app alone (`plans/public-surface.md` §9) |
 | `GET /public/brand[?app=]` | `{ styles }`: the brand's look (§14.12), what strut's host hands a visitor's page; `styles: null` when `app` is in `unbranded` (stripping any `@...` suffix). Never exposes `brand.name` (that rides in each document) or `unbranded` |

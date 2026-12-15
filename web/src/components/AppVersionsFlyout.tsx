@@ -1,16 +1,23 @@
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
+import * as api from "../api";
 import { Who } from "./Who";
 import { errorMessage } from "../helpers";
 import { CloseIcon } from "../icons";
 import {
   STATE_LABEL,
   appVersionRows,
+  defaultOverrideVersion,
   followNote,
   holdNote,
   isHeld,
   isSeeded,
   liveRelease,
+  overrideEntries,
+  removeAppOverride,
   rowChange,
+  setAppOverride,
+  sphinxVisitorActor,
+  validateOverrideActor,
   when,
   type AppVersionsData,
 } from "../app-versions";
@@ -58,6 +65,68 @@ export function AppVersionsFlyout(props: {
   const [failed, setFailed] = useState<{ message: string; instead?: string } | null>(null);
   const [pendingMode, setPendingMode] = useState<"follow" | "hold" | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [publicSurface, setPublicSurface] = useState<api.PublicViewRecord | null>(null);
+  const [myVisitorActor, setMyVisitorActor] = useState<string | null>(null);
+  const [actorInput, setActorInput] = useState("");
+  const [overrideVersion, setOverrideVersion] = useState("");
+  const [overrideBusy, setOverrideBusy] = useState(false);
+  const [overrideError, setOverrideError] = useState("");
+
+  useEffect(() => {
+    let on = true;
+    api.getPublicView().then(
+      (res) => { if (on) setPublicSurface(res.surface); },
+      () => { if (on) setPublicSurface(null); },
+    );
+    return () => { on = false; };
+  }, [app.name, data?.active, data?.live]);
+
+  useEffect(() => {
+    let on = true;
+    api.getMyAccounts().then(
+      (links) => { if (on) setMyVisitorActor(links ? sphinxVisitorActor(links) : null); },
+      () => { if (on) setMyVisitorActor(null); },
+    );
+    return () => { on = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!data) return;
+    if (!overrideVersion || !(overrideVersion in data.versions)) {
+      setOverrideVersion(defaultOverrideVersion(data));
+    }
+  }, [data, overrideVersion]);
+
+  const saveOverride = async (actor: string, version: string) => {
+    if (!publicSurface) return;
+    const problem = validateOverrideActor(actor);
+    if (problem) { setOverrideError(problem); return; }
+    setOverrideBusy(true);
+    setOverrideError("");
+    try {
+      const saved = await api.putPublicView(setAppOverride(publicSurface, app.name, actor, version));
+      setPublicSurface(saved.surface);
+      if (actor.trim() === actorInput.trim()) setActorInput("");
+    } catch (err) {
+      setOverrideError(errorMessage(err));
+    } finally {
+      setOverrideBusy(false);
+    }
+  };
+
+  const deleteOverride = async (actor: string) => {
+    if (!publicSurface) return;
+    setOverrideBusy(true);
+    setOverrideError("");
+    try {
+      const saved = await api.putPublicView(removeAppOverride(publicSurface, app.name, actor));
+      setPublicSurface(saved.surface);
+    } catch (err) {
+      setOverrideError(errorMessage(err));
+    } finally {
+      setOverrideBusy(false);
+    }
+  };
 
   const act = async (target: Target, instead?: string) => {
     setBusy(true);
@@ -77,6 +146,9 @@ export function AppVersionsFlyout(props: {
   const rows = data ? appVersionRows(data) : [];
   const release = data ? liveRelease(data) : undefined;
   const shown = props.viewing ?? data?.active;
+  const isPublic = !!publicSurface?.apps.some((a) => a.name === app.name);
+  const overrides = overrideEntries(publicSurface, app.name);
+  const pickedVersion = overrideVersion && data && overrideVersion in data.versions ? overrideVersion : (data ? defaultOverrideVersion(data) : "");
 
   return (
     <div class="flyout">
@@ -191,6 +263,79 @@ export function AppVersionsFlyout(props: {
                 </div>
               ))}
             </div>
+
+            {isPublic && (
+              <div class="app-overrides">
+                <div class="app-overrides-head">
+                  <span class="app-overrides-title">Visitor overrides</span>
+                  {myVisitorActor && pickedVersion && (
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      disabled={overrideBusy}
+                      title={`Assign ${pickedVersion} to ${myVisitorActor}`}
+                      onClick={() => void saveOverride(myVisitorActor, pickedVersion)}
+                    >Add myself</button>
+                  )}
+                </div>
+                <div class="auto-hint">Serve a draft version to specific signed-in visitors in the Public View. Everyone else gets the live version.</div>
+                {overrideError && <div class="auto-error">{overrideError}</div>}
+                {overrides.length > 0 ? (
+                  <ul class="app-overrides-list">
+                    {overrides.map((o) => (
+                      <li key={o.actor} class="app-override-row">
+                        <span class="app-override-actor"><Who actor={o.actor} /></span>
+                        <span class="badge">{o.version}</span>
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          disabled={overrideBusy}
+                          onClick={() => void deleteOverride(o.actor)}
+                        >Remove</button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div class="app-overrides-empty">No visitor overrides set.</div>
+                )}
+                <form
+                  class="app-override-form"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    if (pickedVersion) void saveOverride(actorInput, pickedVersion);
+                  }}
+                >
+                  <input
+                    type="text"
+                    class="input app-override-input"
+                    placeholder="secp:… visitor actor ID"
+                    aria-label="Visitor actor ID"
+                    value={actorInput}
+                    disabled={overrideBusy}
+                    onInput={(e) => {
+                      setActorInput((e.target as HTMLInputElement).value);
+                      if (overrideError) setOverrideError("");
+                    }}
+                  />
+                  <select
+                    class="input app-override-select"
+                    aria-label="Override version"
+                    value={pickedVersion}
+                    disabled={overrideBusy}
+                    onChange={(e) => setOverrideVersion((e.target as HTMLSelectElement).value)}
+                  >
+                    {rows.map((r) => (
+                      <option key={r.version} value={r.version}>
+                        {r.version}{r.state ? ` (${STATE_LABEL[r.state]})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                  <button type="submit" class="btn btn-sm btn-primary" disabled={overrideBusy || !actorInput.trim() || !pickedVersion}>
+                    Assign
+                  </button>
+                </form>
+              </div>
+            )}
 
             {data.releases.length > 0 && (
               <div class="app-versions-history">

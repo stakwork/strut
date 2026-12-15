@@ -19,7 +19,7 @@ import { createStrut } from "./createStrut.js";
 import { WorkspaceManager, FileWorkspaceStore } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { defineStep } from "./core.js";
-import { verifyChannelTicket } from "./auth.js";
+import { VISITOR_HEADER, publicAppIdentity, publicAppOfIdentity, verifyChannelTicket } from "./auth.js";
 import { kitForTests } from "./test-util/app-kit.js";
 import { lnSign, p256Key, p256Sign } from "./test-util/public-door.js";
 import { STEP_RUN_TOOL } from "./apps/tools.js";
@@ -680,6 +680,90 @@ describe("a signed-in visitor on a public app (plans/app-repos.md §5.1)", () =>
     assert.equal(verifyChannelTicket(((await ticket.json()) as { ticket: string }).ticket)?.actor, a.got.actor);
     assert.equal((await req("/apps/other/channel-ticket", { method: "POST", headers: { ...bearer(a.got.token), ...json }, body: JSON.stringify({ version: "v1" }) })).status, 403);
     assert.equal((await req("/apps/game/channel-ticket", { method: "POST", headers: { ...bearer(a.got.token), ...json }, body: JSON.stringify({ version: "v9" }) })).status, 403);
+  });
+
+  it("per-visitor draft overrides: overridden visitor gets draft info, document, MCP calls and channels; others stay on live; missing override falls back to live", async () => {
+    const alice = await signIn(await p256Key());
+    const bob = await signIn(await p256Key());
+    // Publish two draft versions (v2, v3) while the public view holds game at v1.
+    const dir = join(root, "apps", "game");
+    await writeFile(join(dir, "src", "App.tsx"), `export default function App() { return <p className="p-2">game-draft-v2</p>; }\n`);
+    const p2 = await strut.apps.publish(dir, "game", { surface: "ai" });
+    assert.ok(p2.ok && p2.version === "v2" && p2.live === false, JSON.stringify(p2));
+    await writeFile(join(dir, "src", "App.tsx"), `export default function App() { return <p className="p-2">game-draft-v3</p>; }\n`);
+    const p3 = await strut.apps.publish(dir, "game", { surface: "ai" });
+    assert.ok(p3.ok && p3.version === "v3" && p3.live === false, JSON.stringify(p3));
+
+    const setOverrides = async (overrides: Record<string, string>) => {
+      const res = await strut.app.request("/public-view", {
+        method: "PUT",
+        headers: auth,
+        body: JSON.stringify({
+          apps: [{ name: "game", overrides }],
+          runnable: [{ kind: "workflow", name: "paid", dailyCapUsd: 1 }],
+          visitors: { signIn: ["key", "lnurl", "nostr"], limits: { writesPerDay: 4, launchesPerDay: 3 } },
+        }),
+      });
+      assert.equal(res.status, 200, await res.clone().text());
+    };
+    await setOverrides({ [alice.got.actor]: "v2" });
+
+    // Anonymous gets v1 with Vary + Cache-Control: private, no-cache.
+    const anonInfo = await req("/public/apps/game");
+    assert.equal(anonInfo.status, 200);
+    assert.equal(anonInfo.headers.get("cache-control"), "private, no-cache");
+    assert.match(anonInfo.headers.get("vary") ?? "", /Authorization, Cookie, x-strut-visitor/);
+    assert.equal(((await anonInfo.json()) as { version: string }).version, "v1");
+
+    const anonDoc = await req("/public/apps/game/document");
+    assert.equal(anonDoc.status, 200);
+    assert.equal(anonDoc.headers.get("cache-control"), "private, no-cache");
+    assert.match(anonDoc.headers.get("vary") ?? "", /Authorization, Cookie, x-strut-visitor/);
+    const anonHtml = await anonDoc.text();
+    const anonToken = anonHtml.match(/<meta name="strut-app-token" content="([^"]+)">/)![1]!.replace(/&amp;/g, "&");
+    assert.deepEqual(publicAppOfIdentity(anonToken), { name: "game", version: "v1" });
+
+    // Signed-in visitor without override (Bob) gets v1.
+    const bobInfo = await req("/public/apps/game", { headers: bearer(bob.got.token) });
+    assert.equal(((await bobInfo.json()) as { version: string }).version, "v1");
+
+    // Overridden visitor (Alice) gets v2 via Bearer, Cookie, and x-strut-visitor.
+    for (const hdrs of [bearer(alice.got.token), { cookie: alice.cookie }, { [VISITOR_HEADER]: alice.got.token }] as Array<Record<string, string>>) {
+      const infoRes = await req("/public/apps/game", { headers: hdrs });
+      assert.equal(infoRes.status, 200);
+      assert.equal(((await infoRes.json()) as { version: string }).version, "v2");
+    }
+    const aliceDoc = await req("/public/apps/game/document", { headers: bearer(alice.got.token) });
+    assert.equal(aliceDoc.status, 200);
+    assert.equal(aliceDoc.headers.get("cache-control"), "private, no-cache");
+    assert.match(aliceDoc.headers.get("vary") ?? "", /Authorization, Cookie, x-strut-visitor/);
+    const aliceHtml = await aliceDoc.text();
+    assert.ok(aliceHtml.includes("game-draft-v2"), "document is v2 HTML");
+    const v2Identity = aliceHtml.match(/<meta name="strut-app-token" content="([^"]+)">/)![1]!.replace(/&amp;/g, "&");
+    assert.deepEqual(publicAppOfIdentity(v2Identity), { name: "game", version: "v2" });
+
+    // POST /public/mcp: Alice may call from v2, refused on unassigned draft v3; Bob and anonymous refused on v2.
+    assert.ok(!("error" in (await call("app/state", { set: { seen: "v2" } }, bearer(alice.got.token), v2Identity))));
+    assert.match((await call("app/state", {}, bearer(alice.got.token), publicAppIdentity("game", "v3"))).error ?? "", /not the version in the public view \(v2\)/);
+    assert.match((await call("app/state", {}, bearer(bob.got.token), v2Identity)).error ?? "", /not the version in the public view \(v1\)/);
+    assert.ok(!("error" in (await call("app/state", {}, bearer(bob.got.token), identity))));
+    assert.match((await call("app/state", {}, {}, v2Identity)).error ?? "", /not the version in the public view \(v1\)/);
+
+    // Channel ticket allows Alice on v2 and refuses v3.
+    const t2 = await req("/apps/game/channel-ticket", { method: "POST", headers: { ...bearer(alice.got.token), ...json }, body: JSON.stringify({ version: "v2" }) });
+    assert.equal(t2.status, 200, await t2.clone().text());
+    assert.equal((await req("/apps/game/channel-ticket", { method: "POST", headers: { ...bearer(alice.got.token), ...json }, body: JSON.stringify({ version: "v3" }) })).status, 403);
+
+    // Stale/missing override version falls back gracefully to live (v1) instead of 404.
+    await setOverrides({ [alice.got.actor]: "v99" });
+    const fallbackInfo = await req("/public/apps/game", { headers: bearer(alice.got.token) });
+    assert.equal(fallbackInfo.status, 200);
+    assert.equal(((await fallbackInfo.json()) as { version: string }).version, "v1");
+    const fallbackDoc = await req("/public/apps/game/document", { headers: bearer(alice.got.token) });
+    assert.equal(fallbackDoc.status, 200);
+    const fallbackToken = (await fallbackDoc.text()).match(/<meta name="strut-app-token" content="([^"]+)">/)![1]!.replace(/&amp;/g, "&");
+    assert.deepEqual(publicAppOfIdentity(fallbackToken), { name: "game", version: "v1" });
+    assert.ok(!("error" in (await call("app/state", {}, bearer(alice.got.token), identity))), "MCP also falls back to live when override version is missing");
   });
 });
 

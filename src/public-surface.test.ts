@@ -26,6 +26,7 @@ import {
   normalizeSurface,
   publicEvent,
   publicReader,
+  publicVersionFor,
   readSurface,
   relativeImports,
   signInOf,
@@ -91,6 +92,33 @@ describe("the surface record", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("validates and normalizes per-visitor app overrides and resolves versions via publicVersionFor", () => {
+    assert.equal(surfaceProblem({ apps: [{ name: "book", overrides: { "secp:abc": "v2", "p256:def": "v10" } }] }), undefined);
+    assert.equal(surfaceProblem({ apps: [{ name: "book", overrides: {} }] }), undefined);
+    assert.match(surfaceProblem({ apps: [{ name: "book", overrides: [] }] })!, /overrides is a map/);
+    assert.match(surfaceProblem({ apps: [{ name: "book", overrides: "v2" }] })!, /overrides is a map/);
+    assert.match(surfaceProblem({ apps: [{ name: "book", overrides: { "": "v2" } }] })!, /overrides actor/);
+    assert.match(surfaceProblem({ apps: [{ name: "book", overrides: { " secp:abc": "v2" } }] })!, /overrides actor/);
+    assert.match(surfaceProblem({ apps: [{ name: "book", overrides: { ["a".repeat(513)]: "v2" } }] })!, /overrides actor/);
+    assert.match(surfaceProblem({ apps: [{ name: "book", overrides: { "secp:a\nb": "v2" } }] })!, /overrides actor/);
+    assert.match(surfaceProblem({ apps: [{ name: "book", overrides: { "secp:abc": "latest" } }] })!, /version label/);
+    assert.match(surfaceProblem({ apps: [{ name: "book", overrides: { "secp:abc": "2" } }] })!, /version label/);
+    assert.match(surfaceProblem({ apps: [{ name: "book", overrides: { "secp:abc": 2 } }] })!, /version label/);
+
+    // Empty overrides map is stripped during normalization.
+    const stripped = normalizeSurface({ apps: [{ name: "book", overrides: {} }] });
+    assert.equal("overrides" in stripped.apps[0]!, false);
+
+    // Non-empty overrides are preserved and resolved by publicVersionFor.
+    const surface = normalizeSurface({ apps: [{ name: "book", overrides: { "secp:alice": "v3" } }] });
+    assert.deepEqual(surface.apps[0]!.overrides, { "secp:alice": "v3" });
+    assert.equal(publicVersionFor(surface, "book", "v1"), "v1", "anonymous resolves to live");
+    assert.equal(publicVersionFor(surface, "book", "v1", "secp:bob"), "v1", "unlisted actor resolves to live");
+    assert.equal(publicVersionFor(surface, "book", "v1", "secp:alice"), "v3", "overridden actor resolves to override");
+    assert.equal(publicVersionFor(surface, "book", "v1", "toString"), "v1", "prototype keys do not match");
+    assert.equal(publicVersionFor(surface, "other", "v1", "secp:alice"), "v1", "other app resolves to live");
   });
 });
 

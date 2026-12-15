@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { appVersionRows, draftCount, followNote, holdNote, isSeeded, liveRelease, makeLiveNote, modeChange, rowChange, when, type AppVersionsData, panelChip, panelKey } from "./app-versions";
+import { appVersionRows, defaultOverrideVersion, draftCount, followNote, holdNote, isSeeded, liveRelease, makeLiveNote, modeChange, overrideEntries, panelChip, panelKey, removeAppOverride, rowChange, setAppOverride, sphinxVisitorActor, validateOverrideActor, when, type AppVersionsData } from "./app-versions";
+import type { PublicViewRecord } from "./api";
 
 const at = (day: number) => `2026-11-0${day}T12:00:00.000Z`;
 
@@ -142,4 +143,46 @@ test("appVersionRows: a version's one-line summary rides on its row, none when a
   const rows = appVersionRows(data);
   assert.equal(rows.find((r) => r.version === "v1")?.summary, "A task list");
   assert.ok(!("summary" in rows.find((r) => r.version === "v2")!));
+});
+
+test("sphinxVisitorActor: derives secp:<x-only> from a linked sphinx key", () => {
+  const xOnly = "a".repeat(64);
+  assert.equal(sphinxVisitorActor([{ kind: "sphinx", key: `02${xOnly.toUpperCase()}` }]), `secp:${xOnly}`);
+  assert.equal(sphinxVisitorActor([{ kind: "other", key: `03${xOnly}` }, { kind: "sphinx", key: `03${xOnly}` }]), `secp:${xOnly}`);
+  assert.equal(sphinxVisitorActor([{ kind: "sphinx", key: "not-a-key" }]), null);
+  assert.equal(sphinxVisitorActor([]), null);
+});
+
+test("visitor override helpers: list, set, remove, validate, and default version", () => {
+  const base: PublicViewRecord = {
+    concepts: [],
+    workflows: [],
+    steps: [],
+    types: [],
+    apps: [{ name: "demo" }, { name: "other", overrides: { "secp:keep": "v2" } }],
+    runnable: [],
+  };
+  assert.deepEqual(overrideEntries(base, "demo"), []);
+  const added = setAppOverride(base, "demo", "  secp:bbb  ", "v11");
+  const added2 = setAppOverride(added, "demo", "secp:aaa", "v9");
+  assert.deepEqual(overrideEntries(added2, "demo"), [
+    { actor: "secp:aaa", version: "v9" },
+    { actor: "secp:bbb", version: "v11" },
+  ]);
+  assert.deepEqual(overrideEntries(added2, "other"), [{ actor: "secp:keep", version: "v2" }]);
+
+  const afterOne = removeAppOverride(added2, "demo", "secp:aaa");
+  assert.deepEqual(overrideEntries(afterOne, "demo"), [{ actor: "secp:bbb", version: "v11" }]);
+  const afterAll = removeAppOverride(afterOne, "demo", "secp:bbb");
+  assert.deepEqual(overrideEntries(afterAll, "demo"), []);
+  assert.equal("overrides" in afterAll.apps[0]!, false, "empty overrides map is omitted");
+
+  assert.equal(validateOverrideActor("secp:abc"), null);
+  assert.ok(validateOverrideActor("   "));
+  assert.ok(validateOverrideActor("bad\nactor"));
+  assert.ok(validateOverrideActor("x".repeat(513)));
+
+  assert.equal(defaultOverrideVersion(held), "v11", "prefers newest draft");
+  assert.equal(defaultOverrideVersion({ ...held, live: "latest", active: "v11" }), "v10", "falls back to newest non-live");
+  assert.equal(defaultOverrideVersion({ active: "v1", live: "latest", versions: { v1: { createdAt: at(1) } }, releases: [] }), "v1");
 });

@@ -10,6 +10,8 @@
 // numbers anywhere — what a lock holds is a record, not something to read.
 // Pure, so it is tested without a browser (app-versions.test.ts).
 
+import type { PublicViewRecord } from "./api";
+
 /** What `GET /apps/:name/versions` says, as far as these need it. */
 export interface AppVersionsData {
   /** The live version. */
@@ -168,3 +170,67 @@ export function panelChip(shown: string, app: { activeVersion: string; versions:
 /** The key the side panel opens a version of a local app at: the bare name
  *  for the live one (it follows what is live), `name@vN` for any other. */
 export const panelKey = (name: string, version: string, active: string): string => (version === active ? name : `${name}@${version}`);
+
+// ── Per-visitor draft version overrides (Public View) ──────────────────────
+
+/** Derive the visitor actor ID (`secp:<x-only hex>`) from the first linked
+ *  Sphinx account (`kind: "sphinx"`, 66-hex compressed secp256k1 key), matching
+ *  `src/people.ts` `accountActor`. */
+export function sphinxVisitorActor(links: ReadonlyArray<{ kind: string; key: string }>): string | null {
+  for (const link of links) {
+    if (link.kind !== "sphinx" || typeof link.key !== "string") continue;
+    const key = link.key.trim().toLowerCase();
+    if (/^(02|03)[0-9a-f]{64}$/.test(key)) return `secp:${key.slice(2)}`;
+  }
+  return null;
+}
+
+/** Sorted `{ actor, version }` rows for an app's overrides in the Public View. */
+export function overrideEntries(surface: PublicViewRecord | null, appName: string): Array<{ actor: string; version: string }> {
+  const entry = surface?.apps.find((a) => a.name === appName);
+  if (!entry?.overrides) return [];
+  return Object.entries(entry.overrides)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([actor, version]) => ({ actor, version }));
+}
+
+/** Validate a visitor actor ID before saving (matches `src/public-surface.ts`). */
+export function validateOverrideActor(raw: string): string | null {
+  const actor = raw.trim();
+  if (!actor) return "Enter a visitor actor ID (e.g. secp:…)";
+  if (actor.length > 512 || /[\x00-\x1f\x7f]/.test(actor)) return "Visitor actor ID must be 1–512 printable characters";
+  return null;
+}
+
+/** Default version to preselect in the override picker: newest draft if any,
+ *  else newest non-live version, else the active version. */
+export function defaultOverrideVersion(data: AppVersionsData): string {
+  const rows = appVersionRows(data);
+  return rows.find((r) => r.state === "draft")?.version
+    ?? rows.find((r) => r.version !== data.active)?.version
+    ?? data.active;
+}
+
+/** Return a copy of `surface` with `actor -> version` set on `appName`. */
+export function setAppOverride(surface: PublicViewRecord, appName: string, actor: string, version: string): PublicViewRecord {
+  const trimmed = actor.trim();
+  return {
+    ...surface,
+    apps: surface.apps.map((a) => (a.name === appName ? { ...a, overrides: { ...a.overrides, [trimmed]: version } } : a)),
+  };
+}
+
+/** Return a copy of `surface` with `actor` removed from `appName`'s overrides
+ *  (omitting `overrides` when none remain). */
+export function removeAppOverride(surface: PublicViewRecord, appName: string, actor: string): PublicViewRecord {
+  return {
+    ...surface,
+    apps: surface.apps.map((a) => {
+      if (a.name !== appName || !a.overrides || !(actor in a.overrides)) return a;
+      const next = { ...a.overrides };
+      delete next[actor];
+      const { overrides: _o, ...rest } = a;
+      return Object.keys(next).length ? { ...rest, overrides: next } : rest;
+    }),
+  };
+}
