@@ -2968,13 +2968,16 @@ relay.
 
 **The steps** — for code an app runs (`ctx.app`: a step its page called, a
 workflow it launched); refused without it, and refused from a page (a page
-uses its host's socket):
+uses its host's socket). `app` on `channel/send` and `channel/derive`: from
+a package's own step or workflow, another app of the same package or one
+whose `app.yaml` says `worker: <package>` (no `ctx.app` needed); anything
+else is refused:
 
 | Step | Config | Output |
 | --- | --- | --- |
-| `channel/send` | `{ channel, data, key? }` | `{ cursor }` — stamped `{ actor?, code }`, `code` the workflow's name or the step the page called |
+| `channel/send` | `{ channel, data, key?, app? }` | `{ cursor }` — stamped `{ actor?, code }`, `code` the workflow's name or the step the page called |
 | `channel/read` | `{ channel, since?, wait? (≤ 55 000 ms), limit? }` | `{ cursor, reset?, more?, messages, members }` |
-| `channel/derive` | `{ scope }` | `{ channel }` — `HMAC(per-app key, scope)`, 32 hex characters, nothing stored |
+| `channel/derive` | `{ scope, app? }` | `{ channel }` — `HMAC(per-app key, scope)`, 32 hex characters, nothing stored |
 | `channel/device-token` | `{ channel, device, ttlSec? (5–86 400, default 600) }` | `{ token, path: "/channels/device", channel, device, expiresAt }` — for the device socket below |
 | `channel/revoke` | `{ channel }` or `{ device }`, `reason?` | `{ revoked }` — the sockets put out now: a channel's (pages leave it, devices are closed; its messages go; they may come back), or one device's, whose tokens minted before now are then refused |
 
