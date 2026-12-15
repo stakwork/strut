@@ -1,0 +1,398 @@
+/**
+ * A LINKED BOX'S WORK PAGE, SERVED HERE (./peer-pages.ts,
+ * plans/peer-work-pages.md): the copy's `app.yaml`, what it relays, and the
+ * copy kept fresh — then two struts in one process, as src/peers.test.ts
+ * runs them: a page published on B is served to a worker on A, its worker
+ * calls run on A as that worker with the peer named on `ctx.app`, and its
+ * other calls run on B as A's link account.
+ */
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { createStrut, type Strut } from "../createStrut.js";
+import { kitForTests } from "../test-util/app-kit.js";
+import { keySignIn, publicAppToken, setEnv, stepCall } from "../test-util/public-door.js";
+import { WorkspaceManager } from "../workspace.js";
+import { loadYaml } from "../yaml.js";
+import { copiedManifest, createPeerPages, identityIn, PEER_PAGE_CHECK_MS, relayed, type PeerPagesDeps } from "./peer-pages.js";
+
+const isRecord = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
+
+describe("the copy's app.yaml", () => {
+  const theirs = {
+    title: "Scanner",
+    description: "Scan a thesis.",
+    icon: "scan-text",
+    entry: "src/App.tsx",
+    account: { corner: "top-right", style: "handle" },
+    permissions: ["camera", "live-video"],
+    csp: { resourceDomains: ["https://rooms.example"] },
+    worker: "stakwork/client",
+    tasks: { scan: { title: "Scan" } },
+    data: { graph: { types: { Thesis: {} } } },
+    hosts: { tribes: { steps: ["x"] } },
+    wallet: { budget: 1 },
+    grants: {
+      workflows: ["title-online-check"],
+      steps: ["stakwork/client/next", "stakwork/client/save", "stakwork/client/withdraw", "stakwork/client/other", "acme/scan/*"],
+      sqlite: true,
+      automations: [{ workflow: "nightly" }],
+    },
+  };
+
+  it("grants this box's worker jobs where theirs reach their worker's, keeps their other grants to relay, and drops what reaches out", () => {
+    const { manifest, relay } = copiedManifest(theirs, "stakwork/stakwork");
+    assert.deepEqual(manifest, {
+      title: "Scanner",
+      description: "Scan a thesis.",
+      icon: "scan-text",
+      entry: "src/App.tsx",
+      account: { corner: "top-right", style: "handle" },
+      permissions: ["camera"],
+      worker: "stakwork/stakwork",
+      grants: { workflows: [], steps: ["stakwork/stakwork/next", "stakwork/stakwork/withdraw", "stakwork/stakwork/save"], sqlite: false, automations: [] },
+    });
+    assert.deepEqual(relay, { steps: theirs.grants.steps, workflows: ["title-online-check"], worker: "stakwork/client" });
+  });
+
+  it("a glob over their worker grants each job it reaches; with no worker here, none", () => {
+    const glob = { title: "G", worker: "acme/work", grants: { steps: ["acme/work/*"] } };
+    assert.equal((copiedManifest(glob, "stakwork/stakwork").manifest["grants"] as { steps: string[] }).steps.length, 9);
+    const none = copiedManifest(glob, undefined).manifest;
+    assert.equal(none["worker"], undefined);
+    assert.deepEqual((none["grants"] as { steps: string[] }).steps, []);
+  });
+
+  it("relays their own steps and run/* on their workflows, never a worker job of their worker", () => {
+    const { relay } = copiedManifest(theirs, "stakwork/stakwork");
+    assert.equal(relayed(relay, "acme/scan/check", {}), true);
+    assert.equal(relayed(relay, "stakwork/client/other", {}), true);
+    assert.equal(relayed(relay, "run/launch", { workflow: "title-online-check" }), true);
+    assert.equal(relayed(relay, "run/get", { workflow: "title-online-check", runId: "1" }), true);
+    assert.equal(relayed(relay, "run/launch", { workflow: "nightly" }), false);
+    assert.equal(relayed(relay, "stakwork/client/next", {}), false);
+    assert.equal(relayed(relay, "graph/search", {}), false);
+  });
+
+  it("reads their identity off their document", () => {
+    assert.equal(identityIn('<meta name="strut-app-token" content="app:scan@v2.a&amp;b">'), "app:scan@v2.a&b");
+    assert.equal(identityIn("<html></html>"), undefined);
+  });
+});
+
+/** Their box as the copy reaches it: its live version, its files, and its `/mcp`. */
+function theirBox() {
+  const state = {
+    live: "v1",
+    down: false,
+    paths: [] as string[],
+    yaml: "title: Scan\nworker: their/work\ngrants:\n  steps: [their/work/next, their/own]\n  workflows: [wf]\n",
+    mcp: (_body: any): Response => new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: JSON.stringify({ ok: true }) }] } })}\n\n`, { headers: { "content-type": "text/event-stream" } }),
+  };
+  const fetch: PeerPagesDeps["fetch"] = async (_peer, path, init) => {
+    state.paths.push(path);
+    if (state.down) throw new Error("fetch failed");
+    if (path === "/apps") return Response.json({ apps: [{ name: "scan", activeVersion: state.live }] });
+    if (path === "/mcp") return state.mcp(JSON.parse(String(init?.body)));
+    const listing = path.match(/^\/apps\/scan\/(v\d+)\/files$/);
+    if (listing) return Response.json({ files: ["app.yaml", "src/App.tsx", "dist/index.html"], token: `T${listing[1]}` });
+    const file = path.match(/^\/apps\/scan\/(v\d+)\/files\/(.+)\?t=T(v\d+)$/);
+    if (file) {
+      const body = file[2] === "app.yaml" ? state.yaml : file[2] === "dist/index.html" ? `<meta name="strut-app-token" content="app:scan@${file[1]}.their">` : "export default () => null;";
+      return new Response(body);
+    }
+    return new Response("not found", { status: 404 });
+  };
+  return { state, fetch };
+}
+
+/** The app store as the copy writes it: each publish a version, what it published kept. */
+function store(existing?: string) {
+  const versions: Array<{ yaml: string }> = [];
+  let active = existing;
+  const apps: PeerPagesDeps["apps"] = {
+    async publish(dir) {
+      versions.push({ yaml: await readFile(join(dir, "app.yaml"), "utf8") });
+      active = `v${versions.length + (existing ? 1 : 0)}`;
+      return { ok: true, version: active, live: true };
+    },
+    async manifestOf() {
+      return active ? { version: active } : null;
+    },
+    async promote() {
+      return {};
+    },
+  };
+  return { apps, versions };
+}
+
+describe("the copy, kept fresh", () => {
+  let root = "";
+  before(async () => {
+    root = await mkdtemp(join(tmpdir(), "strut-peer-pages-"));
+  });
+  after(() => rm(root, { recursive: true, force: true }));
+
+  it("copies what their box has live, asks again only after a minute, and copies a new version", async () => {
+    const box = theirBox();
+    const { apps, versions } = store();
+    let t = 1_000;
+    const pages = createPeerPages({ file: join(root, "fresh.json"), fetch: box.fetch, apps, worker: () => "ours/work", now: () => t });
+    await pages.ensure("acme/scan", "acme");
+    assert.equal(versions.length, 1);
+    const copied = loadYaml(versions[0]!.yaml) as Record<string, any>;
+    assert.equal(copied["worker"], "ours/work");
+    assert.deepEqual(copied["grants"]["steps"], ["ours/work/next"]);
+    assert.ok(!box.state.paths.some((p) => p.includes("/dist/") && !p.endsWith("index.html?t=Tv1")), "only the document of dist/ is read, for the identity");
+    assert.deepEqual(await pages.of("acme/scan", "v1"), { peer: "acme", app: "scan", version: "v1", relay: { steps: ["their/work/next", "their/own"], workflows: ["wf"], worker: "their/work" } });
+    // Within the minute their box is not asked.
+    box.state.live = "v2";
+    const asked = box.state.paths.length;
+    await pages.ensure("acme/scan", "acme");
+    assert.equal(box.state.paths.length, asked);
+    // After it, the new version is copied.
+    t += PEER_PAGE_CHECK_MS;
+    await pages.ensure("acme/scan", "acme");
+    assert.equal(versions.length, 2);
+    assert.equal((await pages.of("acme/scan", "v2"))?.version, "v2");
+    // The same version live again: asked, nothing copied.
+    t += PEER_PAGE_CHECK_MS;
+    await pages.ensure("acme/scan", "acme");
+    assert.equal(versions.length, 2);
+    // The record outlives the process.
+    const again = createPeerPages({ file: join(root, "fresh.json"), fetch: box.fetch, apps, worker: () => "ours/work" });
+    assert.equal((await again.of("acme/scan", "v1"))?.peer, "acme");
+    assert.equal(await again.of("acme/scan", "v9"), undefined);
+  });
+
+  it("never replaces an app of ours that no copy made", async () => {
+    const box = theirBox();
+    const { apps, versions } = store("v1");
+    const lines: string[] = [];
+    const pages = createPeerPages({ file: join(root, "ours.json"), fetch: box.fetch, apps, worker: () => "ours/work", log: (l) => lines.push(l) });
+    await pages.ensure("acme/scan", "acme");
+    assert.equal(versions.length, 0);
+    assert.match(lines.join("\n"), /is an app of this box that no copy made/);
+    assert.equal(await pages.of("acme/scan", "v1"), undefined);
+  });
+
+  it("their box down: the copy stays, and a relayed call says so", async () => {
+    const box = theirBox();
+    const { apps } = store();
+    let t = 0;
+    const lines: string[] = [];
+    const pages = createPeerPages({ file: join(root, "down.json"), fetch: box.fetch, apps, worker: () => "ours/work", now: () => t, log: (l) => lines.push(l) });
+    await pages.ensure("acme/scan", "acme");
+    const page = (await pages.of("acme/scan", "v1"))!;
+    assert.deepEqual(await pages.relay(page, { type: "their/own", config: {} }), { result: { ok: true } });
+    box.state.down = true;
+    t += PEER_PAGE_CHECK_MS;
+    await pages.ensure("acme/scan", "acme");
+    assert.match(lines.join("\n"), /fetch failed/);
+    assert.ok(await pages.of("acme/scan", "v1"), "the copy here stays");
+    assert.match(((await pages.relay(page, { type: "their/own", config: {} })) as { error: string }).error, /acme could not be reached: fetch failed/);
+  });
+
+  it("relays a call with their identity, and answers their refusal as an error", async () => {
+    const box = theirBox();
+    const { apps } = store();
+    const pages = createPeerPages({ file: join(root, "relay.json"), fetch: box.fetch, apps, worker: () => "ours/work" });
+    await pages.ensure("acme/scan", "acme");
+    const page = (await pages.of("acme/scan", "v1"))!;
+    let sent: any;
+    box.state.mcp = (body) => {
+      sent = body;
+      return Response.json({ jsonrpc: "2.0", id: 1, result: { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "step_run refused: no" }) }] } });
+    };
+    assert.deepEqual(await pages.relay(page, { type: "run/launch", config: { workflow: "wf" }, input: { a: 1 } }), { error: "step_run refused: no" });
+    assert.deepEqual(sent.params, { name: "step_run", arguments: { app: "app:scan@v1.their", type: "run/launch", config: { workflow: "wf" }, input: { a: 1 } } });
+  });
+});
+
+// ── Two struts ─────────────────────────────────────────────────────────────
+
+const KEY = "peer-pages-key";
+const auth = { authorization: `Bearer ${KEY}`, "content-type": "application/json" };
+const quiet = {
+  scheduler: false,
+  serveUi: false,
+  enableChat: false,
+  enableMcp: true,
+  autoResume: false,
+  wakeDelayMs: 0,
+  views: false,
+  jamie: false,
+  knowledge: false,
+  concepts: false,
+  job: false,
+  orchestrator: false,
+  builder: false,
+  systemWorkflows: false,
+  browserWorkflows: false,
+  privacyWorkflows: false,
+  mediaWorkflows: false,
+  stt: false,
+} as const;
+
+const step = (type: string, flags: string, body: string) =>
+  `import { z, defineStep } from "strut";\nexport default defineStep({ type: ${JSON.stringify(type)}, ${flags} input: z.object({}).passthrough(), output: z.any(), async run(cfg, ctx) {${body}} });\n`;
+
+/** Their box's package: a step of its own the page calls, which says who ran it. */
+const THEIRS: Record<string, string> = {
+  "strut.yaml": "package: bco/scan\nversion: 0.1.0\n",
+  "steps/whoami.ts": step("bco/scan/whoami", "", `return { actor: ctx.actor ?? null, app: ctx.app ?? null, said: cfg.say ?? null };`),
+};
+
+/** Our box's package: it answers `human`, and its worker steps say who called and from which page. */
+const OURS: Record<string, string> = {
+  "strut.yaml": "package: stak/work\nversion: 0.1.0\nprovides:\n  human:\n    ask: ask\n    settled: settled\n  worker: [next, me, history]\n",
+  "steps/ask.ts": step("stak/work/ask", "", `return { status: "none" };`),
+  "steps/settled.ts": step("stak/work/settled", "", `return { settled: false };`),
+  ...Object.fromEntries(
+    ["next", "me", "history"].map((job) => [`steps/${job}.ts`, step(`stak/work/${job}`, "worker: true,", `return { job: ${JSON.stringify(job)}, actor: ctx.actor ?? null, app: ctx.app ?? null };`)]),
+  ),
+};
+
+/** Their page: a work page on their worker package, with a step and a workflow of its own. */
+const page = (n: number) => ({
+  "app.yaml": [
+    "title: Scanner",
+    "icon: scan-text",
+    "permissions: [camera]",
+    "account:\n  corner: top-right\n  style: handle",
+    "csp:\n  resourceDomains: [https://img.example]",
+    "worker: bco/client",
+    "grants:",
+    "  workflows: [title-check]",
+    "  steps: [bco/client/next, bco/client/me, bco/client/history, bco/scan/whoami]",
+    "  sqlite: true",
+    "",
+  ].join("\n"),
+  "src/App.tsx": `export default function App() { return <p>scanner ${n}</p>; }\n`,
+});
+
+async function writeTree(dir: string, files: Record<string, string>): Promise<string> {
+  for (const [rel, text] of Object.entries(files)) {
+    await mkdir(dirname(join(dir, rel)), { recursive: true });
+    await writeFile(join(dir, rel), text);
+  }
+  return dir;
+}
+
+describe("a linked box's work page, served to a worker here", () => {
+  let root = "";
+  let there: Strut;
+  let here: Strut;
+  let restoreEnv: (() => void) | undefined;
+  let identity = "";
+  const req = (path: string, init: RequestInit = {}) => here.app.request(`http://ours.test${path}`, init);
+  const call = (token: string | undefined, type: string, config: Record<string, unknown> = {}) =>
+    stepCall(req, "/public/mcp", type, config, token ? { authorization: `Bearer ${token}` } : {}, identity);
+
+  before(async () => {
+    restoreEnv = setEnv({ STRUT_API_KEY: KEY });
+    root = await mkdtemp(join(tmpdir(), "strut-peer-work-page-"));
+    const kit = await kitForTests();
+
+    // Their box: its package, its workflow, its page.
+    there = await createStrut({ workspace: new WorkspaceManager(join(root, "theirs")), kit, ...quiet });
+    const theirReq = (path: string, init: RequestInit = {}) => there.app.request(`http://theirs.test${path}`, init);
+    assert.equal((await theirReq("/packages/install", { method: "POST", headers: auth, body: JSON.stringify({ ref: `file:${await writeTree(join(root, "src", "theirs"), THEIRS)}` }) })).status, 201);
+    await there.workspace.publishWorkflow("title-check", "v1", { steps: [{ id: "check", type: "pack", config: { page: "{{ input.page }}", online: false } }] });
+    const published = await theirReq("/apps", { method: "POST", headers: auth, body: JSON.stringify({ name: "scan", files: page(1) }) });
+    assert.equal(published.status, 201, await published.clone().text());
+    // The link: a person token for the apps alone, minted there for our account.
+    const minted = await theirReq("/peers/tokens", { method: "POST", headers: auth, body: JSON.stringify({ actor: "stakwork", apps: true }) });
+    const { token } = (await minted.json()) as { token: string };
+    const baseUrl = `http://127.0.0.1:${await there.listen(0, "127.0.0.1")}`;
+
+    // Our box: the worker package, the link, and their page in the public view.
+    here = await createStrut({ workspace: new WorkspaceManager(join(root, "ours")), kit, ...quiet, peers: [{ id: "bco", baseUrl, token, label: "BCo" }] });
+    assert.equal((await req("/packages/install", { method: "POST", headers: auth, body: JSON.stringify({ ref: `file:${await writeTree(join(root, "src", "ours"), OURS)}` }) })).status, 201);
+    const view = await req("/public-view", { method: "PUT", headers: auth, body: JSON.stringify({ apps: [{ name: "bco/scan", peer: "bco" }], visitors: { signIn: ["key"] } }) });
+    assert.equal(view.status, 200, await view.clone().text());
+  });
+  after(async () => {
+    await here?.close?.().catch(() => {});
+    await there?.close?.().catch(() => {});
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+    restoreEnv?.();
+  });
+
+  it("a public view entry names a linked box's page as <peer>/<app>", async () => {
+    const bad = await req("/public-view", { method: "PUT", headers: auth, body: JSON.stringify({ apps: [{ name: "scan", peer: "bco" }] }) });
+    assert.equal(bad.status, 400);
+    assert.match(((await bad.json()) as { error: string }).error, /named <peer>\/<its name there>: bco\/<app>/);
+  });
+
+  it("serves a copy of their page as one of ours: our worker package, our identity, their worker grants moved over and nothing else of theirs", async () => {
+    const info = await req("/public/apps/bco/scan");
+    assert.equal(info.status, 200, await info.clone().text());
+    const read = (await info.json()) as { name: string; version: string; title: string; permissions?: string[] };
+    assert.deepEqual([read.name, read.version, read.title, read.permissions], ["bco/scan", "v1", "Scanner", ["camera"]]);
+    const html = await (await req("/public/apps/bco/scan/document")).text();
+    assert.match(html, /<meta name="strut-worker" content="stak\/work">/);
+    assert.match(html, /<p>scanner 1<\/p>|scanner 1/);
+    identity = await publicAppToken(req, "bco/scan");
+    assert.match(identity, /^app:bco\/scan@v1\./);
+    const rec = await here.workspace.getApp("bco/scan");
+    assert.equal(rec?.manifest.worker, "stak/work");
+    assert.deepEqual(rec?.manifest.grants, { workflows: [], steps: ["stak/work/next", "stak/work/me", "stak/work/history"], sqlite: false, automations: [] });
+    assert.equal(rec?.manifest.csp, undefined);
+    assert.equal(rec?.publisher, "peer:bco");
+  });
+
+  it("a worker call runs here, as the signed-in worker, with the peer on ctx.app", async () => {
+    const worker = await keySignIn(req);
+    const me = await call(worker.token, "stak/work/me");
+    assert.equal(me.error, undefined);
+    assert.equal(me.result?.["actor"], worker.actor);
+    assert.ok(isRecord(me.result?.["app"]));
+    assert.deepEqual([me.result!["app"].name, me.result!["app"].version, me.result!["app"].peer], ["bco/scan", "v1", "bco"]);
+  });
+
+  it("a step their page grants runs on their box, as our account there, under their page's identity", async () => {
+    const worker = await keySignIn(req);
+    const who = await call(worker.token, "bco/scan/whoami", { say: "hi" });
+    assert.equal(who.error, undefined);
+    assert.equal(who.result?.["actor"], "stakwork");
+    assert.equal(who.result?.["said"], "hi");
+    assert.deepEqual([who.result!["app"].name, who.result!["app"].version, who.result!["app"].peer], ["scan", "v1", undefined]);
+  });
+
+  it("a workflow their page grants launches and is read on their box", async () => {
+    const worker = await keySignIn(req);
+    const launched = await call(worker.token, "run/launch", { workflow: "title-check", input: { page: 1 } });
+    assert.equal(launched.error, undefined);
+    const runId = launched.result?.["runId"] as string;
+    assert.ok(runId);
+    let status = "";
+    for (let i = 0; i < 200 && status !== "success"; i++) {
+      const got = await call(worker.token, "run/get", { workflow: "title-check", runId });
+      assert.equal(got.error, undefined);
+      status = got.result?.["status"] ?? got.result?.["summary"]?.["status"];
+      if (status !== "success") await new Promise((r) => setTimeout(r, 20));
+    }
+    assert.equal(status, "success");
+    assert.equal((await there.store.getRunSummary("title-check", runId))?.status, "success", "the run is their box's");
+    assert.equal(await here.store.getRunSummary("title-check", runId), null, "and not ours");
+  });
+
+  it("refuses a relayed call from someone not signed in, a step nobody granted, and their worker's own steps", async () => {
+    assert.match((await call(undefined, "bco/scan/whoami")).error ?? "", /runs on bco, where this page lives — sign in first/);
+    const worker = await keySignIn(req);
+    assert.match((await call(worker.token, "bco/scan/other")).error ?? "", /not granted to this app/);
+    assert.match((await call(worker.token, "bco/client/next")).error ?? "", /not granted to this app/);
+    assert.match((await call(worker.token, "run/launch", { workflow: "elsewhere" })).error ?? "", /not granted to this app/);
+  });
+
+  it("their box down: the page and its worker calls still work here, and only the relayed calls fail", async () => {
+    await there.close();
+    const worker = await keySignIn(req);
+    assert.equal((await req("/public/apps/bco/scan/document")).status, 200);
+    assert.equal((await call(worker.token, "stak/work/next")).result?.["actor"], worker.actor);
+    assert.match((await call(worker.token, "bco/scan/whoami")).error ?? "", /bco could not be reached/);
+  });
+});

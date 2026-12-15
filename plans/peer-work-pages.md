@@ -1,0 +1,135 @@
+# A customer's work page, served by the box with the workers
+
+Status (2026-12-15): ruled ("Yes, copy + relay", Evan). Built in the pull
+request this plan is in.
+
+Written against strut `main` @2a68096a.
+
+## The ask
+
+Stakwork's box ("ours") has the workers. A customer's box ("theirs") has a
+work page the customer built there with Jamie, such as peel's Dissertation
+Scanner. A worker signs in on ours (a browser key or Peel) and opens that
+page the way they open any of our work apps. Everything our work apps have
+must work on it: live updates, files of any size, the account corner.
+
+The two boxes are already linked both ways with person tokens for the apps
+alone (strut#1331). On ours, the peer record for their box is named by the
+customer's id (`acme`).
+
+## The idea
+
+**Our box keeps a copy of the page and serves it as one of its own work
+apps.** The page is built and published on their box. Our box copies that
+version through the link and publishes it here as `acme/<app>`. From then
+on it is an ordinary app here, so everything our work apps have works:
+sign-in, Peel, channels, uploads, file links, the account corner.
+
+**Its worker calls run here; its other calls go to their box.** A work
+page is mostly worker calls, but not only: the Dissertation Scanner also
+runs `title-online-check` on the first page's photo (is it postgraduate
+STEM, a duplicate, already online?). That logic is the customer's, so our
+box relays it to their box.
+
+The worker signs in on our box alone. Their box never sees a worker: it
+sees our link account. A browser's key is per box, so a worker signed in
+on two boxes would be two people.
+
+## The design
+
+### 1. Our box lists it in the public view
+
+```yaml
+apps:
+  - name: acme/dissertation-scanner   # <peer>/<the app's name there>
+    peer: acme
+```
+
+The name starts with the peer's id and a `/`. An admin adds it, as for any
+public app; a script does for now. Later a customer's `declare` (step 3 in
+stakwork/stakwork `customers.md`) can add it.
+
+### 2. The copy
+
+When a worker opens the page (its public read or its document, or the
+public view's list), our box asks their box for the app's active version,
+at most once a minute. A version it has not copied is copied before the
+page is served. If their box can't be reached, the copy it has is served.
+
+The copy reads, with our box's token for `acme`:
+
+1. `GET /apps` there, for the active version;
+2. `GET /apps/<app>/<vN>/files`, the version's file list and token;
+3. each file but `dist/`, and `dist/index.html` for their identity.
+
+Our box publishes the files here as `acme/<app>` (`apps.publish`, as
+`POST /apps` does). It refuses to copy over an app of ours that no copy
+made.
+
+The copy's `app.yaml` is theirs, rewritten:
+
+- **Worker steps run here.** `worker:` names the package that answers
+  `human` here (`stakwork/stakwork`). For each worker job (`next`, `save`,
+  `submit`, `skip`, `file`, `history`, `me`, `withdraw`, `list`) their
+  grants reach under their `worker:`, the copy grants ours:
+  `stakwork/client/next` becomes `stakwork/stakwork/next`.
+- **Their other grants are relayed.** Their `grants.steps` and
+  `grants.workflows` are kept beside the copy, not in its `app.yaml`.
+- **Nothing else.** `sqlite`, `automations`, `data`, `hosts`, `wallet`,
+  `csp` (so the page loads from no host but ours), `tasks`, `admin` and
+  `workers` are dropped, and so is the `live-video` permission. A shared
+  state here would be every worker's at once.
+
+Kept: title, description, icon, entry, screenshots, account and the other
+permissions (the camera).
+
+**The copy's record** is a file strut alone writes (`peer-pages.json` in
+the data directory). For each of our versions: the peer, their app and
+version, and what is relayed. A version an admin publishes over the copy is
+in no record, so it is a plain app of ours.
+
+### 3. A call from the copy
+
+`step_run` on `/public/mcp` or `/mcp`, with our identity for the copy:
+
+- **A worker step the copy grants** runs here, as the signed-in worker, as
+  on any work app. `ctx.app.peer` is `"acme"`. `AppRef` gains `peer`; the
+  door sets it from the copy's record, never from the page.
+- **A step or workflow their app grants** (`run/*` on one of their
+  workflows) goes to their `/mcp` as `step_run`, with their identity for
+  that version and our box's token. It runs there as our account, under
+  their app's grants. Their answer comes back as it is. It needs a
+  signed-in worker, and counts against a visitor's write limit here.
+- **Anything else** is checked against the copy's own grants, so it is
+  refused.
+
+If their box is down, only the relayed calls fail.
+
+### 4. The account corner
+
+Unchanged: the copy is one of our apps. Stakwork's package decides what
+`me` and `withdraw` answer on a customer's page (`ctx.app.peer`).
+
+## Tests
+
+Two struts in one test, as `src/peers.test.ts` does. B's page grants its
+worker's steps, a step of its own and a workflow of its own. A has a
+package that answers `human` with worker steps, a link to B, and B's page
+in its public view.
+
+- A's `/public/apps/b/<app>/document` copies and serves B's page.
+- The copy's `app.yaml` has A's worker package, the worker grants moved
+  over, and none of B's other grants.
+- A signed-in visitor's worker call runs on A as that visitor, with
+  `peer: "b"` on `ctx.app`.
+- B's own step and a launch of B's workflow, from the copy, run on B as
+  A's link account.
+- Not signed in: a relayed call is refused. A step nobody granted:
+  refused.
+- B publishes again: A serves the new version once the minute has passed.
+- B is down: the worker call still runs; the relayed call fails.
+
+## Not in this slice
+
+- A package's own door to add a peer's page to the public view.
+- A relayed call's own files (`app/upload` parts are on our box).

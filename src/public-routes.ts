@@ -99,6 +99,11 @@ export interface PublicRouteDeps {
    *  view: for `strut/tasks`, the box's worker page (src/apps/tasks-link.ts
    *  `boxWorkerPage`). Null or left out: none. */
   standIn?: (name: string) => Promise<string | null | undefined>;
+  /** A LINKED BOX's page in the public view (`PublicApp.peer`,
+   *  plans/peer-work-pages.md): copy the version that peer has live, when
+   *  it is new, before the page is listed or served
+   *  (src/apps/peer-pages.ts `ensure`). Never throws. */
+  copyPeerPage?: (name: string, peer: string) => Promise<void>;
   /** A worker invite's short link (`GET /public/i/:code`): active with its full join link, claimed when already used, or expired otherwise. */
   inviteLink?: (short: string, base: string) => Promise<ShortInviteResolution | undefined>;
   /** The server's name (its brand's, src/brand.ts), for the invite page. */
@@ -587,10 +592,18 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   const baseOf = (c: Context): string => deps.baseOf?.(c) ?? new URL(c.req.url).origin;
   const withLinks = (info: PublicAppInfo, c?: Context): PublicAppInfo => (c ? { ...info, ...publicAppLinks(baseOf(c), info.name) } : info);
 
+  /** A linked box's page: its copy as fresh as `copyPeerPage` keeps it. */
+  const freshCopy = async (name: string): Promise<void> => {
+    const peer = (await surface.get()).apps.find((a) => a.name === name)?.peer;
+    if (peer && deps.copyPeerPage) await deps.copyPeerPage(name, peer);
+  };
+
   const listedApps = async (c?: Context): Promise<PublicAppInfo[]> => {
     if (!deps.apps) return [];
     const out: PublicAppInfo[] = [];
-    for (const a of (await surface.get()).apps) {
+    const listed = (await surface.get()).apps;
+    await Promise.all(listed.filter((a) => a.peer).map((a) => freshCopy(a.name)));
+    for (const a of listed) {
       const info = await deps.apps.info(a.name).catch(() => null);
       if (info) out.push(withLinks(info, c));
     }
@@ -629,6 +642,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   app.get("/public/apps/:name{.+}/document", async (c) => {
     const name = await opened(c.req.param("name"));
     if (!deps.apps || !(await surface.get()).apps.some((a) => a.name === name)) return notPublic(c, `app "${name}"`);
+    await freshCopy(name);
     const doc = await deps.apps.document(name).catch(() => null);
     if (!doc) return notPublic(c, `app "${name}"`);
     // Its pictures by link (src/file-links.ts), from the server it came from.
@@ -638,6 +652,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   app.get("/public/apps/:name{.+}", async (c) => {
     const name = await opened(c.req.param("name"));
     if (!deps.apps || !(await surface.get()).apps.some((a) => a.name === name)) return notPublic(c, `app "${name}"`);
+    await freshCopy(name);
     const info = await deps.apps.info(name).catch(() => null);
     return info ? c.json(withLinks(info, c)) : notPublic(c, `app "${name}"`);
   });
