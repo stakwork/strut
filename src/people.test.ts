@@ -110,6 +110,18 @@ describe("accounts (plans/people-and-hosts.md §2)", () => {
     await people.close();
   });
 
+  it("a step's reader says who linked an account, never a key's own actor; a visitor's does not say", async () => {
+    const people = createPeople(PEOPLE_IN_MEMORY);
+    const reader = peopleReader(people);
+    assert.equal(await reader.linkedActor!(`sphinx:${KEY}`), undefined, "nobody linked it");
+    await people.link({ kind: "sphinx", key: KEY }, "ada-1", { host: "sphinx" });
+    assert.equal(await reader.linkedActor!(`sphinx:${KEY.toUpperCase()}`), "ada-1", "one spelling of the account");
+    for (const bad of [KEY, `sphinx:${KEY}00`, ""]) assert.equal(await reader.linkedActor!(bad), undefined, bad);
+    assert.equal("linkOf" in reader, false, "the link itself stays in people.db");
+    assert.equal(ownName(people, "ada-1").linkedActor, undefined);
+    await people.close();
+  });
+
   it("nameOf falls back to the name on an account that is the person's; their own name comes first", async () => {
     const people = createPeople(PEOPLE_IN_MEMORY);
     await people.link({ kind: "sphinx", key: KEY }, "ada-1", { name: "ada on sphinx" });
