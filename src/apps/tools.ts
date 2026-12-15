@@ -432,7 +432,9 @@ export interface AppToolDeps {
    *  its key's own actor when nobody linked it. `outcome` hears how each
    *  call ended: the door's HTTP status says it. `app` is the app a name
    *  the host sends stands for (createStrut: an old name's new one, and
-   *  strut/workers the box's Workers app); default the name itself. */
+   *  strut/workers the box's Workers app); default the name itself. A
+   *  throw refuses the call with its message (a paired device naming an
+   *  app it did not pair with). */
   host?: { ref: HostRef; outcome?: (status: AppCallStatus) => void; app?: (name: string) => Promise<string> };
   /** A VISITOR's door (`POST /public/mcp`, plans/public-surface.md §5): the
    *  identity is the public view's (`publicAppOfIdentity`), every call is
@@ -685,7 +687,12 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
    *  its live version (never first-party, never an admin's). */
   const appOfCall = async (identity: string): Promise<{ app: AppRef; manifest: AppManifest; package?: string; page?: PeerPage } | { error: string }> => {
     if (deps.host) {
-      const name = deps.host.app ? await deps.host.app(identity) : identity;
+      let name = identity;
+      try {
+        if (deps.host.app) name = await deps.host.app(identity);
+      } catch (err) {
+        return { error: `step_run: ${err instanceof Error ? err.message : String(err)}` };
+      }
       const live = await deps.apps.manifestOf(name).catch(() => null);
       if (!live) return { error: `step_run: no app "${identity}" on this strut server — a host names the app by its name, such as strut/workers` };
       return { app: { name, version: live.version }, manifest: live.manifest };

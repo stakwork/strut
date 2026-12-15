@@ -25,7 +25,8 @@ launch and its cancel, buying and claiming credit): what a person put in
 the public view, and nothing when nothing is. And the sign-ins, where what
 the request carries is the credential: a visitor's (`/visitors/*`, §13.2)
 and Peel's link to a box (`GET /people/challenge`, `POST /people/link`,
-`POST /people/token`, §13.6). The examples below leave the header out for brevity; add
+`POST /people/token`, §13.6), and a device's pairing (`POST /devices/pair`,
+`POST /devices/pair/token`, §13.7). The examples below leave the header out for brevity; add
 `-H "Authorization: Bearer $STRUT_API_KEY"`.
 
 `x-strut-actor: <id>` names who a request is from — honored only alongside a
@@ -2488,6 +2489,63 @@ The steps, from strut's own app alone:
 - `account/link {}` → `{ challenge, exp, link, qr }` (above).
 - `account/links {}` → `{ links: AccountLink[], jamieConnect }` (§13.4), the viewer's, newest first, without `actor`. `jamieConnect` is false where the host links Peel in its own settings (`STRUT_HOST_CONFIG`'s `"jamieConnect": false`): Jamie then draws no Connect icon.
 - `account/unlink { account }` → `{ removed }`. Peel's token for that account stops working at once.
+
+### 13.7 A device pairs with an app
+
+`src/devices.ts`, `src/auth.ts` "Paired devices"; docs/security.md "Paired
+devices". A device that is not a page (a robot) pairs with ONE app as a TV
+pairs: it shows a code on its own screen, an admin types it into the app,
+and the device's poll gets its token. Nothing is copied onto the device.
+
+1. **The device asks for a code.** `POST /devices/pair` (open, no body) →
+
+   ```ts
+   {
+     code: string;      // "KQ7M-2PXD": what it shows; 8 of A–Z 2–9, no I O 0 1
+     poll: string;      // strut-pair.<claims>.<hmac>: what it polls with
+     expiresAt: number; // ms; ten minutes from now
+     interval: number;  // seconds between polls (5)
+   }
+   ```
+
+   `503` when a thousand codes already wait; `429` past the per-address
+   budget the visitors' routes share.
+2. **An admin types it into the app.** The app's page calls
+   `device/pair { code, name }` → `{ device, name?, at }`: any case, dashes
+   and spaces ignored. Only an admin's own page call of the app; refused
+   when no device is showing the code (a typo, a code from before a
+   restart: "no device is showing …") and for an app whose `hosts:` names
+   no `device` ("… lets no device call it"). `device/list {}` →
+   `{ devices: [{ device, name?, at }] }`, the newest first;
+   `device/remove { device }` → `{ removed }` (false for another app's).
+3. **The device polls.** `POST /devices/pair/token { poll }` (open):
+
+   | Status | Body | Means |
+   | --- | --- | --- |
+   | `202` | `{ pending: true }` | the code waits; poll again after `interval` |
+   | `200` | `{ token, device, app, name?, exp }` | paired: keep `token` |
+   | `404` | `{ error: "gone: …" }` | no code waits (it ended, or strut restarted): ask for a new one |
+   | `401` | `{ error }` | a handle strut did not sign, expired, or already answered |
+
+   `token` is `strut-paired.<base64url { device, app, exp }>.<hmac>`, for
+   years: removing the device ends it.
+4. **The device calls its app.** `POST /mcp` with `Authorization: Bearer
+   <token>`, a host's call (§13.5) as host `device`: `step_run { app,
+   type, config }` where `app` is the app it paired with (another app's
+   name is refused) and `type` one the app's `hosts.device.steps` lists.
+   It runs as the device's actor, `device:<id>`; `ctx.host` is `{ name:
+   "device", account: "device:<id>", unlinked: false }`. The answer is
+   synchronous JSON, as §13.5's. Every other route is `403`; a removed
+   device's token is `401` (`unauthorized: this device is no longer paired
+   with <app> here — pair it again`), and its sockets in the app's channels
+   are closed when it is removed.
+
+```bash
+curl -X POST $STRUT/devices/pair
+curl -X POST $STRUT/devices/pair/token -H 'content-type: application/json' -d '{"poll":"strut-pair.…"}'
+curl -X POST $STRUT/mcp -H "authorization: Bearer strut-paired.…" -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"step_run","arguments":{"app":"acme/robots","type":"acme/robots/hello","config":{}}}}'
+```
 
 ## 14. Apps — a front-end project over workflows
 

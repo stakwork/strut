@@ -44,7 +44,7 @@ import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from 
 import { RunController, runLineage } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { principalRequired } from "./auth.js";
-import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
+import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, DEVICE_HOST, pairedOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
 import { archivedArtifacts, type ArchivedArtifacts } from "./artifacts-archive.js";
@@ -74,6 +74,7 @@ import { guardedHttp as strangerHttp } from "./guarded-http.js";
 import type { Payer } from "./payments/payer.js";
 import { ledgerPath, openLedger, priceOf, type LedgerStore } from "./payments/ledger.js";
 import { MemoryLedgerStore } from "./payments/ledger-memory.js";
+import { createDevices, deviceAccount, deviceActor } from "./devices.js";
 import { ACCOUNT_HEADER, ACCOUNT_NAME_HEADER, accountAddress, accountKey, accountText, createPeople, ownName, parseAccount, placeInput, PEOPLE_IN_MEMORY, PEOPLE_READ_MAX, peoplePath, peopleReader, accountsCapability, placesCapability, type Account, type AccountActor, type People } from "./people.js";
 import { isPriced, listRunnable, recentCosts, runnableCan, runnableProblems, runnableSubject, salesOf, type RunnableDeps } from "./public-runnable.js";
 import { createCredit } from "./public-credit.js";
@@ -1729,6 +1730,10 @@ export async function createStrut<TServices = unknown>(
         if (self) await postCallback(self.hook, { event: "places" }, { tag: `[places] ${host} nudge` });
       })().catch((err) => console.error(`[places] ${host} was not nudged:`, err)),
   });
+  // PAIRED DEVICES (src/devices.ts): a robot pairs with one app by a code it
+  // shows, which an admin types into the app; the pairing is a linked
+  // account (`device:<id>`) in the same people.db.
+  const pairedDevices = createDevices(people);
   // Each app's own SQLite (plans/apps.md §4.4, src/apps/data.ts):
   // `<dataDir>/apps/<name>/data.db`, what the `sqlite/*` steps run on and an
   // app's migrations are applied to. Memory where the run store is.
@@ -2038,6 +2043,10 @@ export async function createStrut<TServices = unknown>(
     // (`PUT /hosts/me`), as the run's person. `place/post` runs only as a
     // step of a workflow.
     places: placesCapability(people),
+    // An app's paired devices (`device/*`, src/devices.ts): an admin's own
+    // page call alone. A removed device's sockets close in the app's
+    // channels, which join the bag further down.
+    devices: pairedDevices.capability(() => (services as Record<string, unknown>)["channels"] as Channels | undefined),
     // The graph backend the server wired, for the graph/* steps (graphCtx
     // prefers it over opening one from env). Borrowed: a step's `close()`
     // must not close the connection the workspace and claims read through.
@@ -2422,6 +2431,8 @@ export async function createStrut<TServices = unknown>(
     host: string;
     account?: Account;
     person?: AccountActor;
+    /** A paired device's (src/devices.ts): the one app it may call. */
+    app?: string;
   }
   const hostCalls = new WeakMap<Request, HostCall>();
   // A HOST key's request (auth.ts `hostOf`, plans/jamie-in-tribes.md §5.1)
@@ -2452,7 +2463,8 @@ export async function createStrut<TServices = unknown>(
   const resolveScope = (c: Context) => {
     const own = inProcessOf(c);
     if (own) return own.scope ?? ("full" as const);
-    return hostOf(c)
+    // A paired device's token is a host's call too (host `device`).
+    return hostOf(c) || pairedOf(c)
       ? ("host" as const)
       : memberOnly(c)
         ? ("member" as const)
@@ -3516,6 +3528,9 @@ export async function createStrut<TServices = unknown>(
   /** Peel's link (plans/people-and-hosts.md §2.1): open to anyone, since a
    *  link challenge and the key's signature over it are the credential. */
   const PEEL_POSTS = new Set(["/people/link", "/people/token"]);
+  /** A device's pairing (src/devices.ts): open to anyone, since the code an
+   *  admin types and the poll handle strut signed are the credential. */
+  const PAIR_POSTS = new Set(["/devices/pair", "/devices/pair/token"]);
   const PEEL_CHALLENGE_PATH = "/people/challenge";
   /** The requests of a token Peel holds on a link made as an admin's
    *  (`AccountLink.role`), marked in the gate as it reads the link. */
@@ -3528,7 +3543,7 @@ export async function createStrut<TServices = unknown>(
     // preflight for them.
     const open = read
       ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || !!deviceTokenOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
-      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (((path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || indexKeptSend(c.req.method, path))) || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
+      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (((path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || indexKeptSend(c.req.method, path))) || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path) || PAIR_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
     if (open) return next();
     // An outside agent's turn (src/turn-doors.ts): its token opens its own
     // door while the turn lasts, and nothing else.
@@ -3564,6 +3579,22 @@ export async function createStrut<TServices = unknown>(
       if (app !== undefined && !named.includes(app)) {
         return c.json({ error: `forbidden: this person token opens ${named.join(", ")} here and nothing else` }, 403);
       }
+    }
+    // A PAIRED DEVICE (src/devices.ts, auth.ts "Paired devices"): its token
+    // holds while the device is still paired with the app it names, not a
+    // request longer, and opens `POST /mcp` alone — a host's call, host
+    // `device`, as the device, to that app's `hosts.device` steps.
+    const paired = pairedOf(c);
+    if (paired) {
+      const link = await people.linkOf(deviceAccount(paired.device));
+      if (!link || link.actor !== deviceActor(paired.device) || link.host !== paired.app) {
+        return c.json({ error: `unauthorized: this device is no longer paired with ${paired.app} here — pair it again` }, 401);
+      }
+      if (c.req.method !== "POST" || path !== "/mcp") {
+        return c.json({ error: "forbidden: a paired device calls the steps its app lets devices call (POST /mcp) and nothing else" }, 403);
+      }
+      hostCalls.set(c.req.raw, { host: DEVICE_HOST, account: deviceAccount(paired.device), person: { actor: link.actor, linked: true }, app: paired.app });
+      return next();
     }
     // A HOST key (plans/jamie-in-tribes.md §5.1): `HOST_ROUTES` alone, as the
     // person its `x-strut-account` names. Read here once: `resolveActor`
@@ -6305,6 +6336,34 @@ export async function createStrut<TServices = unknown>(
     const link = await people.linkOf(signed.account);
     if (!link) return c.json({ error: `not_linked: ${accountText(signed.account)} is not linked to a person here — link Peel from your settings (Jamie's Connect on a strut with no host settings)` }, 403);
     return peelToken(c, link.actor, signed.account);
+  });
+
+  // ── A device pairs with an app (src/devices.ts) ────────────────────────
+  //
+  // A robot asks for a code and shows it on its own screen; an admin types
+  // it into the app (`device/pair`); the robot's poll then answers its paired
+  // token, once. Both open, budgeted per address as Peel's routes are: the
+  // code nobody but the admin types and the poll handle strut signed are
+  // the credential.
+  app.post("/devices/pair", peelBody, (c) => {
+    const over = overVisitorBudget(c);
+    if (over) return over;
+    const started = pairedDevices.start();
+    if (!started) return c.json({ error: "too many devices are waiting to pair here: try again in a few minutes" }, 503, { "retry-after": "60" });
+    c.header("cache-control", "no-store");
+    return c.json(started);
+  });
+
+  app.post("/devices/pair/token", peelBody, async (c) => {
+    const over = overVisitorBudget(c);
+    if (over) return over;
+    const body = (await c.req.json().catch(() => null)) as { poll?: unknown } | null;
+    const answer = await pairedDevices.poll(body?.poll);
+    c.header("cache-control", "no-store");
+    if (!answer) return c.json({ error: "unauthorized: this poll is not this server's, has expired or was answered already — ask for a new code (POST /devices/pair)" }, 401);
+    if ("pending" in answer) return c.json(answer, 202);
+    if ("gone" in answer) return c.json({ error: "gone: no code waits for this device any more — ask for a new one (POST /devices/pair)" }, 404);
+    return c.json(answer);
   });
 
   // ── A person's places (plans/jamie-in-tribes.md §4, §5.4) ──────────────
@@ -13515,7 +13574,17 @@ export async function createStrut<TServices = unknown>(
         registry,
         services,
         actor: call.person.actor,
-        host: { ref: { name: call.host, account: accountText(call.account), unlinked: !call.person.linked }, outcome: (s) => void outcomes.push(s), app: hostAppName },
+        host: {
+          ref: { name: call.host, account: accountText(call.account), unlinked: !call.person.linked },
+          outcome: (s) => void outcomes.push(s),
+          // A paired device calls the app it paired with, and no other.
+          app: call.app
+            ? async (name) => {
+                if (name !== call.app) throw new Error(`this device is paired with ${call.app}, not "${name}"`);
+                return name;
+              }
+            : hostAppName,
+        },
         runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),

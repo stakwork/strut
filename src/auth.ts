@@ -234,12 +234,13 @@ export function hostKeys(): Map<string, string> {
     const at = entry.indexOf(":");
     const name = entry.slice(0, at).trim();
     const token = entry.slice(at + 1).trim();
-    if (at < 1 || !HOST_NAME.test(name) || !token || out.has(name)) bad.push(at < 1 ? "(no name)" : name);
+    // `device` is a paired device's (`DEVICE_HOST`): no host key takes it.
+    if (at < 1 || !HOST_NAME.test(name) || !token || out.has(name) || name === "device") bad.push(at < 1 ? "(no name)" : name);
     else out.set(name, token);
   }
   if (bad.length && warnedHosts !== raw) {
     warnedHosts = raw;
-    console.warn(`[strut] ${HOST_ENV}: skipped ${bad.join(", ")} — each entry is <name>:<token>, a name of lowercase letters, digits and -, once`);
+    console.warn(`[strut] ${HOST_ENV}: skipped ${bad.join(", ")} — each entry is <name>:<token>, a name of lowercase letters, digits and -, once, never "device" (a paired device's)`);
   }
   return out;
 }
@@ -642,7 +643,7 @@ export function sessionTtlMs(): number {
  *  read token, a channel ticket, a device token, a sign-in ticket, a visitor's challenge,
  *  a worker invite, a link challenge. The kind is in the HMAC input, so one
  *  is never accepted as another. */
-type ClaimsKind = "session" | "person" | "catalog" | "channel" | "device" | "ticket" | "challenge" | "invite" | "link";
+type ClaimsKind = "session" | "person" | "catalog" | "channel" | "device" | "ticket" | "challenge" | "invite" | "link" | "paired" | "pair";
 
 function sign(kind: ClaimsKind, payload: string, secret: string): string {
   return createHmac("sha256", secret).update(`${kind}:${payload}`).digest("base64url");
@@ -1435,6 +1436,85 @@ export function deviceTokenOf(c: Context): DeviceToken | undefined {
   if (c.req.method !== "GET" || c.req.path !== DEVICE_SOCKET_PATH) return undefined;
   const t = c.req.query("token")?.trim();
   return t ? verifyDeviceToken(t) : undefined;
+}
+
+// ── Paired devices (src/devices.ts) ──────────────────────────────────────
+//
+// A device that is not a page — a robot — PAIRS with one app, as a TV pairs:
+// it asks for a code (`POST /devices/pair`), shows it on its own screen, an
+// admin types it into the app (`device/pair`), and the device's poll
+// (`POST /devices/pair/token`) gets its PAIRED TOKEN:
+// `strut-paired.<claims>.<hmac>`, claims `{ device, app, exp }`, signed and
+// unsigned like a device token. The pairing is a linked account
+// (`device:<id>`, people.db), and the gate holds the token to that link on
+// every request, as it holds Peel's: removing the device ends it at once,
+// so it lives for years. Bearer only. Past the gate it is a HOST's call
+// (host `device`, its account the device's), on `POST /mcp` alone, to the
+// app that paired it: the steps that app's `hosts.device` lists.
+
+const PAIRED_PREFIX = "strut-paired.";
+/** How long a paired token lives: the link, not the clock, ends it. */
+export const PAIRED_TOKEN_DAYS = 5 * 365;
+/** The host name a paired device's calls go by (`hosts.device` in an
+ *  app.yaml), and the kind of account it is (`device:<id>`). No host key
+ *  takes it (`hostKeys`). */
+export const DEVICE_HOST = "device";
+
+/** What a paired token holds: the device's id and the app it paired with. */
+export interface PairedToken {
+  device: string;
+  app: string;
+  exp: number;
+}
+
+/** A paired token for `device` on `app`. */
+export function pairedToken(claims: { device: string; app: string }, ttlMs = PAIRED_TOKEN_DAYS * 86_400_000): { token: string; exp: number } {
+  const exp = Date.now() + ttlMs;
+  return { token: prefixedToken("paired", PAIRED_PREFIX, { device: claims.device, app: claims.app, exp }), exp };
+}
+
+/** The token's claims, if strut can vouch for it and it has not expired. */
+export function verifyPairedToken(token: string, now = Date.now()): PairedToken | undefined {
+  const claims = readPrefixedToken("paired", PAIRED_PREFIX, token, now);
+  if (!claims) return undefined;
+  const { device, app, exp } = claims;
+  if (typeof device !== "string" || !device || typeof app !== "string" || !app) return undefined;
+  return { device, app, exp: exp as number };
+}
+
+/** The paired token this request carries as `Authorization: Bearer`. */
+export function pairedOf(c: Context): PairedToken | undefined {
+  const match = (c.req.header("authorization") ?? "").match(/^Bearer\s+(.+)$/i);
+  const token = match?.[1]?.trim();
+  return token?.startsWith(PAIRED_PREFIX) ? verifyPairedToken(token) : undefined;
+}
+
+const PAIR_PREFIX = "strut-pair.";
+
+/** What a device polls with while its code waits (`POST /devices/pair/token`):
+ *  the id the pairing will give it, for as long as the code lives. */
+export interface PairPoll {
+  device: string;
+  nonce: string;
+  exp: number;
+}
+
+/** A poll handle for `device`, ending at `exp`. */
+export function pairPoll(device: string, exp: number): string {
+  return prefixedToken("pair", PAIR_PREFIX, { device, nonce: randomBytes(12).toString("hex"), exp });
+}
+
+/** A poll handle's claims, if strut can vouch for it and it has not expired. */
+export function readPairPoll(poll: unknown, now = Date.now()): PairPoll | undefined {
+  if (typeof poll !== "string") return undefined;
+  const claims = readPrefixedToken("pair", PAIR_PREFIX, poll.trim(), now);
+  if (!claims || typeof claims["device"] !== "string" || !claims["device"] || typeof claims["nonce"] !== "string") return undefined;
+  return { device: claims["device"], nonce: claims["nonce"], exp: claims["exp"] as number };
+}
+
+/** Spend a poll handle that has been answered with a token: true once. */
+export function spendPairPoll(poll: PairPoll, now = Date.now()): boolean {
+  return spendNonce(`pair:${poll.nonce}`, poll.exp, now);
 }
 
 /**

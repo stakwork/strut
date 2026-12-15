@@ -349,7 +349,9 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
   // or `invites` on the bag: a package's is its own, bound below, or none;
   // the server's doors they are bound from (`payDoor`, `invitesDoor`); and
   // strut's `humanStarts`, which a package holds bound (`humanStart`), as
-  // it does `peerPagesDoor` (`peerPages`).
+  // it does `peerPagesDoor` (`peerPages`). Nor the paired devices
+  // (src/devices.ts): an admin pairs and removes one on an app's page
+  // through strut's own `device/*` steps, never a package's code.
   const {
     secretBlanks: _blanks,
     automations: _automations,
@@ -366,6 +368,7 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     humanStarts: _humanStarts,
     peerPages: _peerPages,
     peerPagesDoor: _peerPagesDoor,
+    devices: _devices,
     ...rest
   } = services;
   // The doors of the server this call is on: the run's own bag's, behind
