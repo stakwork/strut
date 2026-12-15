@@ -1142,11 +1142,14 @@ export const LINKED_TOKEN_DAYS = 7;
 
 /** What a person token holds: the actor, and when it ends (ms). A token
  *  Peel holds for a link also names the account (`sphinx:<66 hex>`): it
- *  holds only while that account is linked to the actor (the gate checks). */
+ *  holds only while that account is linked to the actor (the gate checks).
+ *  `apps`: minted for the apps alone (`POST /peers/tokens { apps: true }`),
+ *  it opens what a member's session opens and nothing else (the gate). */
 export interface PersonToken {
   actor: string;
   exp: number;
   account?: string;
+  apps?: true;
 }
 
 /** A person token for `actor`, living `ttlMs` — or undefined with no
@@ -1154,10 +1157,11 @@ export interface PersonToken {
  *  a process that mints for a strut it is not (`strut move serve`, before the
  *  strut it receives has started): that strut's `STRUT_API_KEY`, else its
  *  `STRUT_SECRET_KEY`, as `tokenSecret` picks. `account`: the linked
- *  account the token stands on (§2.1). */
-export function personToken(actor: string, ttlMs = PERSON_TOKEN_DAYS * 86_400_000, opts: { secret?: string; account?: string } = {}): { token: string; exp: number } | undefined {
+ *  account the token stands on (§2.1). `apps`: the apps alone
+ *  (`PersonToken`). */
+export function personToken(actor: string, ttlMs = PERSON_TOKEN_DAYS * 86_400_000, opts: { secret?: string; account?: string; apps?: boolean } = {}): { token: string; exp: number } | undefined {
   const exp = Date.now() + ttlMs;
-  const signed = signClaims("person", { actor, exp, ...(opts.account ? { account: opts.account } : {}) }, opts.secret ?? tokenSecret());
+  const signed = signClaims("person", { actor, exp, ...(opts.account ? { account: opts.account } : {}), ...(opts.apps ? { apps: true } : {}) }, opts.secret ?? tokenSecret());
   return signed ? { token: `${PERSON_PREFIX}${signed}`, exp } : undefined;
 }
 
@@ -1168,7 +1172,8 @@ export function verifyPersonToken(token: string, now = Date.now()): PersonToken 
   const claims = readClaims("person", token.slice(PERSON_PREFIX.length), now);
   if (!claims || typeof claims.actor !== "string" || !claims.actor) return undefined;
   if (claims["account"] !== undefined && typeof claims["account"] !== "string") return undefined;
-  return { actor: claims.actor, exp: claims.exp, ...(claims["account"] ? { account: claims["account"] as string } : {}) };
+  if (claims["apps"] !== undefined && claims["apps"] !== true) return undefined;
+  return { actor: claims.actor, exp: claims.exp, ...(claims["account"] ? { account: claims["account"] as string } : {}), ...(claims["apps"] === true ? { apps: true as const } : {}) };
 }
 
 /** The person token this request carries as `Authorization: Bearer`,

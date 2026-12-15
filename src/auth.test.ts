@@ -273,6 +273,18 @@ describe("person tokens (plans/chained-orchestrators.md §2, §4)", () => {
     assert.equal(verifyPersonToken(token), undefined, "rotating the secret revokes every one");
   });
 
+  it("one minted for the apps alone says so, under its signature; a plain one never does", () => {
+    process.env["STRUT_API_KEY"] = "api";
+    const apps = personToken("acme", 60_000, { apps: true })!;
+    assert.deepEqual(verifyPersonToken(apps.token), { actor: "acme", exp: apps.exp, apps: true });
+    const plain = personToken("acme", 60_000, { apps: false })!;
+    assert.deepEqual(verifyPersonToken(plain.token), { actor: "acme", exp: plain.exp });
+    // The claim can't be taken off a token, nor put on one: either changes what was signed.
+    const [prefix, , mac] = apps.token.split(".") as [string, string, string];
+    const without = Buffer.from(JSON.stringify({ actor: "acme", exp: apps.exp })).toString("base64url");
+    assert.equal(verifyPersonToken(`${prefix}.${without}.${mac}`), undefined);
+  });
+
   it("signs under STRUT_SECRET_KEY behind a host's gate; with no secret there is nothing to mint", async () => {
     assert.equal(personToken("tom-1"), undefined);
     process.env["STRUT_SECRET_KEY"] = "s3cret";

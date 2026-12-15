@@ -1531,6 +1531,8 @@ describe("a person's own link to a peer, across two struts (plans/peer-person-li
   let baseUrl: string;
   /** Person tokens B minted: `alice@b`, and `ops@b`, the box's link. */
   const tokens: Record<"alice" | "ops", string> = { alice: "", ops: "" };
+  /** A person token B minted for its apps alone: `acme@b`. */
+  let appsToken = "";
   /** Every answer A gave here, and every event of every run it ran: no token may be in any. */
   const seen: string[] = [];
 
@@ -1736,9 +1738,54 @@ describe("a person's own link to a peer, across two struts (plans/peer-person-li
     await req("/peers/solo", { method: "DELETE" });
   });
 
+  it("a person token minted for the apps alone opens B's apps as that person, and nothing else there, directly or through A", async () => {
+    const minted = await there.app.request("/peers/tokens", { method: "POST", headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" }, body: JSON.stringify({ actor: "acme@b", apps: true }) });
+    assert.equal(minted.status, 200);
+    const body = (await minted.json()) as { token: string; actor: string; apps?: true };
+    assert.deepEqual([body.actor, body.apps], ["acme@b", true]);
+    appsToken = body.token;
+    const bad = await there.app.request("/peers/tokens", { method: "POST", headers: { authorization: `Bearer ${KEY}`, "content-type": "application/json" }, body: JSON.stringify({ actor: "acme@b", apps: "yes" }) });
+    assert.equal(bad.status, 400);
+
+    // On B itself: the apps, and an app's step_run on /mcp.
+    const onB = async (path: string, init: { method?: string; body?: unknown; token?: string } = {}) => {
+      const res = await there.app.request(path, {
+        method: init.method ?? "GET",
+        headers: { authorization: `Bearer ${init.token ?? appsToken}`, ...MCP_HEADERS },
+        ...(init.body !== undefined ? { body: JSON.stringify(init.body) } : {}),
+      });
+      const text = await res.text();
+      seen.push(text);
+      return { status: res.status, text };
+    };
+    assert.equal((await onB("/apps")).status, 200);
+    const tools = await onB("/mcp", { method: "POST", body: { jsonrpc: "2.0", id: 1, method: "tools/list", params: {} } });
+    assert.equal(tools.status, 200, tools.text);
+    assert.match(tools.text, /"name":"step_run"/);
+    assert.doesNotMatch(tools.text, /run_workflow/);
+    // Nothing else: no runs, workflows, peers, secrets or files by a run's id, and no launch, even of a workflow open to people.
+    for (const path of ["/workflows", "/workflows/echo/runs", "/peers", "/secrets", "/steps", "/packages", "/jobs", "/artifacts/1"]) {
+      const r = await onB(path);
+      assert.equal(r.status, 403, `${path}: ${r.text}`);
+      assert.match(r.text, /opens the apps here and nothing else/);
+    }
+    assert.equal((await onB("/workflows/echo/run", { method: "POST", body: { input: { name: "x" } } })).status, 403);
+    // A plain person token for the same person still launches it: only the minted kind changed.
+    assert.equal((await onB("/workflows/echo/run", { method: "POST", token: tokens.alice, body: { input: { name: "x" } } })).status, 202);
+
+    // Through A, with the apps-only token as the box's link: the apps and their calls, never a launch.
+    await req("/peers/apps-only", { method: "PUT", body: { baseUrl, label: "Apps only", token: appsToken } });
+    assert.equal((await req("/peers/apps-only/apps")).status, 200);
+    assert.deepEqual(await toolNames("apps-only"), ["step_run"]);
+    const launched = await runHere("call", { peer: "apps-only", name: "x" });
+    assert.equal(launched.status, "error");
+    assert.match(JSON.stringify(launched.error), /403|opens the apps here and nothing else/);
+    await req("/peers/apps-only", { method: "DELETE" });
+  });
+
   it("no token is in any answer, run output or run event", () => {
     assert.ok(seen.length > 40, `${seen.length} answers`);
-    for (const [name, token] of [["alice's", tokens.alice], ["the box's", tokens.ops], ["the deployment key", KEY]] as const) {
+    for (const [name, token] of [["alice's", tokens.alice], ["the box's", tokens.ops], ["the apps-only", appsToken], ["the deployment key", KEY]] as const) {
       const where = seen.findIndex((text) => text.includes(token));
       assert.equal(where, -1, `${name} token in answer ${where}: ${seen[where]?.slice(0, 200)}`);
     }

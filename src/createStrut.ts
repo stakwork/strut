@@ -3361,6 +3361,12 @@ export async function createStrut<TServices = unknown>(
   ];
   const memberMay = (method: string, path: string) =>
     MEMBER_ROUTES.some(([m, re]) => (m === method || (m === "GET" && method === "HEAD")) && re.test(path));
+  /** What a person token minted for the apps alone may call (`POST
+   *  /peers/tokens { apps: true }`): a member's routes, less a run's or a
+   *  job's files by their id. Another box's account reads one of those with
+   *  the file token its listing minted (`?t=`, open to whoever holds it),
+   *  never by naming a run. */
+  const appsTokenMay = (method: string, path: string) => memberMay(method, path) && !/^\/(?:artifacts|jobs)\//.test(path);
   /** What a VISITOR's session may call past what is open to anyone (the
    *  public apps' pages and files, `POST /public/mcp`, `/visitors/*`): who
    *  it is, and its app's channel ticket — which names it, for a public
@@ -3425,6 +3431,13 @@ export async function createStrut<TServices = unknown>(
       if ((account ? await people.linkOf(account) : undefined)?.actor !== person.actor) {
         return c.json({ error: `unauthorized: ${person.account} is no longer linked to ${person.actor} here — link Peel again` }, 401);
       }
+    }
+    // A person token minted for the apps alone (`POST /peers/tokens { apps:
+    // true }`): the apps, as a member's session opens them (`appsTokenMay`),
+    // and nothing else. Past this it is a person token like any other, so
+    // its `/mcp` is an app's `step_run` alone, as the person it names.
+    if (person?.apps && !appsTokenMay(c.req.method, path)) {
+      return c.json({ error: "forbidden: this person token opens the apps here and nothing else" }, 403);
     }
     // A HOST key (plans/jamie-in-tribes.md §5.1): `HOST_ROUTES` alone, as the
     // person its `x-strut-account` names. Read here once: `resolveActor`
@@ -9206,18 +9219,23 @@ export async function createStrut<TServices = unknown>(
   // so a request through it is `peer:person` — its actor the one named
   // here, never a header. A `full` caller mints it (the gate keeps a peer
   // off every POST but a launch); nothing is stored, and rotating the
-  // signing secret revokes every one.
+  // signing secret revokes every one. `apps: true` mints one for the apps
+  // alone (the gate's `appsTokenMay`): another box's account that uses this
+  // one's apps, and never reads its runs, peers or secrets. The answer says
+  // `apps: true` back, so a caller can tell this strut took it.
   app.post("/peers/tokens", async (c) => {
-    const body = await c.req.json<{ actor?: unknown; days?: unknown }>().catch(() => ({}) as { actor?: unknown; days?: unknown });
+    const body = await c.req.json<{ actor?: unknown; days?: unknown; apps?: unknown }>().catch(() => ({}) as { actor?: unknown; days?: unknown; apps?: unknown });
     const actor = typeof body.actor === "string" ? body.actor.trim() : "";
     if (!actor || actor.length > 120 || /[\r\n]/.test(actor)) {
       return c.json({ error: "actor is required: a short string, the person the token stands for" }, 400);
     }
     const days = body.days ?? PERSON_TOKEN_DAYS;
     if (typeof days !== "number" || !(days > 0) || days > 365) return c.json({ error: "days must be a positive number, at most 365" }, 400);
-    const minted = personToken(actor, days * 86_400_000);
+    if (body.apps !== undefined && typeof body.apps !== "boolean") return c.json({ error: "apps must be true or false: true mints a token for this server's apps alone" }, 400);
+    const apps = body.apps === true;
+    const minted = personToken(actor, days * 86_400_000, { apps });
     if (!minted) return c.json({ error: "nothing to sign a person token with: set STRUT_API_KEY or STRUT_SECRET_KEY" }, 400);
-    return c.json({ token: minted.token, actor, exp: minted.exp });
+    return c.json({ token: minted.token, actor, exp: minted.exp, ...(apps ? { apps: true } : {}) });
   });
 
   app.put("/peers/:id", async (c) => {
