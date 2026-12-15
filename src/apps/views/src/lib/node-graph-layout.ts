@@ -838,6 +838,205 @@ export function mergeNeighborExpansion(opts: {
   return { placed: nextPlaced, links: nextLinks, addedNodeIds, addedLinkKeys };
 }
 
+/**
+ * Overlay temporary hover-preview nodes and links onto an existing committed
+ * `SwimlaneLayout` without moving, resizing, or mutating any committed node,
+ * swimlane, or trunk edge. New preview nodes are grouped into dedicated
+ * preview swimlanes placed below existing lanes in occupied columns (or
+ * vertically centred near the hovered node in empty columns), preventing any
+ * layout shift or hover oscillation under the cursor.
+ */
+export function layoutHoverPreview(
+  base: SwimlaneLayout,
+  opts: {
+    focusNodeId: string;
+    previewNodes: Iterable<LayoutNodeInput>;
+    previewLinks: Iterable<GraphLink>;
+    defaultLimit?: number;
+  },
+): SwimlaneLayout {
+  const { focusNodeId, previewNodes, previewLinks, defaultLimit = DEFAULT_GROUP_LIMIT } = opts;
+  const focusPos = base.nodePositions.get(focusNodeId);
+  if (!focusPos) return base;
+
+  const addedNodes: LayoutNodeInput[] = [];
+  for (const n of previewNodes) {
+    if (!base.nodePositions.has(n.ref_id)) addedNodes.push(n);
+  }
+
+  const baseNodeLane = new Map<string, string>();
+  const colBottomY = new Map<number, number>();
+  const recordColBottom = (col: number, bottom: number) => {
+    const cur = colBottomY.get(col);
+    if (cur === undefined || bottom > cur) colBottomY.set(col, bottom);
+  };
+  const baseFlowBounds = new Map<string, { y: number; height: number }>();
+  if (base.center) {
+    recordColBottom(0, base.center.y + base.center.height);
+    baseFlowBounds.set(base.center.ref_id, { y: base.center.y, height: base.center.height });
+  }
+  for (const lane of base.lanes) {
+    baseFlowBounds.set(lane.id, { y: lane.y, height: lane.height });
+    recordColBottom(lane.col, lane.y + lane.height);
+    for (const n of lane.nodes) baseNodeLane.set(n.ref_id, lane.id);
+  }
+
+  const focusAnchor = baseNodeLane.get(focusNodeId) ?? focusNodeId;
+  const focusBounds = baseFlowBounds.get(focusAnchor);
+  const focusCenterY = focusBounds ? focusBounds.y + focusBounds.height / 2 : focusPos.y + focusPos.height / 2;
+
+  const nodePositions = new Map(base.nodePositions);
+  const previewLanes: PositionedLane[] = [];
+  const previewTrunkEdges: TrunkEdge[] = [];
+  const primaryPreviewEdges = new Set<string>();
+
+  const groups = new Map<
+    string,
+    { col: number; side: "incoming" | "outgoing"; edgeType: string; items: LayoutNodeInput[] }
+  >();
+  for (const n of addedNodes) {
+    const side: "incoming" | "outgoing" = n.col < focusPos.col ? "incoming" : "outgoing";
+    const edgeType = n.edgeType ?? "RELATED";
+    const groupKey = `preview:${n.col}:${side}:${edgeType}`;
+    let g = groups.get(groupKey);
+    if (!g) groups.set(groupKey, (g = { col: n.col, side, edgeType, items: [] }));
+    g.items.push(n);
+  }
+
+  const specsByCol = new Map<
+    number,
+    Array<{
+      groupKey: string;
+      col: number;
+      side: "incoming" | "outgoing";
+      edgeType: string;
+      items: LayoutNodeInput[];
+      scrollable: boolean;
+      height: number;
+    }>
+  >();
+  for (const [groupKey, g] of groups) {
+    const items = [...g.items].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    const scrollable = items.length > defaultLimit;
+    const visibleRows = Math.min(items.length, defaultLimit);
+    const height =
+      LANE_HEADER_HEIGHT +
+      visibleRows * NODE_HEIGHT +
+      Math.max(0, visibleRows - 1) * NODE_GAP +
+      LANE_PAD_BOTTOM;
+    let list = specsByCol.get(g.col);
+    if (!list) specsByCol.set(g.col, (list = []));
+    list.push({ groupKey, col: g.col, side: g.side, edgeType: g.edgeType, items, scrollable, height });
+  }
+
+  const flowBounds = new Map(baseFlowBounds);
+  for (const [col, specs] of specsByCol) {
+    specs.sort((a, b) => compareEdgeTypes(a.edgeType, b.edgeType, a.items.length, b.items.length));
+    const totalHeight =
+      specs.reduce((sum, s) => sum + s.height, 0) + Math.max(0, specs.length - 1) * LANE_GAP;
+    const x = columnX(col);
+    const existingBottom = colBottomY.get(col);
+    let y = existingBottom !== undefined ? existingBottom + LANE_GAP : focusCenterY - totalHeight / 2;
+
+    for (const spec of specs) {
+      const laneId = `lane:${spec.groupKey}`;
+      const placedInLane: PositionedNode[] = [];
+      spec.items.forEach((item, idx) => {
+        const ny = y + LANE_HEADER_HEIGHT + idx * (NODE_HEIGHT + NODE_GAP);
+        const pos: PositionedNode = {
+          ...item,
+          x: x + LANE_PAD_X,
+          y: ny,
+          width: NODE_WIDTH,
+          height: NODE_HEIGHT,
+        };
+        placedInLane.push(pos);
+        nodePositions.set(item.ref_id, pos);
+        primaryPreviewEdges.add(`${focusNodeId}|${spec.edgeType}|${item.ref_id}`);
+        primaryPreviewEdges.add(`${item.ref_id}|${spec.edgeType}|${focusNodeId}`);
+      });
+
+      const lane: PositionedLane = {
+        id: laneId,
+        groupKey: spec.groupKey,
+        col,
+        parentId: focusNodeId,
+        parentIds: [focusNodeId],
+        edgeType: spec.edgeType,
+        side: spec.side,
+        x,
+        y,
+        width: LANE_WIDTH,
+        height: spec.height,
+        totalCount: spec.items.length,
+        shownCount: placedInLane.length,
+        hiddenCount: 0,
+        collapsed: false,
+        scrollable: spec.scrollable,
+        nodes: placedInLane,
+      };
+      previewLanes.push(lane);
+      flowBounds.set(laneId, { y: lane.y, height: lane.height });
+
+      if (focusAnchor !== laneId) {
+        if (spec.side === "incoming") {
+          previewTrunkEdges.push({
+            id: `trunk:${laneId}`,
+            source: laneId,
+            target: focusAnchor,
+            sourceHandle: "right",
+            targetHandle: "left",
+            sourceOffsetY: 0,
+            targetOffsetY: 0,
+            edgeType: spec.edgeType,
+            side: spec.side,
+            count: spec.items.length,
+          });
+        } else {
+          previewTrunkEdges.push({
+            id: `trunk:${laneId}`,
+            source: focusAnchor,
+            target: laneId,
+            sourceHandle: "right",
+            targetHandle: "left",
+            sourceOffsetY: 0,
+            targetOffsetY: 0,
+            edgeType: spec.edgeType,
+            side: spec.side,
+            count: spec.items.length,
+          });
+        }
+      }
+
+      y += spec.height + LANE_GAP;
+    }
+  }
+
+  if (previewTrunkEdges.length > 0) {
+    assignTrunkAnchorOffsets(previewTrunkEdges, flowBounds);
+  }
+
+  const existingCross = new Set(base.crossEdges.map((e) => `${e.source}|${e.type}|${e.target}`));
+  const extraCrossEdges: GraphLink[] = [];
+  for (const link of previewLinks) {
+    if (!nodePositions.has(link.source) || !nodePositions.has(link.target)) continue;
+    const key = `${link.source}|${link.type}|${link.target}`;
+    if (primaryPreviewEdges.has(key) || existingCross.has(key)) continue;
+    existingCross.add(key);
+    extraCrossEdges.push(link);
+  }
+
+  if (previewLanes.length === 0 && extraCrossEdges.length === 0) return base;
+
+  return {
+    center: base.center,
+    lanes: [...base.lanes, ...previewLanes],
+    nodePositions,
+    trunkEdges: [...base.trunkEdges, ...previewTrunkEdges],
+    crossEdges: [...base.crossEdges, ...extraCrossEdges],
+  };
+}
+
 export interface FocusHighlight {
   focusId: string;
   linkedNodeIds: Set<string>;
