@@ -461,8 +461,12 @@ export function checkedGraph<B extends GraphBackend>(g: B, ctx: ReaderCtx | unde
       throw new RawWriteRefused(`it names ${type}, ${keeperOf(g, domain) ?? "a package"}'s own (its private domain "${domain}")`);
     }
   };
-  const base = { ...g, nodes: marked(g.nodes), edges: marked(g.edges) } as B;
-  const writers = hidden.length ? writersGuarded(base, hidden) : { nodes: base.nodes, edges: base.edges };
+  const base = {
+    ...g,
+    ...(g.nodes && typeof g.nodes === "object" ? { nodes: marked(g.nodes) } : {}),
+    ...(g.edges && typeof g.edges === "object" ? { edges: marked(g.edges) } : {}),
+  } as B;
+  const writers = hidden.length ? writersGuarded(base, hidden) : {};
   return {
     ...base,
     ...writers,
@@ -470,17 +474,21 @@ export function checkedGraph<B extends GraphBackend>(g: B, ctx: ReaderCtx | unde
       await check(cypher);
       return g.query(cypher, params);
     },
-    tx<T>(fn: (tx: GraphTx) => Promise<T>): Promise<T> {
-      return g.tx((inner) =>
-        fn({
-          ...inner,
-          async run(cypher: string, params?: Params): Promise<Row[]> {
-            await check(cypher);
-            return inner.run(cypher, params);
+    ...(typeof g.tx === "function"
+      ? {
+          tx<T>(fn: (tx: GraphTx) => Promise<T>): Promise<T> {
+            return g.tx((inner) =>
+              fn({
+                ...inner,
+                async run(cypher: string, params?: Params): Promise<Row[]> {
+                  await check(cypher);
+                  return inner.run(cypher, params);
+                },
+              }),
+            );
           },
-        }),
-      );
-    },
+        }
+      : {}),
     [UNCHECKED]: g,
   } as B;
 }
