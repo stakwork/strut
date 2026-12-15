@@ -58,6 +58,12 @@ export type Names = Record<string, { name?: string }>;
 export interface PeopleReader {
   /** Each actor asked (at most `PEOPLE_READ_MAX`), with its name when one is kept. */
   names(actors: readonly string[]): Promise<Names>;
+  /** The actor of the person who linked `account` (`<kind>:<key>`, e.g.
+   *  `sphinx:<66 hex>`), or undefined: nobody did, or it is no account. Never
+   *  a Sphinx key's own actor: an account nobody linked is no one's. So a
+   *  package links a message to the person who sent it (`people/person`).
+   *  Absent from a visitor's reader. */
+  linkedActor?(account: string): Promise<string | undefined>;
 }
 
 export interface People extends PeopleReader {
@@ -537,9 +543,16 @@ export function createPeople(file: string, opts: PeopleOptions = {}): People {
   return people;
 }
 
-/** The reader a step gets: names alone, no write, no close. */
-export function peopleReader(people: PeopleReader): PeopleReader {
-  return Object.freeze({ names: (actors: readonly string[]) => people.names(actors) });
+/** The reader a step gets: names and whose a linked account is, no write,
+ *  no close. The link itself (its address, when it was made) stays here. */
+export function peopleReader(people: Pick<People, "names" | "linkOf">): PeopleReader {
+  return Object.freeze({
+    names: (actors: readonly string[]) => people.names(actors),
+    async linkedActor(raw: string) {
+      const account = parseAccount(raw);
+      return account ? (await people.linkOf(account))?.actor : undefined;
+    },
+  });
 }
 
 /** A signed-in visitor's reader: their own name alone. Every other actor

@@ -52,4 +52,28 @@ for (const tb of testBackends()) describe(`people/person on ${tb.name}`, { skip:
   it("refuses an empty actor", () => {
     assert.throws(() => step.input.parse({ actor: "  " }));
   });
+
+  it("gives the Person of whoever linked an account, the same one as for their actor", async () => {
+    const KEY = `02${"ab".repeat(32)}`;
+    const reader = { ...names({ "ada-c1": "Ada Park" }), linkedActor: async (a: string) => (a === `sphinx:${KEY}` ? "ada-c1" : undefined) };
+    const ctx = { services: { graph: backend, people: reader } } as unknown as StepContext;
+    const byAccount = await run({ account: `sphinx:${KEY}` }, ctx);
+    assert.ok(byAccount.ref_id);
+    assert.equal((await run({ actor: "ada-c1" }, ctx)).ref_id, byAccount.ref_id);
+    // Nobody linked it: no one's, and no Person made for it.
+    assert.deepEqual(await run({ account: `sphinx:03${"cd".repeat(32)}` }, ctx), { ref_id: null });
+    assert.equal(await nodeCount(backend, "Person"), 1);
+  });
+
+  it("finds no one by account on a reader that keeps links to itself (a visitor's)", async () => {
+    const ctx = { services: { graph: backend, people: names({}) } } as unknown as StepContext;
+    assert.deepEqual(await run({ account: `sphinx:02${"ab".repeat(32)}` }, ctx), { ref_id: null });
+    assert.equal(await nodeCount(backend, "Person"), 0);
+  });
+
+  it("takes actor or account, one of them", async () => {
+    const ctx = { services: { graph: backend } } as unknown as StepContext;
+    await assert.rejects(run({}, ctx), /actor or account/);
+    await assert.rejects(run({ actor: "ada-c1", account: "sphinx:x" }, ctx), /actor or account/);
+  });
 });

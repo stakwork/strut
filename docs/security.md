@@ -308,10 +308,17 @@ container in the compose (strut and any service that registers steps).
   to someone through the `people/person` step (`src/steps/lib/people/`):
   the Person for an actor, made the first time and named as above, the
   projector's own (`personNode`); `ref_id` null where the graph's `Person`
-  is not strut's. Linked accounts, places and the
-  person tokens' checks never leave `people.db`: agents, memory, the
-  janitor and accepted proposals all write the graph, and a strut may have
-  none.
+  is not strut's. It also takes an `account` (`sphinx:<key>`): the Person
+  of whoever linked it, so a package links a message a chat hands over to
+  its sender (stakwork/strut-messages: `Message -SAID_BY-> Person`). The
+  step's reader answers that (`PeopleReader.linkedActor`): the linker's
+  actor, or nothing for an account nobody linked (never a Sphinx key's own
+  actor, so a stranger in a tribe gets no Person), and a visitor's reader
+  does not have it. Linked accounts (their addresses, when they were
+  made), places and the person tokens' checks never leave `people.db`, and
+  nothing is ever allowed by what the graph says about a person: agents,
+  memory, the janitor and accepted proposals all write the graph, and a
+  strut may have none.
 - **Host keys and linked accounts** (plans/jamie-in-tribes.md §5.1, §5.2;
   plans/people-and-hosts.md §2; specs/API.md §13.4). A HOST is a program
   that brings people to strut — the Sphinx daemon on a box — and should not
