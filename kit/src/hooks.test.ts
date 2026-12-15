@@ -8,6 +8,8 @@ import { FILES_META, PUBLIC_RUNNABLE_META, PUBLIC_VIEW_META, SERVER_NAME_META, S
 import { BridgeHost, HOST_WALLET_CONTEXT, createStaticHost, type BridgeApp, type StaticHost } from "./host.js";
 import { LOCALE_CAPABILITY, LOCALE_SET_METHOD } from "./folds/words.js";
 import { StrutProvider } from "./provider.js";
+import type { ChannelsClient } from "./channels/client.js";
+import { EMPTY_CHANNEL, type ChannelFrame, type ChannelState } from "./channels/protocol.js";
 import {
   JOB_STEPS, RUN_EVENTS_MAX, RUN_STEPS, RUN_WAIT_MS, anyInFlight, eventsSettled, fileData, filesData, FILE_PART_BYTES, APP_UPLOAD_STEP, isInFlight,
   useAppLink, useShareLink, useUiBase, useCancel, useHost, useLocale, useSetLocale, useLaunch, useRun, useRunEvents, useRuns, useStep, useToolInput, useTranscript, useTranscripts, useUpload, useWorkflow,
@@ -16,7 +18,7 @@ import {
   useAssistant, assistantJobs, useJobUpdates, useGraphChanges, FEED_WAIT_MS,
   useAppState, APP_STATE_STEP, APP_STATE_WRITE_MS,
   useRunFile, useRunFileUrl, runFileBlob, type RunFile,
-  useTask, useWorker, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, useTaskFileUrl, taskErrorCode, TASK_WAIT_S, useWorkerSteps,
+  useTask, useWorker, useWorkerLive, useTaskHistory, useOpenTasks, useKept, useKeptTask, useWithdraw, useTaskFile, useTaskFileUrl, taskErrorCode, TASK_WAIT_S, useWorkerSteps,
 } from "./hooks.js";
 import { WORKER_META, workerSteps } from "./folds/worker-steps.js";
 import { workerPackage } from "./client.js";
@@ -62,7 +64,7 @@ async function until(pred: () => boolean, what: string, ms = 3000) {
 }
 
 /** Render a hook under StrutProvider; read its latest value with `result()`. */
-async function renderHook<T>(use: () => T, opts: { client: StrutClient; host?: StaticHost }) {
+async function renderHook<T>(use: () => T, opts: { client: StrutClient; host?: StaticHost; channels?: ChannelsClient }) {
   const container = document.createElement("div");
   document.body.appendChild(container);
   const root: Root = createRoot(container);
@@ -70,7 +72,7 @@ async function renderHook<T>(use: () => T, opts: { client: StrutClient; host?: S
   let renders = 0;
   function Probe() { current = use(); renders++; return null; }
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 0, gcTime: 0 }, mutations: { retry: false } } });
-  const render = () => root.render(createElement(StrutProvider, { client: opts.client, host: opts.host, queryClient }, createElement(Probe)));
+  const render = () => root.render(createElement(StrutProvider, { client: opts.client, host: opts.host, channels: opts.channels, queryClient }, createElement(Probe)));
   await act(async () => { render(); });
   return {
     result: () => current as T,
@@ -1332,6 +1334,72 @@ describe("a worker's page", () => {
       practice: { passed: true, expected: { same: true }, explain: { en: "Both photos show the same dog." } },
     });
     await h.unmount();
+  });
+  it("useWorkerLive follows the worker's channel: a task_updated reads useWorker, the history, the open list and the kept task again; no channel joins nothing", async () => {
+    // A host that carries channels: the test pushes what strut would relay.
+    const listeners = new Map<string, Set<(s: ChannelState, f?: ChannelFrame) => void>>();
+    const channels: ChannelsClient = {
+      available: () => true,
+      state: () => EMPTY_CHANNEL,
+      watch(name, listener) {
+        if (!listeners.has(name)) listeners.set(name, new Set());
+        listeners.get(name)!.add(listener);
+        return () => void listeners.get(name)!.delete(listener);
+      },
+      send: async () => {},
+    };
+    const push = (name: string, data: unknown) =>
+      act(async () => {
+        for (const l of listeners.get(name) ?? []) l(EMPTY_CHANNEL, { op: "message", channel: name, cursor: "e.1", message: { from: { code: "acme/work/verdict" }, data, at: Date.now() } });
+      });
+    const kept = (lease: string) => ({ items: [{ lease, type: "scan", taken: 1, status: "open", kept: { count: 0, files: [] } }] });
+    const live = (channel?: string) =>
+      fakeClient({
+        [TASK_STEPS.me]: () => ({ actor: "p256:ab", status: "active", types: [], balance: { totalMsat: 0, heldMsat: 0, withdrawableMsat: 0 }, ...(channel ? { channel } : {}) }),
+        [TASK_STEPS.history]: (c) => (c.config?.lease ? kept(c.config.lease as string) : { items: [] }),
+        [TASK_STEPS.list]: () => ({ tasks: [] }),
+      });
+    const use = () => {
+      const me = useWorker();
+      useWorkerLive(me.data?.channel);
+      return { me, history: useTaskHistory(), open: useOpenTasks(), k1: useKeptTask("k1"), k2: useKeptTask("k2") };
+    };
+
+    const { client, calls } = live("w-1");
+    const h = await renderHook(use, { client, channels });
+    const reads = () => ({
+      me: calls.filter((c) => c.type === "acme/work/me").length,
+      history: calls.filter((c) => c.type === "acme/work/history" && !c.config?.lease).length,
+      open: calls.filter((c) => c.type === "acme/work/list").length,
+      k1: calls.filter((c) => c.config?.lease === "k1").length,
+      k2: calls.filter((c) => c.config?.lease === "k2").length,
+    });
+    await until(() => !!h.result().me.data && !!h.result().history.data && !!h.result().open.data && !!h.result().k1.data && !!h.result().k2.data, "every read");
+    assert.deepEqual([...listeners.keys()], ["w-1"], "the channel `me` names, joined");
+    assert.deepEqual(reads(), { me: 1, history: 1, open: 1, k1: 1, k2: 1 });
+
+    await push("w-1", { kind: "something_else" });
+    await act(async () => { await sleep(30); });
+    assert.deepEqual(reads(), { me: 1, history: 1, open: 1, k1: 1, k2: 1 }, "only task_updated reads again");
+
+    await push("w-1", { kind: "task_updated", taskId: "t1", status: "approved", lease: "k1" });
+    await until(() => reads().me === 2 && reads().history === 2 && reads().open === 2 && reads().k1 === 2, "read again");
+    await act(async () => { await sleep(30); });
+    assert.equal(reads().k2, 1, "a lease reads that kept task alone");
+
+    await push("w-1", { kind: "task_updated", status: "cancelled" });
+    await until(() => reads().k1 === 3 && reads().k2 === 2 && reads().me === 3, "every kept task read again");
+
+    await h.unmount();
+    assert.equal(listeners.get("w-1")!.size, 0, "left on unmount");
+    listeners.clear();
+
+    const none = live();
+    const n = await renderHook(use, { client: none.client, channels });
+    await until(() => !!n.result().me.data, "me");
+    await act(async () => { await sleep(30); });
+    assert.deepEqual([...listeners.keys()], [], "no channel: nothing joined");
+    await n.unmount();
   });
 });
 

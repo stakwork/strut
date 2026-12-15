@@ -11,6 +11,7 @@ import { workerSteps, type WorkerSteps } from "./folds/worker-steps.js";
 import { hostWalletOf, type DisplayMode, type HostState, type Theme } from "./host.js";
 import { appLink, pageOf, shareLink, uiOf, type AppLinkInput } from "./links.js";
 import { useStrutClient, useStrutHost } from "./provider.js";
+import { useChannel } from "./channel-hooks.js";
 import { foldWorkProducts, type WorkProduct, type WorkProductEvent } from "./folds/work-products.js";
 import { formats, wordsFor, type Formats, type LocalText, type Words } from "./folds/words.js";
 
@@ -1225,6 +1226,9 @@ export interface WorkerInfo {
    *  is where this level starts, `toSats` where the next does (absent at the
    *  top). Absent on a server without it. */
   xp?: { sats: number; level: number; fromSats: number; toSats?: number };
+  /** The worker's own channel on this app, where the package says a task of
+   *  theirs changed (`useWorkerLive`). Absent when the package sends none. */
+  channel?: string;
 }
 
 /** The refusal code a task call's error begins with (`not_active`,
@@ -1440,6 +1444,26 @@ export function useWorker(opts: { enabled?: boolean; all?: boolean } = {}): UseQ
     queryKey: [...WORKER_QUERY_KEY, ...(opts.all ? ["all"] : []), invite ?? ""],
     queryFn: () => client.run<WorkerInfo>(steps().me, compact({ invite, all: opts.all || undefined })),
     enabled: opts.enabled ?? true,
+  });
+}
+
+/** Keep the worker's reads fresh as their tasks change elsewhere (a review,
+ *  a verdict, a reply, a cancel): follow their channel (`useWorker().data
+ *  .channel`), and on `{ kind: "task_updated", lease? }` read `useWorker`,
+ *  `useTaskHistory`, `useOpenTasks` and the kept task (that lease's, or
+ *  every one) again. Without a channel it joins nothing. Call it once a page:
+ *  `WorkerPage` does. */
+export function useWorkerLive(channel: string | undefined): void {
+  const qc = useQueryClient();
+  useChannel(channel, {
+    onMessage: ({ data }) => {
+      const update = data as { kind?: unknown; lease?: unknown } | null;
+      if (update?.kind !== "task_updated") return;
+      void qc.invalidateQueries({ queryKey: WORKER_QUERY_KEY });
+      void qc.invalidateQueries({ queryKey: HISTORY_QUERY_KEY });
+      void qc.invalidateQueries({ queryKey: OPEN_QUERY_KEY });
+      void qc.invalidateQueries({ queryKey: typeof update.lease === "string" && update.lease ? [...KEPT_QUERY_KEY, update.lease] : KEPT_QUERY_KEY });
+    },
   });
 }
 
