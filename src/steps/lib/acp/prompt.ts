@@ -15,7 +15,7 @@ import type { TurnDoor, TurnDoorsCapability } from "../../../turn-doors.js";
 import { AGENT_PINS, sandboxCommand, type AgentPin } from "../../../agent-launcher/agents.js";
 import { bootEnv } from "../../../env.js";
 import type { JobsCapability } from "../../../jobs.js";
-import { planUpdate } from "../job/status.js";
+import { planTexts, planUpdate } from "../job/status.js";
 import { AcpClient, type AcpUpdate, type PermissionOutcome, type PermissionRequest } from "./_client.js";
 import { currentModel, pickModel, readModels, type AgentModels } from "./_models.js";
 import { isAuthRequired, signInRequired, type AuthMethod } from "./_sign-in.js";
@@ -186,8 +186,9 @@ export function decidePermission(mode: Mode, req: PermissionRequest): Permission
 
 /** `cost`: the session total the agent last reported (ACP usage is cumulative), so a turn reports only its own.
  *  `openingKey`: the key of the opening the thread was last sent.
- *  `system`: the thread's system prompt, its first turn's. */
-type SessionRecord = { agent: string; sessionId: string; cost?: number; openingKey?: string; system?: string };
+ *  `system`: the thread's system prompt, its first turn's.
+ *  `plan`: the texts of the to-do list the thread's last turn left (job/status.ts `planTexts`), so the next turn's card tells its own steps from the ones carried over. */
+type SessionRecord = { agent: string; sessionId: string; cost?: number; openingKey?: string; system?: string; plan?: string[] };
 
 /** What the agent reads of one of strut's tools' results, at most: about the
  *  25,000 tokens Claude Code takes from one MCP tool by default. Cut where it
@@ -359,10 +360,16 @@ export default defineStep({
     // job's checklist, as strut's own agent's job/status is (job/status.ts
     // `planUpdate`). Never a sub-agent's: the card's list is the turn's own.
     // Claude's adapter sends each plan twice; one that says nothing new is
-    // not sent again.
+    // not sent again. Claude Code keeps its list across a thread's turns:
+    // the steps the turn before left (`earlierPlan`, from the session
+    // record) are marked as an earlier turn's, and this turn's list is kept
+    // for the next (`planNow`, saved with the record as it changes).
     const job = ctx.agentTool ? undefined : ctx.job;
     const notify = job ? (ctx.services as { jobs?: JobsCapability } | undefined)?.jobs?.notify : undefined;
     let lastPlan: string | undefined;
+    let earlierPlan: ReadonlySet<string> | undefined;
+    let planNow: string[] | undefined;
+    let savePlan = async () => {};
 
     const tools = new Map<string, { path: string; title: string; kind: string; started: number; locations?: unknown; rawInput?: unknown }>();
     // Files the agent changed this turn, from its edit calls' locations: the turn's artifacts.
@@ -429,11 +436,13 @@ export default defineStep({
             models = readModels(u) ?? models;
             break;
           case "plan": {
-            const update = job && notify ? planUpdate(u.entries, ctx.runId) : undefined;
+            const update = job && notify ? planUpdate(u.entries, ctx.runId, earlierPlan) : undefined;
             const said = JSON.stringify(update);
             if (job && notify && update && said !== lastPlan) {
               lastPlan = said;
               notify(job, update);
+              planNow = planTexts(u.entries);
+              await savePlan();
             }
             break;
           }
@@ -621,16 +630,20 @@ export default defineStep({
         modes = res?.modes;
         models = readModels(res);
       }
-      const priorCost = saved && saved.sessionId === sessionId ? (saved.cost ?? 0) : 0;
+      const resumed = !!saved && saved.sessionId === sessionId;
+      const priorCost = resumed ? (saved.cost ?? 0) : 0;
+      const priorPlan = resumed ? saved.plan : undefined;
+      if (priorPlan?.length) earlierPlan = new Set(priorPlan);
       const save = async (total?: number) => {
         if (!sessionFile) return;
         await mkdir(sessionsDir, { recursive: true });
         await writeFile(
           sessionFile,
-          JSON.stringify({ agent: cfg.agent, sessionId, cost: total ?? priorCost, ...(cfg.openingKey !== undefined ? { openingKey: cfg.openingKey } : {}), ...(system ? { system } : {}) } satisfies SessionRecord),
+          JSON.stringify({ agent: cfg.agent, sessionId, cost: total ?? cost ?? priorCost, ...(cfg.openingKey !== undefined ? { openingKey: cfg.openingKey } : {}), ...(system ? { system } : {}), ...((planNow ?? priorPlan) ? { plan: planNow ?? priorPlan } : {}) } satisfies SessionRecord),
         );
       };
       await save();
+      savePlan = () => save();
 
       const offered = new Set((modes?.availableModes ?? []).map((m) => m.id));
       const modeId = MODE_IDS[mode].find((id) => offered.has(id));

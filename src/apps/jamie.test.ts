@@ -34,7 +34,7 @@ import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { canvasGoalLink, goalStatusDot, goalsForJob, goalsForThread, parseChatSessions, parseGoalNode, parseStringList } from "./jamie/src/lib/goals.js";
-import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
+import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, foldEarlier, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -88,6 +88,19 @@ describe("strut/jamie — the pure parts", () => {
     ]);
     // No plan at all (the orchestrator's, or a job's before it set one out): everything before it.
     assert.deepEqual(planConcepts([], [c("Code Change")] as never), { before: [c("Code Change")], steps: [] });
+  });
+
+  it("foldEarlier: an earlier turn's steps fold only when every one is done", () => {
+    const step = (text: string, state: "todo" | "doing" | "done", earlier = false) => ({ text, state, ...(earlier ? { earlier } : {}), concepts: [] });
+    const now = [step("Find where it would go on iPhone", "doing"), step("Write the answer", "todo")];
+    const done = [step("Read PR", "done", true), step("Write the review", "done", true)];
+    assert.deepEqual(foldEarlier([...done, ...now]), { earlier: done, steps: now });
+    const stopped = [step("Read PR", "done", true), step("Write the review", "todo", true)];
+    assert.deepEqual(foldEarlier([...stopped, ...now]), { earlier: [], steps: [...stopped, ...now] }, "one left undone keeps them all in the list");
+    assert.deepEqual(foldEarlier(now), { earlier: [], steps: now });
+    assert.deepEqual(foldEarlier(done), { earlier: [], steps: done }, "never folds the whole list away");
+    // The flag reaches a plan step from the checklist.
+    assert.equal(planConcepts([{ text: "Read PR", state: "done", earlier: true }], []).steps[0]!.earlier, true);
   });
 
   it("conversationLive: a turn in flight, or a run of one of its jobs", () => {

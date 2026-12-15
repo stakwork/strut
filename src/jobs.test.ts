@@ -1174,6 +1174,24 @@ describe("jobs — over HTTP", () => {
     assert.equal(planUpdate([], "r"), undefined);
     assert.equal(planUpdate(undefined, "r"), undefined);
   });
+
+  it("a plan's steps an earlier turn left come first, marked, and outside the eight", async () => {
+    const { planUpdate, planTexts, EARLIER_MAX } = await import("./steps/lib/job/status.js");
+    const old = Array.from({ length: 10 }, (_, i) => ({ content: `old ${i + 1}`, status: "completed" }));
+    const own = Array.from({ length: 8 }, (_, i) => ({ content: `new ${i + 1}`, status: i === 0 ? "in_progress" : "pending" }));
+    const earlier = new Set(planTexts(old));
+    const items = planUpdate([...old, ...own], "r", earlier)?.detail?.["items"] as Array<{ text: string; state: string; earlier?: boolean }>;
+    assert.deepEqual(items.filter((i) => i.earlier).map((i) => i.text), old.map((e) => e.content));
+    assert.deepEqual(items.filter((i) => !i.earlier).map((i) => i.text), own.map((e) => e.content), "all eight of this turn's steps");
+    assert.equal(planUpdate([...old, ...own], "r", earlier)?.title, "new 1");
+    // Only the last EARLIER_MAX of an earlier turn's ride along.
+    const many = Array.from({ length: EARLIER_MAX + 5 }, (_, i) => ({ content: `o${i}`, status: "completed" }));
+    const marked = (planUpdate([...many, own[0]!], "r", new Set(planTexts(many)))?.detail?.["items"] as Array<{ text: string; earlier?: boolean }>).filter((i) => i.earlier);
+    assert.equal(marked.length, EARLIER_MAX);
+    assert.equal(marked[0]!.text, "o5");
+    // A plan with nothing of its own is sent unmarked, as before.
+    assert.deepEqual(planUpdate(old, "r", earlier), planUpdate(old, "r"));
+  });
 });
 
 // ── the index (plans/job-index.md) ───────────────────────────────────────

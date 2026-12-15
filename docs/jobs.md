@@ -327,8 +327,16 @@ index. A change in this area updates this file, not AGENTS.md.
   with `CHECKLIST_NOTE`, the `[checklist]` note strut's own agent hears
   first, since unasked Claude Code never looks for those tools behind its
   tool search (a real four-step turn, 2026-12-09: no list without the note,
-  every step ticked with it). strut/jamie's job card draws the list under
-  the line. A build on a PEER
+  every step ticked with it). Claude Code keeps its list across a
+  thread's turns, so a continued job's plan starts with the last turn's
+  steps again: acp/prompt keeps each turn's plan texts in the session
+  record (`plan`, `planTexts`) and the next turn's `planUpdate` marks
+  those `earlier: true`, first and outside the eight (the last
+  `EARLIER_MAX`, 20); a plan with no step of its own goes unmarked.
+  strut/jamie's job card draws the list under the line, an earlier turn's
+  steps folded into one "N earlier steps" row when every one of them is
+  done (lib/trace.ts `foldEarlier`) and in the list when one was left
+  undone. A build on a PEER
   (`builder` with `peer`, `strut/run-workflow`) runs its agent there, so its
   lines land in the peer's feed: the step reads each `job/status` call off
   the peer run's tail it already follows (a `job/status` step's or the

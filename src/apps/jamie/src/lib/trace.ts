@@ -26,6 +26,8 @@ export interface PlanStep {
   text: string;
   /** Where it stands in the newest plan; absent for a step only a read names. */
   state?: LiveItem["state"];
+  /** An earlier turn's step, carried over (`LiveItem.earlier`). */
+  earlier?: boolean;
   concepts: RunConcept[];
 }
 
@@ -35,17 +37,28 @@ export interface PlanStep {
  *  read names that the newest plan no longer has keeps its place at the end. */
 export function planConcepts(items: readonly LiveItem[], concepts: readonly RunConcept[] | undefined): { before: RunConcept[]; steps: PlanStep[] } {
   const before: RunConcept[] = [];
-  const steps: PlanStep[] = items.map((i) => ({ text: i.text, state: i.state, concepts: [] }));
+  const steps: PlanStep[] = items.map((i) => ({ text: i.text, state: i.state, ...(i.earlier ? { earlier: true } : {}), concepts: [] }));
   for (const c of conceptsReadBy(concepts)) {
     if (!c.step) {
       before.push(c);
       continue;
     }
-    let step = steps.find((s) => s.text === c.step);
+    let step = steps.find((s) => s.text === c.step && !s.earlier) ?? steps.find((s) => s.text === c.step);
     if (!step) steps.push((step = { text: c.step, concepts: [] }));
     step.concepts.push(c);
   }
   return { before, steps };
+}
+
+/** A plan's steps with an earlier turn's in front (`earlier`, its leading
+ *  steps marked so) set apart to fold into one row: only when every one of
+ *  them is done. One left undone (a turn stopped short) keeps them all in
+ *  the list, so nothing unfinished hides. */
+export function foldEarlier(steps: readonly PlanStep[]): { earlier: PlanStep[]; steps: PlanStep[] } {
+  let n = 0;
+  while (n < steps.length && steps[n]!.earlier) n++;
+  if (n === 0 || n === steps.length || steps.slice(0, n).some((s) => s.state !== "done")) return { earlier: [], steps: [...steps] };
+  return { earlier: steps.slice(0, n), steps: steps.slice(n) };
 }
 
 /** The job runs a turn names: what it started, continued or woke on. */
