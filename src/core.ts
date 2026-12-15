@@ -724,6 +724,12 @@ export interface WorkspaceAppRef {
    *  every run the page launches, so a turn knows whether its person may
    *  accept what only an admin accepts (`StepDef.approver`). */
   admin?: true;
+  /** A LINKED BOX's page (plans/peer-work-pages.md): the version is a copy
+   *  of an app that lives on this peer, by our record's id for it (a
+   *  customer's box). Set by the app door alone, from the copy's own record
+   *  (src/apps/peer-pages.ts), never from a request: what lets a worker
+   *  package answer such a page for that peer's work alone. */
+  peer?: string;
 }
 
 /** A HOST's call of an app's tool (plans/people-and-hosts.md §3), as a step

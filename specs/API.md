@@ -5621,6 +5621,27 @@ release.
 { "surface": { … }, "missing": { "workflows": [], "steps": [], "concepts": [], "apps": [] }, "held": [{ "app": "openlaw-benchmarks", "version": "v7", "release": "r3" }] }
 ```
 
+**A linked box's work page** (`plans/peer-work-pages.md`): an app entry
+with `peer` names a page that lives on that peer, as `<peer>/<its name
+there>` (`{ "name": "acme/dissertation-scanner", "peer": "acme" }`). This
+server serves a COPY of the version that peer has live, published here
+under the name (`publisher: "peer:<id>"`), read through the peer record's
+own token: asked at most once a minute, when the page's public read, its
+document or the public list is read; a new version is copied before the
+page is served, and their box out of reach serves the copy here. The copy's
+`app.yaml` is theirs with its worker steps this server's (`worker:` the
+package that answers `human` here, each worker job their grants reach
+under their `worker:` granted as ours), and nothing that reaches out
+(`sqlite`, `automations`, `data`, `hosts`, `wallet`, `csp`, `tasks`, the
+`live-video` permission). The steps and workflows their app grants are
+RELAYED: the page's call of one runs on their box (`step_run` on its
+`/mcp`, with their app's identity), as this server's account there, for a
+signed-in caller alone, each a write against a visitor's limit. A call of
+the copy's own worker steps carries `ctx.app.peer`, the peer's id, from the
+copy's record (`peer-pages.json` in the data directory), never from the
+page. Such an entry is never held: the copy follows what their box has
+live. A copy never replaces an app here that no copy made.
+
 **An agent's ask** (`app/make-public`, ruled 2026-11-13): the builder job
 or the assistant may ASK to add an app; only an ADMIN's yes adds it (§12,
 `approver: "admin"`). The card is for an admin who is not technical:

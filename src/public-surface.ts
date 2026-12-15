@@ -30,6 +30,8 @@ import type { RunStore } from "./store.js";
 import type { PublicLaunchOutcome } from "./public-routes.js";
 import type { EdgeEnvelope, GraphReader, NodeEnvelope, SearchParams, SearchResult } from "./graph/search.js";
 import { composeNodeKey } from "./graph/node-writer.js";
+import { validateAppName } from "./apps/files.js";
+import { peerIdProblem } from "./peers.js";
 
 // ── The record ───────────────────────────────────────────────────────────
 
@@ -47,6 +49,10 @@ export interface PublicApp {
   name: string;
   reads?: string[];
   domains?: string[];
+  /** A LINKED BOX's page (plans/peer-work-pages.md): the app lives on this
+   *  peer, and this server serves a copy of the version it has live, as
+   *  `name`: `<peer>/<its name there>` (src/apps/peer-pages.ts). */
+  peer?: string;
 }
 
 /** What anyone may RUN (plans/paid-runs.md §2): a workflow or a step, free
@@ -244,11 +250,23 @@ export function surfaceProblem(v: unknown): string | undefined {
     }
   }
   if (r["apps"] !== undefined) {
-    if (!Array.isArray(r["apps"])) return "apps is a list of { name, reads?, domains? }";
+    if (!Array.isArray(r["apps"])) return "apps is a list of { name, reads?, domains?, peer? }";
     for (const a of r["apps"]) {
       const o = a as Record<string, unknown> | null;
-      if (!o || typeof o !== "object" || !okName(o["name"])) return "apps is a list of { name, reads?, domains? }";
-      if (Object.keys(o).some((k) => !["name", "reads", "domains"].includes(k))) return `apps "${o["name"]}": an app is { name, reads?, domains? }`;
+      if (!o || typeof o !== "object" || !okName(o["name"])) return "apps is a list of { name, reads?, domains?, peer? }";
+      if (Object.keys(o).some((k) => !["name", "reads", "domains", "peer"].includes(k))) return `apps "${o["name"]}": an app is { name, reads?, domains?, peer? }`;
+      if (o["peer"] !== undefined) {
+        const bad = peerIdProblem(o["peer"]);
+        if (bad) return `apps "${o["name"]}": peer ${bad}`;
+        const peer = o["peer"] as string;
+        const name = o["name"] as string;
+        if (!name.startsWith(`${peer}/`) || name.length === peer.length + 1) return `apps "${name}": a linked box's page is named <peer>/<its name there>: ${peer}/<app>`;
+        try {
+          validateAppName(name);
+        } catch (err) {
+          return `apps "${name}": ${err instanceof Error ? err.message : String(err)}`;
+        }
+      }
       if (o["reads"] !== undefined && (!Array.isArray(o["reads"]) || !o["reads"].every(okName))) return `apps "${o["name"]}": reads is a list of step types`;
       if (o["domains"] !== undefined && (!Array.isArray(o["domains"]) || !o["domains"].every((d) => typeof d === "string" && HOST.test(d)))) {
         return `apps "${o["name"]}": domains is a list of lowercase host names (openlaw.ai)`;
@@ -290,6 +308,7 @@ export function normalizeSurface(v: unknown): PublicSurface {
         name: a.name,
         ...(a.reads?.length ? { reads: unique([...a.reads], (s) => s) } : {}),
         ...(a.domains?.length ? { domains: unique([...a.domains], (s) => s) } : {}),
+        ...(a.peer ? { peer: a.peer } : {}),
       })),
       (a) => a.name,
     ),

@@ -150,6 +150,7 @@ import { boxWorkerPage, TASKS_APP } from "./apps/tasks-link.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
+import { createPeerPages } from "./apps/peer-pages.js";
 import { DOCUMENT_FILE, readBuildInfo, withFileLinks, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
 import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, readCapped, unpackZip } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
@@ -2610,6 +2611,17 @@ export async function createStrut<TServices = unknown>(
       },
     });
   (services as Record<string, unknown>)["apps"] = apps;
+  // A LINKED BOX's work pages (plans/peer-work-pages.md): a public view entry
+  // naming a peer is served as a copy of the version that peer has live,
+  // published here; its worker steps are this box's, and the other calls its
+  // page makes go to that peer, with the BOX's token for it (never a
+  // person's own): their box sees this box's account.
+  const peerPages = createPeerPages({
+    file: join(dataDir, "peer-pages.json"),
+    fetch: (peer, path, init) => peersCap.fetch(peer, path, init),
+    apps,
+    worker: () => humanProvider?.package,
+  });
   // Journeys (plans/app-journeys.md, src/journeys/): `app/journey` plays an
   // app's journeys on a throwaway copy of this server, in its browser. On a
   // graph they are the app's claims (plans/journey-claims.md): the claims
@@ -5173,6 +5185,7 @@ export async function createStrut<TServices = unknown>(
     documentHeaders: (path) => artifactHeaders(path, true),
     // An old Tasks link opens the box's worker page.
     standIn: async (name) => (name === TASKS_APP ? tasksPage() : null),
+    copyPeerPage: (name, peer) => peerPages.ensure(name, peer),
     serverName,
     brandStyles: async (appName?: string) => brandStylesFor(await readBrand(dataDir), appName),
     liveStatus,
@@ -5294,7 +5307,8 @@ export async function createStrut<TServices = unknown>(
     // (plans/public-surface.md §2, as pinning holds, plans/app-releases.md):
     // a builder's later publish is a draft until a person moves the release.
     for (const a of next.apps) {
-      if (before.has(a.name) || o.holdAt?.[a.name]) continue;
+      // A linked box's page follows what that box has live (src/apps/peer-pages.ts).
+      if (before.has(a.name) || o.holdAt?.[a.name] || a.peer) continue;
       try {
         // A seeded app follows strut's releases: nothing to hold.
         const rec = await workspace.getApp(a.name).catch(() => null);
@@ -13030,6 +13044,8 @@ export async function createStrut<TServices = unknown>(
         // alone. A member's session carries no Sphinx address: nothing to
         // withdraw to.
         ...workerServicesOf(actor, undefined),
+        // A linked box's page copied here: its own calls go to that box.
+        peerPages,
         runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),
@@ -13159,6 +13175,18 @@ export async function createStrut<TServices = unknown>(
         // A package's own worker step runs on the server's services, behind
         // its package's fence, where a visitor's call has a visitor's few.
         packageWorker: { has: (type: string) => packageWorkerSteps.has(type), services: bag },
+        // A linked box's page copied here: its own calls go to that box, each
+        // one a write against the signed-in visitor's limit here.
+        peerPages: {
+          of: peerPages.of,
+          relay: peerPages.relay,
+          refusal: async () => {
+            if (!signedIn) return null;
+            const over = visitorBudget.check("write", signedIn, visitorLimits(await publicSurface.get()));
+            if (!over) visitorBudget.spend("write", signedIn);
+            return over;
+          },
+        },
         runStepDeps: { store, workspace },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),

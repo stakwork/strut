@@ -82,6 +82,7 @@ import { KNOWLEDGE_APP } from "./knowledge-seed.js";
 import { reservedAppType } from "./graph-types.js";
 import type { AppManifest } from "./manifest.js";
 import type { AppCallStatus, AppMonitor } from "./monitor.js";
+import { relayed, type PeerPage, type PeerPages } from "./peer-pages.js";
 import { saysWorkers } from "./workers-app.js";
 
 export const STEP_RUN_TOOL = "step_run";
@@ -404,6 +405,12 @@ export interface AppToolDeps {
   /** The graph's reader, for the node reads a write check needs. Default:
    *  the bag's `graph`, when the server wired one. */
   reader?: Pick<GraphReader, "getNode">;
+  /** A LINKED BOX's pages copied here (./peer-pages.ts,
+   *  plans/peer-work-pages.md): which version of an app is a copy, and the
+   *  door to their box for the calls a copy relays. `refusal`: why this
+   *  caller's relayed call is refused now (a visitor's write limit), or
+   *  null. Never on a host's door. */
+  peerPages?: Pick<PeerPages, "of" | "relay"> & { refusal?(): Promise<string | null> };
   /** The workspace store, for `automation/*` (./automations.ts): who owns the
    *  workflow a schedule would run as. Without it a page manages no schedules. */
   workspace?: AppAutomationCall["workspace"];
@@ -532,11 +539,29 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     config: unknown,
     input: unknown,
     pkg?: string,
+    page?: PeerPage,
   ): Promise<{ out: { error: string } | { result: unknown }; status: AppCallStatus; bytes: number }> => {
     const refuse = (error: string) => ({ out: { error }, status: "refused" as const, bytes: 0 });
     const fail = (error: string) => ({ out: { error }, status: "error" as const, bytes: 0 });
     const cfg = isRecord(config) ? config : {};
     const base = baseType(type);
+    // A LINKED BOX's page copied here (./peer-pages.ts): what the copy
+    // grants itself (its worker steps, and what every page has) runs here;
+    // a step or workflow their app grants runs on their box, as this box's
+    // account there, under their app's grants — a signed-in person's call
+    // alone, since every one of them is that one account there.
+    if (page && deps.peerPages && !ALWAYS_GRANTED.has(base) && !granted(manifest.grants.steps, base) && relayed(page.relay, base, cfg)) {
+      if (!deps.actor) return refuse(`step_run refused: ${type} runs on ${page.peer}, where this page lives — sign in first`);
+      const over = (await deps.peerPages.refusal?.()) ?? null;
+      if (over) return refuse(`step_run refused: ${over}`);
+      const out = await deps.peerPages.relay(page, { type, config: cfg, ...(input !== undefined ? { input } : {}) });
+      if ("error" in out) return fail(out.error);
+      const text = JSON.stringify(out.result ?? null) ?? "null";
+      if (text.length > STEP_RUN_RESULT_MAX_CHARS) {
+        return fail(`step_run: the result of ${type} is ${(text.length / 1024 / 1024).toFixed(1)} MB, over the ${STEP_RUN_RESULT_MAX_CHARS / 1024 / 1024} MB cap — ask for less (a limit, a skip, one file)`);
+      }
+      return { out: { result: JSON.parse(text) as unknown }, status: "ok", bytes: text.length };
+    }
     // An ADMIN'S app (`admin: true`) answers an admin's page alone — its
     // files are refused to anyone else, and a token that reached a member
     // opens nothing: not its database (`sqlite/*`, Support's `support/*`),
@@ -654,7 +679,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
   /** The app a call names and its manifest, or why there is none: a page's
    *  identity (its token, at its version), or for a host the app's name at
    *  its live version (never first-party, never an admin's). */
-  const appOfCall = async (identity: string): Promise<{ app: AppRef; manifest: AppManifest; package?: string } | { error: string }> => {
+  const appOfCall = async (identity: string): Promise<{ app: AppRef; manifest: AppManifest; package?: string; page?: PeerPage } | { error: string }> => {
     if (deps.host) {
       const name = deps.host.app ? await deps.host.app(identity) : identity;
       const live = await deps.apps.manifestOf(name).catch(() => null);
@@ -672,7 +697,11 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       ...(deps.admin && !deps.visitor ? { admin: true as const } : {}),
     };
     if (!deps.visitor && packageAdminOf(app, found.manifest, found.package)) app.packageAdmin = true;
-    return { app, manifest: found.manifest, ...(found.package ? { package: found.package } : {}) };
+    // A copy of a linked box's page: the peer it lives on, from the copy's
+    // own record (./peer-pages.ts), never from the page.
+    const page = deps.peerPages && !isPreviewLabel(app.version) ? await deps.peerPages.of(app.name, app.version) : undefined;
+    if (page) app.peer = page.peer;
+    return { app, manifest: found.manifest, ...(found.package ? { package: found.package } : {}), ...(page ? { page } : {}) };
   };
 
   return {
@@ -697,7 +726,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
         }
         const { app, manifest } = found;
         const started = Date.now();
-        const call = await dispatch(app, manifest, type, config, input, found.package);
+        const call = await dispatch(app, manifest, type, config, input, found.package, found.page);
         deps.host?.outcome?.(call.status);
         // A preview is the builder looking: not what the app costs people.
         if (!isPreviewLabel(app.version)) deps.monitor?.record({
