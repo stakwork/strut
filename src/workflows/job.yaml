@@ -229,6 +229,9 @@ params:
     # accepts on a card (below), since a page is what an agent here is told.
     - knowledge/edit-page
     - knowledge/add-page
+    # Nodes and edges by type, with the totals, on either backend: the
+    # count an agent otherwise writes raw Cypher for.
+    - graph/count
     # A raw read of the graph, under this job's reader scope as every job
     # read is: what a workflow's graph/* steps wrote, counted and read back.
     - graph/query
