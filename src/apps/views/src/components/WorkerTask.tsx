@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Info, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
 import {
-  appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, useWorkerSteps, withdrawState,
+  appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, useWorkerLive, useWorkerSteps, withdrawState,
   type FormSchema, type Formats, type LocalText, type PracticeFeedback, type SubmitTaskResult, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
 } from "@strut/kit";
 import { Button } from "@/components/ui/button";
@@ -503,6 +503,8 @@ export function WorkerPage({ type, title: named, subtitle: line, icon, intro, ev
   // already, and `me` says who. Only a visitor signs in on the page.
   const known = !host.public;
   const me = useWorker({ enabled: !!visitor.actor || known, all: everyApp });
+  // A review, a verdict or a reply elsewhere shows here as it happens.
+  useWorkerLive(me.data?.channel);
   const signedIn = !!visitor.actor || (known && !!me.data?.actor);
   // Per-viewer record of which task types' first-open intro screen has been seen.
   const [seenIntros, setSeenIntros] = useAppState<Record<string, boolean>>("workerSeenIntros", {});
