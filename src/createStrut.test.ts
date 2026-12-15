@@ -16,6 +16,7 @@ import { defineStep, flow, step, withAccessedNodes, withMessages, type StepConte
 import { apiKeyMatches, fileToken, inProcessRequest, sessionToken, signInTicket } from "./auth.js";
 import { createHmac } from "node:crypto";
 import { pathlessWorkspace } from "./test-util/pathless-workspace.js";
+import { kitForTests } from "./test-util/app-kit.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore, FileRunStore } from "./store.js";
 import { FileSecretStore, MemorySecretStore } from "./secret-store.js";
@@ -3045,6 +3046,106 @@ describe("GET /workflows/:name/versions", () => {
       assert.deepEqual(body.versions.map((v) => [v.version, v.runs]), [["v2", 1_000], ["v1", 0]]);
       assert.deepEqual([body.scanned, body.more], [1_000, true]);
     } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("PUT /apps/:name/active override cleanup", () => {
+  it("clears only per-visitor overrides targeting the newly live version and preserves overrides on other drafts", async () => {
+    const dir = join(tmpdir(), `strut-active-overrides-${randomUUID()}`);
+    await mkdir(dir, { recursive: true });
+    const kit = await kitForTests();
+    let strut: Awaited<ReturnType<typeof createStrut>> | undefined;
+    try {
+      const ws = new WorkspaceManager(join(dir, "ws"));
+      strut = await createStrut({
+        workspace: ws,
+        store: new MemoryRunStore(),
+        kit,
+        serveUi: false,
+        views: false,
+        jamie: false,
+        knowledge: false,
+        job: false,
+        orchestrator: false,
+        builder: false,
+        enableChat: false,
+        stt: false,
+        systemWorkflows: false,
+        browserWorkflows: false,
+        journeyWorkflows: false,
+        privacyWorkflows: false,
+        mediaWorkflows: false,
+      });
+      const appDir = join(dir, "apps", "scanner");
+      await mkdir(join(appDir, "src"), { recursive: true });
+      await writeFile(join(appDir, "app.yaml"), "title: Scanner\n");
+      await writeFile(join(appDir, "src", "App.tsx"), `export default function App() { return <p>v1</p>; }\n`);
+      const p1 = await strut.apps.publish(appDir, "scanner", { surface: "person" });
+      assert.ok(p1.ok && p1.version === "v1");
+
+      // Put scanner in public view (holds at v1 / r1).
+      const put1 = await strut.app.request("/public-view", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apps: [{ name: "scanner" }] }),
+      });
+      assert.equal(put1.status, 200);
+
+      // Publish drafts v2 and v3.
+      await writeFile(join(appDir, "src", "App.tsx"), `export default function App() { return <p>v2</p>; }\n`);
+      const p2 = await strut.apps.publish(appDir, "scanner", { surface: "ai" });
+      assert.ok(p2.ok && p2.version === "v2" && p2.live === false);
+      await writeFile(join(appDir, "src", "App.tsx"), `export default function App() { return <p>v3</p>; }\n`);
+      const p3 = await strut.apps.publish(appDir, "scanner", { surface: "ai" });
+      assert.ok(p3.ok && p3.version === "v3" && p3.live === false);
+
+      // Assign overrides: alice -> v2, bob -> v3.
+      const put2 = await strut.app.request("/public-view", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apps: [{ name: "scanner", overrides: { "secp:alice": "v2", "secp:bob": "v3" } }] }),
+      });
+      assert.equal(put2.status, 200);
+
+      // Promote v2: clears alice (v2), preserves bob (v3).
+      const promo2 = await strut.app.request("/apps/scanner/active", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ version: "v2" }),
+      });
+      assert.equal(promo2.status, 200);
+      const afterV2 = (await (await strut.app.request("/public-view")).json()) as { surface: { apps: Array<{ name: string; overrides?: Record<string, string> }> } };
+      assert.deepEqual(afterV2.surface.apps[0]!.overrides, { "secp:bob": "v3" });
+
+      // Promote v3: clears bob (v3), omits empty overrides.
+      const promo3 = await strut.app.request("/apps/scanner/active", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ version: "v3" }),
+      });
+      assert.equal(promo3.status, 200);
+      const afterV3 = (await (await strut.app.request("/public-view")).json()) as { surface: { apps: Array<{ name: string; overrides?: Record<string, string> }> } };
+      assert.equal(afterV3.surface.apps[0]!.overrides, undefined);
+
+      // Restoring an earlier release (r1 -> v1) clears overrides targeting v1 while keeping others.
+      const put3 = await strut.app.request("/public-view", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ apps: [{ name: "scanner", overrides: { "secp:carol": "v1", "secp:dave": "v2" } }] }),
+      });
+      assert.equal(put3.status, 200);
+      const restore1 = await strut.app.request("/apps/scanner/active", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ release: "r1" }),
+      });
+      assert.equal(restore1.status, 200);
+      const afterR1 = (await (await strut.app.request("/public-view")).json()) as { surface: { apps: Array<{ name: string; overrides?: Record<string, string> }> } };
+      assert.deepEqual(afterR1.surface.apps[0]!.overrides, { "secp:dave": "v2" });
+    } finally {
+      await strut?.close?.().catch(() => {});
       await rm(dir, { recursive: true, force: true });
     }
   });

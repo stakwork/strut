@@ -47,6 +47,8 @@ export interface PublicApp {
   name: string;
   reads?: string[];
   domains?: string[];
+  /** Per-visitor version overrides: visitor actor ID (e.g. "secp:<hex>") → published version ("vN"). */
+  overrides?: Record<string, string>;
 }
 
 /** What anyone may RUN (plans/paid-runs.md §2): a workflow or a step, free
@@ -148,7 +150,10 @@ export function emptySurface(): PublicSurface {
 }
 
 const NAME_MAX = 200;
+const ACTOR_MAX = 512;
 const okName = (v: unknown): v is string => typeof v === "string" && v.trim() === v && v.length > 0 && v.length <= NAME_MAX && !/[\u0000-\u001f]/.test(v);
+const okActor = (v: unknown): v is string => typeof v === "string" && v.trim() === v && v.length > 0 && v.length <= ACTOR_MAX && !/[\u0000-\u001f\u007f]/.test(v);
+const VERSION_LABEL = /^v\d+$/;
 const HOST = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
 
 const SURFACE_FIELDS = ["concepts", "workflows", "steps", "types", "apps", "runnable", "visitors"];
@@ -244,14 +249,28 @@ export function surfaceProblem(v: unknown): string | undefined {
     }
   }
   if (r["apps"] !== undefined) {
-    if (!Array.isArray(r["apps"])) return "apps is a list of { name, reads?, domains? }";
+    if (!Array.isArray(r["apps"])) return "apps is a list of { name, reads?, domains?, overrides? }";
     for (const a of r["apps"]) {
       const o = a as Record<string, unknown> | null;
-      if (!o || typeof o !== "object" || !okName(o["name"])) return "apps is a list of { name, reads?, domains? }";
-      if (Object.keys(o).some((k) => !["name", "reads", "domains"].includes(k))) return `apps "${o["name"]}": an app is { name, reads?, domains? }`;
+      if (!o || typeof o !== "object" || !okName(o["name"])) return "apps is a list of { name, reads?, domains?, overrides? }";
+      if (Object.keys(o).some((k) => !["name", "reads", "domains", "overrides"].includes(k))) return `apps "${o["name"]}": an app is { name, reads?, domains?, overrides? }`;
       if (o["reads"] !== undefined && (!Array.isArray(o["reads"]) || !o["reads"].every(okName))) return `apps "${o["name"]}": reads is a list of step types`;
       if (o["domains"] !== undefined && (!Array.isArray(o["domains"]) || !o["domains"].every((d) => typeof d === "string" && HOST.test(d)))) {
         return `apps "${o["name"]}": domains is a list of lowercase host names (openlaw.ai)`;
+      }
+      if (o["overrides"] !== undefined) {
+        const ov = o["overrides"];
+        if (!ov || typeof ov !== "object" || Array.isArray(ov)) {
+          return `apps "${o["name"]}": overrides is a map of visitor actor to version ("vN")`;
+        }
+        for (const [actor, ver] of Object.entries(ov as Record<string, unknown>)) {
+          if (!okActor(actor)) {
+            return `apps "${o["name"]}": overrides actor must be 1 to ${ACTOR_MAX} characters with no control characters`;
+          }
+          if (typeof ver !== "string" || !VERSION_LABEL.test(ver)) {
+            return `apps "${o["name"]}": overrides["${actor}"] must be a version label ("vN")`;
+          }
+        }
       }
     }
   }
@@ -277,6 +296,18 @@ export function appOfDomain(surface: PublicSurface, host: string): string | unde
   return host ? surface.apps.find((a) => a.domains?.includes(host))?.name : undefined;
 }
 
+/** The version of a public app that `actor` sees: an explicit per-visitor
+ *  override when `actor` is signed in and listed on the app, else `live`.
+ *  Anonymous requests (`actor === undefined`) always resolve to `live`. */
+export function publicVersionFor(surface: PublicSurface, appName: string, live: string, actor?: string): string;
+export function publicVersionFor(surface: PublicSurface, appName: string, live: string | undefined, actor?: string): string | undefined;
+export function publicVersionFor(surface: PublicSurface, appName: string, live: string | undefined, actor?: string): string | undefined {
+  if (!actor) return live;
+  const overrides = surface.apps.find((a) => a.name === appName)?.overrides;
+  if (!overrides || !Object.prototype.hasOwnProperty.call(overrides, actor)) return live;
+  return overrides[actor];
+}
+
 /** A valid record with every list present, each name once (the first wins). */
 export function normalizeSurface(v: unknown): PublicSurface {
   const r = (v ?? {}) as Partial<PublicSurface>;
@@ -286,11 +317,15 @@ export function normalizeSurface(v: unknown): PublicSurface {
     steps: unique([...(r.steps ?? [])], (s) => s),
     types: unique([...(r.types ?? [])], (s) => s),
     apps: unique(
-      (r.apps ?? []).map((a) => ({
-        name: a.name,
-        ...(a.reads?.length ? { reads: unique([...a.reads], (s) => s) } : {}),
-        ...(a.domains?.length ? { domains: unique([...a.domains], (s) => s) } : {}),
-      })),
+      (r.apps ?? []).map((a) => {
+        const overrides = a.overrides && Object.keys(a.overrides).length ? { ...a.overrides } : undefined;
+        return {
+          name: a.name,
+          ...(a.reads?.length ? { reads: unique([...a.reads], (s) => s) } : {}),
+          ...(a.domains?.length ? { domains: unique([...a.domains], (s) => s) } : {}),
+          ...(overrides ? { overrides } : {}),
+        };
+      }),
       (a) => a.name,
     ),
     runnable: unique(

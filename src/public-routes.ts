@@ -87,11 +87,12 @@ export interface PublicRouteDeps {
    *  mount path), for the apps' share links. Absent: the request's origin. */
   baseOf?: (c: Context) => string;
   /** The apps in the public view, each at the version it serves: what a
-   *  visitor's host lists and frames (plans/public-surface.md §5). */
+   *  visitor's host lists and frames (plans/public-surface.md §5). When
+   *  `actor` is passed, a per-visitor draft override on the app applies. */
   apps?: {
-    info(name: string): Promise<PublicAppInfo | null>;
+    info(name: string, actor?: string): Promise<PublicAppInfo | null>;
     /** The document with the PUBLIC identity written in (`publicAppIdentity`). */
-    document(name: string): Promise<{ version: string; html: string } | null>;
+    document(name: string, actor?: string): Promise<{ version: string; html: string } | null>;
   };
   /** The headers an app's document is served with (it runs: it is the app). */
   documentHeaders?: (path: string) => Record<string, string>;
@@ -621,6 +622,9 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     return (await deps.standIn(name).catch(() => null)) ?? name;
   };
 
+  const PUBLIC_APP_VARY = "Authorization, Cookie, x-strut-visitor";
+  const PUBLIC_APP_CACHE = "private, no-cache";
+
   // The page itself: the document of the version the public view serves,
   // carrying the PUBLIC identity (it opens `POST /public/mcp` for this app
   // and nothing else) and `<meta name="strut-public-view">`, which the kit
@@ -629,17 +633,23 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   app.get("/public/apps/:name{.+}/document", async (c) => {
     const name = await opened(c.req.param("name"));
     if (!deps.apps || !(await surface.get()).apps.some((a) => a.name === name)) return notPublic(c, `app "${name}"`);
-    const doc = await deps.apps.document(name).catch(() => null);
+    const actor = visitorOf(c)?.actor;
+    const doc = await deps.apps.document(name, actor).catch(() => null);
     if (!doc) return notPublic(c, `app "${name}"`);
     // Its pictures by link (src/file-links.ts), from the server it came from.
-    return c.body(withFileLinks(doc.html, baseOf(c)), 200, { ...(deps.documentHeaders?.("dist/index.html") ?? { "content-type": "text/html; charset=utf-8" }), "cache-control": "no-cache" });
+    return c.body(withFileLinks(doc.html, baseOf(c)), 200, {
+      ...(deps.documentHeaders?.("dist/index.html") ?? { "content-type": "text/html; charset=utf-8" }),
+      "cache-control": PUBLIC_APP_CACHE,
+      vary: PUBLIC_APP_VARY,
+    });
   });
 
   app.get("/public/apps/:name{.+}", async (c) => {
     const name = await opened(c.req.param("name"));
     if (!deps.apps || !(await surface.get()).apps.some((a) => a.name === name)) return notPublic(c, `app "${name}"`);
-    const info = await deps.apps.info(name).catch(() => null);
-    return info ? c.json(withLinks(info, c)) : notPublic(c, `app "${name}"`);
+    const actor = visitorOf(c)?.actor;
+    const info = await deps.apps.info(name, actor).catch(() => null);
+    return info ? c.json(withLinks(info, c), 200, { "cache-control": PUBLIC_APP_CACHE, vary: PUBLIC_APP_VARY }) : notPublic(c, `app "${name}"`);
   });
 
   // ── Workflows ───────────────────────────────────────────────────────────
