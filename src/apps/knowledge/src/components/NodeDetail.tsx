@@ -19,7 +19,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useDeleteNode, useEditNode, useLinks } from "../lib/read";
 import { isRichAttribute } from "../lib/content";
-import { textOf } from "../lib/ontology";
+import { isSystemType, textOf } from "../lib/ontology";
 import { TREE_TYPE, type ConceptTree } from "../lib/tree";
 import {
   attrLabel,
@@ -81,8 +81,8 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
   const [note, setNote] = useState<string | null>(null);
   const n = q.data;
   const schema = useMemo(() => (n ? schemas.find((s) => s.type === n.node_type) : undefined), [schemas, n]);
-  /** An admin writes it, unless another package keeps its type to itself. */
-  const writes = admin && !schema?.keptBy;
+  /** An admin writes it, unless it is a system type or another package keeps its type to itself. */
+  const writes = admin && !!n && !schema?.keptBy && !isSystemType(n.node_type);
   const fields = useMemo(() => (n ? editableFields(schema, n.properties, "edit") : []), [schema, n]);
   const attrs = useMemo(() => (n ? displayAttributes(n.properties, schema) : []), [n, schema]);
 

@@ -20,11 +20,9 @@ export function typeDescription(d: string | undefined): string {
   return !t || t.startsWith("?") || t.startsWith("Declared by") ? "" : t;
 }
 
-/** The types to list: domain types holding a node, Concept first, then the biggest. */
+/** The types to list: every type in the ontology (including built-in and empty types), Concept first, then the biggest, then alphabetical. */
 export function orderTypes(types: OntologyType[]): OntologyType[] {
-  return types
-    .filter((t) => t.count > 0 && !isSystemType(t.type))
-    .sort((a, b) => (a.type === "Concept" ? -1 : b.type === "Concept" ? 1 : b.count - a.count || a.type.localeCompare(b.type)));
+  return [...types].sort((a, b) => (a.type === "Concept" ? -1 : b.type === "Concept" ? 1 : b.count - a.count || a.type.localeCompare(b.type)));
 }
 
 /** A type as the sidebar names it: "Concepts", "People", "Documents". */

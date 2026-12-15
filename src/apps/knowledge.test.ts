@@ -217,11 +217,11 @@ describe("strut/knowledge: the tree", () => {
 });
 
 describe("strut/knowledge: the ontology and a node's links", () => {
-  it("lists the domain's types holding a node, Concept first then the biggest; strut's own and the graph's plumbing never", () => {
+  it("lists every type in the ontology (including built-in and empty types), Concept first then the biggest then alphabetical", () => {
     const t = (type: string, count: number) => ({ type, description: "", count });
     assert.deepEqual(
       orderTypes([t("Person", 4), t("StrutRun", 90), t("Concept", 12), t("Document", 43), t("Claim", 7), t("Decision", 0), t("Feature", 4)]).map((x) => x.type),
-      ["Concept", "Document", "Feature", "Person"],
+      ["Concept", "StrutRun", "Document", "Claim", "Feature", "Person", "Decision"],
     );
     assert.equal(isSystemType("StrutWorkflowVersion"), true);
     assert.equal(isSystemType("EdgeText"), true);
@@ -1073,10 +1073,21 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     assert.deepEqual(tree.unplaced, [lo]);
     assert.deepEqual(pathToRoot(tree, ap), [cb, st, ap]);
 
-    // The ontology the sidebar lists, and a type's count.
+    // The ontology the sidebar and Types pulldown list: all built-in types included, even when empty.
     const onto = await call("graph/get-ontology", {});
     assert.equal(onto.error, undefined, onto.error);
-    assert.ok(Object.values(onto.result.node_types as Record<string, Array<{ type: string }>>).flat().some((t) => t.type === "Concept"));
+    const ontoTypes = Object.values(onto.result.node_types as Record<string, Array<{ type: string; description?: string }>>).flat();
+    const countedTypes = await Promise.all(
+      ontoTypes.map(async (t) => {
+        const r = await call("graph/find", { node_type: t.type, limit: 1, count: true });
+        return { type: t.type, description: typeDescription(t.description), count: r.error ? 0 : (r.result.total ?? 0) };
+      }),
+    );
+    const ordered = orderTypes(countedTypes);
+    assert.equal(ordered[0]?.type, "Concept");
+    for (const builtin of ["Concept", "Person", "Claim", "Check", "Evidence", "TestCase", "StrutWorkflow", "StrutRun", "StrutJob", "StrutApp", "StrutProposal"]) {
+      assert.ok(ordered.some((t) => t.type === builtin), `built-in type ${builtin} should be listed in sidebar and Types pulldown`);
+    }
     const rawOnto = await call("graph/get-ontology", { include_edges: true, include_attributes: true, include_raw: true });
     assert.equal(rawOnto.error, undefined, rawOnto.error);
     const builtRaw = buildRawOntology(rawOnto.result);
@@ -1088,7 +1099,7 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
 
     for (const [type, config] of [
       ["graph/graph-get-batched", { ref_ids: [ap] }],
-      ["graph/graph-search", { q: "Apps", exclude_domains: "strut" }],
+      ["graph/graph-search", { q: "Apps" }],
       ["graph/graph-neighbors", { ref_id: st }],
       ["graph/graph-search", { q: "Apps", type: "Concept" }],
     ] as const) assert.equal((await call(type, config)).error, undefined, type);
