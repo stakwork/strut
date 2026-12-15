@@ -72,6 +72,19 @@ token that also names a linked account: it holds only while that account
 is still linked to its actor, checked on every request. It also links and
 removes that person's places (§13.6, "Places").
 
+**A person token for the apps alone.** `POST /peers/tokens { actor, apps:
+true }` mints a person token that opens what a member's session opens and
+nothing else: the app list, an app's versions and files, `POST /mcp` (an
+app's `step_run` as its actor), an app's channel ticket, `GET /brand`,
+`GET /rate` and `GET /auth/session`. A run's or a job's files are not read
+by their id with it; their links carry a file token (`?t=`), which opens
+them for whoever holds it. Every other route answers `403` ("this person
+token opens the apps here and nothing else"): no runs, workflows, peers,
+secrets or launches. It is for another box's account that uses this
+strut's apps and must not read the rest, such as a customer's box and the
+box that does work for it. Person tokens minted without `apps` are
+unchanged.
+
 ## 1. Publish
 
 | Method | Path                | Body                                                                 | Response |
@@ -1368,7 +1381,7 @@ are kept encrypted; no token has a read route.
 | DELETE | `/peers/:id/people/:actor` | `{ ok, id, actor }`; they reach the peer with the box's token again, or not at all; 404 when they held none |
 | GET    | `/peers/:id/jobs/:job/files[/<path>]`, `/peers/:id/artifacts/:runId[/<path>]`, `/peers/:id/apps`, `/peers/:id/apps/:name/usage`, `/peers/:id/apps/:name/:version/files[/<path>]` | READ-THROUGH: that peer's job files, run artifacts and apps (its app list, an app's usage — counted where its calls run, §14.6 — an app version's listing and files, the document among them — §14.3, "A peer's app"), fetched with THIS strut's token for it — the request's actor's own, else the box's — the listing (JSON) or the file, the peer's status passed on; a host's `If-None-Match` goes along and the peer's `ETag` comes back, so a 304 passes through. Prefix `peers/<id>/` for one more hop: `/peers/acme/peers/billing/jobs/<job>/files/report.md` reads `billing`'s file through `acme`, each hop with its own token — how an entry tagged `{ peer, via, job }` opens (`CALLBACKS.md` §4). Those paths only (anything else 404); a peer not on file for the request's actor 404 (`peer_unknown:`), unreachable 502. Served under this strut's artifact headers (sandboxed, no scripts); this strut's `?key=` is never forwarded. A read like any other: a peer may call it |
 | POST   | `/peers/:id/mcp` | An app page's tools/call, relayed to that peer's `/mcp` with THIS strut's token for it — the request's actor's own, else the box's (a person token: the peer answers with `step_run` alone, as that person — §14.3, "A peer's app"). The JSON-RPC body as it came, `accept`, `mcp-protocol-version` and `mcp-session-id`; the answer streams back with its own content type (JSON or an event stream). A peer of this strut is 403 (a POST); a peer not on file for the request's actor 404 |
-| POST   | `/peers/tokens` | `{ actor, days? }` → `{ token, actor, exp }` — a PERSON token for this strut (Auth): what a person's own strut puts in its peer record for this one. `days` defaults to 60 (at most 365); nothing is stored, and rotating the signing secret (`STRUT_API_KEY`, else `STRUT_SECRET_KEY`) revokes every one. The deployment's call only (a peer is 403); 400 for a missing actor, bad `days`, or no secret to sign with |
+| POST   | `/peers/tokens` | `{ actor, days?, apps? }` → `{ token, actor, exp, apps? }` — a PERSON token for this strut (Auth): what a person's own strut puts in its peer record for this one. `days` defaults to 60 (at most 365); nothing is stored, and rotating the signing secret (`STRUT_API_KEY`, else `STRUT_SECRET_KEY`) revokes every one. `apps: true` mints one for the apps alone (Auth, "A person token for the apps alone"), and the answer says `apps: true` back: a strut that answers without it minted a plain one. The deployment's call only (a peer is 403); 400 for a missing actor, bad `days`, `apps` that is not a boolean, or no secret to sign with |
 | GET    | `/self` | `{ self: { id?, label?, description?, repos? } \| null }` — this strut's OWN workspace (never in `/peers`) |
 | PUT    | `/self` | `{ id?, label?, description?, repos? }` → `{ ok, id?, label?, description?, repos? }`; 400 on a bad shape. `STRUT_SELF` / `createStrut({ self })` seed it |
 | DELETE | `/self` | `{ ok }`; 404 when none |
