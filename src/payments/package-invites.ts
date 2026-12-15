@@ -42,7 +42,7 @@ export type { TakenInvite } from "./invites.js";
 
 /** An invite as its package sees it. */
 export type PackageInvite = Omit<InviteView, "type" | "types"> & {
-  /** A link to show a person to scan: `shortLink`, else `link`, as a QR code (an SVG). On a new invite, and on a listed web invite. */
+  /** A link to show a person to scan: `shortLink`, else `link`, as a QR code (an SVG). On a new invite, and on a listed one that may still be scanned (`scannable`). */
   qrSvg?: string;
   /** A customer's new Peel invite: the starting sats taken from their account. */
   chargedSats?: number;
@@ -105,6 +105,15 @@ async function withQr<T extends { link?: string; shortLink?: string }>(v: T): Pr
   return { ...v, qrSvg: qrSvg(link) };
 }
 
+/** A listed invite a person may still scan: a web invite, which staff show
+ *  again to sign its person in on another device, or a Sphinx invite still
+ *  `sending` or `ready`, so a page that lost the one it just made (a phone's
+ *  browser dropped the tab) shows its QR again. A used, failed or cancelled
+ *  one's link opens nothing to join. */
+function scannable(v: InviteView): boolean {
+  return v.peel === false || v.status === "sending" || v.status === "ready";
+}
+
 /** Without the type fields: a package's invite names no kind of work. */
 function packageView({ type: _type, types: _types, ...v }: InviteView): Omit<InviteView, "type" | "types"> {
   return v;
@@ -159,8 +168,7 @@ export function invitesDoor(deps: InvitesDoorDeps): InvitesDoor {
       async list() {
         const who = await caller("listing invites");
         const out = await service().list({ base: base(), package: pkg, ...strutOwn(), ...(who.owner ? { owner: who.owner } : {}) });
-        // A web invite's QR, as staff's list draws it: what staff show a person to scan.
-        const invites = await Promise.all(out.invites.map((v) => (v.peel === false ? withQr(packageView(v)) : packageView(v))));
+        const invites = await Promise.all(out.invites.map((v) => (scannable(v) ? withQr(packageView(v)) : packageView(v))));
         return { ...out, invites };
       },
       async cancel(code: string) {

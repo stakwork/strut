@@ -130,6 +130,9 @@ describe("the invite door", () => {
     assert.ok(a.shortLink?.startsWith(`${BASE}/public/i/`));
     assert.equal("type" in a || "types" in a, false);
 
+    // Listed while it is open, with its QR: a page that lost the one it made shows it again.
+    assert.equal((await admin(WORK).list()).invites[0]!.qrSvg, a.qrSvg);
+
     const b = await admin(OTHER).create({ app: `${OTHER}/tasks` });
     assert.deepEqual((await admin(WORK).list()).invites.map((i) => i.code), [a.code]);
     assert.deepEqual((await admin(OTHER).list()).invites.map((i) => i.code), [b.code]);
@@ -163,6 +166,7 @@ describe("the invite door", () => {
     const listed = (await admin(WORK).list()).invites[0]!;
     assert.equal(listed.status, "used");
     assert.equal(listed.takenBy, "ada");
+    assert.equal(listed.qrSvg, undefined, "taken: nothing left to scan");
     // Its short link no longer opens the join page: it opens the app in Peel.
     assert.deepEqual(await invites.resolveShort(a.shortLink!.split("/public/i/")[1]!, BASE), { status: "claimed", peelLink: publicAppLinks(BASE, app).peelLink });
   });
