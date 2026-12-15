@@ -347,7 +347,9 @@ export const manifestSchema = z
      *  `provides.worker`): strut's worker screen (strut/views' WorkerPage,
      *  the kit's worker hooks), the account widget and its withdraw sheet
      *  call `<package>/<job>` where they call `task/<job>`, and the app
-     *  grants those. Written into the document (`<meta name="strut-worker">`). */
+     *  grants those. Written into the document (`<meta name="strut-worker">`).
+     *  It also lets that package's own code reach every channel of this app,
+     *  derived names included (`channel/send` / `channel/derive` with `app`). */
     worker: z.string().regex(/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/, "worker: names a package, publisher/name").optional(),
     /** Browser features the frame grants beyond every app's (`DECLARED_PERMISSIONS`). */
     permissions: permissionsSchema.optional(),

@@ -249,6 +249,18 @@ the same channels in process, through `ctx.services.channels`:
 - **`channel/derive { scope }`** → `{ channel }`: a room name only the
   app's code can work out (§6).
 
+**A package's apps** (added 2026-12-14, strut#1312): `channel/send` and
+`channel/derive` take `app` too, from a package's own code alone — a
+package step (its fence names the package), a step a page called whose
+type is the package's, or a workflow under its prefix. It names another
+app of the same package (`<pkg>/*`) or an app on this server whose
+`app.yaml` says `worker: <pkg>`; anything else is refused. So a review in
+the package's admin page reaches the worker's page, and a background
+workflow with no `ctx.app` (a schedule) reaches the package's own pages.
+An app that declares `worker: <pkg>` lets that package's code send into
+every channel it has and derive every name it derives: declaring the
+package trusts it.
+
 All three refuse to run without `ctx.app`, and a page calling them
 directly through `step_run` is refused (`NOT_A_PAGES` in
 `src/apps/tools.ts`): a page uses its host's socket, and a page that could
@@ -354,7 +366,9 @@ than that server.
   are unchanged. The host holds the socket. WebRTC is the exception (the
   last bullet).
 - A socket is bound to the app its ticket or `?app=` names; a step to its
-  `ctx.app`. Nothing reaches another app's channels.
+  `ctx.app`. Nothing reaches another app's channels, except a package's
+  own code reaching its package's apps and the apps that declare
+  `worker: <pkg>` (§5).
 - The sender is strut's stamp: the socket's actor from its ticket or
   credential, a client id strut assigned, or the code that sent it.
 - The audience gates the ticket; a name gates the room; an app's

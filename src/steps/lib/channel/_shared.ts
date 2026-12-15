@@ -60,11 +60,9 @@ export async function resolveChannelApp(
   if (!pkg) {
     throw new Error(`${type}: cross-app target "${target}" is only allowed from a step or workflow belonging to a package`);
   }
+  // Every version of an app shares its channels (channels.ts `channelAppKey`): only a preview label matters.
+  if (packagePrefixOf(target) === pkg) return { name: target, version: "" };
   const apps = (ctx.services as (Partial<StrutCapabilities> & AppsServices) | undefined)?.apps;
-  if (packagePrefixOf(target) === pkg) {
-    const found = await apps?.manifestOf(target).catch(() => null);
-    return { name: target, version: found?.version ?? "" };
-  }
   const found = await apps?.manifestOf(target).catch(() => null);
   if (found?.manifest.worker === pkg) {
     return { name: target, version: found.version };
