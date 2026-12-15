@@ -12,7 +12,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GraphBackend, LadybugBackend } from "./backend.js";
 import type { Embedder } from "./node-writer.js";
-import { PAGE_CALL, graphFor, graphView, parseGraphReaders, readerKindOf, type GraphReaders } from "./scope.js";
+import { PAGE_CALL, ScopeRefused, graphFor, graphView, parseGraphReaders, readerKindOf, scopedBackend, type GraphReaders, type PrivateDomains } from "./scope.js";
+import { checkedGraph } from "./raw-writes.js";
 import { RUN_STEP_FLOW } from "../run-step.js";
 import { readQuery } from "./query.js";
 import { setNamespace } from "./set-namespace.js";
@@ -430,5 +431,112 @@ describe("reader lists on Neo4j", { skip: neo4j.skip }, () => {
     await assert.rejects(readQuery(job, "MATCH (n) RETURN count(n) AS c"), /raw graph queries are off/);
     const builder = graphView(b, READERS, "builder");
     assert.equal((await readQuery(builder, "MATCH (n) RETURN count(n) AS c")).rowCount, 1);
+  });
+});
+
+describe("read-only / visitor graph backends with private domains", () => {
+  const privates: PrivateDomains = { all: () => new Map([["vault", "acme/vault"]]) };
+  const fakeSchemas = {
+    schema: async (type: string) => (type === "VaultItem" ? { domainLabels: ["Domain_vault"] } : { domainLabels: ["Domain_entity"] }),
+  };
+  const fakeReader = (seen: Array<unknown>) => {
+    const reader = {
+      withScope(scope: unknown) {
+        seen.push(scope);
+        return reader;
+      },
+      getNode: async (ref_id: string) => (ref_id === "vault-1" ? { ref_id, node_type: "VaultItem" } : null),
+      listNamespaces: async () => ["default"],
+    };
+    return reader;
+  };
+
+  it("scopedBackend() works on a visitor backend without nodes/edges writers when private domains exist", async () => {
+    const scopes: unknown[] = [];
+    const visitorBackend = {
+      kind: "neo4j" as const,
+      namespace: "default",
+      cfg: {},
+      schemas: fakeSchemas,
+      reader: fakeReader(scopes),
+      query: () => Promise.reject(new Error("raw graph queries are not available in the public view")),
+    } as unknown as GraphBackend;
+
+    const scoped = scopedBackend(visitorBackend, { namespaces: ["*"], private_domains: ["vault"] });
+    assert.equal(scoped.nodes, undefined);
+    assert.equal(scoped.edges, undefined);
+    assert.deepEqual(scopes, [{ exclude_domains: ["vault"] }]);
+
+    // Also via graphView() + graphFor(), the path steps take on a box with private domains.
+    const scopes2: unknown[] = [];
+    const viewed = graphView({ ...visitorBackend, reader: fakeReader(scopes2) } as unknown as GraphBackend, undefined, undefined, privates);
+    const forStep = graphFor(viewed, undefined);
+    assert.equal(forStep.nodes, undefined);
+    assert.equal(forStep.edges, undefined);
+    assert.deepEqual(scopes2, [{ exclude_domains: ["vault"] }]);
+  });
+
+  it("scopedBackend() still guards whichever writer is present when the other is absent", async () => {
+    const scopes: unknown[] = [];
+    let wroteNode = false;
+    let wroteEdge = false;
+    const nodesOnly = {
+      kind: "neo4j" as const,
+      namespace: "default",
+      cfg: {},
+      schemas: fakeSchemas,
+      reader: fakeReader(scopes),
+      nodes: { write: async () => ((wroteNode = true), { ref_id: "ok" }) },
+      query: async () => [],
+    } as unknown as GraphBackend;
+
+    const scopedNodes = scopedBackend(nodesOnly, { namespaces: ["*"], private_domains: ["vault"] });
+    assert.equal(scopedNodes.edges, undefined);
+    await assert.rejects(() => scopedNodes.nodes.write({ type: "VaultItem", data: { name: "s" } }), ScopeRefused);
+    assert.equal(wroteNode, false);
+    await scopedNodes.nodes.write({ type: "Concept", data: { name: "ok" } });
+    assert.equal(wroteNode, true);
+
+    const edgesOnly = {
+      kind: "neo4j" as const,
+      namespace: "default",
+      cfg: {},
+      schemas: fakeSchemas,
+      reader: fakeReader(scopes),
+      edges: { write: async () => ((wroteEdge = true), { ref_id: "e1" }) },
+      query: async () => [],
+    } as unknown as GraphBackend;
+
+    const scopedEdges = scopedBackend(edgesOnly, { namespaces: ["*"], private_domains: ["vault"] });
+    assert.equal(scopedEdges.nodes, undefined);
+    await assert.rejects(() => scopedEdges.edges.write({ edge: "LINKS", source_ref_id: "vault-1", target_ref_id: "other" }), ScopeRefused);
+    assert.equal(wroteEdge, false);
+    await scopedEdges.edges.write({ edge: "LINKS", source_ref_id: "other-1", target_ref_id: "other-2" });
+    assert.equal(wroteEdge, true);
+  });
+
+  it("checkedGraph() wraps a visitor backend without nodes/edges/tx cleanly, with or without private domains", async () => {
+    const scopes: unknown[] = [];
+    const visitorBackend = {
+      kind: "neo4j" as const,
+      namespace: "default",
+      cfg: {},
+      schemas: fakeSchemas,
+      reader: fakeReader(scopes),
+      query: () => Promise.reject(new Error("raw graph queries are not available in the public view")),
+    } as unknown as GraphBackend;
+
+    const plainChecked = checkedGraph(visitorBackend, undefined);
+    assert.equal(plainChecked.nodes, undefined);
+    assert.equal(plainChecked.edges, undefined);
+    assert.equal(plainChecked.tx, undefined);
+    await assert.rejects(() => plainChecked.query("MATCH (n) RETURN n"), /raw graph queries are not available in the public view/);
+
+    const viewed = graphView(visitorBackend, undefined, undefined, privates);
+    const privateChecked = checkedGraph(viewed, undefined);
+    assert.equal(privateChecked.nodes, undefined);
+    assert.equal(privateChecked.edges, undefined);
+    assert.equal(privateChecked.tx, undefined);
+    await assert.rejects(() => privateChecked.query("MATCH (n) RETURN n"), /raw graph queries are not available in the public view/);
   });
 });
