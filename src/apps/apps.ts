@@ -388,6 +388,13 @@ export interface AppsCapability {
    *  before ./objects.ts) and drop the directories no longer kept: a boot
    *  step. A directory whose files no longer match its version is left alone. */
   compact(): Promise<{ recorded: number; evicted: number; mismatched: string[] }>;
+  /** Build again each live page that is behind an installed app it imports
+   *  (`stale`): at boot, where a strut release brings a new strut/views, and
+   *  with `importing` once that app was published. The version stays, as a
+   *  seed's does; a page that no longer builds keeps the document it has,
+   *  and the versions older releases name are left alone. `stopped` ends it
+   *  between pages. */
+  rebuildStale(opts?: { importing?: string; stopped?: () => boolean }): Promise<{ rebuilt: string[]; failed: string[] }>;
   /** Pin the app as a tab a host shows (`AppMetadata.pinned`), or unpin it.
    *  A tab is what people use, so pinning an app that follows latest also
    *  HOLDS it at the version it shows (plans/app-releases.md, ruled
@@ -1115,6 +1122,40 @@ export function createApps(deps: AppsDeps): AppsCapability {
         evicted += await evict(name);
       }
       return { recorded, evicted, mismatched };
+    },
+
+    async rebuildStale({ importing, stopped } = {}) {
+      const rebuilt: string[] = [];
+      const failed: string[] = [];
+      const again = async (name: string, version: string): Promise<void> => {
+        const at = await workspace.materializeAppVersion(name, version).catch(() => null);
+        if (!at) return; // deleted since it was listed
+        await withLock(`app-version:${at.path}`, async () => {
+          // No build: a folder no longer kept, made and built when it is next read (`ensure`).
+          const build = await readBuildInfo(at.path);
+          if (!build || (importing && !build.imports.some((i) => i.name === importing))) return;
+          const now = await Promise.all(build.imports.map((i) => workspace.getApp(i.name, i.pinned ? i.version : undefined).catch(() => null)));
+          // One that is gone leaves nothing to build the page with.
+          if (now.some((a) => !a) || now.every((a, i) => a!.hash === build.imports[i]!.hash)) return;
+          const tmp = join(dirname(at.path), `.rebuild-${version}-${process.pid}-${Date.now()}`);
+          try {
+            await copyAppDir(at.path, tmp, { dist: false });
+            const built = await buildApp(tmp, buildDeps(name));
+            if (!built.ok) throw new Error(built.errors.join("; "));
+            if (built.hash !== at.hash) throw new Error("its files no longer match the version");
+            await rename(join(at.path, "dist"), join(tmp, ".was"));
+            await rename(join(tmp, "dist"), join(at.path, "dist"));
+            rebuilt.push(`${name}@${version}`);
+          } finally {
+            await rm(tmp, { recursive: true, force: true });
+          }
+        });
+      };
+      for (const { name, activeVersion } of await workspace.listApps()) {
+        if (stopped?.()) break;
+        await again(name, activeVersion).catch((err) => failed.push(`${name}@${activeVersion}: ${err instanceof Error ? err.message : String(err)}`));
+      }
+      return { rebuilt, failed };
     },
 
     async pin(name, pinned, opts) {
