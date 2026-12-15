@@ -125,6 +125,10 @@ export function AppHost(props: {
   /** The host client asked to suppress the visitor's account overlay widget
    *  (`?account=none`). */
   noAccount?: boolean;
+  /** Called whenever a visitor signs in or out (from the app's silent/interactive
+   *  sign-in or the account widget), so the outer host can re-resolve per-visitor
+   *  draft version overrides. */
+  onVisitorSession?: () => void;
 }) {
   const words = useHostWords();
   const app = props.app;
@@ -179,8 +183,8 @@ export function AppHost(props: {
   const [visitorActor, setVisitorActor] = useState<string | undefined>(undefined);
   const [hostWalletName, setHostWalletName] = useState<string | null | undefined>(undefined);
   const [linkSafetyDismissed, setLinkSafetyDismissed] = useState(false);
-  const handlers = useRef({ onMessage: props.onMessage, onNavigate: props.onNavigate, onReady: props.onReady });
-  handlers.current = { onMessage: props.onMessage, onNavigate: props.onNavigate, onReady: props.onReady };
+  const handlers = useRef({ onMessage: props.onMessage, onNavigate: props.onNavigate, onReady: props.onReady, onVisitorSession: props.onVisitorSession });
+  handlers.current = { onMessage: props.onMessage, onNavigate: props.onNavigate, onReady: props.onReady, onVisitorSession: props.onVisitorSession };
   const inputKey = props.toolInput ? JSON.stringify(props.toolInput) : "";
   const toolInput = useRef(props.toolInput);
   toolInput.current = props.toolInput;
@@ -291,7 +295,10 @@ export function AppHost(props: {
           channels: { name: app.name, version: app.version, ...(app.peer ? { peer: app.peer } : {}) },
           handlers: {
             onInitialized: markReady,
-            onSession: () => setSessionTick((t) => t + 1),
+            onSession: () => {
+              setSessionTick((t) => t + 1);
+              handlers.current.onVisitorSession?.();
+            },
             // Host-side live video camera publishing: strut captures the camera,
             // publishes to LiveKit, and draws the local preview over the frame.
             onLiveVideo: setLiveVideo,
@@ -535,7 +542,10 @@ export function AppHost(props: {
           placement={account.placement}
           api={account.api}
           tick={sessionTick}
-          onSession={() => setRestart((n) => n + 1)}
+          onSession={() => {
+            setRestart((n) => n + 1);
+            handlers.current.onVisitorSession?.();
+          }}
           {...(from ? { from } : {})}
         />
       )}

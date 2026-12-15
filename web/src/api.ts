@@ -3,7 +3,7 @@ import { fileScopeOf, isPeerPath, type AccessedNode, type RunApp, type TokenUsag
 import { takeTicket } from "./ticket";
 import { vouchedEmbedOrigin } from "./embed";
 import { claimAnswerOf, type ClaimAnswer } from "./visitor-pay";
-import { setVisitorSession, signInWithKey, visitorSession } from "./visitor-signin";
+import { setVisitorSession, signInWithKey, visitorAuth, visitorSession } from "./visitor-signin";
 
 // Mount-path-agnostic API base. Derived at runtime from the app's own
 // script URL so the UI works whether strut is served at the root (`/`) or
@@ -339,6 +339,26 @@ export async function getPeople(actors: string[]): Promise<Record<string, { name
   const res = await apiFetch(`/people?${q}`);
   if (!res.ok) return null;
   return ((await res.json()) as { people: Record<string, { name?: string }> }).people;
+}
+
+/** One linked external account returned by `GET /people/accounts`. */
+export interface LinkedAccount {
+  account: string;
+  kind: string;
+  key: string;
+  address?: string;
+  name?: string;
+  host?: string;
+  at: number;
+}
+
+/** `GET /people/accounts`: the signed-in admin's linked external accounts
+ *  (e.g. Sphinx key); null when unavailable (non-admin or no actor). */
+export async function getMyAccounts(): Promise<LinkedAccount[] | null> {
+  const res = await apiFetch("/people/accounts");
+  if (!res.ok) return null;
+  const body = (await res.json()) as { links?: LinkedAccount[] };
+  return Array.isArray(body.links) ? body.links : [];
 }
 
 // ── Sign-in ticket ─────────────────────────────────────────────────────────
@@ -3422,7 +3442,7 @@ export interface PublicViewRecord {
   workflows: Array<{ name: string; runs?: boolean }>;
   steps: string[];
   types: string[];
-  apps: Array<{ name: string; reads?: string[]; domains?: string[] }>;
+  apps: Array<{ name: string; reads?: string[]; domains?: string[]; overrides?: Record<string, string> }>;
   runnable: PublicRunnable[];
   /** Who may sign in to the public apps (plans/app-repos.md §5); absent,
    *  every visitor is anonymous. */
@@ -3499,9 +3519,10 @@ export interface PublicAppInfo {
   /** Where its account widget sits by default (`app.yaml`'s `account:`). */
   account?: { corner?: string; style?: string };
 }
-/** A visitor's read: a plain `fetch`, no credential (`credentials: "omit"`). */
+/** A visitor's same-origin read: carries the visitor's session when signed in
+ *  so per-visitor draft version overrides resolve on this server. */
 async function publicFetch(path: string): Promise<Response> {
-  return fetch(`${BASE}${path}`, { credentials: "omit", cache: "no-cache" });
+  return fetch(`${BASE}${path}`, { credentials: "same-origin", headers: visitorAuth(false), cache: "no-cache" });
 }
 export async function getPublicApp(name: string): Promise<PublicAppInfo | null> {
   const res = await publicFetch(`/public/apps/${encodeURIComponent(name)}`);
