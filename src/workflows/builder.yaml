@@ -193,6 +193,7 @@ params:
     - graph/graph-get
     - graph/graph-search
     - graph/get-ontology
+    - graph/count
     - graph/query
     - job/list
     - job/get
