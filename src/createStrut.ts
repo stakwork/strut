@@ -2533,6 +2533,22 @@ export async function createStrut<TServices = unknown>(
     const tracked: Promise<unknown> = p.finally(() => journeysRecording.delete(tracked));
     journeysRecording.add(tracked);
   };
+  /** The live pages an imported app left behind, built again in the
+   *  background, one pass after another (`apps.rebuildStale`): all of them at
+   *  boot, then the ones importing an app just published. `close()` ends it. */
+  let pagesRebuilt: Promise<void> = Promise.resolve();
+  let pagesRebuildStop = false;
+  const rebuildStalePages = (importing?: string): void => {
+    pagesRebuilt = pagesRebuilt
+      .then(() => apps.rebuildStale({ ...(importing ? { importing } : {}), stopped: () => pagesRebuildStop }))
+      .then(
+        (r) => {
+          if (r.rebuilt.length) console.log(`[apps] built again, an app they import moved: ${r.rebuilt.join(", ")}`);
+          for (const f of r.failed) console.warn(`[apps] an app it imports moved, and it keeps its old build: ${f}`);
+        },
+        (err) => console.warn(`[apps] could not rebuild stale pages:`, err instanceof Error ? err.message : err),
+      );
+  };
   const apps: AppsCapability =
     ((services as Record<string, unknown>)["apps"] as AppsCapability | undefined) ??
     createApps({
@@ -2561,6 +2577,7 @@ export async function createStrut<TServices = unknown>(
             (err) => console.warn(`[claims] ${name}'s journeys were not recorded as its claims:`, err),
           ),
         );
+        rebuildStalePages(name);
       },
       manifests: appVersions,
       // Whether an app's package is opened here as a repository: what
@@ -13640,6 +13657,8 @@ export async function createStrut<TServices = unknown>(
     // the apps' journeys being recorded as their claims.
     await verifier?.close();
     while (journeysRecording.size) await Promise.allSettled([...journeysRecording]);
+    pagesRebuildStop = true;
+    await pagesRebuilt;
     parking.close();
     await serveBooted;
     await served?.close();
@@ -13761,6 +13780,8 @@ export async function createStrut<TServices = unknown>(
   await history?.start();
   // The follow-ups a dead process left (src/follow-ups.ts): looked at again now.
   followUps.start();
+  // The pages behind an app this boot's seeds moved (strut/views).
+  rebuildStalePages();
 
   // The first-boot installs (src/packages/boot.ts), last: after the seeds
   // (strut/views an app may import, the Concept roots a page may hang

@@ -176,6 +176,49 @@ describe("the apps capability", () => {
     assert.deepEqual([gone.missing, gone.stale, gone.files, gone.build], [true, true, [], null]);
   });
 
+  it("rebuildStale: a live page behind an app it imports is built again as the same version, held or not; a pinned import and an older release are left alone; one that no longer builds keeps its document", async () => {
+    const { apps, dataDir } = setup();
+    const ui = (text: string, name = "PILL") => ({ "app.yaml": "title: UI\n", "src/index.ts": `export const ${name} = "${text}";\n`, "src/App.tsx": "export default () => null;\n" });
+    const publish = async (name: string, files: Record<string, string>) => {
+      const r = await apps.publish(await writeApp(fresh(), files), name, { surface: "person" });
+      assert.ok(r.ok, r.ok ? "" : r.errors.join("\n"));
+      return r.version;
+    };
+    const page = (from: string, tag = "p") => app("title: Page\n", `import { PILL } from "${from}";\nexport default function App() { return <${tag}>{PILL}</${tag}>; }\n`);
+    const doc = (name: string, v = "v1") => readFile(join(dataDir, "apps", name, v, "dist", "index.html"), "utf8");
+
+    await publish("acme/ui", ui("pill-one"));
+    await publish("pinned", page("acme/ui@v1"));
+    await publish("apart", app("title: Apart\n"));
+    await publish("held", page("acme/ui"));
+    await apps.promote("held", "v1");
+    await publish("held", page("acme/ui", "b"));
+    await apps.promote("held", "v2");
+    assert.deepEqual(await apps.rebuildStale(), { rebuilt: [], failed: [] }, "nothing moved");
+
+    await publish("acme/ui", ui("pill-two"));
+    assert.deepEqual(await apps.rebuildStale({ importing: "acme/other" }), { rebuilt: [], failed: [] }, "only the pages importing that app");
+    assert.deepEqual(await apps.rebuildStale({ stopped: () => true }), { rebuilt: [], failed: [] });
+    const before = (await apps.get("held"))!;
+    assert.deepEqual(await apps.rebuildStale({ importing: "acme/ui" }), { rebuilt: ["held@v2"], failed: [] });
+    const held = (await apps.get("held"))!;
+    assert.deepEqual([held.version, held.hash, held.live, held.stale], ["v2", before.hash, "r2", false]);
+    assert.match(await doc("held", "v2"), /pill-two/);
+    assert.match(await doc("held", "v1"), /pill-one/, "a rollback serves what was live");
+    assert.match(await doc("pinned"), /pill-one/);
+
+    // The import drops what the page uses: the page it has stays.
+    await publish("acme/ui", ui("pill-three", "CHIP"));
+    const r = await apps.rebuildStale();
+    assert.deepEqual([r.rebuilt, r.failed.length], [[], 1]);
+    assert.match(r.failed[0]!, /^held@v2: .*PILL/);
+    assert.match(await doc("held", "v2"), /pill-two/);
+    assert.deepEqual((await readdir(join(dataDir, "apps", "held"))).filter((e) => e.startsWith(".rebuild")), [], "no build left behind");
+
+    await apps.delete("acme/ui");
+    assert.deepEqual(await apps.rebuildStale(), { rebuilt: [], failed: [] }, "the import is gone: nothing to build the page with");
+  });
+
   it("history: each source file stored once; the active version and the newest 5 keep their folder; an older one is restored and rebuilt on read; rollback to one restores it", async () => {
     const { ws, apps, dataDir } = setup();
     const dir = await writeApp(fresh(), { ...app("title: H\n"), "src/big.ts": `export const BIG = ${JSON.stringify("x".repeat(20_000))};\n` });
@@ -718,6 +761,33 @@ describe("the link rule in the app/* steps (src/links.ts)", () => {
 describe("the /apps routes", () => {
   const KEY = "apps-key";
   const auth = { headers: { authorization: `Bearer ${KEY}` } };
+
+  it("a page behind an app it imports is built again at boot, and once that app is published", async () => {
+    const dataDir = fresh("stale");
+    const workspace = new FileWorkspaceStore(dataDir);
+    const ui = (text: string) => ({ "app.yaml": "title: UI\n", "src/index.ts": `export const PILL = "${text}";\n`, "src/App.tsx": "export default () => null;\n" });
+    // Left behind while this strut was down: published with nothing to rebuild it.
+    const before = createApps({ workspace, kit, getRegistry: () => REGISTRY });
+    const importer = app("title: Importer\n", 'import { PILL } from "acme/ui";\nexport default function App() { return <p>{PILL}</p>; }\n');
+    for (const [name, files] of [["acme/ui", ui("pill-one")], ["importer", importer], ["acme/ui", ui("pill-two")]] as const) {
+      assert.ok((await before.publish(await writeApp(fresh(), files), name, { surface: "person" })).ok);
+    }
+    const doc = () => readFile(join(dataDir, "apps", "importer", "v1", "dist", "index.html"), "utf8").catch(() => "");
+    const shows = async (text: string) => {
+      for (const end = Date.now() + 30_000; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) if ((await doc()).includes(text)) return;
+      assert.fail(`the page never showed ${text}`);
+    };
+    assert.match(await doc(), /pill-one/);
+    const strut = await createStrut({ workspace, store: new MemoryRunStore(), kit, scheduler: false, enableChat: false, serveUi: false, views: false, earnings: false });
+    try {
+      await shows("pill-two");
+      const res = await strut.app.request("/apps", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "acme/ui", files: ui("pill-three") }) });
+      assert.equal(res.status, 201, await res.text());
+      await shows("pill-three");
+    } finally {
+      await strut.close();
+    }
+  });
 
   it("publish from a files map, read back, serve the document with its token, roll back, delete", async () => {
     const dataDir = fresh("http");
