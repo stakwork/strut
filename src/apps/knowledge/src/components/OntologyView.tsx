@@ -487,12 +487,37 @@ function OntologyGraphCanvas({
   }, [layout.bands, layout.nodes, selectedType, connected]);
 
   const rfEdges = useMemo<Edge<OntologyEdgeData>[]>(() => {
+    const posById = new Map(layout.nodes.map((n) => [n.id, n]));
     return layout.edges.map((e) => {
       const touches = selectedType !== null && (e.source === selectedType || e.target === selectedType);
+      const src = posById.get(e.source);
+      const tgt = posById.get(e.target);
+      let sourceHandle = "right-source";
+      let targetHandle = "left-target";
+      if (src && tgt) {
+        if (e.source === e.target) {
+          sourceHandle = "right-source";
+          targetHandle = "top-target";
+        } else if (src.x < tgt.x) {
+          sourceHandle = "right-source";
+          targetHandle = "left-target";
+        } else if (src.x > tgt.x) {
+          sourceHandle = "left-source";
+          targetHandle = "right-target";
+        } else if (src.y <= tgt.y) {
+          sourceHandle = "bottom-source";
+          targetHandle = "top-target";
+        } else {
+          sourceHandle = "top-source";
+          targetHandle = "bottom-target";
+        }
+      }
       return {
         id: e.id,
         source: e.source,
         target: e.target,
+        sourceHandle,
+        targetHandle,
         type: "ontology",
         label: e.label,
         zIndex: touches ? 20 : 5,
@@ -504,7 +529,7 @@ function OntologyGraphCanvas({
         },
       };
     });
-  }, [layout.edges, selectedType]);
+  }, [layout.edges, layout.nodes, selectedType]);
 
   const onNodeClick = useCallback(
     (_: unknown, node: Node) => {
