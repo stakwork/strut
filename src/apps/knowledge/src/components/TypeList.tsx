@@ -36,6 +36,7 @@ export function TypeList({ type, selected, onSelect }: { type: string; selected:
         </div>
       )}
       {finding && within.data && !within.data.length && <p className="px-2 py-1 text-xs text-muted-foreground">Nothing in {name} matches “{term}”.</p>}
+      {!finding && !rows.length && <p className="px-2 py-1 text-xs text-muted-foreground">No {name} yet.</p>}
       {rows.map((n) => (
         <NodeRow key={n.ref_id} node={n} selected={n.ref_id === selected} onSelect={onSelect} showType={false} />
       ))}

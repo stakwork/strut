@@ -7,7 +7,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { conceptPagePath, useStrutClient, type StrutClient } from "@strut/kit";
 import { getEdges, getNeighbors, readLog, type GraphHit } from "strut/views";
 import { buildTree, conceptOf, TREE_TYPE, type Concept, type ConceptTree } from "./tree";
-import { groupLinks, isSystemType, orderTypes, typeDescription, type OntologyType } from "./ontology";
+import { groupLinks, orderTypes, typeDescription, type OntologyType } from "./ontology";
 import { buildRawOntology, type GetOntologyRawPayload, type RawOntologyData } from "./raw-ontology";
 import type { EditPayload, TypeSchema } from "./attributes";
 import { DREAM, type ClaimedConcept, type PendingChange } from "./learning";
@@ -64,20 +64,25 @@ function answer<T>(step: string, r: unknown): T {
 }
 
 export interface OntologyData {
-  /** Domain types holding at least one node, ordered for the sidebar. */
+  /** Every type in the ontology (including built-in and empty types), ordered for the sidebar and Types menu. */
   types: OntologyType[];
-  /** Every non-system domain type with its attribute schema (including empty types, for creation). */
+  /** Every type in the ontology with its attribute schema. */
   schemas: TypeSchema[];
 }
 
-/** The ontology: every domain type `graph/get-ontology` names (with attributes), counted with `graph/find`. */
+/** The ontology: every type `graph/get-ontology` names (with attributes), counted with `graph/find`. */
 export async function readOntology(client: StrutClient): Promise<OntologyData> {
   const o = answer<{
     node_types?: Record<string, Array<{ type: string; description?: string; attributes?: Record<string, string>; inherited_attributes?: Record<string, string>; kept_by?: string }>>;
   }>("graph/get-ontology", await client.run("graph/get-ontology", { include_attributes: true }));
+  const seen = new Set<string>();
   const raw = Object.values(o.node_types ?? {})
     .flat()
-    .filter((t) => !isSystemType(t.type));
+    .filter((t) => {
+      if (!t?.type || seen.has(t.type)) return false;
+      seen.add(t.type);
+      return true;
+    });
   const schemas: TypeSchema[] = raw
     .map((t) => {
       const attrs = { ...(t.attributes ?? {}) };
@@ -96,8 +101,12 @@ export async function readOntology(client: StrutClient): Promise<OntologyData> {
     .sort((a, b) => (a.type === TREE_TYPE ? -1 : b.type === TREE_TYPE ? 1 : a.type.localeCompare(b.type)));
   const counted = await Promise.all(
     raw.map(async (t) => {
-      const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
-      return { type: t.type, description: typeDescription(t.description), count: typeof r === "string" ? 0 : ((r as { total?: number }).total ?? 0) };
+      try {
+        const r = await client.run(FIND, { node_type: t.type, limit: 1, count: true });
+        return { type: t.type, description: typeDescription(t.description), count: typeof r === "string" ? 0 : ((r as { total?: number }).total ?? 0) };
+      } catch {
+        return { type: t.type, description: typeDescription(t.description), count: 0 };
+      }
     }),
   );
   return { types: orderTypes(counted), schemas };
@@ -207,7 +216,7 @@ export function useDeleteNode() {
   });
 }
 
-/** Search every domain type at once, or one (`type`); strut's own workflows, runs and jobs left out. */
+/** Search every type at once, or one (`type`). */
 export function useSearch(q: string, opts: { type?: string; limit?: number } = {}) {
   const client = useStrutClient();
   const text = q.trim();
@@ -218,9 +227,9 @@ export function useSearch(q: string, opts: { type?: string; limit?: number } = {
     queryFn: async () => {
       const hits = answer<GraphHit[]>(
         "graph/graph-search",
-        await client.run("graph/graph-search", { q: text, limit: opts.limit ?? 40, exclude_domains: "strut", ...(opts.type ? { type: opts.type } : {}) }),
+        await client.run("graph/graph-search", { q: text, limit: opts.limit ?? 40, ...(opts.type ? { type: opts.type } : {}) }),
       );
-      return (hits ?? []).filter((h) => !isSystemType(h.node_type));
+      return hits ?? [];
     },
   });
 }

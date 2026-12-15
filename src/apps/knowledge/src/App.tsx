@@ -32,7 +32,7 @@ import {
   visibleTrail,
   type SelectionHistory,
 } from "./lib/history";
-import { typePlural } from "./lib/ontology";
+import { isSystemType, typePlural } from "./lib/ontology";
 import { Tree } from "./components/Tree";
 import { TypeList } from "./components/TypeList";
 import { TypesMenu } from "./components/TypesMenu";
@@ -114,8 +114,8 @@ function Knowledge() {
   const ontology = useOntology();
   const types = ontology.data?.types ?? [];
   const schemas = ontology.data?.schemas ?? [];
-  /** The types a node may be made in: not one another package keeps to itself. */
-  const creatable = schemas.filter((s) => !s.keptBy);
+  /** The types a node may be made in: not a system type and not one another package keeps to itself. */
+  const creatable = schemas.filter((s) => !s.keptBy && !isSystemType(s.type));
   // The learning loop: the dream's changes waiting on a person, and the claims not held.
   const proposed = useChanges();
   const claimed = useClaimed();
