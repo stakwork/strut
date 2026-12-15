@@ -92,6 +92,8 @@ export interface LiveUpdate {
 export interface LiveItem {
   text: string;
   state: "todo" | "doing" | "done";
+  /** Carried over from an earlier turn of the job (job/status.ts `planUpdate`). */
+  earlier?: boolean;
 }
 
 /** A status update's checklist, what is whole of it; none when it has none. */
@@ -99,8 +101,8 @@ function checklist(u: LiveUpdate): LiveItem[] {
   const items = u.detail?.["items"];
   if (!Array.isArray(items)) return [];
   return items.flatMap((i): LiveItem[] => {
-    const { text, state } = (i ?? {}) as { text?: unknown; state?: unknown };
-    return typeof text === "string" && text && (state === "todo" || state === "doing" || state === "done") ? [{ text, state }] : [];
+    const { text, state, earlier } = (i ?? {}) as { text?: unknown; state?: unknown; earlier?: unknown };
+    return typeof text === "string" && text && (state === "todo" || state === "doing" || state === "done") ? [{ text, state, ...(earlier === true ? { earlier } : {}) }] : [];
   });
 }
 
