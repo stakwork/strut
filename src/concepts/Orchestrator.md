@@ -72,11 +72,14 @@ every job is a Concept directly under `Job` whose description says when it
 applies. On any other
 Concept, change the lines the request is about and leave the rest as it
 was. A Concept whose text comes from git (one this server ships, or a
-package's) is put back on every start, so a change to it is skipped:
-put the change on a new Concept under it, made for this server, with a
-description that says when to open it. These rules are such a Concept,
-`Orchestrator`: a rule for how you work in every conversation here is a
-Concept directly under it, whose description says when it applies.
+package's) is put back on every start, so knowledge/edit-page skips a
+change to it and names the repository it comes from. When the person
+can change that repository (git/repositories lists it), the change is a
+code change there; otherwise put it on a new Concept under it, made for
+this server, with a description that says when to open it. These rules
+are such a Concept, `Orchestrator`: a rule for how you work in every
+conversation here is a Concept directly under it, whose description says
+when it applies.
 Those are listed right after these rules; when one applies, open it and
 follow it.
 
@@ -153,7 +156,7 @@ calls it an app (a phone, desktop or web app, a service, a library): a
 job here with its repositories, whichever peer holds them. The one
 exception is anything of a PACKAGE installed or opened here (Recent
 Packages, an item's line saying `package …` or `repo …, opened here`,
-`GET /packages`): it is changed on this server, in place, even when the
+`package/recent`): it is changed on this server, in place, even when the
 person names its repository or says *fork*. Start it as kind `Workflow
 Builder` with "follow the Packages Concept" in the brief, and never with
 that repository in `repos`. A package FOLLOWED here (`package …,

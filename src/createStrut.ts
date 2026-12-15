@@ -1372,6 +1372,8 @@ export async function createStrut<TServices = unknown>(
   if (devSets && "sets" in devSets) console.log(`[concepts] dev: a change to strut's own pages is proposed into ${STRUT_CONCEPTS.dir} (${DEV_CONCEPTS_ENV}=1)`);
   else if (devSets && bootEnv()[DEV_CONCEPTS_ENV] === "1") console.log(`[concepts] ${DEV_CONCEPTS_ENV}=1 is not honoured: ${devSets.off}`);
   let reposForSources: Repos | undefined;
+  /** An installed package's home, set once the package doors are. */
+  let homeForSources: ((pkg: string) => Promise<PackageHome | undefined>) | undefined;
   /** Where a workflow's or step's name comes from — a package installed or
    *  opened here (src/packages/origin.ts) — set once the package doors are. */
   let packageOrigins: (() => Promise<Origin>) | undefined;
@@ -1381,6 +1383,8 @@ export async function createStrut<TServices = unknown>(
         dataDir,
         dev: devSets && "sets" in devSets ? devSets.sets : [],
         repos: () => reposForSources,
+        home: async (pkg) => homeForSources?.(pkg),
+        repository: strutRepository(),
         proposals: () => (services as Record<string, unknown>)["proposals"] as ProposalsCapability | undefined,
         ...(history ? { history } : {}),
       })
@@ -7640,6 +7644,11 @@ export async function createStrut<TServices = unknown>(
     }
     if (ref.startsWith("git+")) return { repository: refRepository(ref) };
     return { publisher: p.package.split("/")[0]! };
+  };
+  homeForSources = async (pkg) => {
+    const p = (await listInstalledPackages(packageDeps)).find((x) => x.package === pkg);
+    if (!p) return undefined;
+    return homeOf(p, p.source?.ref.startsWith("subscription:") ? await subscriptions.list([p]) : []);
   };
   app.put("/packages/subscriptions/:id", async (c) => {
     const body = await c.req.json<Record<string, unknown>>().catch(() => ({}) as Record<string, unknown>);
