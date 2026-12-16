@@ -74,18 +74,28 @@ The copy's `app.yaml` is theirs, rewritten:
   grants reach under their `worker:`, the copy grants ours:
   `stakwork/client/next` becomes `stakwork/stakwork/next`.
 - **Their other grants are relayed.** Their `grants.steps` and
-  `grants.workflows` are kept beside the copy, not in its `app.yaml`.
-- **Nothing else.** `sqlite`, `automations`, `data`, `hosts`, `wallet`,
-  `csp` (so the page loads from no host but ours), `tasks`, `admin` and
-  `workers` are dropped, and so is the `live-video` permission. A shared
-  state here would be every worker's at once.
+  `grants.workflows` are kept beside the copy, not in its `app.yaml`. The
+  graph steps a page grants are among them, so its graph reads and writes
+  are their graph's.
+- **Their database is relayed** (2026-12-16, Evan: "yes, relay the sqlite
+  calls too"). With `sqlite: true` in their grants, the copy's
+  `sqlite/query`, `sqlite/exec` and `sqlite/batch` run on their app's
+  database. The copy has none here. Their migrations run on their box at
+  their publish, so a version that adds a column works from the copy the
+  moment it is published there, before our copy follows. Every worker
+  reaches it as our one account there, so `:actor` in a statement is that
+  account, never the worker.
+- **Nothing else.** `automations`, `data`, `hosts`, `wallet`, `csp` (so
+  the page loads from no host but ours), `tasks`, `admin` and `workers`
+  are dropped, and so is the `live-video` permission. The copy's own
+  `sqlite` is off: a database here would be one nobody else reads.
 - **Their files alone.** The copy takes their app's files but `dist/`
   (built here), `journeys/` and `db/` (2026-12-15, Evan: "Yes, fix
   strut"). Their journeys are played on their box, in practice mode, and
   open apps of theirs: a build here checks that each app a journey opens is
   on this box, so cfj's Document Scanner, whose journey ends in cfj's
-  Documents app, never built on Stakwork's box. Their migrations would make
-  a database here that the copy cannot read (`sqlite` is dropped).
+  Documents app, never built on Stakwork's box. Their migrations are their
+  database's, which is on their box (above).
 
 Kept: title, description, icon, entry, screenshots, account and the other
 permissions (the camera).

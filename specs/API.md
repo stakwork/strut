@@ -5644,14 +5644,18 @@ page is served, and their box out of reach serves the copy here. The copy's
 `app.yaml` is theirs with its worker steps this server's (`worker:` the
 package that answers `human` here, each worker job their grants reach
 under their `worker:` granted as ours), and nothing that reaches out
-(`sqlite`, `automations`, `data`, `hosts`, `wallet`, `csp`, `tasks`, the
-`live-video` permission). Their files come over but `dist/` (built here),
-`journeys/` (played on their box; theirs open apps this server may not
-have) and `db/` (the copy has no database). A page whose code imports
+(`automations`, `data`, `hosts`, `wallet`, `csp`, `tasks`, the
+`live-video` permission; its own `sqlite` is off). Their files come over
+but `dist/` (built here), `journeys/` (played on their box; theirs open
+apps this server may not have) and `db/` (their database is theirs,
+below). A page whose code imports
 another app of theirs does not build here. The steps and workflows their app grants are
 RELAYED: the page's call of one runs on their box (`step_run` on its
 `/mcp`, with their app's identity), as this server's account there, for a
-signed-in caller alone, each a write against a visitor's limit. A file such
+signed-in caller alone, each a write against a visitor's limit. So is
+their app's own database when their app grants `sqlite: true`: the copy's
+`sqlite/*` calls run on it, migrated at their publish, and `:actor` there
+is this server's account, never the worker. A file such
 a call names by its `upload` (`{ name, mediaType?, upload }`, sent here in
 parts with `app/upload`, which runs here) is sent to their box first, in
 parts through their own `app/upload`, and the call names theirs; the call

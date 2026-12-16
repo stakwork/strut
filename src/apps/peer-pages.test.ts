@@ -56,7 +56,7 @@ describe("the copy's app.yaml", () => {
       worker: "stakwork/stakwork",
       grants: { workflows: [], steps: ["stakwork/stakwork/next", "stakwork/stakwork/withdraw", "stakwork/stakwork/save"], sqlite: false, automations: [] },
     });
-    assert.deepEqual(relay, { steps: theirs.grants.steps, workflows: ["title-online-check"], worker: "stakwork/client" });
+    assert.deepEqual(relay, { steps: theirs.grants.steps, workflows: ["title-online-check"], sqlite: true, worker: "stakwork/client" });
   });
 
   it("a glob over their worker grants each job it reaches; with no worker here, none", () => {
@@ -76,6 +76,11 @@ describe("the copy's app.yaml", () => {
     assert.equal(relayed(relay, "run/launch", { workflow: "nightly" }), false);
     assert.equal(relayed(relay, "stakwork/client/next", {}), false);
     assert.equal(relayed(relay, "graph/search", {}), false);
+    // Their own database, when their app grants one.
+    for (const type of ["sqlite/query", "sqlite/exec", "sqlite/batch"]) {
+      assert.equal(relayed(relay, type, { sql: "SELECT 1" }), true, type);
+      assert.equal(relayed({ ...relay, sqlite: false }, type, { sql: "SELECT 1" }), false, type);
+    }
   });
 
   it("finds every file a call names by an upload, wherever it is, and names theirs in its place", () => {
@@ -170,7 +175,7 @@ describe("the copy, kept fresh", () => {
     assert.equal(copied["worker"], "ours/work");
     assert.deepEqual(copied["grants"]["steps"], ["ours/work/next"]);
     assert.ok(!box.state.paths.some((p) => p.includes("/dist/") && !p.endsWith("index.html?t=Tv1")), "only the document of dist/ is read, for the identity");
-    assert.deepEqual(await pages.of("acme/scan", "v1"), { peer: "acme", app: "scan", version: "v1", relay: { steps: ["their/work/next", "their/own"], workflows: ["wf"], worker: "their/work" } });
+    assert.deepEqual(await pages.of("acme/scan", "v1"), { peer: "acme", app: "scan", version: "v1", relay: { steps: ["their/work/next", "their/own"], workflows: ["wf"], sqlite: false, worker: "their/work" } });
     // Within the minute their box is not asked.
     box.state.live = "v2";
     const asked = box.state.paths.length;
@@ -189,6 +194,29 @@ describe("the copy, kept fresh", () => {
     const again = createPeerPages({ file: join(root, "fresh.json"), fetch: box.fetch, apps, worker: () => "ours/work" });
     assert.equal((await again.of("acme/scan", "v1"))?.peer, "acme");
     assert.equal(await again.of("acme/scan", "v9"), undefined);
+  });
+
+  it("copies a version again when its record says nothing of their database (one written before it was kept)", async () => {
+    const box = theirBox();
+    const { apps, versions } = store();
+    let t = 0;
+    const file = join(root, "old.json");
+    const pages = createPeerPages({ file, fetch: box.fetch, apps, worker: () => "ours/work", now: () => t });
+    await pages.ensure("acme/scan", "acme");
+    assert.equal(versions.length, 1);
+    // As a copy before this change wrote it: no `sqlite`.
+    const rec = JSON.parse(await readFile(file, "utf8"));
+    delete rec.pages["acme/scan"].versions.v1.relay.sqlite;
+    await writeFile(file, JSON.stringify(rec));
+    t += PEER_PAGE_CHECK_MS;
+    const again = createPeerPages({ file, fetch: box.fetch, apps, worker: () => "ours/work", now: () => t });
+    await again.ensure("acme/scan", "acme");
+    assert.equal(versions.length, 2, "copied again");
+    assert.equal((await again.of("acme/scan", "v2"))?.relay.sqlite, false);
+    // And once the record says, not again.
+    t += PEER_PAGE_CHECK_MS;
+    await again.ensure("acme/scan", "acme");
+    assert.equal(versions.length, 2);
   });
 
   it("never replaces an app of ours that no copy made", async () => {
@@ -400,6 +428,27 @@ describe("a linked box's work page, served to a worker here", () => {
     assert.equal(who.result?.["actor"], "stakwork");
     assert.equal(who.result?.["said"], "hi");
     assert.deepEqual([who.result!["app"].name, who.result!["app"].version, who.result!["app"].peer], ["scan", "v1", undefined]);
+  });
+
+  it("the page's own database is theirs: its writes and reads run there, and a migration they publish later is there at once", async () => {
+    const worker = await keySignIn(req);
+    const wrote = await call(worker.token, "sqlite/exec", { sql: "INSERT INTO notes (text) VALUES (:text)", params: { text: "page one" } });
+    assert.equal(wrote.error, undefined);
+    const read = await call(worker.token, "sqlite/query", { sql: "SELECT text FROM notes" });
+    assert.equal(read.error, undefined);
+    assert.deepEqual(read.result!["rows"], [{ text: "page one" }]);
+    // There, not here: our copy has no database of its own.
+    assert.equal((await req(`/apps/${encodeURIComponent("bco/scan")}/data`, { headers: auth })).status, 404);
+    assert.equal((await there.app.request("/apps/scan/data", { headers: auth })).status, 200);
+    // They publish a version whose migration adds a column: our copy, still
+    // the version before, writes and reads it, since the database is theirs.
+    const v2 = await there.app.request("/apps", { method: "POST", headers: auth, body: JSON.stringify({ name: "scan", files: { ...page(2), "db/002_page.sql": "ALTER TABLE notes ADD COLUMN page INTEGER;\n" } }) });
+    assert.equal(v2.status, 201, await v2.clone().text());
+    assert.equal((await here.workspace.getApp("bco/scan"))?.version, "v1", "our copy is the version before");
+    assert.equal((await call(worker.token, "sqlite/exec", { sql: "INSERT INTO notes (text, page) VALUES ('page two', 2)" })).error, undefined);
+    assert.deepEqual((await call(worker.token, "sqlite/query", { sql: "SELECT text, page FROM notes ORDER BY page" })).result!["rows"], [{ text: "page one", page: null }, { text: "page two", page: 2 }]);
+    // Someone not signed in reaches no database.
+    assert.match((await call(undefined, "sqlite/query", { sql: "SELECT text FROM notes" })).error ?? "", /sign in first/);
   });
 
   it("a workflow their page grants launches and is read on their box", async () => {
