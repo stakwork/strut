@@ -35,7 +35,7 @@ import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROP
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { canvasGoalLink, goalStatusDot, goalsForJob, goalsForThread, parseChatSessions, parseGoalNode, parseStringList } from "./jamie/src/lib/goals.js";
 import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, foldEarlier, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
-import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
+import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -111,7 +111,7 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(senderLabel(undefined, "evan", { readOnly: true }), undefined);
   });
 
-  it("turnMarkers: subtle day dividers, 15-minute gap headers, and skipping hidden silent wake turns", () => {
+  it("turnMarkers: subtle day dividers, relative-only 15-minute gap headers, and skipping hidden silent wake turns", () => {
     const now = Date.parse("2026-12-16T11:52:00.000Z");
     const mkTurn = (runId: string, at: string, extra: Record<string, unknown> = {}) => ({
       turn: 0,
@@ -129,14 +129,18 @@ describe("strut/jamie — the pure parts", () => {
       mkTurn("r2", "2026-12-14T10:05:00.000Z", { prompt: "Day 1 quick follow-up" }),
       // Silent wake owned by carded job at 10:20: hidden, must not emit divider or reset gap clock
       mkTurn("r3", "2026-12-14T10:20:00.000Z", { wake: { job: "j1", runId: "rj1" }, text: "[silent]" }),
-      // 25 min after r2 on same day: 15-minute gap header
+      // 25 min after r2 on same day: 15-minute gap header (relative-only: "2d ago")
       mkTurn("r4", "2026-12-14T10:30:00.000Z", { prompt: "Day 1 later" }),
       // Next calendar day: day divider ("Yesterday"), no redundant gap header
-      mkTurn("r5", "2026-12-15T16:20:00.000Z", { prompt: "Day 2" }),
+      mkTurn("r5", "2026-12-15T10:00:00.000Z", { prompt: "Day 2" }),
+      // 20 min later on Yesterday (>24h before now): relative-only gap header ("1d ago")
+      mkTurn("r5b", "2026-12-15T10:20:00.000Z", { prompt: "Day 2 later" }),
       // Today first turn: day divider ("Today")
       mkTurn("r6", "2026-12-16T10:32:00.000Z", { prompt: "Today morning" }),
-      // Exactly 15 minutes later on Today: gap header
+      // Exactly 15 minutes later on Today: relative-only gap header ("1h ago")
       mkTurn("r7", new Date(Date.parse("2026-12-16T10:32:00.000Z") + GAP_HEADER_MS).toISOString(), { prompt: "Today +15m" }),
+      // 41 minutes later on Today (24m ago): relative-only gap header ("24m ago")
+      mkTurn("r8", "2026-12-16T11:28:00.000Z", { prompt: "Today recent" }),
     ];
     const carded = new Set(["j1"]);
     assert.equal(isTurnVisible(turns[2] as never, carded), false);
@@ -145,12 +149,27 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(markers[1]!.day, undefined);
     assert.equal(markers[1]!.gap, undefined, "5m gap gets no header");
     assert.deepEqual(markers[2], {}, "hidden silent wake gets no marker");
-    assert.ok(markers[3]!.gap && !markers[3]!.day, "25m same-day gap gets gap header");
+    assert.equal(markers[3]!.day, undefined);
+    assert.equal(markers[3]!.gap?.label, "2d ago", "25m same-day gap shows relative time only");
+    assert.ok(markers[3]!.gap?.exact.includes("2026"), "gap header keeps exact date/time tooltip");
     assert.equal(markers[4]!.day?.label, "Yesterday");
     assert.equal(markers[4]!.gap, undefined, "day change gets divider only");
-    assert.equal(markers[5]!.day?.label, "Today");
-    assert.equal(markers[5]!.gap, undefined);
-    assert.ok(markers[6]!.gap?.label.includes("ago"), "15m same-day gap gets relative + clock header");
+    assert.equal(markers[5]!.day, undefined);
+    assert.equal(markers[5]!.gap?.label, "1d ago", "yesterday gap shows relative time only");
+    assert.equal(markers[6]!.day?.label, "Today");
+    assert.equal(markers[6]!.gap, undefined);
+    assert.equal(markers[7]!.gap?.label, "1h ago", "15m same-day gap shows relative time only without clock suffix");
+    assert.equal(markers[8]!.gap?.label, "24m ago", "recent same-day gap shows relative time only without clock suffix");
+    assert.ok(!markers[8]!.gap?.label.includes("·"), "gap header omits clock separator");
+    assert.ok(markers[8]!.gap?.exact.includes("2026"), "recent gap header keeps exact date/time tooltip");
+  });
+
+  it("hasUserMessage: guards user bubble and timestamp against empty/missing prompt without attachments", () => {
+    assert.equal(hasUserMessage({ prompt: "ok think its live" }), true);
+    assert.equal(hasUserMessage({ attachments: [{ name: "a.png", mediaType: "image/png", size: 12, path: "a.png" }] }), true);
+    assert.equal(hasUserMessage({}), false, "missing prompt and attachments must not render a floating timestamp");
+    assert.equal(hasUserMessage({ prompt: "", attachments: [] }), false, "empty prompt and attachments render nothing");
+    assert.equal(hasUserMessage({ wake: true, prompt: "internal wake" }), false, "wake turns never render a user bubble");
   });
 
   it("conceptsReadBy: what a run READ, in order; a page it was only given or saw in a search is left out", () => {

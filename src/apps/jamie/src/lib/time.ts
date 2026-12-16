@@ -192,6 +192,12 @@ export function senderLabel(by: string | undefined, viewer: string | undefined, 
   return opts?.readOnly ? undefined : "Sent by you";
 }
 
+/** Whether a non-wake turn has visible user content (a prompt or attachments)
+ *  for a message bubble and its timestamp. */
+export function hasUserMessage(turn: Pick<ConversationTurn, "wake" | "prompt" | "attachments">): boolean {
+  return !turn.wake && (!!turn.prompt || !!turn.attachments?.length);
+}
+
 /** Whether a turn renders visible content in the thread (a silent wake owned
  *  by its job card renders nothing and should not trigger a dangling divider). */
 export function isTurnVisible(turn: ConversationTurn, carded: ReadonlySet<string>): boolean {
@@ -263,11 +269,10 @@ export function turnMarkers(
       }
     } else if (prevMs !== null && ms - prevMs >= GAP_HEADER_MS) {
       const rel = relativeTime(t.at, now, { timeZone });
-      const clock = formatClockTime(t.at, timeZone);
       const exact = formatExactDateTime(t.at, timeZone);
       const relLong = relativeTimeLong(t.at, now, timeZone);
-      if (rel && clock && exact && relLong) {
-        marker.gap = { at: t.at, label: `${rel} · ${clock}`, exact, relative: relLong };
+      if (rel && exact && relLong) {
+        marker.gap = { at: t.at, label: rel, exact, relative: relLong };
       }
     }
 

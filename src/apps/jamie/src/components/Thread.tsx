@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils";
 import { NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, turnEffort, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { goalsForThread } from "../lib/goals";
-import { formatDuration, formatExactDateTime, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
+import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
 import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns } from "../lib/trace";
 import type { ConversationTurn, WakeMark } from "../lib/types";
 import { useConversation, useConversationJobs, useEffortPick, useFork, useLinkedGoals, useModelPick, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
@@ -584,7 +584,7 @@ function Turn({
     <div className="flex flex-col gap-2 empty:hidden" data-testid="turn" data-run-id={turn.runId} data-status={turn.status}>
       {turn.wake ? (
         !wakeCarded(turn.wake, carded) && <WakeLine wake={turn.wake} at={turn.at} now={now} timeZone={timeZone} />
-      ) : (
+      ) : hasUserMessage(turn) ? (
         <div className="flex flex-col items-end gap-1">
           {turn.prompt && (
             <div data-chat-bubble="you" className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-primary px-3 py-2 text-sm text-primary-foreground shadow-sm">
@@ -601,7 +601,7 @@ function Turn({
             </div>
           ) : null}
         </div>
-      )}
+      ) : null}
       {working && (
         <div className="flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5" data-testid="working-card">
           <Loader2 className="size-3.5 animate-spin text-sky-600" />

@@ -235,6 +235,37 @@ describe("conversations: reads bounded by what is returned", () => {
     assert.equal((await c.launched("alice/t5", { runId: "r-t5", workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning: "low" })).reasoning, "high", "no lifetime known: held");
   });
 
+  it("a turn read between launched() and run.start keeps its prompt until the log flushes; wakes never leak prompts", async () => {
+    const store = new MemoryRunStore();
+    const live = new Set(["orchestrator/r-race", "orchestrator/r-wake"]);
+    const c = createConversations({
+      dataDir: dir,
+      store,
+      sessions: { turns: async () => [], list: async () => [] } as never,
+      getWorkflow: async () => ({ params: { wake: "w" } }) as never,
+      running: () => true,
+      liveState: (workflow, runId) => (live.has(`${workflow}/${runId}`) ? "running" : undefined),
+      artifactRefs: async () => undefined,
+    });
+    await c.launched("alice/race", { runId: "r-race", workflow: "orchestrator", actor: "alice", prompt: "ok think its live" });
+    // Before run.start or summary is written: both polls see the launched prompt.
+    const first = (await c.get({ session: "alice/race" }, { actor: "alice" }))!;
+    assert.equal(first.turns[0]!.status, "running");
+    assert.equal(first.turns[0]!.prompt, "ok think its live");
+    const second = (await c.get({ session: "alice/race" }, { actor: "alice" }))!;
+    assert.equal(second.turns[0]!.prompt, "ok think its live", "prompt stays available across polls until run.start flushes");
+    // Once run.start lands on disk, the run log becomes the source of truth.
+    const ev = (e: Partial<RunEvent>) => ({ ts: "2026-12-16T13:20:00.000Z", workflow: "orchestrator", runId: "r-race", ...e }) as RunEvent;
+    store.events.set("orchestrator/r-race", [ev({ type: "run.start", input: { prompt: "persisted prompt" } })]);
+    const flushed = (await c.get({ session: "alice/race" }, { actor: "alice" }))!;
+    assert.equal(flushed.turns[0]!.prompt, "persisted prompt");
+    // A wake turn read before run.start still reports wake: true and never a user prompt.
+    await c.launched("alice/race", { runId: "r-wake", workflow: "orchestrator", actor: "alice", wake: true, prompt: "internal wake text" });
+    const withWake = (await c.get({ session: "alice/race" }, { actor: "alice" }))!;
+    assert.equal(withWake.turns[0]!.wake, true);
+    assert.equal(withWake.turns[0]!.prompt, undefined);
+  });
+
   it("a turn read between its log's end and its summary is read again: its details come with the summary", async () => {
     const store = new MemoryRunStore();
     const c = createConversations({
