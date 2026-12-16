@@ -6,7 +6,7 @@
  * calls run on A as that worker with the peer named on `ctx.app`, and its
  * other calls run on B as A's link account.
  */
-import { after, before, describe, it } from "node:test";
+import { after, before, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -18,7 +18,7 @@ import { WorkspaceManager } from "../workspace.js";
 import { loadYaml } from "../yaml.js";
 import { existsSync } from "node:fs";
 import { UPLOADS_DIR, UPLOAD_PART_BYTES } from "../ai/attachments.js";
-import { copiedManifest, createPeerPages, identityIn, PEER_PAGE_CHECK_MS, relayed, uploadsNamed, withUploads, type PeerPagesDeps } from "./peer-pages.js";
+import { copiedFile, copiedManifest, createPeerPages, identityIn, PEER_PAGE_CHECK_MS, relayed, uploadsNamed, withUploads, type PeerPagesDeps } from "./peer-pages.js";
 
 const isRecord = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -95,6 +95,11 @@ describe("the copy's app.yaml", () => {
     assert.equal(config.photo.upload, "u2", "the call as sent is left as it was");
   });
 
+  it("takes their sources, and leaves out what is theirs alone: the build, the journeys, the database", () => {
+    for (const path of ["app.yaml", "src/App.tsx", "public/logo.png", "screenshots/one.png", "src/journeys/list.tsx", "src/db/rows.ts"]) assert.equal(copiedFile(path), true, path);
+    for (const path of ["dist/index.html", "journeys/scan-a-document.yaml", "journeys/personas.yaml", "journeys/fixtures/page.jpg", "db/001_notes.sql", "data.db"]) assert.equal(copiedFile(path), false, path);
+  });
+
   it("reads their identity off their document", () => {
     assert.equal(identityIn('<meta name="strut-app-token" content="app:scan@v2.a&amp;b">'), "app:scan@v2.a&b");
     assert.equal(identityIn("<html></html>"), undefined);
@@ -127,12 +132,15 @@ function theirBox() {
   return { state, fetch };
 }
 
-/** The app store as the copy writes it: each publish a version, what it published kept. */
+/** The app store as the copy writes it: each publish a version, what it
+ *  published kept; while `refuse.errors` is set, a publish does not build. */
 function store(existing?: string) {
   const versions: Array<{ yaml: string }> = [];
   let active = existing;
+  const refuse = { errors: undefined as string[] | undefined };
   const apps: PeerPagesDeps["apps"] = {
     async publish(dir) {
+      if (refuse.errors) return { ok: false, errors: refuse.errors };
       versions.push({ yaml: await readFile(join(dir, "app.yaml"), "utf8") });
       active = `v${versions.length + (existing ? 1 : 0)}`;
       return { ok: true, version: active, live: true };
@@ -144,7 +152,7 @@ function store(existing?: string) {
       return {};
     },
   };
-  return { apps, versions };
+  return { apps, versions, refuse };
 }
 
 describe("the copy, kept fresh", () => {
@@ -214,6 +222,59 @@ describe("the copy, kept fresh", () => {
     assert.match(((await pages.relay(page, { type: "their/own", config: {} })) as { error: string }).error, /acme could not be reached: fetch failed/);
   });
 
+  it("keeps a page's last failed copy, which of their versions, when and why, for that peer alone, until the copy here is their live version", async () => {
+    const box = theirBox();
+    const { apps, versions, refuse } = store();
+    let t = Date.parse("2026-12-15T10:00:00Z");
+    const at = () => new Date(t).toISOString();
+    const lines: string[] = [];
+    const file = join(root, "failed.json");
+    const pages = createPeerPages({ file, fetch: box.fetch, apps, worker: () => "ours/work", now: () => t, log: (l) => lines.push(l) });
+    const journey = 'journeys/scan-a-document.yaml: no app "documents" on this server';
+
+    // Their first version does not build here: no copy, and why.
+    refuse.errors = [journey];
+    await pages.ensure("acme/scan", "acme");
+    assert.equal(versions.length, 0);
+    assert.match(lines.join("\n"), /\[peer-pages\] acme\/scan: the copy of acme's scan@v1 did not build: journeys\/scan-a-document\.yaml: no app "documents" on this server/);
+    assert.deepEqual(await pages.list("acme"), [{ name: "acme/scan", app: "scan", failed: { version: "v1", at: at(), why: journey } }]);
+    assert.deepEqual(await pages.list("bolt"), [], "another peer's pages alone");
+    assert.equal(await pages.of("acme/scan", "v1"), undefined);
+
+    // It builds: the failure is over.
+    refuse.errors = undefined;
+    t += PEER_PAGE_CHECK_MS;
+    await pages.ensure("acme/scan", "acme");
+    assert.equal(versions.length, 1);
+    assert.deepEqual(await pages.list("acme"), [{ name: "acme/scan", app: "scan" }]);
+
+    // Their next version does not build: the copy here stays, and the failure names theirs.
+    box.state.live = "v2";
+    refuse.errors = ["src/App.tsx: broken", "src/b.ts: broken too"];
+    t += PEER_PAGE_CHECK_MS;
+    await pages.ensure("acme/scan", "acme");
+    assert.deepEqual((await pages.list("acme"))[0]?.failed, { version: "v2", at: at(), why: "src/App.tsx: broken; src/b.ts: broken too" });
+    assert.ok(await pages.of("acme/scan", "v1"), "the copy here stays");
+    // Kept across a restart.
+    const again = createPeerPages({ file, fetch: box.fetch, apps, worker: () => "ours/work" });
+    assert.deepEqual((await again.list("acme"))[0]?.failed?.version, "v2");
+
+    // Their box out of reach: no version to name.
+    box.state.down = true;
+    t += PEER_PAGE_CHECK_MS;
+    await pages.ensure("acme/scan", "acme");
+    assert.deepEqual((await pages.list("acme"))[0]?.failed, { at: at(), why: "fetch failed" });
+
+    // Back, with the copied version live again: nothing to copy, and the failure is over.
+    box.state.down = false;
+    box.state.live = "v1";
+    t += PEER_PAGE_CHECK_MS;
+    await pages.ensure("acme/scan", "acme");
+    assert.equal(versions.length, 1);
+    assert.deepEqual(await pages.list("acme"), [{ name: "acme/scan", app: "scan" }]);
+    assert.deepEqual(await createPeerPages({ file, fetch: box.fetch, apps, worker: () => "ours/work" }).list("acme"), [{ name: "acme/scan", app: "scan" }]);
+  });
+
   it("relays a call with their identity, and answers their refusal as an error", async () => {
     const box = theirBox();
     const { apps } = store();
@@ -269,9 +330,17 @@ const OURS: Record<string, string> = {
   "strut.yaml": "package: stak/work\nversion: 0.1.0\nprovides:\n  human:\n    ask: ask\n    settled: settled\n  worker: [next, me, history]\n",
   "steps/ask.ts": step("stak/work/ask", "", `return { status: "none" };`),
   "steps/settled.ts": step("stak/work/settled", "", `return { settled: false };`),
+  // What it reads of a linked box's pages here.
+  "steps/pages.ts": step("stak/work/pages", 'effect: "read",', `return { pages: await ctx.services.peerPages?.list(cfg.peer) ?? null, reads: "peerPageReads" in ctx.services };`),
   ...Object.fromEntries(
     ["next", "me", "history"].map((job) => [`steps/${job}.ts`, step(`stak/work/${job}`, "worker: true,", `return { job: ${JSON.stringify(job)}, actor: ctx.actor ?? null, app: ctx.app ?? null };`)]),
   ),
+};
+
+/** Another package of ours, which does not answer `human`. */
+const OTHER: Record<string, string> = {
+  "strut.yaml": "package: else/look\nversion: 0.1.0\n",
+  "steps/pages.ts": step("else/look/pages", 'effect: "read",', `return { peerPages: "peerPages" in ctx.services, reads: "peerPageReads" in ctx.services };`),
 };
 
 /** Their page: a work page on their worker package, with a step and a workflow of its own. */
@@ -290,6 +359,10 @@ const page = (n: number) => ({
     "",
   ].join("\n"),
   "src/App.tsx": `export default function App() { return <p>scanner ${n}</p>; }\n`,
+  // Theirs alone: a journey that ends in their Documents app, which our box
+  // does not have, and their database's migrations.
+  "journeys/scan-a-document.yaml": "claim: A worker scans a page and finds it in Documents\nsteps:\n  - open: .\n  - open: documents\n",
+  "db/001_notes.sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT);\n",
 });
 
 async function writeTree(dir: string, files: Record<string, string>): Promise<string> {
@@ -320,6 +393,9 @@ describe("a linked box's work page, served to a worker here", () => {
     const theirReq = (path: string, init: RequestInit = {}) => there.app.request(`http://theirs.test${path}`, init);
     assert.equal((await theirReq("/packages/install", { method: "POST", headers: auth, body: JSON.stringify({ ref: `file:${await writeTree(join(root, "src", "theirs"), THEIRS)}` }) })).status, 201);
     await there.workspace.publishWorkflow("title-check", "v1", { steps: [{ id: "check", type: "pack", config: { page: "{{ input.page }}", online: false } }] });
+    // Their Documents app, which their page's journey ends in: on their box alone.
+    const documents = await theirReq("/apps", { method: "POST", headers: auth, body: JSON.stringify({ name: "documents", files: { "app.yaml": "title: Documents\n", "src/App.tsx": "export default function App() { return <p>Documents</p>; }\n" } }) });
+    assert.equal(documents.status, 201, await documents.clone().text());
     const published = await theirReq("/apps", { method: "POST", headers: auth, body: JSON.stringify({ name: "scan", files: page(1) }) });
     assert.equal(published.status, 201, await published.clone().text());
     // The link: a person token for the apps alone, minted there for our account.
@@ -361,6 +437,15 @@ describe("a linked box's work page, served to a worker here", () => {
     assert.deepEqual(rec?.manifest.grants, { workflows: [], steps: ["stak/work/next", "stak/work/me", "stak/work/history"], sqlite: false, automations: [] });
     assert.equal(rec?.manifest.csp, undefined);
     assert.equal(rec?.publisher, "peer:bco");
+    // Their journey (which opens an app we don't have) and their migrations stayed theirs.
+    const filesOf = async (strut: Strut, name: string) =>
+      ((await (await strut.app.request(`/apps/${encodeURIComponent(name)}/v1/files`, { headers: auth })).json()) as { files: string[] }).files;
+    const theirs = await filesOf(there, "scan");
+    assert.ok(theirs.includes("journeys/scan-a-document.yaml") && theirs.includes("db/001_notes.sql"), theirs.join(", "));
+    const ours = await filesOf(here, "bco/scan");
+    assert.ok(ours.includes("src/App.tsx"), ours.join(", "));
+    assert.deepEqual(ours.filter((f) => f.startsWith("journeys/") || f.startsWith("db/")), []);
+    assert.equal(await here.workspace.getApp("documents").catch(() => null), null, "and their Documents app is nowhere here");
   });
 
   it("a worker call runs here, as the signed-in worker, with the peer on ctx.app", async () => {
@@ -463,6 +548,57 @@ describe("a linked box's work page, served to a worker here", () => {
       assert.match(refused.error ?? "", /step_run refused: run\/launch \(x\.pdf\): no upload/);
     }
     assert.deepEqual([await callsThere("app/upload"), await callsThere("run/launch")], [partsBefore, launchesBefore]);
+  });
+
+  it("a page of theirs that does not build here: no copy, and the package that answers human reads why, for that peer alone, until a good copy", async () => {
+    const theirReq = (path: string, init: RequestInit = {}) => there.app.request(`http://theirs.test${path}`, init);
+    const publishThere = async (name: string, files: Record<string, string>) => {
+      const res = await theirReq("/apps", { method: "POST", headers: auth, body: JSON.stringify({ name, files }) });
+      assert.equal(res.status, 201, await res.clone().text());
+    };
+    // Their page imports a kit of theirs (plans/apps.md §3.4), which this box does not have.
+    await publishThere("bco/ui", { "app.yaml": "title: UI\n", "src/index.ts": 'export const PILL = "theirs";\n', "src/App.tsx": "export default () => null;\n" });
+    await publishThere("ledger", { "app.yaml": "title: Ledger\n", "src/App.tsx": 'import { PILL } from "bco/ui";\nexport default function App() { return <p>{PILL}</p>; }\n' });
+    const view = await req("/public-view", { method: "PUT", headers: auth, body: JSON.stringify({ apps: [{ name: "bco/scan", peer: "bco" }, { name: "bco/ledger", peer: "bco" }], visitors: { signIn: ["key"] } }) });
+    assert.equal(view.status, 200, await view.clone().text());
+    assert.equal((await req("/public/apps/bco/ledger")).status, 404, "no copy");
+
+    const run = async (type: string, config: Record<string, unknown>) => {
+      const res = await req(`/steps/${type}/run`, { method: "POST", headers: auth, body: JSON.stringify({ config }) });
+      const out = (await res.json()) as { status: string; output?: any; error?: { message?: string } };
+      assert.equal(out.status, "success", JSON.stringify(out.error));
+      return out.output;
+    };
+    const read = await run("stak/work/pages", { peer: "bco" });
+    assert.equal(read.reads, false, "the server's own read is never on a package's bag");
+    assert.deepEqual(
+      read.pages.map((p: any) => ({ ...p, ...(p.failed ? { failed: { ...p.failed, at: typeof p.failed.at } } : {}) })),
+      [
+        { name: "bco/ledger", app: "ledger", failed: { version: "v1", at: "string", why: read.pages[0].failed.why } },
+        { name: "bco/scan", app: "scan" },
+      ],
+    );
+    assert.match(read.pages[0].failed.why, /^src\/App\.tsx:1: "bco\/ui" is not in the app kit/);
+    assert.ok(Math.abs(Date.parse(read.pages[0].failed.at) - Date.now()) < 60_000);
+    assert.deepEqual((await run("stak/work/pages", { peer: "elsewhere" })).pages, []);
+
+    // A package that does not answer human has none of it.
+    assert.equal((await req("/packages/install", { method: "POST", headers: auth, body: JSON.stringify({ ref: `file:${await writeTree(join(root, "src", "other"), OTHER)}` }) })).status, 201);
+    assert.deepEqual(await run("else/look/pages", {}), { peerPages: false, reads: false });
+
+    // Their next version builds here: once the minute is past, it is copied, and the failure is over.
+    await publishThere("ledger", { "app.yaml": "title: Ledger\n", "src/App.tsx": "export default function App() { return <p>ledger</p>; }\n" });
+    mock.timers.enable({ apis: ["Date"], now: Date.now() + PEER_PAGE_CHECK_MS + 1_000 });
+    try {
+      const info = await req("/public/apps/bco/ledger");
+      assert.equal(info.status, 200, await info.clone().text());
+    } finally {
+      mock.timers.reset();
+    }
+    assert.deepEqual((await run("stak/work/pages", { peer: "bco" })).pages, [
+      { name: "bco/ledger", app: "ledger" },
+      { name: "bco/scan", app: "scan" },
+    ]);
   });
 
   it("their box down: the page and its worker calls still work here, and only the relayed calls fail", async () => {

@@ -7,7 +7,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tansta
 import { conceptPagePath, useStrutClient, type StrutClient } from "@strut/kit";
 import { getEdges, getNeighbors, readLog, type GraphHit } from "strut/views";
 import { buildTree, conceptOf, TREE_TYPE, type Concept, type ConceptTree } from "./tree";
-import { groupLinks, orderTypes, typeDescription, type OntologyType } from "./ontology";
+import { groupEdgeTypes, groupLinks, orderTypes, typeDescription, type OntologyEdgeType, type OntologyType } from "./ontology";
 import { buildRawOntology, type GetOntologyRawPayload, type RawOntologyData } from "./raw-ontology";
 import type { EditPayload, TypeSchema } from "./attributes";
 import { DREAM, type ClaimedConcept, type PendingChange } from "./learning";
@@ -66,15 +66,18 @@ function answer<T>(step: string, r: unknown): T {
 export interface OntologyData {
   /** Every type in the ontology (including built-in and empty types), ordered for the sidebar and Types menu. */
   types: OntologyType[];
+  /** Every unique edge type in the ontology with its source -> target triples, sorted alphabetically. */
+  edgeTypes: OntologyEdgeType[];
   /** Every type in the ontology with its attribute schema. */
   schemas: TypeSchema[];
 }
 
-/** The ontology: every type `graph/get-ontology` names (with attributes), counted with `graph/find`. */
+/** The ontology: every type `graph/get-ontology` names (with attributes and edges), counted with `graph/find`. */
 export async function readOntology(client: StrutClient): Promise<OntologyData> {
   const o = answer<{
     node_types?: Record<string, Array<{ type: string; description?: string; attributes?: Record<string, string>; inherited_attributes?: Record<string, string>; kept_by?: string }>>;
-  }>("graph/get-ontology", await client.run("graph/get-ontology", { include_attributes: true }));
+    edges?: Array<{ edge_type: string; source_type: string; target_type: string }>;
+  }>("graph/get-ontology", await client.run("graph/get-ontology", { include_attributes: true, include_edges: true }));
   const seen = new Set<string>();
   const raw = Object.values(o.node_types ?? {})
     .flat()
@@ -109,7 +112,7 @@ export async function readOntology(client: StrutClient): Promise<OntologyData> {
       }
     }),
   );
-  return { types: orderTypes(counted), schemas };
+  return { types: orderTypes(counted), edgeTypes: groupEdgeTypes(o.edges ?? []), schemas };
 }
 
 export function useOntology() {

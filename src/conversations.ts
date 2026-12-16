@@ -639,6 +639,10 @@ export function createConversations(deps: ConversationsDeps): Conversations {
   };
   /** The rev of each record written in this process: `wait` polls it. */
   const revs = new Map<string, number>();
+  /** Prompts of newly launched turns until `run.start` / summary flushes to
+   *  disk: `launched()` bumps `rev` before `runWorkflow()` writes `run.start`,
+   *  so a poll waking in that window still reads the person's message. */
+  const launchedPrompts = new Map<string, string>();
   /** Settled turns, read once: a settled run never changes. Proposals are
    *  read each time (a person decides them later). */
   const settled = new Map<string, Omit<ConversationTurn, "turn" | "proposals">>();
@@ -962,13 +966,16 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     const woken = mark && ended ? await wakeJobsOf(mark) : undefined;
     const delivered = woken?.delivered;
     const concepts = runConcepts(events);
+    const inputPrompt = typeof input?.["prompt"] === "string" ? input["prompt"] : undefined;
+    const prompt = inputPrompt ?? (!summary && !start ? launchedPrompts.get(key) : undefined);
+    if (summary || start) launchedPrompts.delete(key);
     const turn: Omit<ConversationTurn, "turn" | "proposals"> = {
       runId: t.runId,
       workflow: t.workflow,
       at: t.at,
       ...(t.by ? { by: t.by } : {}),
       status: ended ?? deps.liveState(t.workflow, t.runId) ?? t.status ?? "stale",
-      ...(t.wake || mark ? { wake: mark ?? (true as const) } : typeof input?.["prompt"] === "string" ? { prompt: input["prompt"] } : {}),
+      ...(t.wake || mark ? { wake: mark ?? (true as const) } : prompt !== undefined ? { prompt } : {}),
       ...(delivered?.length ? { delivered } : {}),
       ...(woken?.asked ? { wakeAsked: true as const } : {}),
       ...(attachments?.length ? { attachments } : {}),
@@ -1028,6 +1035,11 @@ export function createConversations(deps: ConversationsDeps): Conversations {
           const agent = !next.turns.length && typeof t.agent === "string" ? t.agent.trim() : "";
           if (agent) next.agent = agent;
           next.turns.push({ runId: t.runId, workflow: t.workflow, at: now, ...(by ? { by } : {}), ...(t.wake ? { wake: true as const } : {}) });
+          if (!t.wake && typeof t.prompt === "string") {
+            const key = `${t.workflow}/${t.runId}`;
+            if (launchedPrompts.size >= TURN_CACHE_MAX) launchedPrompts.delete(launchedPrompts.keys().next().value!);
+            launchedPrompts.set(key, t.prompt);
+          }
           next.updatedAt = now;
           if (!next.title && !next.renamed && !t.wake) next.title = titleOf(t.prompt);
           if (!next.viewers.includes(by ?? "")) next.viewers.push(by ?? "");

@@ -14,8 +14,11 @@
  * other grants, steps and workflows, are RELAYED, kept beside the copy and
  * never in it. A call the page makes to one of those runs on their box,
  * over the link, as this box's account there (`relay`): the customer's own
- * logic stays theirs. Nothing else of theirs comes over: no database, no
- * graph types, no host it may load from.
+ * logic stays theirs. Nothing else of theirs comes over: no database (its
+ * file or its migrations), no graph types, no host it may load from, and
+ * no journeys (`copiedFile`): theirs open apps of their box, in practice
+ * mode there, and a journey naming an app this box does not have fails the
+ * copy's build.
  * A file a relayed call names by its `upload` (sent here in parts first,
  * `app/upload` running here) is sent to their box the same way, through
  * their own `app/upload`, and the call names theirs (`uploadsNamed`,
@@ -30,6 +33,12 @@
  * minute per page, when a worker opens it (`ensure`); a version not copied
  * yet is copied before the page is served. Their box out of reach, the copy
  * here is served, and only the relayed calls fail.
+ *
+ * A copy that fails is kept in the record too, the last one per page
+ * (`failed`: which of their versions, when, and why), until the copy here
+ * is their live version again. The package that answers `human` here reads
+ * one peer's pages with it (`list`, bound by its fence as
+ * `ctx.services.peerPages`), so the customer whose page it is can be told.
  */
 import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -39,6 +48,7 @@ import { globToRegExp } from "../closure.js";
 import type { PeerFetchInit } from "../peers.js";
 import { dumpYaml, loadYaml } from "../yaml.js";
 import { DOCUMENT_FILE, TOKEN_META } from "./build.js";
+import { MIGRATIONS_DIR } from "./data.js";
 import { writeAppFiles } from "./files.js";
 import { MANIFEST_FILE } from "./manifest.js";
 
@@ -69,6 +79,37 @@ export interface PeerPage {
   /** Its version there. */
   version: string;
   relay: PeerRelay;
+}
+
+/** The last copy of a page that failed, until the copy here is their live version. */
+export interface CopyFailure {
+  /** Their version it was copying; absent when their box could not be asked which. */
+  version?: string;
+  /** When (ISO). */
+  at: string;
+  /** Why: a build's own errors, or what went wrong. */
+  why: string;
+}
+
+/** A page of one peer's here, as the package that answers `human` reads it. */
+export interface PeerPageListed {
+  /** Its name here (`<peer>/<app>`). */
+  name: string;
+  /** Its name on their box. */
+  app: string;
+  failed?: CopyFailure;
+}
+
+/** On the server's bag: one peer's pages here, for the package `pkg` if it
+ *  answers `human` here (refused otherwise). The fence hands that package
+ *  `PeerPagesRead`, bound to it, and takes this off every step's bag. */
+export interface PeerPagesReads {
+  list(pkg: string, peer: string): Promise<PeerPageListed[]>;
+}
+
+/** `ctx.services.peerPages`, as the package that answers `human` holds it. */
+export interface PeerPagesRead {
+  list(peer: string): Promise<PeerPageListed[]>;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -144,11 +185,36 @@ export function withUploads(value: unknown, moved: ReadonlyMap<string, string>):
 /** A relayed call refused here, its reason as the page reads it. */
 class RelayRefused extends Error {}
 
+/** The folders of their app's files a copy leaves out (`copiedFile`):
+ *  `dist/`, which is built here; `journeys/`, theirs to play on their box,
+ *  whose journeys open apps of theirs (a build here checks each is on this
+ *  box, and refuses the copy); and `db/`, the migrations of a database the
+ *  copy has none of (`sqlite` is dropped). */
+const NOT_COPIED = ["dist", "journeys", MIGRATIONS_DIR] as const;
+
+/** Is this file of their app's (a path in its listing) one a copy takes?
+ *  Not under a folder it leaves out (`NOT_COPIED`), and not their
+ *  database. Pure. */
+export function copiedFile(path: string): boolean {
+  const segments = path.split("/");
+  return !(NOT_COPIED as readonly string[]).includes(segments[0]!) && !segments.includes("data.db");
+}
+
+/** A copy whose build failed: the message logged, and its errors alone (`why`). */
+class NotBuilt extends Error {
+  constructor(
+    message: string,
+    readonly why: string,
+  ) {
+    super(message);
+  }
+}
+
 /** A path of an app's files as a URL's, each segment encoded. */
 const urlPath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
 
 interface RecordFile {
-  pages: Record<string, { peer: string; app: string; versions: Record<string, { version: string; relay: PeerRelay }> }>;
+  pages: Record<string, { peer: string; app: string; versions: Record<string, { version: string; relay: PeerRelay }>; failed?: CopyFailure }>;
 }
 
 export interface PeerPagesDeps {
@@ -172,8 +238,12 @@ export interface PeerPagesDeps {
 export interface PeerPages {
   /** Copy the version `peer` has live of the app `name` names, unless it is
    *  here already or was asked within the minute. A copy in flight is
-   *  waited on. Never throws: a failure is logged, and the copy here stays. */
+   *  waited on. Never throws: a failure is logged and kept (`list`), and
+   *  the copy here stays. */
   ensure(name: string, peer: string): Promise<void>;
+  /** The pages of `peer` here, copied or tried, by name: each its last
+   *  failed copy, until the copy here is their live version. */
+  list(peer: string): Promise<PeerPageListed[]>;
   /** The copy a version of ours is, or undefined for a plain app of ours. */
   of(name: string, version: string): Promise<PeerPage | undefined>;
   /** Run one call of a copy's page on their box, with their identity for
@@ -183,7 +253,7 @@ export interface PeerPages {
 }
 
 export function createPeerPages(deps: PeerPagesDeps): PeerPages {
-  const now = deps.now ?? Date.now;
+  const now = deps.now ?? (() => Date.now());
   const log = deps.log ?? ((line: string) => console.warn(line));
   let loaded: RecordFile | undefined;
   const load = async (): Promise<RecordFile> => {
@@ -236,22 +306,32 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
     return identity;
   };
 
-  const copy = async (name: string, peer: string): Promise<void> => {
+  /** Copy their live version of `name` here, unless it is here already.
+   *  `tried.version` is the version of theirs it copies, once known. */
+  const copy = async (name: string, peer: string, tried: { version?: string }): Promise<void> => {
     const app = name.slice(peer.length + 1);
     const listed = (await (await reply(peer, "/apps")).json()) as { apps?: Array<{ name?: unknown; activeVersion?: unknown }> };
     const live = listed.apps?.find((a) => a.name === app)?.activeVersion;
     if (typeof live !== "string" || !live) throw new Error(`${peer} lists no app "${app}" to this box`);
+    tried.version = live;
     const rec = await load();
     const here = await deps.apps.manifestOf(name).catch(() => null);
     const page = rec.pages[name];
     if (here && !page?.versions[here.version]) {
       throw new Error(`"${name}" ${here.version} is an app of this box that no copy made: a copy of ${peer}'s ${app} never replaces it`);
     }
-    if (here && page?.versions[here.version]?.version === live) return;
+    if (here && page?.versions[here.version]?.version === live) {
+      // Their live version is the copy here: an older failure is over.
+      if (page.failed) {
+        delete page.failed;
+        await save(rec);
+      }
+      return;
+    }
 
     const { base, t, files: listing } = await filesOf(peer, app, live);
-    // The sources: `dist/` is built here, and their database stays theirs.
-    const sources = listing.filter((path) => path !== "dist" && !path.startsWith("dist/") && !path.split("/").includes("data.db"));
+    // The sources, without what is theirs alone (`copiedFile`).
+    const sources = listing.filter(copiedFile);
     const files: Record<string, string | { base64: string }> = Object.fromEntries(
       await Promise.all(sources.map(async (path) => [path, { base64: Buffer.from(await (await reply(peer, `${base}/${urlPath(path)}${t}`)).arrayBuffer()).toString("base64") }] as const)),
     );
@@ -269,13 +349,14 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
-    if (!published.ok) throw new Error(`the copy of ${peer}'s ${app}@${live} did not build: ${published.errors.join("; ")}`);
+    if (!published.ok) throw new NotBuilt(`the copy of ${peer}'s ${app}@${live} did not build: ${published.errors.join("; ")}`, published.errors.join("; "));
     // Held at a release (the public view holds what it shows): the copy is
     // what their box has live, so the release moves with it.
     if (!published.live) await deps.apps.promote(name, published.version, { by: `peer:${peer}` });
     const fresh = await load();
     const entry = (fresh.pages[name] ??= { peer, app, versions: {} });
     entry.versions[published.version] = { version: live, relay };
+    delete entry.failed;
     await save(fresh);
     if (identity) identities.set(identityKey({ peer, app, version: live }), identity);
   };
@@ -290,8 +371,17 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
       const last = checked.get(name);
       if (last !== undefined && now() - last < PEER_PAGE_CHECK_MS) return Promise.resolve();
       checked.set(name, now());
-      const go = copy(name, peer)
-        .catch((err) => log(`[peer-pages] ${name}: ${err instanceof Error ? err.message : String(err)}`))
+      const tried: { version?: string } = {};
+      const go = copy(name, peer, tried)
+        .catch(async (err) => {
+          const message = err instanceof Error ? err.message : String(err);
+          log(`[peer-pages] ${name}: ${message}`);
+          // Kept for the customer whose page it is (`list`).
+          const rec = await load();
+          const entry = (rec.pages[name] ??= { peer, app: name.slice(peer.length + 1), versions: {} });
+          entry.failed = { ...(tried.version ? { version: tried.version } : {}), at: new Date(now()).toISOString(), why: err instanceof NotBuilt ? err.why : message };
+          await save(rec).catch((e) => log(`[peer-pages] ${name}: its failure was not kept: ${e instanceof Error ? e.message : String(e)}`));
+        })
         .finally(() => running.delete(name));
       running.set(name, go);
       return go;
@@ -301,6 +391,14 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
       const page = (await load()).pages[name];
       const v = page?.versions[version];
       return page && v ? { peer: page.peer, app: page.app, version: v.version, relay: v.relay } : undefined;
+    },
+
+    async list(peer) {
+      const rec = await load();
+      return Object.entries(rec.pages)
+        .filter(([, p]) => p.peer === peer)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([name, p]) => ({ name, app: p.app, ...(p.failed ? { failed: { ...p.failed } } : {}) }));
     },
 
     async relay(page, call) {

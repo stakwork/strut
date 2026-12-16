@@ -79,14 +79,37 @@ The copy's `app.yaml` is theirs, rewritten:
   `csp` (so the page loads from no host but ours), `tasks`, `admin` and
   `workers` are dropped, and so is the `live-video` permission. A shared
   state here would be every worker's at once.
+- **Their files alone.** The copy takes their app's files but `dist/`
+  (built here), `journeys/` and `db/` (2026-12-15, Evan: "Yes, fix
+  strut"). Their journeys are played on their box, in practice mode, and
+  open apps of theirs: a build here checks that each app a journey opens is
+  on this box, so cfj's Document Scanner, whose journey ends in cfj's
+  Documents app, never built on Stakwork's box. Their migrations would make
+  a database here that the copy cannot read (`sqlite` is dropped).
 
 Kept: title, description, icon, entry, screenshots, account and the other
 permissions (the camera).
+
+What else a build here reads off this box: the workflows its grants name
+(none: the copy grants no workflow), its screenshots (its own files), and
+the apps its code imports (below, not in this slice).
 
 **The copy's record** is a file strut alone writes (`peer-pages.json` in
 the data directory). For each of our versions: the peer, their app and
 version, and what is relayed. A version an admin publishes over the copy is
 in no record, so it is a plain app of ours.
+
+**A copy that fails** (2026-12-15, Evan: "Build it"). Strut keeps each
+page's last failed copy in the record (`failed: { version?, at, why }`):
+their version it was copying (absent when their box could not be asked
+which), when, and why (a build's own errors, or what went wrong). The log
+line stays. It is cleared whenever the copy here is their live version:
+after a good copy, or a check that finds nothing new. The package that
+answers `human` reads one peer's pages, a page never copied included, with
+`ctx.services.peerPages.list(peer)`: `[{ name, app, failed? }]`. Its fence
+binds it from the server's `peerPageReads` (refused once another package
+answers `human`), and no other step's bag has either. So Stakwork shows a
+customer why their page is not served, or not their latest.
 
 ### 3. A call from the copy
 
@@ -140,6 +163,10 @@ in its public view.
   refused.
 - B publishes again: A serves the new version once the minute has passed.
 - B is down: the worker call still runs; the relayed call fails.
+- A page of B's that does not build on A (it imports a kit of B's): no
+  copy, and A's `human` package reads B's version, when and why, for B
+  alone; another package of A's has no such read. B's next version builds:
+  once the minute is past, A copies it and the failure is gone.
 - A launch of B's workflow with a file over 10 MB sent in parts here:
   their box takes two parts through its own `app/upload`, and their run
   reads the same bytes. A file inside the call goes as it is. An upload A
@@ -148,3 +175,8 @@ in its public view.
 ## Not in this slice
 
 - A package's own door to add a peer's page to the public view.
+- A page whose code imports another app of theirs (`import … from
+  "<app>/…"`, plans/apps.md §3.4): the build here finds no such app, and
+  the copy is refused, naming it. Its code needs that app, so it can't be
+  left out the way a journey is; copying the apps it imports would be the
+  fix, when a page needs it.

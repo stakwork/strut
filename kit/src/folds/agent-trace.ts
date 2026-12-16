@@ -17,7 +17,9 @@
 //    write — `accessOf`, as the run graph classifies — what it wrote. Such a
 //    call is drawn as those nodes; the calls between them fold into pills.
 //  - Turn 0 is the prompt the step (or the caller's call) handed it; the
-//    response is its output.
+//    response is its output. Every text is kept as the log serves it, never
+//    cut here: a trace opens a prompt to read it whole (`run/events` already
+//    replaces a field over 64 KB with its size).
 //  - A tool that runs another step by name (`meta_run_step { type }`) is
 //    shown as that step: its name, and whether it read or wrote
 //    (`calledStep`); `via` keeps the tool the model called.
@@ -34,8 +36,6 @@ import { DEFAULT_NODE_TYPE, type AccessedNode } from "./accessed-nodes.js";
 import type { TokenUsage } from "./run-overview.js";
 import { accessOf, calledStep } from "./run-graph/project.js";
 
-/** The most of one turn's text the fold keeps. */
-export const TRACE_TEXT_MAX = 4_000;
 /** The tool name a sub-agent is called by. */
 export const SUB_AGENT_TOOL = "agent";
 
@@ -190,12 +190,10 @@ const ms = (ts: string | undefined): number | null => {
   return Number.isFinite(t) ? t : null;
 };
 
-const cap = (text: string) => (text.length > TRACE_TEXT_MAX ? `${text.slice(0, TRACE_TEXT_MAX)}…` : text);
-
 /** A value as one string: text as it is, anything else as JSON. */
 function asText(v: unknown): string {
   if (v === undefined || v === null) return "";
-  return cap(typeof v === "string" ? v : JSON.stringify(v));
+  return typeof v === "string" ? v : JSON.stringify(v);
 }
 
 /**
@@ -229,9 +227,9 @@ function responseText(output: unknown): string {
   const parsed = typeof output === "string" ? safeParse(output) : output;
   const object = isRecord(parsed) ? parsed.object : undefined;
   const text = field(object, "text");
-  if (text?.trim()) return cap(text);
+  if (text?.trim()) return text;
   const result = field(output, "result");
-  if (result?.trim()) return cap(result);
+  if (result?.trim()) return result;
   if (object !== undefined) return asText(object);
   return asText(output);
 }
@@ -286,7 +284,7 @@ export function reasoningByCall(messages: unknown): Map<string, string> {
       if ((part.type === "reasoning" || part.type === "text") && typeof part.text === "string" && part.text.trim()) {
         buffer.push(part.text.trim());
       } else if (part.type === "tool-call" && typeof part.toolCallId === "string") {
-        if (buffer.length) out.set(part.toolCallId, cap(buffer.join("\n\n")));
+        if (buffer.length) out.set(part.toolCallId, buffer.join("\n\n"));
         buffer = [];
       }
     }

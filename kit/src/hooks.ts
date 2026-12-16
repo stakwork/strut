@@ -2051,6 +2051,7 @@ class AppStateStore {
   private queue: Promise<unknown> = Promise.resolve();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private started = false;
+  private refreshing = false;
   private listeners = new Set<() => void>();
   private rev = 0;
   loaded = false;
@@ -2060,9 +2061,12 @@ class AppStateStore {
     if (typeof window !== "undefined") window.addEventListener("pagehide", () => this.flush());
     // Mobile browsers fire visibilitychange (hidden) as soon as a user switches apps,
     // before the OS suspends or discards the tab — pagehide may fire too late or not at all.
+    // Becoming visible again re-reads server state so picks saved in another tab/host (or
+    // missed by a transient initial read error) show up without a reload.
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", () => {
         if (document.visibilityState === "hidden") this.flush();
+        else if (document.visibilityState === "visible") this.refresh();
       });
     }
   }
@@ -2080,7 +2084,10 @@ class AppStateStore {
   /** Under a host's own client (no app identity) there is no server state:
    *  the page's lasts its life. */
   load() {
-    if (this.started) return;
+    if (this.started) {
+      if (this.error) this.refresh();
+      return;
+    }
     this.started = true;
     if (!this.client.app) {
       this.loaded = true;
@@ -2089,6 +2096,16 @@ class AppStateStore {
     }
     this.send({}).then(() => {
       this.loaded = true;
+      this.emit();
+    });
+  }
+
+  /** Re-read server state without dropping pending or in-flight local writes. */
+  refresh() {
+    if (!this.started || !this.client.app || this.refreshing) return;
+    this.refreshing = true;
+    void this.send({}).then(() => {
+      this.refreshing = false;
       this.emit();
     });
   }
@@ -2104,7 +2121,7 @@ class AppStateStore {
     if (this.client.app) this.timer ??= setTimeout(() => this.flush(), APP_STATE_WRITE_MS);
   }
 
-  flush() {
+  flush = () => {
     clearTimeout(this.timer);
     this.timer = undefined;
     if (!this.pending.size || !this.client.app) return;
@@ -2117,7 +2134,7 @@ class AppStateStore {
       if (ok) for (const [k, v] of batch) if (this.sending.get(k) === v) this.sending.delete(k);
       this.emit();
     });
-  }
+  };
 
   /** The viewer changed (a visitor signed in or out, plans/app-repos.md
    *  §5): the new viewer's state is read anew, and what this page set and
@@ -2130,6 +2147,7 @@ class AppStateStore {
     this.sending = new Map();
     this.server = {};
     this.error = null;
+    this.refreshing = false;
     if (!this.started || !this.client.app) return this.emit();
     this.loaded = false;
     this.emit();
@@ -2169,11 +2187,16 @@ export function reloadAppState(client: StrutClient): void {
  * useAppState("tab", "runs")`. A framed page has no browser storage
  * (`localStorage` throws), so strut keeps it (`app/state`, always granted):
  * the value shows at once and goes out within half a second, all keys set
- * meanwhile in one call. `initial` until the viewer's state is read
- * (`loaded`); `undefined` removes the key. 256 KB a viewer: data others or
- * an agent should see goes in the graph.
+ * meanwhile in one call — call `flush()` right after `set` for discrete
+ * preference picks that should persist immediately without waiting for the
+ * batch window. `initial` until the viewer's state is read (`loaded`);
+ * `undefined` removes the key. 256 KB a viewer: data others or an agent
+ * should see goes in the graph.
  */
-export function useAppState<T>(key: string, initial: T): [T, (value: T | ((prev: T) => T)) => void, { loaded: boolean; error: Error | null }] {
+export function useAppState<T>(
+  key: string,
+  initial: T,
+): [T, (value: T | ((prev: T) => T)) => void, { loaded: boolean; error: Error | null; flush: () => void }] {
   const client = useStrutClient();
   let store = appStateStores.get(client);
   if (!store) appStateStores.set(client, (store = new AppStateStore(client)));
@@ -2187,7 +2210,7 @@ export function useAppState<T>(key: string, initial: T): [T, (value: T | ((prev:
       s.set(key, typeof value === "function" ? (value as (prev: T) => T)(s.get(key, first.current) as T) : value),
     [s, key],
   );
-  return [s.get(key, initial) as T, set, { loaded: s.loaded, error: s.error }];
+  return [s.get(key, initial) as T, set, { loaded: s.loaded, error: s.error, flush: s.flush }];
 }
 
 function useHostState(): HostState {
