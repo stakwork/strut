@@ -157,7 +157,7 @@ describe("earnings and withdraw on a server", () => {
     const HOUR = 3_600_000;
     let now = T0 + HOUR;
     const wallet = new FakeWallet({ startMsat: 50_000_000 });
-    const strut = await boot({ services: { lightning: lightningCapability(wallet) } as never, tasks: { now: () => now } });
+    const strut = await boot({ services: { lightning: lightningCapability(wallet) } as never, payments: { now: () => now } });
     try {
       const ledger = await strut.ledger();
       const pay = (lease: string, worker: string, msat: number, at: number, holdHours = 72, type = "pet-match") =>

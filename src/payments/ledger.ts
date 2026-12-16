@@ -681,7 +681,7 @@ export interface ReservePayoutInput {
 }
 
 /** Why the reserve refused, in the order it checks (plans/human-steps.md
- *  §8.2, `task/withdraw`'s check 4, after the switch). */
+ *  §8.2, `<package>/withdraw`'s check 4, after the switch). */
 export type PayoutRefusal = "payouts_off" | "below_minimum" | "payout_out" | "over_balance" | "over_worker_day" | "over_server_day";
 
 export type ReservePayoutResult =

@@ -1142,22 +1142,35 @@ export const LINKED_TOKEN_DAYS = 7;
 
 /** What a person token holds: the actor, and when it ends (ms). A token
  *  Peel holds for a link also names the account (`sphinx:<66 hex>`): it
- *  holds only while that account is linked to the actor (the gate checks). */
+ *  holds only while that account is linked to the actor (the gate checks).
+ *  `apps`: minted for the apps alone (`POST /peers/tokens { apps: true }`),
+ *  it opens what a member's session opens and nothing else (the gate); a
+ *  list of app names (`{ apps: ["stakwork/stakwork/customer"] }`), those
+ *  apps alone of them. */
 export interface PersonToken {
   actor: string;
   exp: number;
   account?: string;
+  apps?: true | string[];
 }
+
+/** The apps a person token was minted for by name (`apps: [...]`), or
+ *  undefined when it names none: a plain token, or one for every app. */
+export const namedAppsOf = (person: PersonToken | undefined): readonly string[] | undefined => (Array.isArray(person?.apps) ? person.apps : undefined);
 
 /** A person token for `actor`, living `ttlMs` — or undefined with no
  *  secret to sign it (dev mode with no `STRUT_SECRET_KEY`). `secret` is for
  *  a process that mints for a strut it is not (`strut move serve`, before the
  *  strut it receives has started): that strut's `STRUT_API_KEY`, else its
  *  `STRUT_SECRET_KEY`, as `tokenSecret` picks. `account`: the linked
- *  account the token stands on (§2.1). */
-export function personToken(actor: string, ttlMs = PERSON_TOKEN_DAYS * 86_400_000, opts: { secret?: string; account?: string } = {}): { token: string; exp: number } | undefined {
+ *  account the token stands on (§2.1). `apps`: the apps alone
+ *  (`PersonToken`). */
+export function personToken(actor: string, ttlMs = PERSON_TOKEN_DAYS * 86_400_000, opts: { secret?: string; account?: string; apps?: boolean | readonly string[] } = {}): { token: string; exp: number } | undefined {
+  // An empty list would name no app, and read as no claim at all: every route.
+  if (Array.isArray(opts.apps) && !opts.apps.length) throw new Error("personToken: apps names at least one app");
   const exp = Date.now() + ttlMs;
-  const signed = signClaims("person", { actor, exp, ...(opts.account ? { account: opts.account } : {}) }, opts.secret ?? tokenSecret());
+  const apps = opts.apps === true ? { apps: true } : Array.isArray(opts.apps) ? { apps: [...opts.apps] } : {};
+  const signed = signClaims("person", { actor, exp, ...(opts.account ? { account: opts.account } : {}), ...apps }, opts.secret ?? tokenSecret());
   return signed ? { token: `${PERSON_PREFIX}${signed}`, exp } : undefined;
 }
 
@@ -1168,7 +1181,15 @@ export function verifyPersonToken(token: string, now = Date.now()): PersonToken 
   const claims = readClaims("person", token.slice(PERSON_PREFIX.length), now);
   if (!claims || typeof claims.actor !== "string" || !claims.actor) return undefined;
   if (claims["account"] !== undefined && typeof claims["account"] !== "string") return undefined;
-  return { actor: claims.actor, exp: claims.exp, ...(claims["account"] ? { account: claims["account"] as string } : {}) };
+  const apps = claims["apps"];
+  const named = Array.isArray(apps) && apps.length > 0 && apps.every((a) => typeof a === "string" && a.length > 0);
+  if (apps !== undefined && apps !== true && !named) return undefined;
+  return {
+    actor: claims.actor,
+    exp: claims.exp,
+    ...(claims["account"] ? { account: claims["account"] as string } : {}),
+    ...(apps === true ? { apps: true as const } : named ? { apps: [...(apps as string[])] } : {}),
+  };
 }
 
 /** The person token this request carries as `Authorization: Bearer`,

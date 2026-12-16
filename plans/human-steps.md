@@ -1,5 +1,10 @@
 # Human steps: people as part of a workflow
 
+> **2026-12-14: strut keeps no task store of its own now** (plans/retire-task-store.md).
+> The store this plan built, its `task/*`, `grade/*` and `staff/*` steps and the
+> `strut/tasks` app are gone; the package that answers the `human` step keeps
+> the work. What stays in strut is in docs/tasks.md. The rest is a record.
+
 > **Status (2026-11-12): items 1 (stakwork/strut#654), 2a
 > (stakwork/strut#655), 2b (stakwork/strut#656) and 3
 > (stakwork/strut#657) built; the rest proposed** — §12 has each item's

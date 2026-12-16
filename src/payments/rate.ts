@@ -9,7 +9,7 @@
  *   `STRUT_RATE_URL` points at any endpoint of that shape (a self-hosted
  *   mempool); `createStrut({ payments: { rate } })` takes a host's function.
  * - Every currency the source answers is kept in `perBtc` (`{ USD, EUR,
- *   GBP, … }`), what a worker's page shows beside sats (`task/me`'s
+ *   GBP, … }`), what a worker's page shows beside sats (`<package>/me`'s
  *   `rate`). Sats stay the truth; the dollar is what credit is sold in.
  * - `createRate(source)` reads it on demand and keeps a reading for a
  *   minute, so a burst of challenges is one request; concurrent reads

@@ -177,12 +177,12 @@ describe("PUT /public-view: what anyone may run", () => {
     for (const t of ["agent", "llm", "exec", "acp/prompt"]) await refused([{ kind: "step", name: t }], /spends or runs a shell/);
     for (const t of ["subflow", "foreach", "loop", "if"]) await refused([{ kind: "step", name: t }], /runs other steps/);
     await refused([{ kind: "step", name: "meta/run-workflow" }], /step "meta\/run-workflow" is sealed/);
-    // `human` parks. A free public run cannot wait, and a person is paid out
-    // of what the run sets aside: free, or with no cap, it is refused
-    // (plans/visitor-tasks.md §1). As a tool it never is runnable.
-    await refused([{ kind: "workflow", name: "asks-person" }], /workflow "asks-person" reaches step "human", which asks a person, who is paid out of what the run sets aside: give it a price and a per-run cap/);
+    // `human` parks, and a run anyone may start cannot wait: a workflow
+    // that reaches it is refused free, capped or priced. As a tool too.
+    await refused([{ kind: "workflow", name: "asks-person" }], /workflow "asks-person" reaches step "human", which asks a person and waits for them: a run anyone may start cannot/);
     await refused([{ kind: "workflow", name: "asks-person", dailyCapUsd: 5 }], /workflow "asks-person" reaches step "human", which asks a person/);
     await refused([{ kind: "workflow", name: "asks-person", base: 0.5 }], /workflow "asks-person" reaches step "human", which asks a person/);
+    await refused([{ kind: "workflow", name: "asks-person", base: 0.5, capUsd: 2 }], /workflow "asks-person" reaches step "human", which asks a person/);
     await refused([{ kind: "workflow", name: "wraps-person" }], /workflow "wraps-person" reaches step "human"/);
     await refused([{ kind: "step", name: "human" }], /step "human" waits for a person, and a public tool's call answers at once/);
     await refused([{ kind: "step", name: "human", base: 0.5, capUsd: 1 }], /step "human" waits for a person/);

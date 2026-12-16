@@ -30,7 +30,7 @@
  *
  * Not bounded: how long one statement runs. `node:sqlite` has no progress
  * handler or interrupt, so a statement that never ends (a recursive query
- * with no stop) holds the server's event loop, as in the task store.
+ * with no stop) holds the server's event loop.
  */
 import { createHash } from "node:crypto";
 import { createReadStream, chmodSync, existsSync, mkdirSync, renameSync } from "node:fs";

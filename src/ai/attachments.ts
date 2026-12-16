@@ -176,12 +176,21 @@ interface OpenAttachment {
   drop(): void;
 }
 
+/** Is this a file as a call names one by its `upload` (`{ name,
+ *  mediaType?, upload }`, sent in parts first) — the one test every reader
+ *  of a call's files applies (`openAttachment`), and what a relay to another
+ *  box looks for (src/apps/peer-pages.ts)? */
+export function namesUpload(item: unknown): item is { name: string; mediaType?: string; upload: string } {
+  const a = item as Partial<AttachmentInput> | null;
+  return !!a && typeof a === "object" && !Array.isArray(a) && typeof a.name === "string" && !!a.name.trim() && typeof a.upload === "string" && a.data === undefined;
+}
+
 function openAttachment(item: unknown, label: string): OpenAttachment {
   const a = item as Partial<AttachmentInput> | null;
   if (!a || typeof a.name !== "string" || !a.name.trim()) throw new Error(`${label}.name (string) is required`);
   const name = a.name.trim();
-  if (typeof a.upload === "string" && a.data === undefined) {
-    const { path, size } = uploadFile(a.upload, `${label} (${name})`);
+  if (namesUpload(a)) {
+    const { path, size } = openUpload(a.upload, `${label} (${name})`);
     const drop = () => rmSync(path, { force: true });
     return {
       name,
@@ -468,9 +477,13 @@ export async function appendUploadPart(upload: string | undefined, at: number, b
   return { upload, size: size + bytes.length };
 }
 
+/** The size of one part of a file sent in parts: the kit's `FILE_PART_BYTES`
+ *  (kit/src/hooks.ts), what a relay to another box sends too. */
+export const UPLOAD_PART_BYTES = 10 * 1024 * 1024;
+
 /** A file sent in parts, as a call names it: where it waits and its size
  *  there, nothing read. Throws when there is none. */
-function uploadFile(upload: string, label: string): { path: string; size: number } {
+export function openUpload(upload: string, label: string): { path: string; size: number } {
   if (!UPLOAD_ID.test(upload)) throw new Error(`${label}: no upload ${JSON.stringify(upload)}`);
   const path = join(UPLOADS_DIR, upload);
   const size = statSync(path, { throwIfNoEntry: false })?.size;

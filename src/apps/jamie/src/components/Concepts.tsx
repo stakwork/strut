@@ -10,7 +10,7 @@ import { useHost } from "@strut/kit";
 import { ConceptNodeIcon } from "strut/views";
 import { cn } from "@/lib/utils";
 import { conceptLink, type LiveItem } from "../lib/jobs";
-import type { PlanStep } from "../lib/trace";
+import { foldEarlier, type PlanStep } from "../lib/trace";
 import type { RunConcept } from "../lib/types";
 import { ConceptHoverCard } from "./ConceptHoverCard";
 
@@ -59,12 +59,37 @@ export function ConceptGroup({ who, concepts, defaultOpen = false, className }: 
 
 /** A job run's plan, each step with the Concepts read while it was under
  *  way: the step under way open while the job runs, the rest folded to a
- *  count; a step that read none is the plain checklist line. */
+ *  count; a step that read none is the plain checklist line. An earlier
+ *  turn's steps, all done, fold into one row ahead of them (`foldEarlier`). */
 export function Plan({ steps, running }: { steps: readonly PlanStep[]; running: boolean }) {
+  const [showEarlier, setShowEarlier] = useState(false);
   if (!steps.length) return null;
+  const fold = foldEarlier(steps);
+  const n = fold.earlier.length;
   return (
     <ul className="space-y-0.5 py-0.5" data-testid="job-checklist">
-      {steps.map((step, i) => (
+      {n > 0 && (
+        <li className="text-xs" data-testid="plan-earlier">
+          <button
+            type="button"
+            onClick={() => setShowEarlier(!showEarlier)}
+            aria-expanded={showEarlier}
+            className="flex w-full cursor-pointer items-start gap-1.5 rounded text-left text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
+          >
+            <StepIcon state="done" />
+            <span>{n} earlier {n === 1 ? "step" : "steps"}</span>
+            <ChevronRight aria-hidden className={cn("mt-0.5 size-3 shrink-0 transition-transform", showEarlier && "rotate-90")} />
+          </button>
+          {showEarlier && (
+            <ul className="mt-0.5 space-y-0.5 border-b border-dashed border-border pb-1 opacity-70">
+              {fold.earlier.map((step, i) => (
+                <PlanRow key={`e${i}:${step.text}`} step={step} running={running} />
+              ))}
+            </ul>
+          )}
+        </li>
+      )}
+      {fold.steps.map((step, i) => (
         <PlanRow key={`${i}:${step.text}`} step={step} running={running} />
       ))}
     </ul>

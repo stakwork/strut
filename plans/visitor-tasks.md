@@ -1,5 +1,10 @@
 # Visitor tasks — anyone posts a task and pays for it by Lightning
 
+> **2026-12-14: strut keeps no task store of its own now** (plans/retire-task-store.md).
+> The store this plan built, its `task/*`, `grade/*` and `staff/*` steps and the
+> `strut/tasks` app are gone; the package that answers the `human` step keeps
+> the work. What stays in strut is in docs/tasks.md. The rest is a record.
+
 Status: the strut change is BUILT (2026-12-03), with its tests; the
 template and the creator app are written and tried on a local server, and
 are not on a box yet. Evan the same day: "ok we can work out the details

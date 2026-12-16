@@ -271,7 +271,7 @@ export function AppHost(props: {
         conn = await connectAppHost({
           frame,
           // The identity whether or not a widget is drawn: the host's own
-          // `task/me` (or the page's package's `me`) behind its withdraw sheet calls as the app's viewer.
+          // `<package>/me` (or the page's package's `me`) behind its withdraw sheet calls as the app's viewer.
           ...(visitor ? { identity: appIdentityOf(html) } : {}),
           // Whose worker steps the widget and the withdraw sheet call: the page's package's, when it names one.
           ...(workerPackageOf(html) ? { worker: workerPackageOf(html)! } : {}),

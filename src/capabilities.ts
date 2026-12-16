@@ -51,9 +51,7 @@ import type { PlacesCapability } from "./people.js";
 import type { EarningsQuery, EarningsView } from "./payments/earnings.js";
 import type { PayCapability, PayDoor } from "./payments/package-pay.js";
 import type { InvitesCapability, InvitesDoor } from "./payments/package-invites.js";
-import type { HumanTasksCapability } from "./tasks/tasks.js";
 import type { HumanAsks, HumanStart, HumanStarts } from "./human-provider.js";
-import type { TaskTypesCapability } from "./tasks/set-type.js";
 import type { PublicViewCapability } from "./public-view.js";
 import type { RemoteCapability } from "./remote.js";
 import type { KnowledgeCapability } from "./knowledge.js";
@@ -823,21 +821,9 @@ export interface StrutCapabilities {
    *  holds — injected, never handed out — and the door an ACCEPTED
    *  `remote/buy-credit` proposal pays through. The payer is not on it. */
   remote?: RemoteCapability;
-  /** The TASK STORE (plans/human-steps.md §4, src/tasks/tasks.ts): people as
-   *  a step of a workflow. On the shared bag, the `human` step's call and
-   *  the run's own (`task/reply`, `task/group-status`, `task/adjust`,
-   *  `task/leases`), each
-   *  held to the run that calls it (§9.2): no step, workflow or agent tool reaches the
-   *  worker's calls or the staff's. A `worker: true` step's own call on an
-   *  app door (`step_run`) gets the worker's calls in its place (§5.2,
-   *  `TasksService.worker`); the staff reach the store through the `/tasks`
-   *  routes alone. Set by the standard server; a host's own is kept as it
-   *  is. */
-  tasks?: HumanTasksCapability;
   /** WHO ANSWERS THE `human` STEP (src/human-provider.ts): the package that
    *  says it does (`provides.human`), and why a run may not ask it. What the
-   *  `human` step reads before it asks strut's own task store. Set by the
-   *  standard server. */
+   *  `human` step reads. Set by the standard server. */
   humanAsks?: HumanAsks;
   /** WORK A PERSON STARTS (src/human-provider.ts): on the bag of the package
    *  that answers `human` alone, from its fence, bound to the call's person:
@@ -848,13 +834,6 @@ export interface StrutCapabilities {
    *  (so a journey's copy starts work on the copy) and taken off every
    *  package step's by its fence. Set by the standard server. */
   humanStarts?: HumanStarts;
-  /** The TASK TYPES (plans/human-steps.md §9.2, §9.8, src/tasks/set-type.ts):
-   *  `list()` — each type with its open tasks, how many workers hold it and
-   *  its answers in the last week — the card's reads, and `save`, which
-   *  opens only for an ACCEPTED `task/set-type` proposal on disk (an admin's)
-   *  for that name and input. Nothing on it grants a worker, deletes a type
-   *  or changes a worker. Set by the standard server; a host's own wins. */
-  taskTypes?: TaskTypesCapability;
   /** The PUBLIC VIEW's door for an agent's ask (src/public-view.ts;
    *  plans/public-surface.md §2 "The door"): `plan` — what adding an app
    *  brings into view, who can sign in, the card's reads — and `addApp`,

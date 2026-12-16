@@ -1,5 +1,10 @@
 # Browser workers — sign in and withdraw with no app
 
+> **2026-12-14: strut keeps no task store of its own now** (plans/retire-task-store.md).
+> The store this plan built, its `task/*`, `grade/*` and `staff/*` steps and the
+> `strut/tasks` app are gone; the package that answers the `human` step keeps
+> the work. What stays in strut is in docs/tasks.md. The rest is a record.
+
 Status: BUILT (2026-12-03), all three steps in one PR. The rulings are at
 the end; "Built differently" says where the build left the plan.
 

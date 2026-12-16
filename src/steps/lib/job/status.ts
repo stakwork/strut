@@ -48,19 +48,42 @@ const PLAN_STATES: Record<string, "todo" | "doing" | "done"> = { pending: "todo"
  * else the last) is the line. A plan comes whole each time, as `items` is
  * sent. One longer than `items` takes is the 8 entries from the one before
  * the first that is not done. Undefined for a plan with no entries.
+ *
+ * `earlier`: the texts of the plan an earlier turn of the same thread left
+ * (`planTexts`). An agent that keeps its list across turns (Claude Code)
+ * sends those steps again; each one is marked `earlier: true`, first, and
+ * left out of the 8 (the last EARLIER_MAX of them are kept). A plan with no
+ * step of its own is sent as it is, unmarked.
  */
-export function planUpdate(entries: unknown, runId: string | undefined): JobUpdateInput | undefined {
-  if (!Array.isArray(entries)) return undefined;
-  const all = entries.flatMap((e: { content?: unknown; status?: unknown } | null) => {
+export function planUpdate(entries: unknown, runId: string | undefined, earlier?: ReadonlySet<string>): JobUpdateInput | undefined {
+  const all = planItems(entries);
+  if (!all.length) return undefined;
+  const old = earlier?.size ? all.filter((i) => earlier.has(i.text)) : [];
+  const own = old.length && old.length < all.length ? all.filter((i) => !earlier!.has(i.text)) : all;
+  const next = own.findIndex((i) => i.state !== "done");
+  const from = Math.max(0, Math.min((next < 0 ? own.length : next) - 1, own.length - 8));
+  const title = (own.find((i) => i.state === "doing") ?? own.find((i) => i.state === "todo") ?? own.at(-1)!).text;
+  const update = statusUpdate({ title, items: own.slice(from, from + 8) }, runId);
+  if (!update || own === all) return update;
+  const items = [...old.slice(-EARLIER_MAX).map((i) => ({ ...i, earlier: true })), ...(update.detail!["items"] as unknown[])];
+  return { ...update, detail: { ...update.detail, items } };
+}
+
+/** At most this many steps of earlier turns ride along on a plan. */
+export const EARLIER_MAX = 20;
+
+/** The texts of a plan's entries, all of them, as `planUpdate` reads them: what a turn leaves for the next one's `earlier`. */
+export function planTexts(entries: unknown): string[] {
+  return planItems(entries).map((i) => i.text);
+}
+
+function planItems(entries: unknown): Array<{ text: string; state: "todo" | "doing" | "done" }> {
+  if (!Array.isArray(entries)) return [];
+  return entries.flatMap((e: { content?: unknown; status?: unknown } | null) => {
     const text = typeof e?.content === "string" ? e.content.trim().slice(0, 200) : "";
     const state = PLAN_STATES[String(e?.status)];
     return text && state ? [{ text, state }] : [];
   });
-  if (!all.length) return undefined;
-  const next = all.findIndex((i) => i.state !== "done");
-  const from = Math.max(0, Math.min((next < 0 ? all.length : next) - 1, all.length - 8));
-  const title = (all.find((i) => i.state === "doing") ?? all.find((i) => i.state === "todo") ?? all.at(-1)!).text;
-  return statusUpdate({ title, items: all.slice(from, from + 8) }, runId);
 }
 
 /**

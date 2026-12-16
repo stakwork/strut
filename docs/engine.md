@@ -799,10 +799,9 @@ edited and run again in real sandboxes, as uid 1000).
   public run, an agent's tool call; `ctx.parkRefusal(prefix)` asks first,
   for a step that must not start what it would wait on. The UI shows
   `waiting` on the run, an hourglass on a parked step's node, and what it
-  waits on in the run overview and the step's flyout. strut's own source
-  is the task store, `task`: the `human` core step (specs/SPEC.md §4.1.9)
-  makes a task and parks on it, and a worker's answer, the task's expiry
-  or a cancel wakes the run. The other is the proposals, `proposal`: a
+  waits on in the run overview and the step's flyout. The `human` core
+  step (specs/SPEC.md §4.1.9) parks on the package that answers it, above.
+  Strut's own source is the proposals, `proposal`: a
   host-gated step of a workflow asks and parks on its proposal
   (`requireApproval`, [jobs](jobs.md) "PROPOSALS"); once it is applied,
   rejected or failed, only a run parked on it wakes (an agent's proposal
@@ -947,7 +946,7 @@ dumpYaml / loadYaml: js-yaml with strut's own dump options (lineWidth 120, no an
 
 ### `src/steps/core/`
 
-13 built-in steps: http, exec, log, if, loop, foreach, subflow, llm, agent, image, wait, human, pack (static import). `human` (plans/human-steps.md §3; specs/SPEC.md §4.1.9): a PERSON as a step — a package that answers `human` on the box is handed the ask first and the run parks on `human:<package>:<id>` (src/human-provider.ts, docs/tasks.md); with none, or for a task type that package does not hold, it makes a task of a task type in the task store (`ctx.services.tasks.ensure`, keyed by workflow + run id + step path, so a wake finds it) and PARKS the run on `task:<id>`; open → park, settled → `{ answer, by, task }` (+ `pay: { msat, usd? }` for a paid answer, the dollars marked as the step's cost with `withUsage`, no model call: the run's totals count human work, never `maxRunCostUsd` or the Mothership — plans/human-steps.md §8.1), expired → `task_expired:`, cancelled → `task_cancelled:` (so `onError` applies; a `retry` reads the same task). `files` resolved when the task is made (src/tasks/files.ts: the job's directory on a job run, else the run's artifacts; `*` / `?` within one folder; a missing path or an empty pattern fails the step). Refused before any task is made where nothing could wake the run (`ctx.parkRefusal`: a single-step run, a public run, an agent's tool call) and in a run that may not ask a person (the trees createStrut marks `noRemoteSpend`, through the store's `refusal`)
+13 built-in steps: http, exec, log, if, loop, foreach, subflow, llm, agent, image, wait, human, pack (static import). `human` (specs/SPEC.md §4.1.9): a PERSON as a step — the package that answers `human` on the box is handed the ask and the run parks on `human:<package>:<id>` (src/human-provider.ts, docs/tasks.md); open → park, settled → `{ answer, by, task }` (+ `pay: { msat, usd? }` for a paid answer, the dollars marked as the step's cost with `withUsage`, no model call: the run's totals count human work, never `maxRunCostUsd` or the Mothership), `none` → `unknown_type:`, the package's throw → its message (so `onError` applies). Refused before anything is asked on a server where no package answers (`no_provider:`), where nothing could wake the run (`ctx.parkRefusal`: a single-step run, a public run, an agent's tool call) and in a run that may not ask a person (the trees createStrut marks `noRemoteSpend`, `humanAsks.refusal`)
 
 ### `src/steps/lib/run/`
 

@@ -293,6 +293,14 @@ export function fenceRefused(err: unknown): boolean {
 
 /** Each fenced bag → the run's own it was made from (`unfencedServicesOf`). */
 const UNFENCED = new WeakMap<object, object>();
+/** Each fenced bag → the package its step came from (`fencedPackageOf`). */
+const FENCE_PACKAGE = new WeakMap<object, string>();
+
+/** The package whose fence produced `services`, or undefined for an unfenced bag. */
+export function fencedPackageOf(services: unknown): string | undefined {
+  if (services == null || typeof services !== "object") return undefined;
+  return FENCE_PACKAGE.get(services);
+}
 
 /** The run's own bag behind a package step's fenced one: for strut's own
  *  seams that call ANOTHER package's step on the caller's behalf
@@ -309,6 +317,7 @@ function fencedContext(ctx: StepContext<any> | undefined, type: string, fence: F
   if (!ctx || !services || typeof services !== "object") return ctx as StepContext<any>;
   const fenced = fencedServices(services, ctx, type, fence);
   UNFENCED.set(fenced, unfencedServicesOf(services));
+  FENCE_PACKAGE.set(fenced, fence.package);
   return { ...ctx, services: fenced };
 }
 

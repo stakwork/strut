@@ -20,6 +20,8 @@ import {
   edgeGroupsFromCounts,
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
+  LANE_GAP,
+  layoutHoverPreview,
   layoutSwimlanes,
   mergeNeighborExpansion,
   type LayoutNodeInput,
@@ -820,6 +822,86 @@ describe("NodeGraph hover preview and focus highlighting", () => {
     assert.ok(hl.linkedEdgeIds.has(jobToCol1.id));
     assert.ok(hl.linkedEdgeIds.has(aboutToCol1.id));
     assert.ok(!hl.linkedEdgeIds.has(col1ToCol2.id), "trunk edge belonging only to Workflow Builder is not highlighted");
+  });
+
+  it("overlays hover preview swimlanes without shifting any committed node, swimlane, or trunk edge", () => {
+    const basePlaced = new Map<string, LayoutNodeInput>([
+      ["naming", { ref_id: "naming", node_type: "Concept", name: "Naming Concepts", degree: 4, col: 0 }],
+      ["job", { ref_id: "job", node_type: "Concept", name: "Job", degree: 3, from: "naming", col: -1, edgeType: "PARENT_OF" }],
+      ["call-1", { ref_id: "call-1", node_type: "StrutToolCall", name: "Call 1", degree: 2, from: "naming", col: -1, edgeType: "ACCESSED" }],
+      ["arch", { ref_id: "arch", node_type: "Concept", name: "Architecture Principles", degree: 5, from: "job", col: 0, edgeType: "PARENT_OF" }],
+      ["browser", { ref_id: "browser", node_type: "Concept", name: "Browser", degree: 2, from: "job", col: 0, edgeType: "PARENT_OF" }],
+    ]);
+    const baseLinks = new Map<string, GraphLink>([
+      ["job|PARENT_OF|naming", { source: "job", target: "naming", type: "PARENT_OF" }],
+      ["call-1|ACCESSED|naming", { source: "call-1", target: "naming", type: "ACCESSED" }],
+      ["job|PARENT_OF|arch", { source: "job", target: "arch", type: "PARENT_OF" }],
+      ["job|PARENT_OF|browser", { source: "job", target: "browser", type: "PARENT_OF" }],
+    ]);
+
+    const baseLayout = layoutSwimlanes({
+      rootId: "naming",
+      nodes: basePlaced.values(),
+      links: baseLinks.values(),
+    });
+
+    // Hovering "arch" (col 0) previews incoming nodes in occupied col -1 and outgoing nodes in empty col 1,
+    // plus a cross-link to already-placed "call-1".
+    const around: NeighborRecord[] = [
+      { ref_id: "call-2", node_type: "StrutToolCall", name: "Call 2", edge_type: "ACCESSED", direction: "reverse", edges: { ACCESSED: 1 } },
+      { ref_id: "claim-1", node_type: "Claim", name: "Claim 1", edge_type: "ABOUT", direction: "reverse", edges: { ABOUT: 1 } },
+      { ref_id: "child-1", node_type: "Concept", name: "Sub Principle", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
+      { ref_id: "call-1", node_type: "StrutToolCall", name: "Call 1", edge_type: "ACCESSED", direction: "reverse", edges: { ACCESSED: 2 } },
+    ];
+
+    const merged = mergeNeighborExpansion({
+      nodeId: "arch",
+      around,
+      placed: basePlaced,
+      links: baseLinks,
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+    });
+
+    const previewNodes = [...merged.addedNodeIds].map((id) => merged.placed.get(id)!);
+    const previewLinks = [...merged.addedLinkKeys].map((k) => merged.links.get(k)!);
+    const overlay = layoutHoverPreview(baseLayout, {
+      focusNodeId: "arch",
+      previewNodes,
+      previewLinks,
+    });
+
+    // Center card, every committed swimlane, every committed node position, and every committed trunk edge stay identical.
+    assert.deepEqual(overlay.center, baseLayout.center);
+    for (const lane of baseLayout.lanes) {
+      const same = overlay.lanes.find((l) => l.id === lane.id);
+      assert.deepEqual(same, lane, `committed lane ${lane.id} must not move or resize during hover preview`);
+    }
+    for (const [id, pos] of baseLayout.nodePositions) {
+      assert.deepEqual(overlay.nodePositions.get(id), pos, `committed node ${id} must not move during hover preview`);
+    }
+    for (const edge of baseLayout.trunkEdges) {
+      const same = overlay.trunkEdges.find((e) => e.id === edge.id);
+      assert.deepEqual(same, edge, `committed trunk edge ${edge.id} must not change during hover preview`);
+    }
+
+    // Preview lanes in occupied col -1 sit below the bottom-most committed lane in col -1 with no overlap.
+    const committedColNeg1Bottom = Math.max(
+      ...baseLayout.lanes.filter((l) => l.col === -1).map((l) => l.y + l.height),
+    );
+    const previewColNeg1 = overlay.lanes.filter((l) => l.groupKey.startsWith("preview:") && l.col === -1);
+    assert.equal(previewColNeg1.length, 2);
+    assert.equal(previewColNeg1[0]!.y, committedColNeg1Bottom + LANE_GAP);
+
+    // Preview lane in empty col 1 is created and highlighted along with the revealed cross-link.
+    const previewCol1 = overlay.lanes.find((l) => l.groupKey.startsWith("preview:") && l.col === 1);
+    assert.ok(previewCol1);
+    assert.ok(overlay.crossEdges.some((e) => e.source === "call-1" && e.target === "arch" && e.type === "ACCESSED"));
+
+    const hl = computeFocusHighlight("arch", overlay, merged.links.values());
+    assert.ok(hl.linkedLaneIds.has(previewCol1.id));
+    assert.ok(hl.linkedLaneIds.has(previewColNeg1[0]!.id));
+    assert.ok(hl.linkedNodeIds.has("call-2"));
+    assert.ok(hl.linkedNodeIds.has("child-1"));
   });
 });
 

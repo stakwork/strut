@@ -5,7 +5,7 @@
  * browser key, or a Sphinx account whose session keeps its address for a
  * payout — and the page's `step_run` call on `POST /public/mcp` (or a
  * member's page on `POST /mcp`). Shared by src/visitors.test.ts and
- * src/tasks/worker-door.test.ts and worker-loop.test.ts.
+ * the payments tests.
  */
 import { createHash, webcrypto } from "node:crypto";
 import { secp256k1 } from "@noble/curves/secp256k1";
@@ -53,7 +53,7 @@ export const keySignIn = (req: Fetch, inviteCode?: string) =>
 
 /** A Sphinx account signs in as Peel does (`sphinx`): its key signs the
  *  challenge as a Lightning message and it sends its Sphinx address, which
- *  the session keeps (src/visitors.ts `keptSphinxAddress`) for `task/withdraw`
+ *  the session keeps (src/visitors.ts `keptSphinxAddress`) for `<package>/withdraw`
  *  to keysend to. The address is the account's own pubkey behind any LSP.
  *  The public view must offer `sphinx`, with the default root `visitorKey`. */
 export async function sphinxSignIn(req: Fetch, priv: Uint8Array = secp256k1.utils.randomPrivateKey()) {

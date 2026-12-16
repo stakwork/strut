@@ -308,10 +308,17 @@ container in the compose (strut and any service that registers steps).
   to someone through the `people/person` step (`src/steps/lib/people/`):
   the Person for an actor, made the first time and named as above, the
   projector's own (`personNode`); `ref_id` null where the graph's `Person`
-  is not strut's. Linked accounts, places and the
-  person tokens' checks never leave `people.db`: agents, memory, the
-  janitor and accepted proposals all write the graph, and a strut may have
-  none.
+  is not strut's. It also takes an `account` (`sphinx:<key>`): the Person
+  of whoever linked it, so a package links a message a chat hands over to
+  its sender (stakwork/strut-messages: `Message -SAID_BY-> Person`). The
+  step's reader answers that (`PeopleReader.linkedActor`): the linker's
+  actor, or nothing for an account nobody linked (never a Sphinx key's own
+  actor, so a stranger in a tribe gets no Person), and a visitor's reader
+  does not have it. Linked accounts (their addresses, when they were
+  made), places and the person tokens' checks never leave `people.db`, and
+  nothing is ever allowed by what the graph says about a person: agents,
+  memory, the janitor and accepted proposals all write the graph, and a
+  strut may have none.
 - **Host keys and linked accounts** (plans/jamie-in-tribes.md §5.1, §5.2;
   plans/people-and-hosts.md §2; specs/API.md §13.4). A HOST is a program
   that brings people to strut — the Sphinx daemon on a box — and should not
@@ -469,7 +476,7 @@ container in the compose (strut and any service that registers steps).
   nothing that pays or sends — the payer is on no bag, and the `sphinx`
   capability (plans/people-and-hosts.md §4) is not on the shared one. So a stolen host key can
   put false records into what an app keeps; it cannot send, read a secret
-  or reach the task store. The same paid-or-shell and sealed refusals as a
+  or reach what a package keeps. The same paid-or-shell and sealed refusals as a
   page's hold. **`x-strut-account-name`** (percent-encoded, beside
   `x-strut-account`, on any host route): the name the speaker goes by
   there, as they wrote it — kept on the account when it is linked (read
@@ -549,6 +556,32 @@ container in the compose (strut and any service that registers steps).
   admin's review under `review`, onto `main` under `on`. Merging or
   declining a held push is full scope alone; the plain peer key pushes
   nothing.
+  **A person token for the apps alone** (`POST /peers/tokens { apps: true
+  }`, the token's `apps` claim, `PersonToken`): the gate holds it to
+  `appsTokenMay`, a member's routes (`MEMBER_ROUTES`) less a run's or a
+  job's files by their id, right after what is open to anyone; the rest is
+  403.
+  Past the gate it is a person token like any other (`peer:person`, its
+  actor its own, `step_run` alone on `/mcp`). A member's session reads
+  `/artifacts/<runId>` by a run's id, and run ids follow the clock, so a
+  token for another box's account is never given that: it opens a file
+  with the file token the file's link carries, which the gate lets through
+  for anyone. For a box that uses another's apps and must not read its
+  runs, peers, secrets or steps (a customer's box and the box that does
+  its work). The claim is signed, so it can't be taken off; a token minted
+  without it is a plain person token, as before.
+  **A person token for some apps alone** (`POST /peers/tokens { apps:
+  [<names>] }`, the claim a list, `namedAppsOf`): `apps: true`'s gate, and
+  then every route under `/apps/<name>/` (versions, files and document,
+  channel ticket) is 403 for an app it does not name (`appNamedBy`, the
+  segment decoded); `GET /apps` lists the named apps alone; and the app
+  door (`AppToolDeps.onlyApps`) refuses a `step_run` whose identity is
+  another app's. Another app's file token still opens that app's files for
+  whoever holds it, as for anyone, but this token never mints one: it lists
+  no other app's files. An admin's app is refused at the mint. For a box
+  that should reach one app of another's: a customer's box holds one for
+  the door app of the box that does its work, not for its Jamie, Knowledge
+  or the rest.
   **Going the other way: a person's own token for a peer**
   (plans/peer-person-links.md). A peer record here holds the BOX's token
   for everyone, or none, and beside it each person's own (`PUT
@@ -785,9 +818,8 @@ instead of baked into env at deploy time.
   exception: it runs on the server's own services, which its fence then
   holds to its package (its private graph domains, a run's files, the wake
   of a parked run, the pay and invite doors when granted), with the person's own doors
-  beside them (their payouts, the address their session carries) and
-  never strut's own task store's worker calls, which take any actor. The
-  step is the gate: it decides from `ctx.actor`, as strut's `task/*` do.
+  beside them (their payouts, the address their session carries). The
+  step is the gate: it decides from `ctx.actor`.
   Unchanged around it: only a signed-in visitor reaches one (an anonymous
   call is `… is a worker's: sign in first`), only through an app in the
   public view that grants it, and a worker's step the manifest does not
@@ -931,8 +963,7 @@ instead of baked into env at deploy time.
   { tools } })`, `STRUT_HOST_CONFIG`) is held to nothing: any type or
   glob, an unknown one skipped at run time. Strut keeps a step from an
   agent at the CALL: one that is a page's alone (`ctx.app`: the admin
-  doors, `proposal/decide`), one that refuses `ctx.agentTool`
-  (`task/reply`) and one that parks (`human`) refuse an agent's call
+  doors, `proposal/decide`), and one that parks (`human`) refuse an agent's call
   whoever granted it. A package's grant is narrower, held to
   `strutGrantProblem` (src/job-seed.ts) at the install (`bad_package:
   strut.yaml: job.tools: <why>`) and again at every seed against the
@@ -1114,8 +1145,7 @@ so the check and the open are two calls.
   preview's files (`appFilePath`), the migrations, `app/look`'s `saveAs`.
 - Files strut writes into a job's folder: images (src/media.ts), browser
   shots, walkthroughs and captcha rounds.
-- A `human` step's files (src/tasks/files.ts), and a work's files
-  (src/work.ts).
+- A work's files (src/work.ts).
 - `git/checkout`'s cache in container mode, `<root>/.git-cache/…`, without
   `pathInside`: strut opens no path in it. git, in the sandbox, makes it
   (`fetchCache`), and strut removes only the working copy and `.git-cache`,
@@ -1132,7 +1162,7 @@ THE LINK RULE ("Links" above): `pathInside(root, path)`, the real path of a path
 
 ### `src/auth.ts`
 
-the pieces of createStrut's one gate in front of EVERY route, reads included — carriesApiKey (Bearer or `?key=`) + requireApiKey (the per-route twin) + warnIfUnconfigured (STRUT_API_KEY shared secret) + the PEER KEY (STRUT_PEER_KEY: carriesPeerKey, scopeFromKey — the default `resolveScope`; a `peer` request reads, launches a `peer: true` workflow, controls a run a peer launched, and the gate 403s the rest) + the PERSON TOKEN (personToken / verifyPersonToken / personOf: the peer key attenuated to one actor, `strut-person.<claims>.<hmac>` signed like a session, Bearer only, minted by `POST /peers/tokens` — scope `peer:person`, `isPeerScope`: a peer whose actor is its credential's own, which alone launches a `peer: person` workflow, opens its actor's own sessions and gets an app's `step_run` alone on `POST /mcp`; plans/chained-orchestrators.md §2, plans/apps.md §7.4) + actorFromHeader, the default `resolveActor` (x-strut-actor, honored only with the key; a person token's actor wins) + the FILE TOKEN (fileToken / fileScopeOf / carriesFileToken): the key attenuated to one run's or job's files, an HMAC the listing mints, what an artifact link carries as `?t=` so the key is never in a URL a served page can read. The TURN TOKEN (`turnToken` / `isTurnToken`, plans/agent-containers.md §8): an HMAC over `mcp-turn:<id>` under the run token's secret, what an ACP agent's turn sends as a bearer to its own door, `/mcp/turns/<id>` (src/turn-doors.ts), opened only while the turn lasts. The app IDENTITY a served document carries: `appIdentity` (`app:<name>@<vN>.<token>`), read back by `appOfIdentity` → `ctx.app`. The INVITE TOKEN (`inviteToken` / `inviteOf`, plans/human-steps.md §5.8): `strut-invite.<claims>.<hmac>` naming a Sphinx invite's code and the worker app, what an invite link opens that app with — it gives the one worker who comes with it the app's invite-only task types, while the daemon still has the invite. The CHANNEL TICKET (`channelTicket` / `channelTicketOf`, plans/app-channels.md §2): `strut-channel.<claims>.<hmac>` naming the viewer, the app and its version for a minute, the one credential that opens `GET /channels` — a browser host's upgrade, which carries no header (unsigned, and taken at its word, with no secret to sign under) + the VISITOR's session (plans/app-repos.md §5): role `visitor`, scope `visitor`, in a cookie of its own (`strut_visitor`, so a visitor's sign-in never replaces the operator's console session on one origin) and accepted as `Authorization: Bearer <token>` or `x-strut-visitor` (a page framed by another site keeps the token, ruled 4) — `visitorOf`, `startVisitorSession`; and the visitor's CHALLENGE (`strut-visitor.<claims>.<hmac>`, `{ host, visitorKey, nonce, exp }`, a minute, good once: `visitorChallenge` / `redeemVisitorChallenge`). The LINK CHALLENGE (`linkChallenge` / `readLinkChallenge` / `redeemLinkChallenge`, plans/people-and-hosts.md §2.1): `strut-link.<claims>.<hmac>`, `{ host, actor?, name?, nonce, exp }`, what Peel signs to link its key (ten minutes, naming a person) or renew its token (a minute, naming nobody); the token it buys is a person token whose `account` claim the gate checks against the link on every request. `fullSession` — "is this session the key's equal" — is an ALLOWLIST (no role, or `admin`), so a member's, a visitor's or a role strut does not know opens nothing. The HOST KEYS (`hostKeys` / `hostOf`, `STRUT_HOST_KEYS`, plans/jamie-in-tribes.md §5.1): a program that brings people to strut, scope `host`
+the pieces of createStrut's one gate in front of EVERY route, reads included — carriesApiKey (Bearer or `?key=`) + requireApiKey (the per-route twin) + warnIfUnconfigured (STRUT_API_KEY shared secret) + the PEER KEY (STRUT_PEER_KEY: carriesPeerKey, scopeFromKey — the default `resolveScope`; a `peer` request reads, launches a `peer: true` workflow, controls a run a peer launched, and the gate 403s the rest) + the PERSON TOKEN (personToken / verifyPersonToken / personOf: the peer key attenuated to one actor, `strut-person.<claims>.<hmac>` signed like a session, Bearer only, minted by `POST /peers/tokens` — scope `peer:person`, `isPeerScope`: a peer whose actor is its credential's own, which alone launches a `peer: person` workflow, opens its actor's own sessions and gets an app's `step_run` alone on `POST /mcp`; plans/chained-orchestrators.md §2, plans/apps.md §7.4; minted with `apps: true`, the gate holds it to the apps, `appsTokenMay`; with a list of names, to those apps alone, `appNamedBy` and `onlyApps`) + actorFromHeader, the default `resolveActor` (x-strut-actor, honored only with the key; a person token's actor wins) + the FILE TOKEN (fileToken / fileScopeOf / carriesFileToken): the key attenuated to one run's or job's files, an HMAC the listing mints, what an artifact link carries as `?t=` so the key is never in a URL a served page can read. The TURN TOKEN (`turnToken` / `isTurnToken`, plans/agent-containers.md §8): an HMAC over `mcp-turn:<id>` under the run token's secret, what an ACP agent's turn sends as a bearer to its own door, `/mcp/turns/<id>` (src/turn-doors.ts), opened only while the turn lasts. The app IDENTITY a served document carries: `appIdentity` (`app:<name>@<vN>.<token>`), read back by `appOfIdentity` → `ctx.app`. The INVITE TOKEN (`inviteToken` / `inviteOf`, plans/human-steps.md §5.8): `strut-invite.<claims>.<hmac>` naming a Sphinx invite's code and the worker app, what an invite link opens that app with — it gives the one worker who comes with it the app's invite-only task types, while the daemon still has the invite. The CHANNEL TICKET (`channelTicket` / `channelTicketOf`, plans/app-channels.md §2): `strut-channel.<claims>.<hmac>` naming the viewer, the app and its version for a minute, the one credential that opens `GET /channels` — a browser host's upgrade, which carries no header (unsigned, and taken at its word, with no secret to sign under) + the VISITOR's session (plans/app-repos.md §5): role `visitor`, scope `visitor`, in a cookie of its own (`strut_visitor`, so a visitor's sign-in never replaces the operator's console session on one origin) and accepted as `Authorization: Bearer <token>` or `x-strut-visitor` (a page framed by another site keeps the token, ruled 4) — `visitorOf`, `startVisitorSession`; and the visitor's CHALLENGE (`strut-visitor.<claims>.<hmac>`, `{ host, visitorKey, nonce, exp }`, a minute, good once: `visitorChallenge` / `redeemVisitorChallenge`). The LINK CHALLENGE (`linkChallenge` / `readLinkChallenge` / `redeemLinkChallenge`, plans/people-and-hosts.md §2.1): `strut-link.<claims>.<hmac>`, `{ host, actor?, name?, nonce, exp }`, what Peel signs to link its key (ten minutes, naming a person) or renew its token (a minute, naming nobody); the token it buys is a person token whose `account` claim the gate checks against the link on every request. `fullSession` — "is this session the key's equal" — is an ALLOWLIST (no role, or `admin`), so a member's, a visitor's or a role strut does not know opens nothing. The HOST KEYS (`hostKeys` / `hostOf`, `STRUT_HOST_KEYS`, plans/jamie-in-tribes.md §5.1): a program that brings people to strut, scope `host`
 
 ### `src/secret-store.ts`
 

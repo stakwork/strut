@@ -4,9 +4,9 @@ parent: Job
 ---
 A package is workflows, steps, apps and Concepts under one prefix
 (`publisher/name/…`). Every package has a HOME: where its newest version
-is kept, and where a change to it goes. `Recent Packages`, `GET /packages`
-(its `home`) and an item's origin line (app/list, meta/list-workflows, the
-step listings) say which:
+is kept, and where a change to it goes. `Recent Packages` (all of them:
+`package/recent`) and an item's origin line (app/list,
+meta/list-workflows, the step listings) say which:
 
 - **Kept here** (Recent Packages says `kept here`), or made here under a
   name no package is installed under. This server's own catalog is its

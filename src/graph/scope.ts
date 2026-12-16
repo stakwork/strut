@@ -409,7 +409,10 @@ const NODE_BY_REF = new Set(["update", "softDelete", "deleteNode", "restoreNode"
  * is not looked up: no typed read hands one out to a reader who cannot see
  * both its ends.
  */
-function guardedWriters<B extends GraphBackend>(b: B, reader: GraphReader, hidden: readonly string[], privates: PrivateDomains | undefined): Pick<B, "nodes" | "edges"> {
+function guardedWriters<B extends GraphBackend>(b: B, reader: GraphReader, hidden: readonly string[], privates: PrivateDomains | undefined): Partial<Pick<B, "nodes" | "edges">> {
+  const hasNodes = Boolean(b.nodes && typeof b.nodes === "object");
+  const hasEdges = Boolean(b.edges && typeof b.edges === "object");
+  if (!hasNodes && !hasEdges) return {};
   const labels = new Set(hidden.map((d) => `domain_${d}`));
   const domainOf = async (type: string | undefined): Promise<string | undefined> => {
     if (!type) return undefined;
@@ -444,28 +447,32 @@ function guardedWriters<B extends GraphBackend>(b: B, reader: GraphReader, hidde
         };
       },
     });
-  const nodes = guard(unguarded(b.nodes), (method, args) => {
-    if (NODE_BY_TYPE.has(method)) {
-      const inputs = (Array.isArray(args[0]) ? args[0] : [args[0]]) as Array<{ type?: string } | undefined>;
-      return (async () => {
-        for (const type of new Set(inputs.map((i) => i?.type))) await byType(type);
-      })();
-    }
-    return NODE_BY_REF.has(method) ? byRef(args[0]) : undefined;
-  });
-  const edges = guard(unguarded(b.edges), (method, args) => {
-    const ends = (x: unknown): unknown[] => {
-      const e = (x ?? {}) as Record<string, unknown>;
-      return [e["source_ref_id"], e["target_ref_id"], e["ref_id"], e["from_ref_id"], e["to_ref_id"]];
-    };
-    // `update` and `delete` by an edge's own ref_id name no node: see above.
-    const named = method === "write" || method === "move" ? ends(args[0]) : method === "writeMany" ? ((args[0] as unknown[]) ?? []).flatMap(ends) : method === "update" || method === "delete" ? (typeof args[0] === "object" && args[0] && "source_ref_id" in args[0] ? ends(args[0]).slice(0, 2) : []) : undefined;
-    if (!named) return undefined;
-    return (async () => {
-      for (const ref of new Set(named)) await byRef(ref);
-    })();
-  });
-  return { nodes, edges } as Pick<B, "nodes" | "edges">;
+  const nodes = hasNodes
+    ? guard(unguarded(b.nodes), (method, args) => {
+        if (NODE_BY_TYPE.has(method)) {
+          const inputs = (Array.isArray(args[0]) ? args[0] : [args[0]]) as Array<{ type?: string } | undefined>;
+          return (async () => {
+            for (const type of new Set(inputs.map((i) => i?.type))) await byType(type);
+          })();
+        }
+        return NODE_BY_REF.has(method) ? byRef(args[0]) : undefined;
+      })
+    : undefined;
+  const edges = hasEdges
+    ? guard(unguarded(b.edges), (method, args) => {
+        const ends = (x: unknown): unknown[] => {
+          const e = (x ?? {}) as Record<string, unknown>;
+          return [e["source_ref_id"], e["target_ref_id"], e["ref_id"], e["from_ref_id"], e["to_ref_id"]];
+        };
+        // `update` and `delete` by an edge's own ref_id name no node: see above.
+        const named = method === "write" || method === "move" ? ends(args[0]) : method === "writeMany" ? ((args[0] as unknown[]) ?? []).flatMap(ends) : method === "update" || method === "delete" ? (typeof args[0] === "object" && args[0] && "source_ref_id" in args[0] ? ends(args[0]).slice(0, 2) : []) : undefined;
+        if (!named) return undefined;
+        return (async () => {
+          for (const ref of new Set(named)) await byRef(ref);
+        })();
+      })
+    : undefined;
+  return { ...(nodes ? { nodes } : {}), ...(edges ? { edges } : {}) } as Partial<Pick<B, "nodes" | "edges">>;
 }
 
 /** The backend held to one list: its reader scoped, its raw query gated.
@@ -631,7 +638,7 @@ export function keeperOf(g: unknown, domain: string): string | undefined {
 
 /** `g`'s writers refusing any write into `hidden`, as every door's view's
  *  are (`guardedWriters`). */
-export function writersGuarded<B extends GraphBackend>(g: B, hidden: readonly string[]): Pick<B, "nodes" | "edges"> {
+export function writersGuarded<B extends GraphBackend>(g: B, hidden: readonly string[]): Partial<Pick<B, "nodes" | "edges">> {
   const info = infoOf(g);
   return guardedWriters(g, info?.reader ?? g.reader, hidden, info?.privates);
 }

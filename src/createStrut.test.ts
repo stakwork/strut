@@ -1488,7 +1488,8 @@ describe("the API key gate", () => {
     assert.ok(gated.includes("GET /public-view/runnable"), "what a runnable item costs here is behind the key");
     assert.ok(gated.includes("GET /earnings/wallet") && gated.includes("PUT /earnings/wallet"), "the wallet is behind the key");
     for (const r of ["GET /earnings", "GET /earnings/entries", "POST /earnings/withdraw"]) assert.ok(gated.includes(r), `${r} is behind the key`);
-    for (const r of ["GET /tasks", "PUT /tasks/types/x", "PUT /tasks/workers/x/grants/x"]) assert.ok(gated.includes(r), `${r} is behind the key`);
+    for (const r of ["GET /tasks/payouts", "PUT /tasks/payouts/settings"]) assert.ok(gated.includes(r), `${r} is behind the key`);
+    assert.deepEqual(gated.filter((r) => /^[A-Z]+ \/tasks/.test(r) && !r.includes("/tasks/payouts")), [], "nothing else answers under /tasks: strut keeps no task store");
     for (const route of gated) {
       const [method, path] = route.split(" ") as [string, string];
       assert.equal((await strut.app.request(path, { method })).status, 401, route);
@@ -1547,25 +1548,19 @@ describe("the API key gate", () => {
     // The wallet is full scope only, its read included (plans/paid-runs.md §9).
     // Earnings too (§8): the books are an admin's, like the wallet. And the
     // credit this strut bought at other struts (§10), and a served box's
-    // state (plans/app-repos.md §4.4). And the task store's staff reads
-    // (plans/human-steps.md §6): types, workers, tasks, and the tests, which
-    // hold the expected answers (§7.1); the queue and a task's file (§9.4);
-    // the groups of tasks (task/reply's group).
+    // state (plans/app-repos.md §4.4). And workers' payouts
+    // (src/payments/payout-routes.ts): money, like the earnings.
     // And the Concept branches (plans/concept-evals.md items b, d): a branch
-    // does not cross to another strut, nor does its compare with main. And
-    // the worker invites (plans/human-steps.md §5.8), each a link to money.
-    // And a round type's items and the workflows that can feed a type
-    // (Send a round, the type editor's When there is work): staff reads.
+    // does not cross to another strut, nor does its compare with main.
     // And people's names (plans/people-and-hosts.md §1): an admin's read.
     // And an app's database, every row of it (plans/apps.md §4.4).
     // And a host's places (plans/jamie-in-tribes.md §5.4): its key's alone; and a
     // person's, which need the token Peel holds for a box. And whether the
     // voice service joins group calls (src/voice.ts): a call is a person's.
-    // And the owners' accounts (plans/task-owners.md): balances, entries and
-    // deposits, money like the earnings. And a person's linked accounts
+    // And a person's linked accounts
     // (plans/people-and-hosts.md §2.1): a host's call with the key, for its
     // signed-in person, or an admin's own.
-    const fullOnlyReads = ["GET /people/accounts", "GET /tasks/owners", "GET /tasks/owners/x", "GET /tasks/owners/x/deposits/x", "GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /tasks/types/x/round", "GET /tasks/workflows", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/types", "GET /tasks/workers", "GET /tasks/workers/x", "GET /tasks", "GET /tasks/x", "GET /tasks/tests", "GET /tasks/tests/x", "GET /tasks/stats", "GET /tasks/numbers", "GET /tasks/x/files/*", "GET /tasks/payouts", "GET /tasks/invites", "GET /tasks/groups", "GET /branches", "GET /branches/x/compare"];
+    const fullOnlyReads = ["GET /people/accounts", "GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/payouts", "GET /branches", "GET /branches/x/compare"];
     for (const r of fullOnlyReads) assert.ok(routes.includes(r), r);
     // So are anyone's launch, its cancel and a tool's call (plans/paid-runs.md §3).
     const publicPost = /^POST \/public\/(?:mcp|credit|credit\/claim|workflows\/x\/(?:run|runs\/x\/cancel)|steps\/x\/run)$/;

@@ -28,14 +28,16 @@ import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
-import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns } from "../lib/trace";
+import { goalsForThread } from "../lib/goals";
+import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns } from "../lib/trace";
 import type { ConversationTurn, WakeMark } from "../lib/types";
-import { useConversation, useConversationJobs, useFork, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useConversation, useConversationJobs, useFork, useLinkedGoals, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
 import { DetailsLine } from "./DetailsLine";
+import { GoalPill } from "./GoalPill";
 import { ThreadCards } from "./PullRequestCard";
 import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
@@ -121,6 +123,12 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
   // Each job's view, for its artifacts and whether it still runs.
   const convJobs = useConversationJobs(turns, !draft && turns.length > 0);
+  const jobIds = useMemo(() => conversationJobIds(turns), [turns]);
+  const linkedGoals = useLinkedGoals(!draft && !!session);
+  const threadGoals = useMemo(
+    () => goalsForThread(linkedGoals.data ?? [], draft ? null : session, jobIds),
+    [linkedGoals.data, draft, session, jobIds],
+  );
   const live = conversationLive(turns, convJobs.jobsById);
   const allDeliverables = useMemo(
     () => conversationDeliverables(turns, convJobs.jobsById),
@@ -298,6 +306,13 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
           </h1>
         ) : (
           <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>{title}</h1>
+        )}
+        {threadGoals.length > 0 && (
+          <div className="flex shrink-0 items-center gap-1" data-testid="thread-goals">
+            {threadGoals.slice(0, 2).map((g) => (
+              <GoalPill key={g.ref_id} goal={g} />
+            ))}
+          </div>
         )}
         {session && !draft && conv.view && !reading && !solo && <ShareMenu session={session} shared={!!conv.view.conversation.shared} onChanged={() => conv.refresh()} />}
         {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hostPlace(hosted)}</span>}

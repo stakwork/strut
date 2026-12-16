@@ -8,6 +8,7 @@ import {
   Controls,
   EdgeLabelRenderer,
   Handle,
+  MarkerType,
   Position,
   ReactFlow,
   getBezierPath,
@@ -58,6 +59,7 @@ interface OntologyEdgeData extends Record<string, unknown> {
   edgeTypes: string[];
   dimmed: boolean;
   highlighted: boolean;
+  showLabel: boolean;
 }
 
 function DomainBandNode({ data }: NodeProps<Node<DomainBandData>>) {
@@ -93,10 +95,14 @@ function SchemaGraphNode({ data }: NodeProps<Node<SchemaCardData>>) {
       data-testid="ontology-graph-node"
       data-schema-type={wildcard ? "*" : schema?.type}
     >
-      <Handle type="target" position={Position.Left} className="!size-2 !border-0 !bg-transparent" />
-      <Handle type="source" position={Position.Right} className="!size-2 !border-0 !bg-transparent" />
-      <Handle type="target" id="top" position={Position.Top} className="!size-2 !border-0 !bg-transparent" />
-      <Handle type="source" id="bottom" position={Position.Bottom} className="!size-2 !border-0 !bg-transparent" />
+      <Handle type="target" id="left-target" position={Position.Left} className="!size-2 !border-0 !bg-transparent" />
+      <Handle type="source" id="left-source" position={Position.Left} className="!size-2 !border-0 !bg-transparent" />
+      <Handle type="source" id="right-source" position={Position.Right} className="!size-2 !border-0 !bg-transparent" />
+      <Handle type="target" id="right-target" position={Position.Right} className="!size-2 !border-0 !bg-transparent" />
+      <Handle type="target" id="top-target" position={Position.Top} className="!size-2 !border-0 !bg-transparent" />
+      <Handle type="source" id="top-source" position={Position.Top} className="!size-2 !border-0 !bg-transparent" />
+      <Handle type="source" id="bottom-source" position={Position.Bottom} className="!size-2 !border-0 !bg-transparent" />
+      <Handle type="target" id="bottom-target" position={Position.Bottom} className="!size-2 !border-0 !bg-transparent" />
 
       <div className="flex items-center gap-1.5">
         <span className="truncate font-mono text-xs font-semibold text-foreground">{wildcard ? "* (any type)" : schema?.type}</span>
@@ -138,11 +144,13 @@ function OntologyEdgeLine({
   sourcePosition,
   targetPosition,
   label,
+  markerEnd,
   data,
 }: EdgeProps<Edge<OntologyEdgeData>>) {
   const inheritance = Boolean(data?.inheritance);
   const dimmed = Boolean(data?.dimmed);
   const highlighted = Boolean(data?.highlighted);
+  const showLabel = Boolean(data?.showLabel);
   const [path, lx, ly] = getBezierPath({ sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition });
   const primaryType = data?.edgeTypes?.[0] ?? "";
   const stroke = inheritance ? "#f59e0b" : edgeColor(primaryType);
@@ -153,14 +161,15 @@ function OntologyEdgeLine({
       <BaseEdge
         id={id}
         path={path}
+        markerEnd={markerEnd}
         style={{
           stroke,
-          strokeWidth: highlighted ? 2 : 1.25,
-          strokeDasharray: inheritance ? "5 4" : undefined,
-          opacity: dimmed ? 0.12 : highlighted ? 1 : 0.65,
+          strokeWidth: highlighted ? 2.5 : 1.75,
+          strokeDasharray: inheritance ? "6 4" : undefined,
+          opacity: dimmed ? 0.12 : highlighted ? 1 : inheritance ? 0.72 : 0.8,
         }}
       />
-      {text && !dimmed && (
+      {text && !dimmed && showLabel && (
         <EdgeLabelRenderer>
           <span
             title={data?.edgeTypes?.join(", ") || text}
@@ -469,7 +478,8 @@ function OntologyGraphCanvas({
       selectable: false,
       draggable: false,
       focusable: false,
-      style: { width: band.width, height: band.height, zIndex: 0 },
+      zIndex: -1,
+      style: { width: band.width, height: band.height },
     }));
     const schemaNodes: Node<SchemaCardData>[] = layout.nodes.map((n) => ({
       id: n.id,
@@ -481,30 +491,66 @@ function OntologyGraphCanvas({
         selected: selectedType === n.id,
         dimmed: connected !== null && !connected.has(n.id),
       },
-      style: { width: ONTOLOGY_NODE_W, height: ONTOLOGY_NODE_H, zIndex: 10 },
+      zIndex: 10,
+      style: { width: ONTOLOGY_NODE_W, height: ONTOLOGY_NODE_H },
     }));
     return [...bandNodes, ...schemaNodes];
   }, [layout.bands, layout.nodes, selectedType, connected]);
 
   const rfEdges = useMemo<Edge<OntologyEdgeData>[]>(() => {
+    const posById = new Map(layout.nodes.map((n) => [n.id, n]));
+    let inhCount = 0;
+    let relCount = 0;
+    for (const e of layout.edges) {
+      if (e.inheritance) inhCount += 1;
+      else relCount += 1;
+    }
     return layout.edges.map((e) => {
       const touches = selectedType !== null && (e.source === selectedType || e.target === selectedType);
+      const src = posById.get(e.source);
+      const tgt = posById.get(e.target);
+      let sourceHandle = "right-source";
+      let targetHandle = "left-target";
+      if (src && tgt) {
+        if (e.source === e.target) {
+          sourceHandle = "right-source";
+          targetHandle = "top-target";
+        } else if (src.x < tgt.x) {
+          sourceHandle = "right-source";
+          targetHandle = "left-target";
+        } else if (src.x > tgt.x) {
+          sourceHandle = "left-source";
+          targetHandle = "right-target";
+        } else if (src.y <= tgt.y) {
+          sourceHandle = "bottom-source";
+          targetHandle = "top-target";
+        } else {
+          sourceHandle = "top-source";
+          targetHandle = "bottom-target";
+        }
+      }
+      const stroke = e.inheritance ? "#f59e0b" : edgeColor(e.edgeTypes[0] ?? "");
+      const showLabel = touches || (selectedType === null && (e.inheritance ? inhCount <= 20 : relCount <= 60));
       return {
         id: e.id,
         source: e.source,
         target: e.target,
+        sourceHandle,
+        targetHandle,
         type: "ontology",
         label: e.label,
         zIndex: touches ? 20 : 5,
+        markerEnd: { type: MarkerType.ArrowClosed, color: stroke, width: 14, height: 14 },
         data: {
           inheritance: e.inheritance,
           edgeTypes: e.edgeTypes,
           highlighted: touches,
           dimmed: selectedType !== null && !touches,
+          showLabel,
         },
       };
     });
-  }, [layout.edges, selectedType]);
+  }, [layout.edges, layout.nodes, selectedType]);
 
   const onNodeClick = useCallback(
     (_: unknown, node: Node) => {

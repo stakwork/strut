@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { APP_STATE_STEP, filesData, useAppState, useStrutClient, type StrutClient } from "@strut/kit";
 import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
+import { GOAL_TYPES, parseGoalNode, type GoalCard, type RawGraphNode } from "./lib/goals";
 import { conversationJobIds } from "./lib/trace";
 import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
 
@@ -192,8 +193,8 @@ const DRAFT_SAVE_MS = 300;
  * for the viewer (lib/chat.ts `draftKey`) so it is there again when they
  * come back: after another chat, or a reload. What is typed shows at once
  * and is kept once typing pauses, or at once when the slot changes or the
- * page goes; emptied (deleted, or sent) it is dropped at once. The setter
- * writes the slot it was made in.
+ * page goes or is hidden; emptied (deleted, or sent) it is dropped at once.
+ * The setter writes the slot it was made in.
  */
 export function useDraft(slot: string): [string, (text: string) => void] {
   const [saved, save] = useAppState<Draft | undefined>(draftKey(slot), undefined);
@@ -207,11 +208,19 @@ export function useDraft(slot: string): [string, (text: string) => void] {
   }, []);
   // Leaving a slot keeps what was typed in it.
   useEffect(() => flush, [slot, flush]);
-  // So does the page going: capturing, this runs ahead of the kit's own
-  // `pagehide`, which sends what is still unsent.
+  // So does the page going or being hidden (a phone switching apps may never
+  // fire `pagehide`): capturing on the window, this runs ahead of the kit's
+  // own listeners, which send what is still unsent.
   useEffect(() => {
+    const hidden = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
     window.addEventListener("pagehide", flush, true);
-    return () => window.removeEventListener("pagehide", flush, true);
+    window.addEventListener("visibilitychange", hidden, true);
+    return () => {
+      window.removeEventListener("pagehide", flush, true);
+      window.removeEventListener("visibilitychange", hidden, true);
+    };
   }, [flush]);
   const set = useCallback(
     (text: string) => {
@@ -286,6 +295,37 @@ export function useConceptPage(name: string | undefined) {
       } catch {
         return null;
       }
+    },
+  });
+}
+
+/** Live Infinite Canvas goal cards (`Feature`, `Milestone`, `Initiative`) read
+ *  via `graph/find`. Shared across the thread header and every job card; types
+ *  missing from the server's ontology (or servers without a graph) return empty. */
+export function useLinkedGoals(enabled = true) {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["assistant", "linked-goals"],
+    enabled,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => {
+      const lists = await Promise.all(
+        GOAL_TYPES.map(async (node_type) => {
+          try {
+            const r = await client.run<{ nodes?: RawGraphNode[] }>("graph/find", {
+              node_type,
+              limit: 500,
+            });
+            return (r.nodes ?? [])
+              .map((n) => parseGoalNode(n, node_type))
+              .filter((g): g is GoalCard => g !== null);
+          } catch {
+            return [];
+          }
+        }),
+      );
+      return lists.flat();
     },
   });
 }

@@ -337,6 +337,26 @@ describe("acp/prompt", () => {
     assert.equal(told.length, 3);
   });
 
+  it("a job's next turn marks the steps the thread's last turn left as earlier ones", async () => {
+    const told: Array<[string, { detail?: { items?: unknown[] } }]> = [];
+    const jobs = { notify: (...a: unknown[]) => void told.push(a as never) };
+    const first = [{ content: "Read the PR", priority: "high", status: "completed" }, { content: "Write the review", priority: "high", status: "completed" }];
+    const { run } = setup(undefined, { job: "j1", services: { jobs } });
+    await run({ prompt: "one", session: "job-2", mode: "auto" }, { FAKE_TODO: JSON.stringify(first) });
+    assert.deepEqual(told[0]![1].detail?.items, [{ text: "Read the PR", state: "done" }, { text: "Write the review", state: "done" }], "a thread's first turn has no earlier steps");
+    const second = [...first, { content: "Find the iPhone screen", priority: "high", status: "in_progress" }];
+    await run({ prompt: "two", session: "job-2", mode: "auto" }, { FAKE_TODO: JSON.stringify(second) });
+    assert.deepEqual(told[1]![1].detail?.items, [
+      { text: "Read the PR", state: "done", earlier: true },
+      { text: "Write the review", state: "done", earlier: true },
+      { text: "Find the iPhone screen", state: "doing" },
+    ]);
+    // A third turn: the second's whole list is earlier now.
+    const third = [...second.map((e) => ({ ...e, status: "completed" })), { content: "Write the answer", priority: "high", status: "pending" }];
+    await run({ prompt: "three", session: "job-2", mode: "auto" }, { FAKE_TODO: JSON.stringify(third) });
+    assert.deepEqual((told[2]![1].detail?.items as Array<{ earlier?: boolean }>).map((i) => !!i.earlier), [true, true, true, false]);
+  });
+
   it("rejects a session name a missing template would produce", async () => {
     const { run } = setup();
     await assert.rejects(run({ prompt: "x", session: "/review" }), /session has an empty segment/);

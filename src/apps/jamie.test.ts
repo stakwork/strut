@@ -33,7 +33,8 @@ import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverIte
 import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
-import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
+import { canvasGoalLink, goalStatusDot, goalsForJob, goalsForThread, parseChatSessions, parseGoalNode, parseStringList } from "./jamie/src/lib/goals.js";
+import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, foldEarlier, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -87,6 +88,19 @@ describe("strut/jamie — the pure parts", () => {
     ]);
     // No plan at all (the orchestrator's, or a job's before it set one out): everything before it.
     assert.deepEqual(planConcepts([], [c("Code Change")] as never), { before: [c("Code Change")], steps: [] });
+  });
+
+  it("foldEarlier: an earlier turn's steps fold only when every one is done", () => {
+    const step = (text: string, state: "todo" | "doing" | "done", earlier = false) => ({ text, state, ...(earlier ? { earlier } : {}), concepts: [] });
+    const now = [step("Find where it would go on iPhone", "doing"), step("Write the answer", "todo")];
+    const done = [step("Read PR", "done", true), step("Write the review", "done", true)];
+    assert.deepEqual(foldEarlier([...done, ...now]), { earlier: done, steps: now });
+    const stopped = [step("Read PR", "done", true), step("Write the review", "todo", true)];
+    assert.deepEqual(foldEarlier([...stopped, ...now]), { earlier: [], steps: [...stopped, ...now] }, "one left undone keeps them all in the list");
+    assert.deepEqual(foldEarlier(now), { earlier: [], steps: now });
+    assert.deepEqual(foldEarlier(done), { earlier: [], steps: done }, "never folds the whole list away");
+    // The flag reaches a plan step from the checklist.
+    assert.equal(planConcepts([{ text: "Read PR", state: "done", earlier: true }], []).steps[0]!.earlier, true);
   });
 
   it("conversationLive: a turn in flight, or a run of one of its jobs", () => {
@@ -1204,6 +1218,74 @@ describe("strut/jamie — the pure parts", () => {
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it("goals: parses chats/jobs JSON, filters removed cards, matches thread & job, and builds canvas deep links", () => {
+    assert.deepEqual(parseStringList('["job-1", "job-2", "job-1", " "]'), ["job-1", "job-2"]);
+    assert.deepEqual(parseStringList("not-json"), []);
+    assert.deepEqual(
+      parseChatSessions(JSON.stringify([{ session: "s-1", title: "A" }, { session: "s-2" }, { session: "s-1" }, "s-3"])),
+      ["s-1", "s-2", "s-3"],
+    );
+    assert.deepEqual(parseChatSessions("{bad"), []);
+
+    const feat = parseGoalNode(
+      {
+        ref_id: "ref-feat",
+        node_type: "Feature",
+        name: "Reverse Navigation",
+        properties: { status: "active", chats: JSON.stringify([{ session: "chat-1" }]), jobs: JSON.stringify(["job-1"]) },
+      },
+      "Feature",
+    )!;
+    const milestone = parseGoalNode(
+      {
+        ref_id: "ref-ms",
+        node_type: "Milestone",
+        name: "M1: Two-Way Links",
+        properties: { status: "planned", blocked: true, jobs: JSON.stringify(["job-1", "job-2"]) },
+      },
+      "Milestone",
+    )!;
+    const init = parseGoalNode(
+      {
+        ref_id: "ref-init",
+        node_type: "Initiative",
+        name: "Canvas Goal Links",
+        properties: { status: "done", chats: JSON.stringify([{ session: "chat-1" }]) },
+      },
+      "Initiative",
+    )!;
+    const removed = parseGoalNode(
+      {
+        ref_id: "ref-old",
+        node_type: "Feature",
+        name: "Removed Feature",
+        properties: { status: "active", removed_at: 1700000000000, chats: JSON.stringify([{ session: "chat-1" }]) },
+      },
+      "Feature",
+    );
+    assert.equal(removed, null);
+    assert.equal(milestone.blocked, true);
+
+    assert.deepEqual(
+      goalsForThread([init, milestone, feat], "chat-1", ["job-1"]).map((g) => g.ref_id),
+      ["ref-feat", "ref-init", "ref-ms"],
+    );
+    assert.deepEqual(
+      goalsForJob([init, milestone, feat], "job-1").map((g) => g.ref_id),
+      ["ref-feat", "ref-ms"],
+    );
+    assert.deepEqual(goalsForJob([init, milestone, feat], "job-999"), []);
+
+    assert.equal(goalStatusDot("active", false).label, "Active");
+    assert.equal(goalStatusDot("active", true).label, "Blocked");
+    assert.equal(goalStatusDot("done", false).label, "Done");
+    assert.equal(goalStatusDot("dropped", false).label, "Dropped");
+    assert.equal(goalStatusDot("planned", false).label, "Planned");
+
+    assert.equal(canvasGoalLink("ref-feat"), "?app=stadeum/canvas/canvas&input=focus%3Dref-feat");
+    assert.equal(canvasGoalLink("a/b", { open: "tab" }), "?app=stadeum/canvas/canvas&input=focus%3Da%252Fb&open=tab");
   });
 });
 

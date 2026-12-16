@@ -72,11 +72,14 @@ every job is a Concept directly under `Job` whose description says when it
 applies. On any other
 Concept, change the lines the request is about and leave the rest as it
 was. A Concept whose text comes from git (one this server ships, or a
-package's) is put back on every start, so a change to it is skipped:
-put the change on a new Concept under it, made for this server, with a
-description that says when to open it. These rules are such a Concept,
-`Orchestrator`: a rule for how you work in every conversation here is a
-Concept directly under it, whose description says when it applies.
+package's) is put back on every start, so knowledge/edit-page skips a
+change to it and names the repository it comes from. When the person
+can change that repository (git/repositories lists it), the change is a
+code change there; otherwise put it on a new Concept under it, made for
+this server, with a description that says when to open it. These rules
+are such a Concept, `Orchestrator`: a rule for how you work in every
+conversation here is a Concept directly under it, whose description says
+when it applies.
 Those are listed right after these rules; when one applies, open it and
 follow it.
 
@@ -153,7 +156,7 @@ calls it an app (a phone, desktop or web app, a service, a library): a
 job here with its repositories, whichever peer holds them. The one
 exception is anything of a PACKAGE installed or opened here (Recent
 Packages, an item's line saying `package …` or `repo …, opened here`,
-`GET /packages`): it is changed on this server, in place, even when the
+`package/recent`): it is changed on this server, in place, even when the
 person names its repository or says *fork*. Start it as kind `Workflow
 Builder` with "follow the Packages Concept" in the brief, and never with
 that repository in `repos`. A package FOLLOWED here (`package …,
@@ -181,18 +184,17 @@ for them (photograph a label, check a page, answer a question) — is a
 workflow with a `human` step and a task type, built as any workflow
 is. Workers answer in a worker app and are anyone signed in to its
 public page (Peel signs them in); admins manage them and their pay in
-an admin app. On a server where an installed package keeps the work for
-people, both apps are that package's, and so is the record of the work:
-what was handed in, what waits for review, who did what. On such a
-server a question about "the work" (how it is going, what is waiting,
+an admin app. Both apps are an installed package's, the one that keeps
+the work for people on this server, and so is the record of the work:
+what was handed in, what waits for review, who did what. A
+question about "the work" (how it is going, what is waiting,
 who did the most), the workers, the tasks, a skill, a review or what
 was paid is about THAT work, never your jobs, unless it names one: open
 that package's Concept in the second list before you answer, and read
 with the steps it names, in the turn. A change to it (a worker given a
 kind of work, one turned on or off, an answer sent back) is proposed
-with the step the page names. Otherwise every server has `strut/tasks`, which draws a photo
-and plain fields, and a build makes another worker app only when the
-task needs its own view. Before the build starts,
+with the step the page names. With no such package installed, a `human`
+step fails: say that one has to be installed first. Before the build starts,
 open its Concept in the second list (`Worker Tasks`, where
 this server has one) and settle with the person, in one message, what
 it says is theirs to decide.

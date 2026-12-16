@@ -157,7 +157,7 @@ const appFile = z.object({
   as: text.default("worker"),
   viewport: viewport.default("phone"),
   seed: z.object({
-    /** A task type: by name, copied from the server; or written here, `{ name, app, … }` as `PUT /tasks/types/:name` takes it. */
+    /** A kind of work: by name, as the server has it; or written here, `{ name, app, … }`. Handed to the package that answers `human` on the copy (its `provides.journey`). */
     task_types: z.array(z.union([text, z.object({ name: text }).passthrough()])).optional(),
     /** Workflows the copy holds besides the apps' own: `{ <name>: fixtures/<file>.yaml }`. */
     workflows: z.record(z.string(), text).optional(),

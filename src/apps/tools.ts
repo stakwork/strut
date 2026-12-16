@@ -25,11 +25,10 @@
  * the app too. A write — a graph write, `sqlite/exec` or `sqlite/batch`, an
  * error report — is KEPT under
  * `step:<type>` with the actor and `app` on its summary (§9); a read is
- * not, and a WORKER's step (`worker: true`, the `task/*` steps of
- * plans/human-steps.md §5) never is: its lease and answer are the record.
- * A worker's step is also the only call whose bag carries the worker's
- * calls of the task store (`workerServices`, §9.2): the shared bag holds
- * the `human` step's `ensure` alone.
+ * not, and a WORKER's step (`worker: true`, a package's worker steps)
+ * never is: its package keeps the record.
+ * A worker's step is also the only call whose bag carries the caller's own
+ * payouts door (`workerServices`).
  * A PACKAGE's own `admin: true` app shown to an admin (`packageAdminOf`:
  * the connection holds full scope, and the version is the package's) gets
  * the admin's scope for that package's steps: the call's `secrets` is bound
@@ -83,6 +82,7 @@ import { KNOWLEDGE_APP } from "./knowledge-seed.js";
 import { reservedAppType } from "./graph-types.js";
 import type { AppManifest } from "./manifest.js";
 import type { AppCallStatus, AppMonitor } from "./monitor.js";
+import { relayed, type PeerPage, type PeerPages } from "./peer-pages.js";
 import { saysWorkers } from "./workers-app.js";
 
 export const STEP_RUN_TOOL = "step_run";
@@ -120,6 +120,7 @@ const NOT_A_PAGES: Record<string, string> = {
   "graph/register-namespace": "an app writes in this server's namespace; a page registers none",
   "graph/set-namespace": "moving data between namespaces is the person's own act, on a proposal they accept",
   "graph/project": "projecting runs into the graph is the server's own pass",
+  "graph/count": "it counts every type, past the types app.yaml declares — a page counts a type's nodes with graph/find (count: true)",
   "graph/query": "raw Cypher reads past the types app.yaml declares — a page reads a type's nodes with graph/find, or launches a workflow that queries (run/launch)",
   "app/init": "an app does not author apps — the builder does, with the editor",
   "app/checkout": "an app does not author apps — the builder does, with the editor",
@@ -217,13 +218,6 @@ export function grantRefusal(
     }
     return null;
   }
-  // The account widget's worker section runs `task/me` and then offers Withdraw
-  // (`task/withdraw`), so a page that grants the first grants the second: it
-  // pays only the calling worker's own withdrawable balance to the address
-  // their session carries (`msat` the one input), which gives the app nothing
-  // new. The page's own list only: a host's list (`hosts.<name>.steps`) stays
-  // exactly what it names.
-  if (type === "task/withdraw" && steps === manifest.grants.steps && granted(steps, "task/me")) return null;
   if (!granted(steps, type)) {
     return `step "${type}" is not granted to this app — its grants.steps: ${steps.length ? steps.join(", ") : "(none)"}`;
   }
@@ -396,11 +390,10 @@ export interface AppToolDeps {
    *  only when the package says `requires.sphinx` (the fence,
    *  src/packages/fence.ts). */
   packageAdminServices?: Record<string, unknown>;
-  /** Services added to the bag for a WORKER's step (`worker: true`, the
-   *  `task/*` steps) and no other: the worker's calls of the task store
-   *  (plans/human-steps.md §5.2, §9.2), `{ tasks }`. Never on the shared
-   *  bag, so no workflow step, agent tool, proposal or other page's step
-   *  reaches them; the step itself takes the worker from the call's
+  /** Services added to the bag for a WORKER's step (`worker: true`) and no
+   *  other: the caller's own payouts door, `{ payouts }`. Never on the
+   *  shared bag, so no workflow step, agent tool, proposal or other page's
+   *  step reaches it; the step itself takes the worker from the call's
    *  viewer. */
   workerServices?: Record<string, unknown>;
   /** A PACKAGE's worker steps (`provides.worker`, src/packages/format.ts):
@@ -413,6 +406,15 @@ export interface AppToolDeps {
   /** The graph's reader, for the node reads a write check needs. Default:
    *  the bag's `graph`, when the server wired one. */
   reader?: Pick<GraphReader, "getNode">;
+  /** The apps this connection may call, by name: a person token minted for
+   *  those alone (`POST /peers/tokens { apps: [...] }`). Absent: any. */
+  onlyApps?: readonly string[];
+  /** A LINKED BOX's pages copied here (./peer-pages.ts,
+   *  plans/peer-work-pages.md): which version of an app is a copy, and the
+   *  door to their box for the calls a copy relays. `refusal`: why this
+   *  caller's relayed call is refused now (a visitor's write limit), or
+   *  null. Never on a host's door. */
+  peerPages?: Pick<PeerPages, "of" | "relay"> & { refusal?(): Promise<string | null> };
   /** The workspace store, for `automation/*` (./automations.ts): who owns the
    *  workflow a schedule would run as. Without it a page manages no schedules. */
   workspace?: AppAutomationCall["workspace"];
@@ -502,7 +504,7 @@ export function packageAdminBag(services: unknown, pkg: string): unknown {
  *  call reads is its routes' alone — a test's expected answer, a grader's
  *  note (plans/human-steps.md §7.9), the wallet — and its run's events carry
  *  it, so no listener of every run's events (a host's own, the events sink)
- *  is handed them, as a grader's run is handed none (src/tasks/grade-step.ts). */
+ *  is handed them. */
 export function adminBag(services: unknown, adminServices: Record<string, unknown>): Record<string, unknown> {
   const { onRunEvent: _events, ...rest } = (services ?? {}) as Record<string, unknown>;
   return { ...rest, ...adminServices };
@@ -541,11 +543,29 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     config: unknown,
     input: unknown,
     pkg?: string,
+    page?: PeerPage,
   ): Promise<{ out: { error: string } | { result: unknown }; status: AppCallStatus; bytes: number }> => {
     const refuse = (error: string) => ({ out: { error }, status: "refused" as const, bytes: 0 });
     const fail = (error: string) => ({ out: { error }, status: "error" as const, bytes: 0 });
     const cfg = isRecord(config) ? config : {};
     const base = baseType(type);
+    // A LINKED BOX's page copied here (./peer-pages.ts): what the copy
+    // grants itself (its worker steps, and what every page has) runs here;
+    // a step or workflow their app grants runs on their box, as this box's
+    // account there, under their app's grants — a signed-in person's call
+    // alone, since every one of them is that one account there.
+    if (page && deps.peerPages && !ALWAYS_GRANTED.has(base) && !granted(manifest.grants.steps, base) && relayed(page.relay, base, cfg)) {
+      if (!deps.actor) return refuse(`step_run refused: ${type} runs on ${page.peer}, where this page lives — sign in first`);
+      const over = (await deps.peerPages.refusal?.()) ?? null;
+      if (over) return refuse(`step_run refused: ${over}`);
+      const out = await deps.peerPages.relay(page, { type, config: cfg, ...(input !== undefined ? { input } : {}) });
+      if ("error" in out) return fail(out.error);
+      const text = JSON.stringify(out.result ?? null) ?? "null";
+      if (text.length > STEP_RUN_RESULT_MAX_CHARS) {
+        return fail(`step_run: the result of ${type} is ${(text.length / 1024 / 1024).toFixed(1)} MB, over the ${STEP_RUN_RESULT_MAX_CHARS / 1024 / 1024} MB cap — ask for less (a limit, a skip, one file)`);
+      }
+      return { out: { result: JSON.parse(text) as unknown }, status: "ok", bytes: text.length };
+    }
     // An ADMIN'S app (`admin: true`) answers an admin's page alone — its
     // files are refused to anyone else, and a token that reached a member
     // opens nothing: not its database (`sqlite/*`, Support's `support/*`),
@@ -582,21 +602,19 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
               ? adminBag(packageAdminBag(deps.services, packageAdmin), supportOnWorkers(deps.packageAdminServices, manifest))
               : packageAdminBag(deps.services, packageAdmin)
             : deps.services;
-    // A worker's call leaves nothing behind but its lease and answer: no
+    // A worker's call leaves nothing behind but what its package keeps: no
     // claims read, so nothing makes it a kept run. Its bag alone carries
-    // the worker's calls of the task store.
+    // the caller's own payouts door.
     const worker = deps.registry[base]?.worker === true;
     // A PACKAGE's own worker step (`provides.worker` in its strut.yaml), on
     // a signed-in visitor's call: the server's services, which the step's
     // fence then holds to its package — its private graph domains, a run's
     // files, the wake of a parked run — in place of a visitor's few. The
-    // step decides from its caller, as strut's `task/*` do, and holds the
-    // person's own doors (their payouts, their address) but never strut's
-    // own task store's worker calls, which take any actor.
+    // step decides from its caller, and holds the person's own payouts
+    // door.
     const ownReach = worker && deps.visitor && deps.actor && deps.packageWorker?.has(base) ? deps.packageWorker.services : undefined;
-    const { tasks: _storeCalls, ...personDoors } = (deps.workerServices ?? {}) as Record<string, unknown>;
     const bag = ownReach
-      ? { ...(ownReach as Record<string, unknown>), ...personDoors }
+      ? { ...(ownReach as Record<string, unknown>), ...(deps.workerServices ?? {}) }
       : worker && deps.workerServices && !deps.host
         ? { ...(shared as Record<string, unknown>), ...deps.workerServices }
         : shared;
@@ -665,7 +683,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
   /** The app a call names and its manifest, or why there is none: a page's
    *  identity (its token, at its version), or for a host the app's name at
    *  its live version (never first-party, never an admin's). */
-  const appOfCall = async (identity: string): Promise<{ app: AppRef; manifest: AppManifest; package?: string } | { error: string }> => {
+  const appOfCall = async (identity: string): Promise<{ app: AppRef; manifest: AppManifest; package?: string; page?: PeerPage } | { error: string }> => {
     if (deps.host) {
       const name = deps.host.app ? await deps.host.app(identity) : identity;
       const live = await deps.apps.manifestOf(name).catch(() => null);
@@ -674,6 +692,9 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     }
     const named = deps.visitor ? deps.visitor.identity(identity) : appOfIdentity(identity);
     if (!named) return { error: "step_run: `app` is not a valid app identity — the token the served document carries in <meta name=\"strut-app-token\">; a token for a run's or a job's files, a forged or unsigned one, opens nothing" };
+    if (deps.onlyApps && !deps.onlyApps.includes(named.name)) {
+      return { error: `step_run refused: this connection calls ${deps.onlyApps.join(", ")} alone, not ${named.name}` };
+    }
     const found = await appOf(named, deps);
     if ("error" in found) return found;
     const app: AppRef = {
@@ -683,7 +704,11 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       ...(deps.admin && !deps.visitor ? { admin: true as const } : {}),
     };
     if (!deps.visitor && packageAdminOf(app, found.manifest, found.package)) app.packageAdmin = true;
-    return { app, manifest: found.manifest, ...(found.package ? { package: found.package } : {}) };
+    // A copy of a linked box's page: the peer it lives on, from the copy's
+    // own record (./peer-pages.ts), never from the page.
+    const page = deps.peerPages && !isPreviewLabel(app.version) ? await deps.peerPages.of(app.name, app.version) : undefined;
+    if (page) app.peer = page.peer;
+    return { app, manifest: found.manifest, ...(found.package ? { package: found.package } : {}), ...(page ? { page } : {}) };
   };
 
   return {
@@ -708,7 +733,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
         }
         const { app, manifest } = found;
         const started = Date.now();
-        const call = await dispatch(app, manifest, type, config, input, found.package);
+        const call = await dispatch(app, manifest, type, config, input, found.package, found.page);
         deps.host?.outcome?.(call.status);
         // A preview is the builder looking: not what the app costs people.
         if (!isPreviewLabel(app.version)) deps.monitor?.record({

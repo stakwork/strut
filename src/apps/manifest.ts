@@ -250,25 +250,15 @@ export const screenshotsSchema = z
   });
 export type AppScreenshot = { file: string; caption?: string };
 
-/** What an app declares of a task type: the fields that are its own — the
- *  words workers read, the answer and files its page sends, how its page
- *  takes a task, how long a lease and a task last. The rest of a type (on or
- *  off, who may take it, its pay, limits, tests, copies) is an admin's. */
-export const APP_TASK_FIELDS = ["title", "intro", "answer", "attachments", "pick", "leaseSeconds", "withinHours"] as const;
-
 /** Text in one language, or `{ en, es }` — a task type's title and intro. */
 const localText = z.union([z.string(), z.record(z.string(), z.string())]);
 
 /**
- * `tasks:` — the task types the app answers, by name (src/tasks/app-types.ts).
- * On the task store each holds only `APP_TASK_FIELDS` (`appTasksOnTheStore`,
- * on the manifest's schema); their checks are the task store's, run at every
- * build. A publish makes a new type turned off and invite-only, and sets
- * these fields on one this app's type already holds, leaving the admin's
- * alone. A name another app's type holds does not build. An app on a
- * package (`worker:`) may write more: its block is handed to that package
- * as written, which says what an app may write (`keep`, `start`,
- * say).
+ * `tasks:` — the kinds of work the app's page answers, by name. They are
+ * the package's the app names (`worker:`, src/human-provider.ts): the block
+ * is handed to that package as written at every publish, and the package
+ * says what an app may write beyond these fields (`keep`, `start`, say) and
+ * what a new kind of work starts as.
  */
 export const appTasksSchema = z.record(
   z.string(),
@@ -279,29 +269,13 @@ export const appTasksSchema = z.record(
     answer: z.record(z.string(), z.unknown()).optional(),
     /** The files a worker sends with an answer: `{ max, min, types }`. */
     attachments: z.record(z.string(), z.unknown()).optional(),
-    /** Workers pick their task from a list (the page calls `task/next { task }`). */
+    /** Workers pick their task from a list (the page calls `next { task }`). */
     pick: z.boolean().optional(),
     leaseSeconds: z.number().optional(),
     withinHours: z.number().optional(),
   }),
 );
 export type AppTasks = z.infer<typeof appTasksSchema>;
-
-/** An app on the task store (no `worker:`) declares only `APP_TASK_FIELDS`:
- *  each other key of a type, one issue per type. */
-function appTasksOnTheStore(m: { worker?: string | undefined; tasks?: AppTasks | undefined }, ctx: z.core.$RefinementCtx): void {
-  if (m.worker) return;
-  for (const [name, fields] of Object.entries(m.tasks ?? {})) {
-    const extra = Object.keys(fields).filter((k) => !(APP_TASK_FIELDS as readonly string[]).includes(k));
-    if (extra.length) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["tasks", name],
-        message: `${extra.join(", ")}: an app declares a task type's ${APP_TASK_FIELDS.join(", ")} — whether it is on, who takes it and what it pays are an admin's, in the Workers app`,
-      });
-    }
-  }
-}
 
 export const manifestSchema = z
   .object({
@@ -317,7 +291,7 @@ export const manifestSchema = z
      *  what the app may do is still its grants and its steps' own checks. */
     admin: z.boolean().optional(),
     /** The box's WORKERS APP (./workers-app.ts): the admin's page over the
-     *  task store, where Support keeps its tables and a waiting task opens.
+     *  work by people, where Support keeps its tables.
      *  Honoured on an installed package's `admin: true` app, which takes
      *  the place of `strut/workers` (strut's own until 2026-12); on any
      *  other app it means nothing. */
@@ -347,7 +321,9 @@ export const manifestSchema = z
      *  `provides.worker`): strut's worker screen (strut/views' WorkerPage,
      *  the kit's worker hooks), the account widget and its withdraw sheet
      *  call `<package>/<job>` where they call `task/<job>`, and the app
-     *  grants those. Written into the document (`<meta name="strut-worker">`). */
+     *  grants those. Written into the document (`<meta name="strut-worker">`).
+     *  It also lets that package's own code reach every channel of this app,
+     *  derived names included (`channel/send` / `channel/derive` with `app`). */
     worker: z.string().regex(/^[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/, "worker: names a package, publisher/name").optional(),
     /** Browser features the frame grants beyond every app's (`DECLARED_PERMISSIONS`). */
     permissions: permissionsSchema.optional(),
@@ -360,11 +336,10 @@ export const manifestSchema = z
       })
       .strict()
       .optional(),
-    /** The task types the app answers (`appTasksSchema`). */
+    /** The kinds of work the app's page answers (`appTasksSchema`). */
     tasks: appTasksSchema.optional(),
   })
-  .strict()
-  .superRefine(appTasksOnTheStore);
+  .strict();
 
 export type AppManifest = z.infer<typeof manifestSchema>;
 export type AppGrants = AppManifest["grants"];

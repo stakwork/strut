@@ -217,11 +217,11 @@ describe("strut/knowledge: the tree", () => {
 });
 
 describe("strut/knowledge: the ontology and a node's links", () => {
-  it("lists the domain's types holding a node, Concept first then the biggest; strut's own and the graph's plumbing never", () => {
+  it("lists every type in the ontology (including built-in and empty types), Concept first then the biggest then alphabetical", () => {
     const t = (type: string, count: number) => ({ type, description: "", count });
     assert.deepEqual(
       orderTypes([t("Person", 4), t("StrutRun", 90), t("Concept", 12), t("Document", 43), t("Claim", 7), t("Decision", 0), t("Feature", 4)]).map((x) => x.type),
-      ["Concept", "Document", "Feature", "Person"],
+      ["Concept", "StrutRun", "Document", "Claim", "Feature", "Person", "Decision"],
     );
     assert.equal(isSystemType("StrutWorkflowVersion"), true);
     assert.equal(isSystemType("EdgeText"), true);
@@ -361,7 +361,7 @@ describe("strut/knowledge: unfiltered raw ontology and graph layout", () => {
     assert.deepEqual(filterRawSchemas(data.schemas, { query: "language" }).map((s) => s.type), ["Engineer"]);
   });
 
-  it("lays out domain bands without overlap, orders parents before children, and groups parallel edges", () => {
+  it("lays out domain bands without overlap, flows left-to-right from highest level to lowest level, and groups parallel edges", () => {
     const data = buildRawOntology(samplePayload, new Map([["Person", 5]]));
     const graph = layoutOntologyGraph(data.schemas, data.edges, {
       includeInheritance: true,
@@ -370,20 +370,148 @@ describe("strut/knowledge: unfiltered raw ontology and graph layout", () => {
     });
     assert.equal(graph.bands.length, 3);
     assert.equal(graph.nodes.length, 4);
-    // Person (parent, depth 0) sits above Engineer (child, depth 1) in entity band.
+    // Person (parent, depth 0) sits left of Engineer (child, depth 1) in entity band.
     const personNode = graph.nodes.find((n) => n.id === "Person")!;
     const engNode = graph.nodes.find((n) => n.id === "Engineer")!;
-    assert.ok(personNode.y < engNode.y);
+    assert.equal(personNode.depth, 0);
+    assert.equal(engNode.depth, 1);
+    assert.ok(personNode.x + personNode.width < engNode.x, "parent sits to the left of child");
+    // No two domain bands overlap.
+    for (let i = 0; i < graph.bands.length; i++) {
+      for (let j = i + 1; j < graph.bands.length; j++) {
+        const a = graph.bands[i]!;
+        const b = graph.bands[j]!;
+        const overlapX = a.x < b.x + b.width && b.x < a.x + a.width;
+        const overlapY = a.y < b.y + b.height && b.y < a.y + a.height;
+        assert.equal(overlapX && overlapY, false, `bands ${a.domain} and ${b.domain} must not overlap`);
+      }
+    }
     // MENTORS and REVIEWS between Person -> Engineer are grouped into one edge; CHILD_OF stays separate.
     const relEdge = graph.edges.find((e) => !e.inheritance && e.source === "Person" && e.target === "Engineer")!;
     assert.deepEqual(relEdge.edgeTypes, ["MENTORS", "REVIEWS"]);
     assert.equal(relEdge.label, "MENTORS · REVIEWS");
     assert.ok(graph.edges.some((e) => e.inheritance && e.source === "Engineer" && e.target === "Person"));
-    // Wildcard edge excluded when includeWildcards is false, included with '*' node when true.
+    // Wildcard edge excluded when includeWildcards is false, included with '*' node to the right when true.
     assert.ok(!graph.nodes.some((n) => n.wildcard));
     const withWild = layoutOntologyGraph(data.schemas, data.edges, { includeWildcards: true });
-    assert.ok(withWild.nodes.some((n) => n.wildcard && n.id === "*"));
+    const wildNode = withWild.nodes.find((n) => n.wildcard && n.id === "*")!;
+    assert.ok(wildNode);
+    assert.ok(wildNode.x > engNode.x, "wildcard node sits to the right of schema columns");
     assert.ok(withWild.edges.some((e) => e.source === "*" && e.target === "Person"));
+  });
+
+  it("places Thing on the far left and progresses deeper subtypes across domains to the far right", () => {
+    const hierarchyPayload = {
+      domains: ["entity", "strut"],
+      node_types: {
+        ungrouped: [
+          {
+            type: "Thing",
+            description: "The root type",
+            attributes: { name: "string" },
+            inherited_attributes: {},
+            raw: { type: "Thing", attributes: { name: "string" }, inherited_attributes: {} },
+          },
+        ],
+        entity: [
+          {
+            type: "Person",
+            attributes: {},
+            inherited_attributes: { name: "string" },
+            raw: { type: "Person", domain: "entity", parent: "Thing" },
+          },
+          {
+            type: "Engineer",
+            attributes: {},
+            inherited_attributes: { name: "string" },
+            raw: { type: "Engineer", domain: "entity", parent: "Person" },
+          },
+          {
+            type: "StaffEngineer",
+            attributes: {},
+            inherited_attributes: { name: "string" },
+            raw: { type: "StaffEngineer", domain: "entity", parent: "Engineer" },
+          },
+        ],
+        strut: [
+          {
+            type: "StrutRun",
+            attributes: {},
+            inherited_attributes: { name: "string" },
+            raw: { type: "StrutRun", domain: "strut", parent: "Thing" },
+          },
+        ],
+      },
+      edges: [
+        { edge_type: "CHILD_OF", source_type: "Person", target_type: "Thing" },
+        { edge_type: "CHILD_OF", source_type: "StrutRun", target_type: "Thing" },
+        { edge_type: "CHILD_OF", source_type: "Engineer", target_type: "Person" },
+        { edge_type: "CHILD_OF", source_type: "StaffEngineer", target_type: "Engineer" },
+      ],
+    };
+
+    const data = buildRawOntology(hierarchyPayload);
+    const graph = layoutOntologyGraph(data.schemas, data.edges);
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    const thing = byId.get("Thing")!;
+    const person = byId.get("Person")!;
+    const run = byId.get("StrutRun")!;
+    const eng = byId.get("Engineer")!;
+    const staff = byId.get("StaffEngineer")!;
+
+    assert.equal(thing.depth, 0);
+    assert.equal(person.depth, 1);
+    assert.equal(run.depth, 1);
+    assert.equal(eng.depth, 2);
+    assert.equal(staff.depth, 3);
+
+    assert.ok(thing.x + thing.width < person.x, "Thing sits on the far left of direct children");
+    assert.equal(person.x, run.x, "same-depth types across domains align in the same column");
+    assert.ok(person.x + person.width < eng.x, "depth 1 sits left of depth 2");
+    assert.ok(eng.x + eng.width < staff.x, "depth 2 sits left of depth 3 (far right)");
+
+    // No two bands overlap.
+    for (let i = 0; i < graph.bands.length; i++) {
+      for (let j = i + 1; j < graph.bands.length; j++) {
+        const a = graph.bands[i]!;
+        const b = graph.bands[j]!;
+        const overlapX = a.x < b.x + b.width && b.x < a.x + a.width;
+        const overlapY = a.y < b.y + b.height && b.y < a.y + a.height;
+        assert.equal(overlapX && overlapY, false, `bands ${a.domain} and ${b.domain} must not overlap`);
+      }
+    }
+  });
+
+  it("synthesizes a missing Thing root on the far left and flows child layers rightward along directed relationships", () => {
+    const flatPayload = {
+      domains: ["strut"],
+      node_types: {
+        strut: [
+          { type: "StrutApp", attributes: {}, inherited_attributes: {}, raw: { type: "StrutApp", domain: "strut", parent: "Thing" } },
+          { type: "StrutAppVersion", attributes: {}, inherited_attributes: {}, raw: { type: "StrutAppVersion", domain: "strut", parent: "Thing" } },
+          { type: "StrutWorkflow", attributes: {}, inherited_attributes: {}, raw: { type: "StrutWorkflow", domain: "strut", parent: "Thing" } },
+          { type: "StrutWorkflowVersion", attributes: {}, inherited_attributes: {}, raw: { type: "StrutWorkflowVersion", domain: "strut", parent: "Thing" } },
+        ],
+      },
+      edges: [
+        { edge_type: "ACTIVE_VERSION", source_type: "StrutApp", target_type: "StrutAppVersion" },
+        { edge_type: "VERSION_OF", source_type: "StrutAppVersion", target_type: "StrutApp" },
+        { edge_type: "USES_WORKFLOW", source_type: "StrutAppVersion", target_type: "StrutWorkflow" },
+        { edge_type: "ACTIVE_VERSION", source_type: "StrutWorkflow", target_type: "StrutWorkflowVersion" },
+        { edge_type: "VERSION_OF", source_type: "StrutWorkflowVersion", target_type: "StrutWorkflow" },
+      ],
+    };
+
+    const data = buildRawOntology(flatPayload);
+    const graph = layoutOntologyGraph(data.schemas, data.edges);
+    const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    assert.ok(byId.has("Thing"), "Thing root is synthesized when referenced by parent");
+    assert.equal(byId.get("Thing")!.depth, 0);
+    assert.ok(byId.get("Thing")!.x + byId.get("Thing")!.width < byId.get("StrutApp")!.x, "Thing sits on the far left of its children");
+    assert.ok(graph.edges.some((e) => e.inheritance && e.source === "StrutApp" && e.target === "Thing"), "CHILD_OF link connects StrutApp to Thing");
+    assert.ok(byId.get("StrutApp")!.x < byId.get("StrutAppVersion")!.x, "StrutApp sits left of StrutAppVersion");
+    assert.ok(byId.get("StrutAppVersion")!.x < byId.get("StrutWorkflow")!.x, "StrutAppVersion sits left of StrutWorkflow");
+    assert.ok(byId.get("StrutWorkflow")!.x < byId.get("StrutWorkflowVersion")!.x, "StrutWorkflow sits left of StrutWorkflowVersion");
   });
 });
 
@@ -949,10 +1077,21 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     assert.deepEqual(tree.unplaced, [lo]);
     assert.deepEqual(pathToRoot(tree, ap), [cb, st, ap]);
 
-    // The ontology the sidebar lists, and a type's count.
+    // The ontology the sidebar and Types pulldown list: all built-in types included, even when empty.
     const onto = await call("graph/get-ontology", {});
     assert.equal(onto.error, undefined, onto.error);
-    assert.ok(Object.values(onto.result.node_types as Record<string, Array<{ type: string }>>).flat().some((t) => t.type === "Concept"));
+    const ontoTypes = Object.values(onto.result.node_types as Record<string, Array<{ type: string; description?: string }>>).flat();
+    const countedTypes = await Promise.all(
+      ontoTypes.map(async (t) => {
+        const r = await call("graph/find", { node_type: t.type, limit: 1, count: true });
+        return { type: t.type, description: typeDescription(t.description), count: r.error ? 0 : (r.result.total ?? 0) };
+      }),
+    );
+    const ordered = orderTypes(countedTypes);
+    assert.equal(ordered[0]?.type, "Concept");
+    for (const builtin of ["Concept", "Person", "Claim", "Check", "Evidence", "TestCase", "StrutWorkflow", "StrutRun", "StrutJob", "StrutApp", "StrutProposal"]) {
+      assert.ok(ordered.some((t) => t.type === builtin), `built-in type ${builtin} should be listed in sidebar and Types pulldown`);
+    }
     const rawOnto = await call("graph/get-ontology", { include_edges: true, include_attributes: true, include_raw: true });
     assert.equal(rawOnto.error, undefined, rawOnto.error);
     const builtRaw = buildRawOntology(rawOnto.result);
@@ -964,7 +1103,7 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
 
     for (const [type, config] of [
       ["graph/graph-get-batched", { ref_ids: [ap] }],
-      ["graph/graph-search", { q: "Apps", exclude_domains: "strut" }],
+      ["graph/graph-search", { q: "Apps" }],
       ["graph/graph-neighbors", { ref_id: st }],
       ["graph/graph-search", { q: "Apps", type: "Concept" }],
     ] as const) assert.equal((await call(type, config)).error, undefined, type);

@@ -381,7 +381,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
       assert.deepEqual((await json<{ proposals: unknown[] }>(`/proposals?runId=${run["runId"]}`)).proposals, []);
       assert.equal(await docsOf("Assistant Conversations"), seeded["d"]);
       assert.match(tendLast, /\\+"status\\+":\\+"skipped\\+"/);
-      assert.match(tendLast, /comes from git \(strut\/concepts\/Assistant Conversations\.md\)/);
+      assert.match(tendLast, /comes from git \(strut\/concepts\/Assistant Conversations\.md, in github\.com\/stakwork\/strut\)/);
     }
   });
 
