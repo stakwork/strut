@@ -129,6 +129,21 @@ describe("foldAgentTrace — sessions", () => {
     assert.equal(m.sessions[0]!.label, "wf/a");
   });
 
+  it("keeps a long prompt and answer whole, so the trace opens them to read in full", () => {
+    // A turn's prompt with a Recent Work section ran past 4,000 characters and
+    // the trace showed it cut short (2026-12-15).
+    const prompt = `[Recent Work]\n${"- an item\n".repeat(1200)}[end of Recent Work]\nhi`;
+    const answer = "Hello. ".repeat(1500);
+    const m = foldAgentTrace([
+      { type: "step.start", path: "wf/turn", stepType: "agent", ts: T(0), input: { prompt } },
+      { type: "step.end", path: "wf/turn", stepType: "agent", ts: T(1), output: { object: { text: answer } } },
+    ]);
+    const s = m.sessions[0]!;
+    assert.equal(s.prompt, prompt);
+    assert.equal(s.turns[0]!.text, prompt);
+    assert.equal(s.response, answer);
+  });
+
   it("counts a replayed agent as finished, with its journaled answer", () => {
     const m = foldAgentTrace([
       { type: "run.start", path: WF, ts: T(0) },
