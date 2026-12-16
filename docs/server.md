@@ -38,7 +38,13 @@ index. A change in this area updates this file, not AGENTS.md.
   `GraphBackend` — Neo4j, or a LadybugDB file (plans/ladybug-backend.md) —
   keeps workflows/steps as `StrutWorkflow`/`StrutWorkflowVersion`/`StrutStep`/
   `StrutStepVersion` nodes (content-addressed versions; soft deletes;
-  `USES_STEP`/`DEPENDS_ON` edges) through a dozen pattern-level statements
+  `USES_STEP`/`DEPENDS_ON` edges) and each version's steps as
+  `StrutWorkflowStep` nodes (`collectStepRefs`, keyed by workflow, hash and
+  path: `FIRST_STEP` from the version, `NEXT` along `depends`,
+  `HAS_CHILD_STEP` to a nested body or `onError` step, `STEP_TYPE` to the
+  type's `StrutStep`; a node per built-in step type is seeded at boot with
+  `tier: core | lib`, which the custom-step reads skip, and the steps of
+  versions published before are backfilled once, detached) through a dozen pattern-level statements
   written with the backend's dialect helpers, and passes the same
   conformance suite on both (`npm test` on a Ladybug file, `npm run
   test:graph` live on Neo4j). It is the default server's workspace

@@ -361,7 +361,6 @@ export interface UntypedRow {
   parent?: unknown;
   domain?: unknown;
   untyped_search?: unknown;
-  embed?: unknown;
 }
 
 /** What an untyped search (no `type`, no `domains`) leaves out. */
@@ -418,6 +417,27 @@ export function untypedOut(rows: UntypedRow[]): UntypedOut | null {
     mixed: domains.filter(([, c]) => c.out && c.kept).map(([d]) => d),
     undomained,
   };
+}
+
+/** One read of an index, the nodes an untyped search leaves out dropped
+ *  after it (`untypedOut`): what stays (`hits`), how many were dropped
+ *  (`leftOut`), and whether the index gave every row it was asked for
+ *  (`full`: it may hold more). */
+export interface PastRead<T> {
+  hits: T[];
+  leftOut: number;
+  full: boolean;
+}
+
+/** An untyped search's read past the types it leaves out: one read at `cap`,
+ *  as a search that leaves nothing out; wider (by `growth`) only when
+ *  left-out nodes took places on the page and the index may hold more. So a
+ *  type left out costs nothing until its nodes match. `run` reads with `k`. */
+export async function readPast<T>(cap: number, run: (k: number) => Promise<PastRead<T>>, o: { growth: number; maxK: number } = TYPED_OVERFETCH): Promise<T[]> {
+  for (let k = cap; ; k = Math.min(k * o.growth, o.maxK)) {
+    const r = await run(k);
+    if (r.hits.length >= cap || !r.leftOut || !r.full || k >= o.maxK) return r.hits;
+  }
 }
 
 /** Widen `k` until `cap` hits survive the caller's filter or the ceiling
@@ -1294,29 +1314,24 @@ export class Neo4jReader implements GraphReader {
         }
       }
       // An untyped search leaves out the types that say `untyped_search:
-      // false` (`untypedOut`). The global indexes hold their nodes too, so it
+      // false` (`untypedOut`). The global indexes hold their nodes too, so
+      // when a domain all of whose types are left out can be skipped, it
       // reads each other domain's index instead, as when the global index is
-      // absent; a domain all of whose types are left out is not read. The
-      // WHERE drops them where they are read anyway: a domain that mixes
-      // them with types that stay, or the global index, read when a domain
-      // the search needs has no index online yet or a type that stays has no
-      // domain. Only then does the read widen.
-      const schemaList = !types?.length && !domains.length ? await this.schemaRows(tx) : null;
-      const out = schemaList ? untypedOut(schemaList) : null;
-      const schemaByType = schemaList ? new Map(schemaList.map((r) => [r.type, r])) : null;
-      const vecNeedsOut = out
-        ? out.types.some((t) => schemaByType?.get(t)?.embed !== false && getStrutSchema(t)?.embed !== false)
-        : false;
+      // absent. Where their nodes are read anyway (a domain that mixes them
+      // with types that stay, or the global index, read when no domain can
+      // be skipped, a domain the search needs has no index online yet, or a
+      // type that stays has no domain), they are dropped after the read
+      // (`leaveOut`), and the read widens only when they took places on the
+      // page (`readPast`).
+      const out = !types?.length && !domains.length ? untypedOut(await this.schemaRows(tx)) : null;
       const outRoute = (name: (d: string) => string): { indexes: string[]; dropped: boolean } | null => {
-        if (!out || out.closed.length === 0) return null;
+        if (!out?.closed.length) return null;
         const closed = new Set(out.closed);
         const indexes = visibleDomains.filter((d) => !closed.has(d)).map(name);
         return !out.undomained && indexes.every((i) => online.has(i)) ? { indexes, dropped: out.mixed.length > 0 } : null;
       };
-      if (out) {
-        clauses.push(`NOT ANY(t IN $untyped_out WHERE t IN labels(n))`);
-        base["untyped_out"] = out.types;
-      }
+      if (out) base["untyped_out"] = out.types;
+      const leaveOut = out ? `CASE WHEN ANY(t IN $untyped_out WHERE t IN labels(n)) THEN null ELSE n END` : "n";
       // `exclude`: one regex over `file` and `path`, on the rows an index
       // call returned (never a scan); a node with neither stays.
       const excludeRe = excludeRegex(p.exclude ?? []);
@@ -1350,10 +1365,11 @@ export class Neo4jReader implements GraphReader {
         : searchText
           ? [SEARCH_TEXT_INDEX]
           : routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_attribute_index_v2", global: DATA_BANK_FULLTEXT_INDEX_V2 });
-      const ftFiltered = postFilter || (searchText && Boolean(types?.length || domains.length)) || Boolean(out && (!ftOut || ftOut.dropped));
-      const vecOut = vecNeedsOut ? outRoute((d) => `domain_${d}_vector_index`) : null;
+      const ftFiltered = postFilter || (searchText && Boolean(types?.length || domains.length));
+      const ftLeaves = Boolean(out && (!ftOut || ftOut.dropped));
+      const vecOut = outRoute((d) => `domain_${d}_vector_index`);
       const vecIndexes = vecOut ? vecOut.indexes : routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_vector_index", global: GLOBAL_VECTOR_INDEX });
-      const vecFiltered = postFilter || Boolean(vecNeedsOut && (!vecOut || vecOut.dropped));
+      const vecLeaves = Boolean(out && (!vecOut || vecOut.dropped));
 
       let fulltext: Hit[] = [];
       let semantic: Hit[] = [];
@@ -1362,17 +1378,26 @@ export class Neo4jReader implements GraphReader {
       const warnings: string[] = [];
       const layer = retrieverLayer(warnings);
 
-      const runFulltext = async (indexes: string[], lucene: string, k: number): Promise<Hit[]> => {
+      /** Each index's rows, the left-out nodes (null `n`) dropped and counted. */
+      const read = async (indexes: string[], k: number, cypher: (index: string) => [string, Record<string, unknown>]): Promise<PastRead<Hit>> => {
         const all: Hit[] = [];
+        let leftOut = 0;
+        let full = false;
         for (const index of indexes) {
-          const rows = await this.rows(tx,
-            `CALL db.index.fulltext.queryNodes($index, $q_lucene, $fulltext_options) YIELD node AS n, score WHERE ${filter} RETURN n, score`,
-            { ...base, index, q_lucene: lucene, fulltext_options: { limit: int(k) } },
-          );
-          all.push(...rows.map(asHit));
+          const rows = await this.rows(tx, ...cypher(index));
+          if (rows.length >= k) full = true;
+          for (const r of rows) {
+            if (r["n"] == null) leftOut++;
+            else all.push(asHit(r));
+          }
         }
-        return indexes.length > 1 ? rankHits(all) : all;
+        return { hits: indexes.length > 1 ? rankHits(all) : all, leftOut, full };
       };
+      const runFulltext = (indexes: string[], lucene: string, k: number): Promise<PastRead<Hit>> =>
+        read(indexes, k, (index) => [
+          `CALL db.index.fulltext.queryNodes($index, $q_lucene, $fulltext_options) YIELD node AS n, score WHERE ${filter} RETURN ${leaveOut} AS n, score`,
+          { ...base, index, q_lucene: lucene, fulltext_options: { limit: int(k) } },
+        ]);
 
       if (q && ftIndexes.length) {
         fulltext = await layer("fulltext", async () => {
@@ -1380,7 +1405,11 @@ export class Neo4jReader implements GraphReader {
           // and `domains`) are a WHERE after the index's limit, so they widen
           // the limit the way a typed vector query widens k.
           const query = (lucene: string) =>
-            ftFiltered ? overfetch(cap, (k) => runFulltext(ftIndexes, lucene, k)) : runFulltext(ftIndexes, lucene, cap);
+            ftFiltered
+              ? overfetch(cap, async (k) => (await runFulltext(ftIndexes, lucene, k)).hits)
+              : ftLeaves
+                ? readPast(cap, (k) => runFulltext(ftIndexes, lucene, k))
+                : runFulltext(ftIndexes, lucene, cap).then((r) => r.hits);
           let hits = await query(buildFulltextQuery(q));
           // Fuzzy fallback on zero hits (no gs operators → always eligible),
           // except for an exact query: its fragments ORed back together are
@@ -1391,17 +1420,11 @@ export class Neo4jReader implements GraphReader {
         if (fulltext.length >= cap) ftTruncated = true;
       }
 
-      const runVector = async (indexes: string[], k: number, embedding: number[]): Promise<Hit[]> => {
-        const all: Hit[] = [];
-        for (const index of indexes) {
-          const rows = await this.rows(tx,
-            `CALL db.index.vector.queryNodes($index, $k, $embedding) YIELD node AS n, score WHERE ${filter} RETURN n, score`,
-            { ...base, index, k: int(k), embedding },
-          );
-          all.push(...rows.map(asHit));
-        }
-        return indexes.length > 1 ? rankHits(all) : all;
-      };
+      const runVector = (indexes: string[], k: number, embedding: number[]): Promise<PastRead<Hit>> =>
+        read(indexes, k, (index) => [
+          `CALL db.index.vector.queryNodes($index, $k, $embedding) YIELD node AS n, score WHERE ${filter} RETURN ${leaveOut} AS n, score`,
+          { ...base, index, k: int(k), embedding },
+        ]);
 
       if (q && this.opts.embedder && vecIndexes.length) {
         semantic = await layer("semantic", async () => {
@@ -1410,8 +1433,9 @@ export class Neo4jReader implements GraphReader {
           // cut (the database cannot filter a vector query), so a filtered
           // search asks for more and widens until `cap` survive — the
           // query embedded once.
-          if (!types?.length && !vecFiltered) return runVector(vecIndexes, cap, embedding!);
-          return overfetch(cap, (k) => runVector(vecIndexes, k, embedding!));
+          if (types?.length || postFilter) return overfetch(cap, async (k) => (await runVector(vecIndexes, k, embedding!)).hits);
+          if (vecLeaves) return readPast(cap, (k) => runVector(vecIndexes, k, embedding!));
+          return (await runVector(vecIndexes, cap, embedding!)).hits;
         }, []);
         if (semantic.length >= cap) semTruncated = true;
       }
@@ -1433,7 +1457,7 @@ export class Neo4jReader implements GraphReader {
             for (const lbl of labels) {
               const idx = `${lbl.toLowerCase()}_${stem}_vector_index`;
               if (!existing.has(idx)) continue; // migration may not have run yet
-              for (const h of await runVector([idx], VECTOR_Q_K, emb!)) {
+              for (const h of (await runVector([idx], VECTOR_Q_K, emb!)).hits) {
                 if (h.raw_score >= VECTOR_Q_SIM_FLOOR) all.push(h);
               }
             }
@@ -1571,9 +1595,9 @@ export class Neo4jReader implements GraphReader {
   private async schemaRows(tx?: ManagedTransaction): Promise<UntypedRow[]> {
     const rows = await this.rows(tx,
       `MATCH (s:Schema) WHERE s.type IS NOT NULL AND (s.is_deleted IS NULL OR s.is_deleted = false)
-       RETURN s.type AS type, s.parent AS parent, s.domain AS domain, s.untyped_search AS untyped_search, s.embed AS embed`,
+       RETURN s.type AS type, s.parent AS parent, s.domain AS domain, s.untyped_search AS untyped_search`,
     );
-    return rows.map((r) => ({ type: String(r["type"]), parent: r["parent"], domain: r["domain"], untyped_search: r["untyped_search"], embed: r["embed"] }));
+    return rows.map((r) => ({ type: String(r["type"]), parent: r["parent"], domain: r["domain"], untyped_search: r["untyped_search"] }));
   }
 
   private async typeDomains(types: string[]): Promise<Map<string, string | null>> {

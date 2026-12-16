@@ -34,7 +34,7 @@ import { createDrain, DrainingError, parseDrainBody } from "./drain.js";
 import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, readClaimsBlock, versionLabelOrder, type PublishOptions, type WorkspaceStore } from "./workspace.js";
 import type { InputBlock } from "./input-block.js";
 import { buildRegistry, resolveStep } from "./steps/registry.js";
-import { seedBuiltinSteps } from "./graph/workspace-store.js";
+import { GraphWorkspaceStore } from "./graph/workspace-store.js";
 import { flowCacheTtlMs } from "./steps/core/agent.js";
 import { parseStepRef } from "./step-ref.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
@@ -2964,12 +2964,12 @@ export async function createStrut<TServices = unknown>(
   if (!registryWasInjected) {
     await rebuildRegistry();
   }
-  if (graph && Object.keys(stepSources).length > 0) {
-    try {
-      await seedBuiltinSteps(graph, registry, stepSources);
-    } catch (err) {
-      console.warn(`[steps] could not seed built-in step types:`, err instanceof Error ? err.message : err);
-    }
+  // A graph workspace's node for each built-in step type, before the seeded
+  // workflows below, so their steps link to their types (`STEP_TYPE`).
+  if (baseWorkspace instanceof GraphWorkspaceStore) {
+    await baseWorkspace
+      .seedBuiltinSteps(registry, stepSources)
+      .catch((err) => console.warn(`[steps] could not seed built-in step types:`, err instanceof Error ? err.message : err));
   }
 
   // The workflows strut ships: `job` (plans/jobs.md §5; src/job-seed.ts),
@@ -14015,6 +14015,10 @@ export async function createStrut<TServices = unknown>(
    *  and the flag that ends it between pages when strut closes. */
   let peopleBackfilled: Promise<void> | undefined;
   let peopleBackfillStop = false;
+  /** The one-time workflow-step backfill (graph/workspace-store.ts
+   *  `backfillWorkflowSteps`), and the flag that ends it between versions. */
+  let stepsBackfilled: Promise<void> | undefined;
+  let stepsBackfillStop = false;
 
   /** Record that this process is stopping on purpose (`stopped.json`, read
    *  by the next boot: its resumes are `planned`, not crashes). Sync: a
@@ -14046,6 +14050,8 @@ export async function createStrut<TServices = unknown>(
     await nodeFilesSwept;
     peopleBackfillStop = true;
     await peopleBackfilled;
+    stepsBackfillStop = true;
+    await stepsBackfilled;
     await followUps.stop();
     tasks.stop();
     publicTools.close();
@@ -14255,6 +14261,16 @@ export async function createStrut<TServices = unknown>(
         if (r.status === "done" && (r.runs || r.jobs)) console.log(`[projector] people backfilled: ${r.runs} run(s), ${r.jobs} job(s) linked to the person who started them`);
       },
       (err) => console.error(`[projector] the people backfill failed (the next boot tries again):`, err),
+    );
+  }
+  // Once per graph, at boot: the steps of the workflow versions published
+  // before versions had them. Detached, as the people backfill.
+  if (baseWorkspace instanceof GraphWorkspaceStore) {
+    stepsBackfilled = baseWorkspace.backfillWorkflowSteps(() => stepsBackfillStop).then(
+      (r) => {
+        if (r.status === "done" && r.versions) console.log(`[workspace] workflow steps backfilled: ${r.versions} version(s)`);
+      },
+      (err) => console.error(`[workspace] the workflow-step backfill failed (the next boot tries again):`, err),
     );
   }
   // The task store is the `task` SOURCE of parked runs (plans/human-steps.md

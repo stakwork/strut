@@ -249,15 +249,17 @@ pages" came back as tests and a function named `page`.
   - A LadybugDB file: the vector half reads a projected graph without those
     types. Its keyword half cannot: the FTS extension reads no projected
     graph, and a file has one keyword index over every node. There the
-    keyword half drops them after the read and over-fetches, as every type
-    filter on a file already does.
-- **Dropped after the read** (with the over-fetch typed searches use) when
-  they cannot be kept out: a type that shares its domain with types that stay
-  (give such types a domain of their own: the code index's is `code`), and on
-  Neo4j a search whose domain index is missing or not yet online (a new
-  domain's, or after the upgrade while `domain_<d>_search_text_index`
-  builds), or a graph with a live type that has no domain — those read the
-  global index.
+    keyword half drops them after the read.
+- **Dropped after the read** when they cannot be kept out: a type that shares
+  its domain with types that stay (strut's own `StrutWorkflowStep`, or give
+  such types a domain of their own: the code index's is `code`), and on
+  Neo4j a search with no domain to skip, one whose domain index is missing or
+  not yet online (a new domain's, or after the upgrade while
+  `domain_<d>_search_text_index` builds), or a graph with a live type that
+  has no domain — those read the global index. The read is at the page's
+  size, as a search that leaves nothing out, and is read again wider only
+  when left-out nodes took places on a full page (`readPast`, search.ts): a
+  type left out costs nothing until its nodes match.
 - A graph where no type says it searches exactly as before.
 
 ## Types whose delete erases

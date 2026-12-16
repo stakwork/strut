@@ -497,7 +497,7 @@ steps:
           ],
         );
 
-        // HAS_CHILD_STEP edges for foreach -> loop -> subflow and foreach -> onError
+        // HAS_CHILD_STEP edges for foreach -> loop -> subflow and foreach -> its onError step
         const children = await backend.query(
           `MATCH ${d().node("p", "StrutWorkflowStep", { namespace: "$ns", workflow_name: "$name" })}-[:HAS_CHILD_STEP]->${d().node("c", "StrutWorkflowStep")}
            WHERE ${d().live("p")} AND ${d().live("c")}
@@ -509,7 +509,7 @@ steps:
           [
             ["branch_true", "branch_true.inner_loop", "branch_true"],
             ["branch_true.inner_loop", "branch_true.inner_loop.call_sub", "branch_true.inner_loop"],
-            ["branch_true", "branch_true.onError", "branch_true"],
+            ["branch_true", "branch_true.recover", "branch_true"],
           ],
         );
 
@@ -604,6 +604,43 @@ steps:
           { ns: backend.namespace, name: "lifecycle" },
         );
         assert.deepEqual(walked, [{ a: "first", b: "batch", c: "batch.item", st: "log" }]);
+      });
+
+      it("backfills the steps of versions published before versions had them, once", async () => {
+        const stepsOf = async () =>
+          (
+            await backend.query(
+              `MATCH ${d().node("s", "StrutWorkflowStep", { namespace: "$ns" })} WHERE ${d().live("s")} RETURN s.workflow_name AS wf, s.step_path AS path`,
+              { ns: backend.namespace },
+            )
+          )
+            .map((r) => `${r["wf"]}:${r["path"]}`)
+            .sort();
+        await ws.publishWorkflow("old", "v1", { steps: [{ id: "a", type: "log", config: { message: "1" } }] });
+        await ws.publishWorkflow("old", "v2", { steps: [{ id: "a", type: "log", config: { message: "2" } }, { id: "b", type: "log", config: { message: "3" } }] });
+        await ws.publishWorkflow("kept", "v1", { steps: [{ id: "k", type: "log", config: { message: "k" } }] });
+        // The graph before this change: no step nodes, no stamp.
+        await rawWrite(backend, `MATCH ${anyNode(backend, "n")} WHERE ${d().isType("n", ["StrutWorkflowStep"])} DETACH DELETE n`);
+        await rawWrite(backend, `MATCH (m:Migration) WHERE m.migration_id STARTS WITH "strut_workflow_steps_backfill_v1" DELETE m`);
+        assert.deepEqual(await stepsOf(), []);
+
+        assert.deepEqual(await ws.backfillWorkflowSteps(() => true), { status: "stopped", versions: 0 }, "a close ends it, unstamped");
+        assert.deepEqual(await ws.backfillWorkflowSteps(), { status: "done", versions: 3 });
+        assert.deepEqual(await stepsOf(), ["kept:k", "old:a", "old:a", "old:b"]);
+        assert.equal((await edgesOf("FIRST_STEP")).length, 3);
+        assert.equal((await edgesOf("NEXT")).length, 1);
+        assert.deepEqual(await ws.backfillWorkflowSteps(), { status: "already_done", versions: 0 });
+      });
+
+      it("links a workflow's steps to a custom step published after it", async () => {
+        await ws.publishWorkflow("early", "v1", { steps: [{ id: "x", type: "custom/late", config: {} }] });
+        assert.equal((await edgesOf("STEP_TYPE")).length, 0, "no type node yet");
+        await ws.publishStep("custom/late", STEP("custom/late"));
+        const linked = await backend.query(
+          `MATCH ${d().node("s", "StrutWorkflowStep", { namespace: "$ns", step_id: "$id" })}-[:STEP_TYPE]->${d().node("t", "StrutStep")} RETURN t.step_type AS type`,
+          { ns: backend.namespace, id: "x" },
+        );
+        assert.deepEqual(linked.map((r) => r["type"]), ["custom/late"]);
       });
     });
   });

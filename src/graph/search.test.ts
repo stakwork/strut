@@ -24,6 +24,7 @@ import {
   liftFactsOverEnds,
   linkedClause,
   overfetch,
+  readPast,
   parseLinks,
   pyRound,
   rankHits,
@@ -721,6 +722,21 @@ describe("index routing + typed over-fetch (pure)", () => {
     await overfetch(10, async (k) => (ks.push(k), []), { start: 2, growth: 3, maxK: 100 });
     assert.deepEqual(ks, [20, 60, 100]);
   });
+  it("readPast reads at cap, and wider only while left-out nodes took places on a full page", async () => {
+    const ks: number[] = [];
+    const page = (hits: number, leftOut: number, full: boolean) => ({ hits: Array.from({ length: hits }, (_, i) => i), leftOut, full });
+    assert.equal((await readPast(120, async (k) => (ks.push(k), page(40, 0, false)))).length, 40);
+    assert.deepEqual(ks, [120], "nothing left out: one read at cap, as a search that leaves nothing out");
+    ks.length = 0;
+    await readPast(120, async (k) => (ks.push(k), page(40, 3, false)));
+    assert.deepEqual(ks, [120], "left out, but the index had no more: one read");
+    ks.length = 0;
+    assert.equal((await readPast(120, async (k) => (ks.push(k), page(k >= 480 ? 120 : 5, 115, true)))).length, 120);
+    assert.deepEqual(ks, [120, 480], "a page the left-out nodes filled is read again, wider, until cap stay");
+    ks.length = 0;
+    await readPast(120, async (k) => (ks.push(k), page(0, k, true)));
+    assert.deepEqual(ks, [120, 480, 1920, 2000], "never past the ceiling");
+  });
 });
 
 describe("typed search routes through the type's domain index (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J_URI not set" }, () => {
@@ -976,15 +992,7 @@ describe("exclude: leaving results out by path (live Neo4j)", { skip: cfg ? fals
     calls.length = 0;
     const all = await reader.search({ q: Q, limit: 20 });
     assert.equal(all.nodes.length, 7, names(all).join(", "));
-    assert.deepEqual(
-      calls,
-      [
-        { index: "data_bank_attribute_index_v2", k: 1200 },
-        { index: "data_bank_attribute_index_v2", k: 2000 },
-        { index: "text_embeddings_vector_index", k: 120 },
-      ],
-      "no exclude: vector skips over-fetch (StrutWorkflowStep is non-embedded); keyword over-fetches past untyped_search:false types",
-    );
+    assert.deepEqual(calls, [{ index: "data_bank_attribute_index_v2", k: 120 }, { index: "text_embeddings_vector_index", k: 120 }], "no exclude: as before");
     calls.length = 0;
     // `src` leaves out every function here; the concept has no `file`.
     const r = await reader.search({ q: Q, limit: 20, exclude: ["src"] });
@@ -1261,6 +1269,23 @@ for (const tb of testBackends()) {
       if (b.kind === "neo4j") await b.bolt.run(`CALL db.awaitIndexes(60)`);
       assert.deepEqual(await found("zebra quartz fragment", { limit: 1 }), [note]);
       assert.deepEqual(await found("zebra quartz fragment", { types: ["Fragment"], limit: 1 }), [fragment]);
+      if (b.kind === "neo4j") {
+        // The one fragment the read met cost nothing: one read of each index, at cap.
+        const read: string[] = [];
+        const restore = spyReads(b, read);
+        try {
+          assert.deepEqual(await found("zebra quartz", { limit: 1 }), [note]);
+        } finally {
+          restore();
+        }
+        assert.ok(read.length > 0 && new Set(read).size === read.length, read.join(", "));
+      }
+    });
+
+    it("reads past a page the left-out nodes fill", async () => {
+      await b.nodes.writeMany(Array.from({ length: 130 }, (_, i) => ({ type: "Fragment", data: { name: `zebra quartz fragment ${i}` } })));
+      if (b.kind === "neo4j") await b.bolt.run(`CALL db.awaitIndexes(60)`);
+      assert.deepEqual(await found("zebra quartz fragment", { limit: 1 }), [note]);
     });
 
     it("takes effect at the next search, both ways, with nothing rewritten", async () => {
