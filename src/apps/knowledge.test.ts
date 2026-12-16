@@ -33,7 +33,7 @@ import {
   updateHistoryItem,
   visibleTrail,
 } from "./knowledge/src/lib/history.js";
-import { groupLinks, isSystemType, linkLabel, orderTypes, textOf, typeDescription, typePlural } from "./knowledge/src/lib/ontology.js";
+import { groupEdgeTypes, groupLinks, isSystemType, linkLabel, matchEdgeTypes, matchNodeTypes, orderTypes, textOf, typeDescription, typePlural } from "./knowledge/src/lib/ontology.js";
 import {
   buildRawOntology,
   edgesForSchema,
@@ -256,6 +256,37 @@ describe("strut/knowledge: the ontology and a node's links", () => {
     assert.deepEqual(textOf({ summary: "Short", body: "# Long" }), { description: "Short", docs: "# Long" });
     assert.deepEqual(textOf({ description: " ", docs: "" }), { description: null, docs: null });
     assert.deepEqual(textOf(undefined), { description: null, docs: null });
+  });
+
+  it("groups and deduplicates ontology edge types and matches node types and edge types for sidebar search", () => {
+    const types = [
+      { type: "Concept", description: "A core idea", count: 12 },
+      { type: "SoftwareComponent", description: "A system piece", count: 8 },
+      { type: "CallNote", description: "Notes from a call", count: 3 },
+      { type: "Call", description: "A recorded meeting", count: 5 },
+      { type: "Person", description: "Someone on a call", count: 4 },
+    ];
+    // Exact match ranks first, then prefix, then substring, then description-only.
+    assert.deepEqual(matchNodeTypes(types, "call").map((t) => t.type), ["Call", "CallNote", "Person"]);
+    // Plural and spaced CamelCase forms match too.
+    assert.deepEqual(matchNodeTypes(types, "people").map((t) => t.type), ["Person"]);
+    assert.deepEqual(matchNodeTypes(types, "software component").map((t) => t.type), ["SoftwareComponent"]);
+    assert.deepEqual(matchNodeTypes(types, "  "), []);
+
+    const edgeTypes = groupEdgeTypes([
+      { edge_type: "PARENT_OF", source_type: "Concept", target_type: "Concept" },
+      { edge_type: "PARENT_OF", source_type: "Concept", target_type: "Concept" },
+      { edge_type: "CALLS", source_type: "SoftwareComponent", target_type: "SoftwareComponent" },
+      { edge_type: "CALLED_BY", source_type: "Person", target_type: "Call" },
+      { edge_type: "HAS_CALL", source_type: "Initiative", target_type: "Call" },
+    ]);
+    assert.deepEqual(edgeTypes.map((e) => e.edge_type), ["CALLED_BY", "CALLS", "HAS_CALL", "PARENT_OF"]);
+    assert.equal(edgeTypes.find((e) => e.edge_type === "PARENT_OF")!.triples.length, 1);
+
+    // Prefix matches rank before substring matches; space-separated form matches underscored names.
+    assert.deepEqual(matchEdgeTypes(edgeTypes, "call").map((e) => e.edge_type), ["CALLED_BY", "CALLS", "HAS_CALL"]);
+    assert.deepEqual(matchEdgeTypes(edgeTypes, "parent of").map((e) => e.edge_type), ["PARENT_OF"]);
+    assert.deepEqual(matchEdgeTypes(edgeTypes, ""), []);
   });
 });
 

@@ -14,6 +14,89 @@ export interface OntologyType {
   count: number;
 }
 
+export interface OntologyEdgeTriple {
+  source_type: string;
+  target_type: string;
+}
+
+export interface OntologyEdgeType {
+  edge_type: string;
+  triples: OntologyEdgeTriple[];
+}
+
+/** Deduplicate and group ontology edge triples by edge_type, sorted alphabetically. */
+export function groupEdgeTypes(
+  edges: ReadonlyArray<{ edge_type?: string; source_type?: string; target_type?: string }>,
+): OntologyEdgeType[] {
+  const byType = new Map<string, Map<string, OntologyEdgeTriple>>();
+  for (const e of edges) {
+    if (!e?.edge_type || !e.source_type || !e.target_type) continue;
+    let triples = byType.get(e.edge_type);
+    if (!triples) {
+      triples = new Map();
+      byType.set(e.edge_type, triples);
+    }
+    const key = `${e.source_type}->${e.target_type}`;
+    if (!triples.has(key)) triples.set(key, { source_type: e.source_type, target_type: e.target_type });
+  }
+  return [...byType.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([edge_type, triples]) => ({
+      edge_type,
+      triples: [...triples.values()].sort(
+        (a, b) => a.source_type.localeCompare(b.source_type) || a.target_type.localeCompare(b.target_type),
+      ),
+    }));
+}
+
+/** Split CamelCase and underscores into lowercase space-separated words for matching. */
+function spacedName(name: string): string {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/_/g, " ")
+    .toLowerCase();
+}
+
+function rankMatch(candidates: string[], q: string): number {
+  let best = Infinity;
+  for (const c of candidates) {
+    if (!c) continue;
+    if (c === q) return 0;
+    if (c.startsWith(q)) best = Math.min(best, 1);
+    else if (c.includes(q)) best = Math.min(best, 2);
+  }
+  return best;
+}
+
+/** Node types whose name, plural, or description match `query`, best match first (preserving `types` order on ties). */
+export function matchNodeTypes(types: readonly OntologyType[], query: string): OntologyType[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const scored: Array<{ item: OntologyType; rank: number; index: number }> = [];
+  for (let i = 0; i < types.length; i++) {
+    const t = types[i]!;
+    const plural = typePlural(t.type);
+    let rank = rankMatch([t.type.toLowerCase(), plural.toLowerCase(), spacedName(t.type), spacedName(plural)], q);
+    if (rank === Infinity && t.description && t.description.toLowerCase().includes(q)) rank = 3;
+    if (rank < Infinity) scored.push({ item: t, rank, index: i });
+  }
+  return scored.sort((a, b) => a.rank - b.rank || a.index - b.index).map((s) => s.item);
+}
+
+/** Edge types whose name (raw or space-separated) matches `query`, best match first then alphabetical. */
+export function matchEdgeTypes(edgeTypes: readonly OntologyEdgeType[], query: string): OntologyEdgeType[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [];
+  const scored: Array<{ item: OntologyEdgeType; rank: number }> = [];
+  for (const e of edgeTypes) {
+    const rank = rankMatch([e.edge_type.toLowerCase(), e.edge_type.toLowerCase().replace(/_/g, " ")], q);
+    if (rank < Infinity) scored.push({ item: e, rank });
+  }
+  return scored
+    .sort((a, b) => a.rank - b.rank || a.item.edge_type.localeCompare(b.item.edge_type))
+    .map((s) => s.item);
+}
+
 /** A schema's description as a reader should see it: an attribute spec (`?string`) or a seeder's note is none. */
 export function typeDescription(d: string | undefined): string {
   const t = (d ?? "").trim();
