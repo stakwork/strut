@@ -177,6 +177,87 @@ describe("Peel links to a box (plans/people-and-hosts.md §2.1)", () => {
     assert.equal((await post("/people/token", gus.signed(challenge))).status, 200);
     assert.equal((await post("/people/token", gus.signed(challenge))).status, 401);
   });
+
+  it("proposal-bound challenges: GET /people/challenge?proposal=<id> validates the id and is refused on /people/link and /people/token without burning its nonce", async () => {
+    const hal = peel();
+    assert.equal((await post("/people/link", hal.signed(offer("hal")))).status, 200);
+
+    // Invalid proposal ids are 400.
+    for (const bad of ["", "short", "bad id", "../escape", "a".repeat(65)]) {
+      const r = await req(`/people/challenge?proposal=${encodeURIComponent(bad)}`);
+      assert.equal(r.status, 400, `proposal=${JSON.stringify(bad)}`);
+    }
+
+    const propId = "Prop_1234-ab";
+    const res = await req(`/people/challenge?proposal=${encodeURIComponent(propId)}`);
+    assert.equal(res.status, 200, await res.clone().text());
+    assert.equal(res.headers.get("cache-control"), "no-store");
+    const got = (await res.json()) as { challenge: string; exp: number };
+    const claims = readLinkChallenge(got.challenge);
+    assert.equal(claims?.host, BOX);
+    assert.equal(claims?.proposal, propId);
+    assert.equal(claims?.actor, undefined);
+
+    // Refused on both /people/link and /people/token (401) without spending the nonce.
+    const onLink = await post("/people/link", hal.signed(got.challenge));
+    assert.equal(onLink.status, 401);
+    const onToken = await post("/people/token", hal.signed(got.challenge));
+    assert.equal(onToken.status, 401);
+
+    // The nonce is still unspent after those refusals.
+    const { redeemLinkChallenge } = await import("./auth.js");
+    assert.equal(redeemLinkChallenge(got.challenge)?.proposal, propId);
+    assert.equal(redeemLinkChallenge(got.challenge), undefined, "redeemed once");
+  });
+
+  it("PUT /people/roles, POST /auth/ticket and key-login POST /auth/session keep org roles in people.db", async () => {
+    const apiHeaders = { ...json, ...bearer(KEY) };
+    const putRoles = (body: unknown, headers: Record<string, string> = apiHeaders) =>
+      req("/people/roles", { method: "PUT", headers, body: JSON.stringify(body) });
+
+    // Full scope reconciles admin set atomically.
+    const first = await putRoles({ admins: ["tom", "ada", "tom"] });
+    assert.equal(first.status, 200, await first.clone().text());
+    assert.deepEqual(await first.json(), { admins: ["ada", "tom"] });
+    assert.equal(await strut.people.isAdmin("tom"), true);
+    assert.equal(await strut.people.isAdmin("ada"), true);
+
+    const second = await putRoles({ admins: ["ada"] });
+    assert.equal(second.status, 200);
+    assert.deepEqual(await second.json(), { admins: ["ada"] });
+    assert.equal(await strut.people.isAdmin("tom"), false, "demoted by sync");
+    assert.equal(await strut.people.isAdmin("ada"), true);
+
+    // Non-full scopes are refused: unauthenticated 401, Peel token 403, member session 403.
+    assert.equal((await putRoles({ admins: ["ada"] }, json)).status, 401);
+    const ivy = peel();
+    const { token: ivyToken } = (await (await post("/people/link", ivy.signed(offer("ivy")))).json()) as { token: string };
+    assert.equal((await putRoles({ admins: ["ivy"] }, { ...json, ...bearer(ivyToken) })).status, 403);
+    const memberTicket = await req("/auth/ticket", { method: "POST", headers: apiHeaders, body: JSON.stringify({ actor: "mel", role: "member" }) });
+    const memberSession = await req("/auth/session", { method: "POST", headers: json, body: JSON.stringify({ ticket: ((await memberTicket.json()) as { ticket: string }).ticket }) });
+    const memberCookie = memberSession.headers.get("set-cookie")!.split(";")[0]!;
+    assert.equal((await putRoles({ admins: ["mel"] }, { ...json, cookie: memberCookie, "x-strut-ui": "1" })).status, 403);
+
+    // Invalid bodies are 400.
+    for (const bad of [{}, { admins: "tom" }, { admins: [""] }, { admins: ["a\nb"] }, { admins: [42] }, { admins: Array.from({ length: 501 }, (_, i) => `a${i}`) }]) {
+      assert.equal((await putRoles(bad)).status, 400, JSON.stringify(bad));
+    }
+
+    // POST /auth/ticket records admin and member, never changes org role for visitor.
+    assert.equal((await req("/auth/ticket", { method: "POST", headers: apiHeaders, body: JSON.stringify({ actor: "sam", role: "admin" }) })).status, 200);
+    assert.equal(await strut.people.isAdmin("sam"), true);
+    assert.equal((await req("/auth/ticket", { method: "POST", headers: apiHeaders, body: JSON.stringify({ actor: "sam", role: "visitor" }) })).status, 200);
+    assert.equal(await strut.people.isAdmin("sam"), true, "visitor ticket never clears admin role");
+    assert.equal((await req("/auth/ticket", { method: "POST", headers: apiHeaders, body: JSON.stringify({ actor: "sam", role: "member" }) })).status, 200);
+    assert.equal(await strut.people.isAdmin("sam"), false, "member ticket records member role");
+
+    // Key-login POST /auth/session { key, actor } records admin for standalone Struts.
+    assert.equal(await strut.people.isAdmin("solo-admin"), false);
+    assert.equal((await post("/auth/session", { key: "wrong-key", actor: "solo-admin" })).status, 401);
+    assert.equal(await strut.people.isAdmin("solo-admin"), false, "wrong key records nothing");
+    assert.equal((await post("/auth/session", { key: KEY, actor: "solo-admin" })).status, 200);
+    assert.equal(await strut.people.isAdmin("solo-admin"), true);
+  });
 });
 
 /**

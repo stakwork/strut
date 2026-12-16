@@ -74,7 +74,7 @@ import { guardedHttp as strangerHttp } from "./guarded-http.js";
 import type { Payer } from "./payments/payer.js";
 import { ledgerPath, openLedger, priceOf, type LedgerStore } from "./payments/ledger.js";
 import { MemoryLedgerStore } from "./payments/ledger-memory.js";
-import { ACCOUNT_HEADER, ACCOUNT_NAME_HEADER, accountAddress, accountKey, accountText, createPeople, ownName, parseAccount, placeInput, PEOPLE_IN_MEMORY, PEOPLE_READ_MAX, peoplePath, peopleReader, accountsCapability, placesCapability, type Account, type AccountActor, type People } from "./people.js";
+import { ACCOUNT_HEADER, ACCOUNT_NAME_HEADER, accountAddress, accountKey, accountText, createPeople, ownName, parseAccount, placeInput, PEOPLE_IN_MEMORY, PEOPLE_READ_MAX, PEOPLE_ROLES_MAX, peoplePath, peopleReader, accountsCapability, placesCapability, type Account, type AccountActor, type People } from "./people.js";
 import { isPriced, listRunnable, recentCosts, runnableCan, runnableProblems, runnableSubject, salesOf, type RunnableDeps } from "./public-runnable.js";
 import { createCredit } from "./public-credit.js";
 import { createPublicTools, guardedHttp, publicToolServices } from "./public-tools.js";
@@ -239,7 +239,7 @@ import { listServerTools, parseMcpServers } from "./mcp-servers.js";
 import { fileMcpRegistry, gatedByDefault, mcpStepDef, parseRegistration, resolveRegistration, type McpRegistration } from "./mcp-registry.js";
 import { createTurnDoors, listenBase, sandboxListenBase } from "./turn-doors.js";
 import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
-import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
+import { acceptRefusal, briefOf, decideProposal, needsAdmin, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_ID_RE, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
@@ -3595,6 +3595,7 @@ export async function createStrut<TServices = unknown>(
       await new Promise((r) => setTimeout(r, 500));
       return c.json({ error: "unauthorized: that is not STRUT_API_KEY" }, 401);
     }
+    if (actor) await people.setRole(actor, "admin").catch((err) => console.error(`[people] ${actor}'s role was not kept:`, err));
     c.header("set-cookie", sessionCookie(issued.token, issued.session.exp, isSecureRequest(c)));
     return c.json(issued.session);
   });
@@ -3634,6 +3635,7 @@ export async function createStrut<TServices = unknown>(
     if (body.name != null && typeof body.name !== "string") return c.json({ error: "name must be a string: the person's name, one line, at most 80 characters" }, 400);
     const minted = signInTicket(actor, role)!;
     if (typeof body.name === "string") await people.setName(actor, body.name, "host").catch((err) => console.error(`[people] ${actor}'s name was not kept:`, err));
+    if (role === "admin" || role === "member") await people.setRole(actor, role).catch((err) => console.error(`[people] ${actor}'s role was not kept:`, err));
     c.header("cache-control", "no-store");
     return c.json({ ticket: minted.ticket, expiresAt: minted.exp });
   });
@@ -3649,6 +3651,42 @@ export async function createStrut<TServices = unknown>(
     if (actors.some((a) => !a || a.length > 512)) return c.json({ error: "each actor is 1 to 512 characters" }, 400);
     return c.json({ people: await people.names(actors) });
   });
+
+  // Atomically sync the box's admin actors into `people.db`: full scope only,
+  // called by the host (Stadeum) on role changes and background reconciliation.
+  app.put("/people/roles", async (c) => {
+    if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: syncing people's roles requires full scope" }, 403);
+    const body = (await c.req.json().catch(() => null)) as unknown;
+    if (!body || typeof body !== "object" || Array.isArray(body) || !Array.isArray((body as Record<string, unknown>)["admins"])) {
+      return c.json({ error: "admins is required: an array of actor strings" }, 400);
+    }
+    const raw = (body as { admins: unknown[] }).admins;
+    if (raw.length > PEOPLE_ROLES_MAX) {
+      return c.json({ error: `at most ${PEOPLE_ROLES_MAX} admins at a time, not ${raw.length}` }, 400);
+    }
+    const admins: string[] = [];
+    for (const entry of raw) {
+      if (typeof entry !== "string") return c.json({ error: "each actor in admins must be a non-empty string" }, 400);
+      const actor = entry.trim();
+      if (!actor || actor.length > 512 || /[\r\n]/.test(actor)) {
+        return c.json({ error: "each actor in admins must be a non-empty single-line string (at most 512 characters)" }, 400);
+      }
+      admins.push(actor);
+    }
+    return c.json({ admins: await people.syncAdmins(admins) });
+  });
+
+  /** Is this request authenticated as an ADMIN through a linked-account
+   *  Peel person token (`scope === "peer:person"`, `person.account` present,
+   *  not `apps`-only, and live `people.isAdmin(person.actor) === true`)?
+   *  Box-to-box peering tokens (`POST /peers/tokens`) have no `account` and
+   *  are never admin. Scope stays `peer:person`, never `full`. */
+  const linkedPersonAdmin = async (c: Context): Promise<boolean> => {
+    if ((await scopeOf(c)) !== "peer:person") return false;
+    const person = personOf(c);
+    if (!person?.account || person.apps) return false;
+    return people.isAdmin(person.actor);
+  };
 
   // A person's linked accounts (plans/people-and-hosts.md §2.1), for a host
   // that links Peel in its own settings (Stadeum's Your settings): list,
@@ -4265,6 +4303,7 @@ export async function createStrut<TServices = unknown>(
         ...(p.runStart.onWrite ? { onWrite: p.runStart.onWrite } : {}),
         ...(p.runStart.origin === "peer" ? { origin: "peer" as const } : {}),
         ...(p.runStart.origin === "peer" && p.runStart.peerPerson ? { peerPerson: true } : {}),
+        ...(p.runStart.origin === "peer" && p.runStart.peerAccount ? { peerAccount: true } : {}),
         // A host's turn stays the host's: never an admin's, its sessions under it.
         ...(p.runStart.origin === "host" && p.runStart.host ? { origin: "host" as const, host: p.runStart.host } : {}),
         ...(p.runStart.continues ? { continues: p.runStart.continues } : {}),
@@ -4696,6 +4735,9 @@ export async function createStrut<TServices = unknown>(
         if (!opensTo(prepared.flow.peer, scope)) return notForPeers(name, prepared.flow.peer);
         if (prepared.runStart.peerPerson && (scope !== "peer:person" || (await resolveActor(c)) !== prepared.runStart.actor)) {
           return "forbidden: a person's credential launched this run — only the same person's resumes it";
+        }
+        if (prepared.runStart.peerAccount && (!personOf(c)?.account || personOf(c)?.apps)) {
+          return "forbidden: a linked-account credential launched this run — only a linked-account credential resumes it";
         }
         return null;
       },
@@ -6123,11 +6165,20 @@ export async function createStrut<TServices = unknown>(
   const boxHost = (c: Context) => hostOfRequest({ url: baseOfRequest(c) });
   const peelBody = bodyLimit({ maxSize: PEEL_BODY_MAX_BYTES, onError: (c) => c.json({ error: `the body is at most ${PEEL_BODY_MAX_BYTES} bytes` }, 413) });
   /** The signed challenge a body carries: its claims, spent, and the key
-   *  that signed it — or the refusal. */
-  const peelSigned = async (c: Context, body: Record<string, unknown>): Promise<{ claims: LinkChallenge; account: Account } | Response> => {
+   *  that signed it — or the refusal. When `opts.proposal` is given, requires
+   *  `claims.proposal === opts.proposal` (admin-only proposal decide);
+   *  otherwise refuses any challenge carrying `proposal` (`POST /people/link`,
+   *  `POST /people/token`). When `opts.expectedAccount` is given, requires
+   *  `sphinx:<key> === opts.expectedAccount` (`403`) before spending the nonce. */
+  const peelSigned = async (
+    c: Context,
+    body: Record<string, unknown>,
+    opts: { proposal?: string; expectedAccount?: string; logTag?: string } = {},
+  ): Promise<{ claims: LinkChallenge; account: Account } | Response> => {
     const host = boxHost(c);
+    const tag = opts.logTag ?? "people/link";
     const refuse = (error: string, reason: string, id?: string, extra = "") => {
-      console.warn(`[people/link] 401 reason=${reason} host=${host}${extra}${id ? ` ${reason === "bad_key_signature" ? "key" : "nonce"}=${id}` : ""}`);
+      console.warn(`[${tag}] 401 reason=${reason} host=${host}${extra}${id ? ` ${reason === "bad_key_signature" ? "key" : "nonce"}=${id}` : ""}`);
       return c.json({ error: `unauthorized: ${error}` }, 401);
     };
     const claims = readLinkChallenge(body["challenge"]);
@@ -6137,15 +6188,24 @@ export async function createStrut<TServices = unknown>(
       return refuse("this challenge has expired or is not this server's — ask for another", reason);
     }
     if (claims.host !== host) return refuse(`this challenge was for ${claims.host}`, "wrong_host", nonce, ` challenge_host=${claims.host}`);
+    if (opts.proposal !== undefined) {
+      if (claims.proposal !== opts.proposal) return refuse("this challenge is not for this proposal", "wrong_proposal", nonce);
+    } else if (claims.proposal) {
+      return refuse("this challenge is for a proposal decision, not linking or renewing", "proposal_challenge", nonce);
+    }
     const key = fromHex(body["key"]);
     const sig = fromHex(body["sig"]);
     const hexKey = accountKey("sphinx", typeof body["key"] === "string" ? body["key"] : "");
     if (!key || !sig || !hexKey) return c.json({ error: "key and sig are hex: the compressed secp256k1 key (33 bytes) and the Lightning signed message (65 bytes)" }, 400);
     if (!(await VERIFIERS["ln-message"]!(new TextEncoder().encode(body["challenge"] as string), key, sig))) return refuse("the signature does not hold for this challenge and key", "bad_key_signature", hexKey.slice(0, 8));
-    // Spent once its signature holds, so a challenge someone only saw
-    // cannot be burned.
+    const account: Account = { kind: "sphinx", key: hexKey };
+    if (opts.expectedAccount !== undefined && accountText(account) !== opts.expectedAccount) {
+      return c.json({ error: "forbidden: this signature is not from the Sphinx account linked to this token" }, 403);
+    }
+    // Spent once every check holds, so a challenge someone only saw or posted
+    // to the wrong endpoint or account cannot be burned.
     if (!redeemLinkChallenge(body["challenge"])) return refuse("this challenge was already used", "already_used", nonce);
-    return { claims, account: { kind: "sphinx", key: hexKey } };
+    return { claims, account };
   };
   /** Peel's token for `actor` on `account`, and who that is. */
   const peelToken = async (c: Context, actor: string, account: Account) => {
@@ -6189,7 +6249,11 @@ export async function createStrut<TServices = unknown>(
   app.get(PEEL_CHALLENGE_PATH, (c) => {
     const over = overVisitorBudget(c);
     if (over) return over;
-    const minted = linkChallenge({ host: boxHost(c) }, RENEW_CHALLENGE_MS);
+    const proposal = c.req.query("proposal");
+    if (proposal !== undefined && !PROPOSAL_ID_RE.test(proposal)) {
+      return c.json({ error: "proposal must be a valid proposal id" }, 400);
+    }
+    const minted = linkChallenge({ host: boxHost(c), ...(proposal !== undefined ? { proposal } : {}) }, RENEW_CHALLENGE_MS);
     if (!minted) return noSecret(c);
     c.header("cache-control", "no-store");
     return c.json(minted);
@@ -8669,15 +8733,17 @@ export async function createStrut<TServices = unknown>(
     // What this request may see is decided on the index, before the limit
     // and before any file is read: a person token's poll reads its own, a
     // host's its own conversations'.
+    const viewer = await proposalViewer(c);
     const proposals = await listProposals(proposalsDir, {
-      viewer: await proposalViewer(c),
+      viewer,
       limit: limitQ !== undefined ? Number(limitQ) : PROPOSAL_LIST_DEFAULT,
       ...(c.req.query("job") !== undefined ? { job: c.req.query("job") } : {}),
       ...(c.req.query("session") !== undefined ? { session: c.req.query("session") } : {}),
       ...(c.req.query("runId") !== undefined ? { runId: c.req.query("runId") } : {}),
       ...(status !== undefined ? { status: status as ProposalStatus } : {}),
     });
-    return c.json({ proposals });
+    const admin = viewer.scope === "full" || (await linkedPersonAdmin(c));
+    return c.json({ proposals, viewer: { admin } });
   });
 
   // What happened to proposals after a cursor (plans/live-feeds.md, "Proposal
@@ -8701,12 +8767,16 @@ export async function createStrut<TServices = unknown>(
   app.get("/proposals/:id", async (c) => {
     const p = await readProposal(proposalsDir, c.req.param("id"));
     const viewer = await proposalViewer(c);
-    return p && visibleTo(viewer.scope, viewer.actor, p, { byId: true, host: viewer.host }) ? c.json(p) : c.json({ error: `No proposal "${c.req.param("id")}"` }, 404);
+    if (!p || !visibleTo(viewer.scope, viewer.actor, p, { byId: true, host: viewer.host })) {
+      return c.json({ error: `No proposal "${c.req.param("id")}"` }, 404);
+    }
+    const admin = viewer.scope === "full" || (await linkedPersonAdmin(c));
+    return c.json({ ...p, viewer: { admin } });
   });
 
   app.post("/proposals/:id/decide", async (c) => {
     const id = c.req.param("id");
-    let body: { action?: unknown; input?: unknown; edits?: unknown; reason?: unknown };
+    let body: { action?: unknown; input?: unknown; edits?: unknown; reason?: unknown; signature?: unknown };
     try {
       body = (await c.req.json()) as typeof body;
     } catch {
@@ -8720,6 +8790,9 @@ export async function createStrut<TServices = unknown>(
       return c.json({ error: "edits must be a string map: inline card field values" }, 400);
     }
     if (body.reason !== undefined && typeof body.reason !== "string") return c.json({ error: "reason must be a string" }, 400);
+    if (body.signature !== undefined && (typeof body.signature !== "object" || body.signature === null || Array.isArray(body.signature))) {
+      return c.json({ error: "signature must be an object: { challenge, key, sig }" }, 400);
+    }
     // A host decides as the person it names, and only a proposal made in one
     // of its own conversations (plans/jamie-in-tribes.md §6.1). Never as an
     // admin: `decideProposal` takes `host` for a person's scope.
@@ -8731,13 +8804,46 @@ export async function createStrut<TServices = unknown>(
       if (!thread || hostOfSession(thread) !== as.host) return c.json({ error: `No proposal "${id}" in a conversation of this host` }, 404);
     }
     const actor = await resolveActor(c);
+    const scope = await scopeOf(c);
+    let linkedAdmin = false;
+    if (scope === "peer:person") {
+      const rec = await readProposal(proposalsDir, id);
+      if (!rec) return c.json({ error: `No proposal "${id}"` }, 404);
+      // Own proposals only over HTTP for person tokens (deciding another
+      // person's admin-only proposal stays in the server's web UI).
+      if (!actor || rec.by.actor !== actor) {
+        return c.json({ error: `forbidden: proposal "${id}" is not yours to decide` }, 403);
+      }
+      if (body.action === "accept") {
+        if (rec.status !== "pending" && rec.status !== "failed") {
+          return c.json({ error: `Proposal "${id}" is ${rec.status}`, proposal: rec }, 409);
+        }
+        const def = (await mcpStepDef(rec.step, mcpRegistry)) ?? registry[rec.step];
+        if (needsAdmin(rec, def)) {
+          if (!(await linkedPersonAdmin(c))) {
+            return c.json({ error: acceptRefusal(rec, def, false)!, proposal: rec }, 403);
+          }
+          if (body.signature === undefined) {
+            return c.json({ error: "admin_signature_required: accepting this admin proposal with a person token requires a fresh Sphinx key signature", proposal: rec }, 403);
+          }
+          const sigObj = body.signature as Record<string, unknown>;
+          if (typeof sigObj["challenge"] !== "string" || !sigObj["challenge"] || typeof sigObj["key"] !== "string" || typeof sigObj["sig"] !== "string") {
+            return c.json({ error: "signature must be { challenge, key, sig }: strings" }, 400);
+          }
+          const signed = await peelSigned(c, sigObj, { proposal: id, expectedAccount: personOf(c)!.account!, logTag: "proposals/decide" });
+          if (signed instanceof Response) return signed;
+          linkedAdmin = true;
+        }
+      }
+    }
     const outcome = await decide(id, {
       action: body.action,
       ...(body.input ? { input: body.input as Record<string, unknown> } : {}),
       ...(body.edits ? { edits: body.edits as Record<string, string> } : {}),
       ...(body.reason ? { reason: body.reason } : {}),
       ...(actor ? { by: actor } : {}),
-      scope: await scopeOf(c),
+      scope,
+      ...(linkedAdmin ? { admin: true } : {}),
     });
     return c.json(outcome.body, outcome.status);
   });
@@ -10137,6 +10243,10 @@ export async function createStrut<TServices = unknown>(
       /** A peer's launch through a PERSON's credential (scope
        *  `peer:person`): the run may open its actor's own sessions. */
       peerPerson?: boolean;
+      /** A peer's launch through a linked-account person token (Peel, never
+       *  `POST /peers/tokens` peering or `apps`-only): `personIsAdmin` checks
+       *  live `people.isAdmin(actor)`. */
+      peerAccount?: boolean;
       automation?: { id: string };
       /** A package's `on:` started it (src/packages/on.ts): recorded on
        *  `run.start`, its graph writes held to the chain. */
@@ -10348,6 +10458,7 @@ export async function createStrut<TServices = unknown>(
         ...(extra?.planned ? { planned: true } : {}),
         ...(extra?.origin ? { origin: extra.origin } : {}),
         ...(extra?.origin === "peer" && extra.peerPerson ? { peerPerson: true } : {}),
+        ...(extra?.origin === "peer" && extra.peerAccount ? { peerAccount: true } : {}),
         ...(extra?.origin === "host" && extra.host ? { host: extra.host } : {}),
         ...(extra?.continues ? { continues: extra.continues } : {}),
         ...(extra?.automation ? { automation: extra.automation } : {}),
@@ -10668,12 +10779,14 @@ export async function createStrut<TServices = unknown>(
   }
   /** Is the person the run `runId` is for an ADMIN of this strut server
    *  (plans/member-rights.md), as its records say? Its root's `run.start`:
-   *  a page's turn says (`app.admin`, the app door's), a peer's launch is not
-   *  one (a person token, or another strut), nor a host's (it vouches for
-   *  who spoke, never their role), a job's run asks the turn that
-   *  started it (`startedBy`), a wake the job run it woke on. Undefined when
-   *  nothing says — a host's launch with the key, an automation — and the
-   *  decision decides (proposals.ts `acceptRefusal`). */
+   *  a page's turn says (`app.admin`, the app door's), a peer's launch asks
+   *  live `people.isAdmin(actor)` ONLY when launched by a linked-account
+   *  person token (`peerAccount`: Peel, never box-to-box peering tokens or
+   *  plain peer keys), a host's is never admin (it vouches for who spoke,
+   *  never their role), a job's run asks the turn that started it
+   *  (`startedBy`), a wake the job run it woke on. Undefined when nothing
+   *  says — a host's launch with the key, an automation — and the decision
+   *  decides (proposals.ts `acceptRefusal`). */
   async function personIsAdmin(runId: string): Promise<boolean | undefined> {
     const root = rootRunOf(runId);
     let at: { workflow: string; runId: string } | undefined = root ? { workflow: root.workflow, runId: root.runId } : undefined;
@@ -10682,7 +10795,11 @@ export async function createStrut<TServices = unknown>(
       if (!start) return undefined;
       // A host only vouches for who spoke (plans/jamie-in-tribes.md ruling 8).
       // Nor a public run's: a stranger, even one signed in with a key.
-      if (start.origin === "peer" || start.origin === "host" || start.origin === "public") return false;
+      if (start.origin === "host" || start.origin === "public") return false;
+      // A peer launch: only a linked-account person token (`peerAccount`, Peel),
+      // checked live against `people.db`. Box-to-box peering tokens and plain
+      // peer keys stay strictly non-admin.
+      if (start.origin === "peer") return start.peerAccount && start.actor ? people.isAdmin(start.actor) : false;
       if (start.origin === "app") return start.app?.admin === true;
       if (start.startedBy) at = { workflow: start.startedBy.workflow, runId: start.startedBy.runId };
       else if (start.wake && !start.wake.peer && start.wake.job) {
@@ -11863,12 +11980,14 @@ export async function createStrut<TServices = unknown>(
     if ("refused" in cont) return c.json({ error: cont.refused }, 403);
     // On file before the run starts, so its first update finds it.
     if (jobCallback !== undefined && body.job) await setJobCallback(jobRoot(dataDir, body.job), jobCallback?.url ?? null);
+    const peerAccount = scope === "peer:person" && !!personOf(c)?.account && !personOf(c)?.apps;
     const runId = launchDetached(flow, body, {
       actor,
       ...(cont.continues ? { continues: cont.continues } : {}),
       ...(peer ? { origin: "peer" as const } : {}),
       ...(hosted ? { origin: "host" as const, host: hosted.host } : {}),
       ...(scope === "peer:person" ? { peerPerson: true } : {}),
+      ...(peerAccount ? { peerAccount: true } : {}),
       ...(callback ? { callback } : {}),
       ...(jobCallback ? { jobCallback } : {}),
       ...(mcp?.length ? { mcp } : {}),
@@ -11932,12 +12051,14 @@ export async function createStrut<TServices = unknown>(
     if ("refused" in cont) return c.json({ error: cont.refused }, 403);
     // On file before the run starts, so its first update finds it.
     if (jobCallback !== undefined && body.job) await setJobCallback(jobRoot(dataDir, body.job), jobCallback?.url ?? null);
+    const peerAccount = scope === "peer:person" && !!personOf(c)?.account && !personOf(c)?.apps;
     const runId = launchDetached(flow, body, {
       version,
       actor,
       ...(cont.continues ? { continues: cont.continues } : {}),
       ...(peer ? { origin: "peer" as const } : {}),
       ...(scope === "peer:person" ? { peerPerson: true } : {}),
+      ...(peerAccount ? { peerAccount: true } : {}),
       ...(callback ? { callback } : {}),
       ...(jobCallback ? { jobCallback } : {}),
       ...(mcp?.length ? { mcp } : {}),

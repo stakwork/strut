@@ -123,6 +123,10 @@ export interface RunOptions<TServices = unknown> {
    *  credential's own and the run may open that actor's sessions
    *  (`bindPeer`). Recorded on `run.start`. */
   peerPerson?: boolean;
+  /** With `origin: "peer"`: launched by a linked-account person token
+   *  (Peel, never `POST /peers/tokens` peering or `apps`-only). Recorded on
+   *  `run.start` so `personIsAdmin` checks live `people.isAdmin(actor)`. */
+  peerAccount?: boolean;
   /** With `origin: "host"`: the host that launched it (plans/jamie-in-tribes.md
    *  §5.1). Its sessions open under `host/<host>/` (`bindHost`). Recorded on
    *  `run.start`. */
@@ -419,7 +423,7 @@ function bindPublic<TServices>(services: TServices, origin: RunOrigin | undefine
  *  the same job and person (plans/agent-containers.md §1, Decided 16 and
  *  20). A check's origin (`verify`) or a schedule's bounds nothing, so
  *  neither is carried. */
-export type RunCaller = Pick<RunOptions, "origin" | "peerPerson" | "host" | "continues" | "credit" | "maxCostUsd" | "app">;
+export type RunCaller = Pick<RunOptions, "origin" | "peerPerson" | "peerAccount" | "host" | "continues" | "credit" | "maxCostUsd" | "app">;
 
 const CARRIED_ORIGINS: ReadonlySet<RunOrigin> = new Set<RunOrigin>(["peer", "host", "public", "app"]);
 
@@ -428,6 +432,7 @@ function callerOf(opts: RunOptions | undefined): RunCaller {
   return {
     ...(origin ? { origin } : {}),
     ...(origin === "peer" && opts?.peerPerson ? { peerPerson: true } : {}),
+    ...(origin === "peer" && opts?.peerAccount ? { peerAccount: true } : {}),
     ...(origin === "host" && opts?.host ? { host: opts.host } : {}),
     ...(origin === "public" && opts?.credit ? { credit: opts.credit } : {}),
     ...(opts?.continues ? { continues: opts.continues } : {}),
@@ -879,6 +884,7 @@ async function executeRun<TServices = unknown>(
       ...(opts?.cassette ? { cassette: opts.cassette } : {}),
       ...(opts?.origin ? { origin: opts.origin } : {}),
       ...(opts?.origin === "peer" && opts.peerPerson ? { peerPerson: true as const } : {}),
+      ...(opts?.origin === "peer" && opts.peerAccount ? { peerAccount: true as const } : {}),
       ...(opts?.origin === "host" && opts.host ? { host: opts.host } : {}),
       ...(opts?.continues ? { continues: opts.continues } : {}),
       ...(opts?.automation ? { automation: opts.automation } : {}),

@@ -467,17 +467,24 @@ index. A change in this area updates this file, not AGENTS.md.
   ADMIN accepts some** (plans/member-rights.md): a step with `approver:
   "admin"` (`StepDef.approver`; `package/install`, `remote/buy-credit`; `package/commit` decides it per call, an admin's for a repository, the person's own for the team's package over their own link) is accepted only
   by full scope — the key, an admin's session, a host's server with the
-  key; a member's session (Jamie's `proposal/decide`) or a person token
-  gets `403 admin_required:` and may still reject (`acceptRefusal`). The
-  app door stamps `AppRef.admin` when the connection holds full scope, and
-  it rides on every run the page launches; a turn whose person is KNOWN not
-  to be an admin is refused the proposal itself (`proposeCall` →
-  `adminStanding`: `ctx.app.admin`, else createStrut's `personIsAdmin` over
-  the root's `run.start` — `origin: peer`, an app turn, `startedBy`, a
-  wake), since a proposal shows only where it was made and nobody there
-  could accept it. The record and brief carry `approver`; a page's
-  `proposal/get` adds `viewer: { admin }`, and Jamie's card says "An admin
-  must approve this" in place of Accept. The host's
+  key — or by a linked-account Peel admin (`linkedPersonAdmin` on `POST
+  /proposals/:id/decide`, own proposals only, with a fresh proposal-bound
+  Sphinx signature from `GET /people/challenge?proposal=<id>`, missing `403
+  admin_signature_required:`); a member's session (Jamie's
+  `proposal/decide`), a non-admin or demoted Peel account, a box-to-box
+  peering token (`POST /peers/tokens`) or a host key gets `403
+  admin_required:` and may still reject (`acceptRefusal`). The app door
+  stamps `AppRef.admin` when the connection holds full scope, and it rides
+  on every run the page launches; a turn whose person is KNOWN not to be an
+  admin is refused the proposal itself (`proposeCall` → `adminStanding`:
+  `ctx.app.admin`, else createStrut's `personIsAdmin` over the root's
+  `run.start` — `origin: peer` asks live `people.isAdmin` only when
+  `peerAccount: true`, an app turn, `startedBy`, a wake), since a proposal
+  shows only where it was made and nobody there could accept it. The record
+  and brief carry `approver`; `GET /proposals` and `GET /proposals/:id`
+  carry `viewer: { admin }` (`full` scope or `linkedPersonAdmin`), a page's
+  `proposal/get` adds `viewer: { admin, decides }`, and Jamie's card says
+  "An admin must approve this" in place of Accept. The host's
   card renders by `step` — `graph/create-node`'s input is what hive's
   `graphNodeCreate` card draws — and a generic one from the
   step's schema (`GET /steps/:type/schema`). V1 gates the graph and Concept
@@ -603,4 +610,4 @@ conversation/list { q?, archived?, limit?, before?, everyone? }, conversation/ge
 
 ### `src/steps/lib/proposal/`
 
-proposal/list { job?, session?, workflow?, status?, input?, limit? } → { proposals, more? }, proposal/get: the proposals on file as an agent reads them (what waits on the person, what they decided) — thin over `ctx.services.proposals`; `workflow` keeps one workflow's (the dream's), `input: true` adds what each runs with; under `ctx.app`, the list is the viewer's own, and in strut's own page's own call an ADMIN viewer's also holds what no conversation made (`pageSees`: the dream's changes to the tree). The viewer and `limit` (default 50) go to the index, so it reads its page and one more (`more: true` when there are others) — the Knowledge app polls it every minute for the dream's failed ones, which pile up. proposal/changes { cursor?, wait?, limit? }: the PROPOSAL FEED (src/proposal-feed.ts) after a cursor, held up to `wait` — what happened, never the input; `GET /proposals/changes` is the same read; under `ctx.app` the viewer's own. proposal/decide { id, action, input?, reason? }: a PERSON's decision, for strut's own app (plans/jamie-app.md §3) — runs only as a first-party page's own call (a one-step run, never an agent's tool), the viewer's own proposals (and, for an admin, one made in no conversation, decided as their session would), through the capability's `decide` (the decide route's code); one only an admin accepts (`approver: "admin"`) only when the page's viewer is one (`AppRef.admin`), which a page's `proposal/get` answers as `viewer: { admin }`. proposal/standing {} → { admin? }: whether the person the run is for is an admin here, by the same check a proposal only an admin accepts makes (`adminStanding`: `ctx.app.admin`, else `personIsAdmin` over the root's `run.start`), `admin` left out when nothing says; the orchestrator reads it every turn and says so before the person's message only when it is `true` (a member, a person token and a host's launch with the key add nothing — a person token names a person, never their role).
+proposal/list { job?, session?, workflow?, status?, input?, limit? } → { proposals, more? }, proposal/get: the proposals on file as an agent reads them (what waits on the person, what they decided) — thin over `ctx.services.proposals`; `workflow` keeps one workflow's (the dream's), `input: true` adds what each runs with; under `ctx.app`, the list is the viewer's own, and in strut's own page's own call an ADMIN viewer's also holds what no conversation made (`pageSees`: the dream's changes to the tree). The viewer and `limit` (default 50) go to the index, so it reads its page and one more (`more: true` when there are others) — the Knowledge app polls it every minute for the dream's failed ones, which pile up. proposal/changes { cursor?, wait?, limit? }: the PROPOSAL FEED (src/proposal-feed.ts) after a cursor, held up to `wait` — what happened, never the input; `GET /proposals/changes` is the same read; under `ctx.app` the viewer's own. proposal/decide { id, action, input?, reason? }: a PERSON's decision, for strut's own app (plans/jamie-app.md §3) — runs only as a first-party page's own call (a one-step run, never an agent's tool), the viewer's own proposals (and, for an admin, one made in no conversation, decided as their session would), through the capability's `decide` (the decide route's code); one only an admin accepts (`approver: "admin"`) only when the page's viewer is one (`AppRef.admin`), which a page's `proposal/get` answers as `viewer: { admin }`. proposal/standing {} → { admin? }: whether the person the run is for is an admin here, by the same check a proposal only an admin accepts makes (`adminStanding`: `ctx.app.admin`, else `personIsAdmin` over the root's `run.start` — `origin: "peer"` checks live `people.isAdmin` only when `peerAccount: true`), `admin` left out when nothing says; the orchestrator reads it every turn and says so before the person's message only when it is `true` (a member, a box-to-box peering token, a host key and a host's launch with the key add nothing).

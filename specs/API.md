@@ -1725,23 +1725,36 @@ the proposal was made for, only in its own conversations.
 A step may say that only an ADMIN of this strut accepts a proposal of it
 (`StepDef.approver`; `package/install` says it: installing a package is an
 admin's act; so do `package/commit`, `remote/buy-credit` and `app/make-public`, §17.1). The record and its brief carry `approver: "admin"`, copied
-from the step at proposal time. An admin is a decider with full scope: the
+from the step at proposal time. An admin is a decider with full scope — the
 deployment key, a key login, an admin's session (a ticket with `role:
 "admin"`), a host's server holding the key (Hive decides with the swarm
-key). Anyone else — a member's session through strut's own app, a person
-token — gets `403 { error, proposal }` on `accept`, the error `admin_required:
-only an admin of this strut server accepts "<title>" (<step>) — …`, and the
-proposal stays as it was; they may still `reject` their own. A person token
-names a person, never their role here, so it counts as no admin. The step's
-word holds over a record from before it, and the record's over a step that
-dropped it. A turn whose person is known NOT to be an admin is refused the
-proposal itself — the gated tool call fails with `admin_required: <step> is
-an admin's decision on this strut server, …` and nothing is recorded — since
-a proposal shows only where it was made and nobody there could accept it:
-a turn strut's own app launched for a viewer who is not an admin
-(`AppRef.admin` unset), a peer's launch (a person token, another strut), and
-a job's run or a wake that one of those started. A turn nothing says about —
-a host's launch with the key, an automation — proposes as before, and the
+key) — **or** a linked Peel admin (`linkedPersonAdmin`: a `peer:person` token
+carrying `account` from `POST /people/link` or `POST /people/token`, not
+`apps`-only, whose `actor` currently holds the `"admin"` role in `people.db`,
+§13.3). A linked Peel admin keeps `peer:person` scope (never `full`), decides
+only their own proposals (`by.actor === actor`), and must attach a fresh
+proposal-bound Sphinx signature (`signature: { challenge, key, sig }` from
+`GET /people/challenge?proposal=<id>`, §13.6) on `action: "accept"`: missing
+returns `403 admin_signature_required:`. Anyone else — a member's session
+through strut's own app, a non-admin or demoted Peel account, a box-to-box
+peering token (`POST /peers/tokens`, no `account`), an `apps`-only token, or
+a host key — gets `403 { error, proposal }` on `accept`, the error
+`admin_required: only an admin of this strut server accepts "<title>"
+(<step>) — …`, and the proposal stays as it was; they may still `reject`
+their own. `GET /proposals` and `GET /proposals/:id` include `viewer: {
+admin }` (`true` for full scope or `linkedPersonAdmin`, else `false`) while
+keeping `GET /proposals` own-only for `peer:person`. The step's word holds
+over a record from before it, and the record's over a step that dropped it.
+A turn whose person is known NOT to be an admin is refused the proposal
+itself — the gated tool call fails with `admin_required: <step> is an
+admin's decision on this strut server, …` and nothing is recorded — since a
+proposal shows only where it was made and nobody there could accept it: a
+turn strut's own app launched for a viewer who is not an admin
+(`AppRef.admin` unset), a peer's launch unless launched by a linked-account
+Peel token (`peerAccount: true`) whose `actor` is currently an admin in
+`people.db`, a host's launch (`origin: "host"`), a public launch, and a
+job's run or wake that one of those started. A turn nothing says about — a
+host's launch with the key, an automation — proposes as before, and the
 decision decides.
 
 `plans/proposals.md`. An `agent` step's `approve:` list gates registry
@@ -1750,7 +1763,7 @@ than run, and the person's accept runs it in code. The record (`Proposal`,
 `src/proposals.ts`): `{ id, step, input, rationale?, title, status: pending
 | accepted | rejected | applied | failed, createdAt, by: { workflow, runId,
 path, job?, session?, conversation?, actor?, principal? }, decision?: { action, by?, at,
-input?, reason? }, result?: { output?, outcome?, error?, cost?, nodes?, at },
+input?, reason?, admin? }, result?: { output?, outcome?, error?, cost?, nodes?, at },
 reportedAt? }`. `result.outcome` is the step's line on what the apply did
 (`StepDef.outcome`, markdown, cut to 500 characters), when it has one: a
 host shows it on the applied card, and the agent's `[proposal-result]` line
@@ -1763,11 +1776,11 @@ lines).
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/proposals?job=&session=&runId=&status=&limit=` | `{ proposals: Proposal[] }`, newest first; `status` one of the five; `limit` a positive integer (200 when none is given), applied after what the caller may see (a person token: its own; a host key: its own conversations') |
+| GET    | `/proposals?job=&session=&runId=&status=&limit=` | `{ proposals: Proposal[], viewer: { admin: boolean } }`, newest first; `status` one of the five; `limit` a positive integer (200 when none is given), applied after what the caller may see (a person token: its own; a host key: its own conversations'). `viewer.admin` is `true` for `full` scope or a live admin's linked-account Peel token (`linkedPersonAdmin`), else `false` |
 | GET    | `/proposals/changes?cursor=&wait=&limit=` | `{ cursor, reset?, more?, events: [{ event: "created" \| "decided" \| "applied" \| "failed", id, status, kind: "tool" \| "step", title, summary?, actor?, at }] }` — what happened to proposals after a cursor (`plans/live-feeds.md`, "Proposal feed"; the `proposal/changes` step is the same read), for a reader that would otherwise poll the list: one event per change, oldest first, never folded — `decided` is an accept or a reject (`status` says which), then `applied` or `failed`. The envelope only: title and summary cut at 200 chars, never the input, rationale, card or result — read the record by id. `actor` is the proposer on `created`, the decider after. Scoped like the list: the deployment key every event, a person token its own threads', a host key its own conversations', the plain peer key none. The last 1 000 events, in memory. `cursor` (`since` also accepted), `wait` (at most 55 000) and `reset` as `GET /jobs/:id/updates`; `limit` at most 200 (`more: true`, read again from `cursor`) |
-| GET    | `/proposals/:id` | one record (a person token: any, by its id; a host key: one of its own conversations'); 404 |
+| GET    | `/proposals/:id` | `{ ...Proposal, viewer: { admin: boolean } }` — one record (a person token: any, by its id; a host key: one of its own conversations'); `viewer.admin` as on `GET /proposals`; 404 |
 | GET    | `/workflows/:name/runs/:runId/proposals` | `{ workflow, runId, proposals: [{ id, step, title, summary?, card?, approver?, status, url, rationale?, createdAt, decidedAt? }] }` — what the run proposed, the `run.end` field's twin (`CALLBACKS.md` §6) |
-| POST   | `/proposals/:id/decide` | `{ action: "accept" \| "reject", input?: object, reason?: string }` → the record after the decision. `accept` merges `input` (one level) onto the proposal's, re-parses with the step's schema (400, still pending, when it does not fit), records the decision, runs the step under a minimal context (the decider — the request's actor — as `ctx.actor`, the proposing run's principal binding its secrets, its job, the registry), and records `result`. `reject` records `reason`, runs nothing. 403 `admin_required:`, still pending, for an `accept` of a proposal only an admin accepts (`approver: "admin"`) by anything but full scope. 409 with the record once decided (`failed` may be accepted again); 409 too, still pending, while a proposal its step waits for (`StepDef.after`: `meta/set-automation` waits for a pending `meta/publish-workflow` of its workflow) is pending; 400 for a step no longer in the registry; 404 |
+| POST   | `/proposals/:id/decide` | `{ action: "accept" \| "reject", input?: object, edits?: Record<string, string>, reason?: string, signature?: { challenge, key, sig } }` → the record after the decision. `accept` merges `input` (one level) onto the proposal's, re-parses with the step's schema (400, still pending, when it does not fit), records the decision, runs the step under a minimal context (the decider — the request's actor — as `ctx.actor`, the proposing run's principal binding its secrets, its job, the registry), and records `result`. `reject` records `reason`, runs nothing. For `peer:person`, only the caller's own proposals (`by.actor === actor`) may be decided (`403` otherwise); accepting an `approver: "admin"` proposal requires `linkedPersonAdmin` (`403 admin_required:` otherwise) AND a fresh proposal-bound Sphinx `signature` from `GET /people/challenge?proposal=<id>` (`403 admin_signature_required:` if omitted; `400` bad format; `401` expired, tampered, wrong host, wrong proposal, bad `ln-message` signature, or replay; `403` wrong Sphinx account; nonce spent once all checks pass), recording `decision.admin: true`. Rejections and non-admin proposals require no signature. 409 with the record once decided (`failed` may be accepted again); 409 too, still pending, while a proposal its step waits for (`StepDef.after`: `meta/set-automation` waits for a pending `meta/publish-workflow` of its workflow) is pending; 400 for a step no longer in the registry; 404 |
 
 A step that reaches past this strut — `strut/run-workflow`, another org's
 strut — holds to the host's gate by any route: when a host delta's `approve:`
@@ -1815,10 +1828,10 @@ and rotating that secret ends every session.
 
 | Method | Path            | Description |
 | ------ | --------------- | ----------- |
-| POST   | `/auth/session` | `{ key, actor? }` or `{ ticket, embed_origin? }` → 200 `{ actor?, exp, role?, embedOrigin? }` + `Set-Cookie: strut_session=…; Path=/; Max-Age=…; HttpOnly; SameSite=Lax[; Secure]`. Open to anyone (it IS the login); a wrong key is a `401` after half a second; `400` with no key configured. `actor`: who is signing in, ≤ 120 chars. A `ticket` (below) sets the same cookie naming the ticket's actor and `role` — an `actor` beside it is ignored; one expired, already used, forged or malformed is a `401 { error }`. `embed_origin`: the host origin the ticket arrived beside, which the session keeps as `embedOrigin`, the host that may frame the UI for it (§13.1 "Who may frame it"); a bare http(s) origin, anything else dropped. The key login names no role and no host |
+| POST   | `/auth/session` | `{ key, actor? }` or `{ ticket, embed_origin? }` → 200 `{ actor?, exp, role?, embedOrigin? }` + `Set-Cookie: strut_session=…; Path=/; Max-Age=…; HttpOnly; SameSite=Lax[; Secure]`. Open to anyone (it IS the login); a wrong key is a `401` after half a second; `400` with no key configured. `actor`: who is signing in, ≤ 120 chars; on a key login with `actor`, also records `role: "admin"` in `people.db` (§13.3) for standalone struts. A `ticket` (below) sets the same cookie naming the ticket's actor and `role` — an `actor` beside it is ignored; one expired, already used, forged or malformed is a `401 { error }`. `embed_origin`: the host origin the ticket arrived beside, which the session keeps as `embedOrigin`, the host that may frame the UI for it (§13.1 "Who may frame it"); a bare http(s) origin, anything else dropped. The key login names no role and no host |
 | GET    | `/auth/session` | `{ actor?, exp, role?, embedOrigin? }` of the session the request carries — `role` the ticket's (`admin` \| `member` \| `visitor`), none for the key login; `embedOrigin` the host it was framed for; a visitor's session (§13.2) as cookie or bearer; `404` for a request the key authenticated |
 | DELETE | `/auth/session` | clears the cookie → `204`; needs no credential |
-| POST   | `/auth/ticket`  | `{ actor, role?, name? }` → 200 `{ ticket, expiresAt }` (`cache-control: no-store`): a SIGN-IN TICKET for that person. `name`, a string: the person's name as the host knows them, kept as a host's (§13.3); `null` is none, anything else not a string `400`. `full` scope only — the deployment key, its session or an admin's, or strut's own in-process request; a peer key, a person token or a member's session is `403`, no credential `401`. `actor` required, ≤ 120 chars, no line break (`/peers/tokens`'s rule); `role` `"admin"`, `"member"` or `"visitor"` (§13.2), **a member when left out** (§13.1); `400` otherwise, and with no key configured. `expiresAt`: ms since the epoch, a minute out |
+| POST   | `/auth/ticket`  | `{ actor, role?, name? }` → 200 `{ ticket, expiresAt }` (`cache-control: no-store`): a SIGN-IN TICKET for that person. `name`, a string: the person's name as the host knows them, kept as a host's (§13.3); `null` is none, anything else not a string `400`. `full` scope only — the deployment key, its session or an admin's, or strut's own in-process request; a peer key, a person token or a member's session is `403`, no credential `401`. `actor` required, ≤ 120 chars, no line break (`/peers/tokens`'s rule); `role` `"admin"`, `"member"` or `"visitor"` (§13.2), **a member when left out** (§13.1); when `"admin"` or `"member"` (never `"visitor"`), also records the person's org role in `people.db` (§13.3); `400` otherwise, and with no key configured. `expiresAt`: ms since the epoch, a minute out |
 
 `exp` is the session's end in ms since the epoch — `STRUT_SESSION_HOURS`
 (default 12) from the login. `Secure` is set when the request came over
@@ -2072,6 +2085,7 @@ A name is for showing. Nothing checks it, and two people may share one.
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET    | `/people?actor=…&actor=…` | → `{ people: { "<actor>": { name? } } }`: each actor asked, with `name` when one is kept. At most 200 actors (`400` past it, or for an actor empty or over 512 characters). `full` scope only: a peer is `403`, and the gate refuses a member's and a visitor's session |
+| PUT    | `/people/roles` | `{ admins: string[] }` → `{ admins: string[] }` (sorted): atomically reconciles the box's admin actors in `people.db` (`roles` table) — sets every listed actor to `'admin'` and demotes any previously-admin actor not in the list. At most 500 non-empty single-line actor strings (`400` otherwise). `full` scope only (`403` for a peer, person token, host key, member or visitor session; `401` unauthenticated). Evaluated live by `linkedPersonAdmin` and `personIsAdmin` for linked-account Peel tokens (§12, §13.6) |
 
 **An app's page** reads the same with the step `people/names { actors }`
 (`effect: "read"`; the kit's `useNames`), granted like any step. It answers
@@ -2315,9 +2329,9 @@ the lasting credential: no device flow, no device record.
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| POST   | `/people/link` | `{ challenge, key, sig, name?, address? }` → `200 { actor, name?, token, exp }` (`cache-control: no-store`). `key`: the compressed secp256k1 key, 66 hex; `sig`: the Lightning signed message, 65 bytes as hex. Links `sphinx:<key>` to the challenge's `actor`, keeping `name` (the account's own, its alias: one line, 80 characters) and `address` (`<key>_<lsp key>_<scid>`, naming the same key) on the account. The answer's `name` is the person's as strut shows it (§13.3). `401 unauthorized:` for a challenge not strut's, expired, for another host, already used, or naming nobody (a renewal's), and for a signature that does not hold — a refused signature does not spend the challenge; `400` for a key, sig, name or address that is not one; `409 linked_elsewhere:` when the key is linked to another person (they remove it first); `413` past 8 KB; `503` with nothing to sign a token with |
-| GET    | `/people/challenge` | → `{ challenge, exp }` (`cache-control: no-store`): a challenge naming nobody, `{ host, nonce, exp }`, a minute, good once — what Peel signs to renew |
-| POST   | `/people/token` | `{ challenge, key, sig }` → `200 { actor, name?, token, exp }` as above, for the person the key is linked to; `403 not_linked:` for a key nobody linked here; the same `401`s |
+| POST   | `/people/link` | `{ challenge, key, sig, name?, address? }` → `200 { actor, name?, token, exp }` (`cache-control: no-store`). `key`: the compressed secp256k1 key, 66 hex; `sig`: the Lightning signed message, 65 bytes as hex. Links `sphinx:<key>` to the challenge's `actor`, keeping `name` (the account's own, its alias: one line, 80 characters) and `address` (`<key>_<lsp key>_<scid>`, naming the same key) on the account. The answer's `name` is the person's as strut shows it (§13.3). `401 unauthorized:` for a challenge not strut's, expired, for another host, already used, carrying a `proposal` claim, or naming nobody (a renewal's), and for a signature that does not hold — a refused signature or wrong-purpose challenge does not spend the challenge; `400` for a key, sig, name or address that is not one; `409 linked_elsewhere:` when the key is linked to another person (they remove it first); `413` past 8 KB; `503` with nothing to sign a token with |
+| GET    | `/people/challenge[?proposal=<id>]` | → `{ challenge, exp }` (`cache-control: no-store`): a challenge naming nobody, `{ host, proposal?, nonce, exp }`, a minute, good once — what Peel signs to renew (`POST /people/token`, without `proposal`) or to accept an admin-only proposal (`POST /proposals/:id/decide`, with `proposal` matching the proposal ID regex `PROPOSAL_ID_RE`, else `400`). A challenge carrying `proposal` is rejected by `POST /people/link` and `POST /people/token` (`401`) |
+| POST   | `/people/token` | `{ challenge, key, sig }` → `200 { actor, name?, token, exp }` as above, for the person the key is linked to; `403 not_linked:` for a key nobody linked here; the same `401`s (including rejecting any challenge carrying `proposal`) |
 
 **Open to anyone.** These three answer without the key: the challenge and
 the signature are the credential, as for `/visitors/*` (§13.2). Each is

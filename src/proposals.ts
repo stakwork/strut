@@ -235,7 +235,7 @@ export function proposalUpdate(p: Proposal): JobUpdateInput {
 
 // ── the record ─────────────────────────────────────────────────────────────
 
-const ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+export const PROPOSAL_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
 const ARCHIVE = "archive";
 const READ_CONCURRENCY = 16;
@@ -251,7 +251,7 @@ async function readFileProposal(file: string): Promise<Proposal | null> {
 /** The live file, else the archive's (a decided proposal is moved there);
  *  the archive's first when the caller knows it is `decided`. */
 export async function readProposal(root: string, id: string, decided = false): Promise<Proposal | null> {
-  if (!ID_RE.test(id)) return null;
+  if (!PROPOSAL_ID_RE.test(id)) return null;
   const files = [join(root, `${id}.json`), join(root, ARCHIVE, `${id}.json`)];
   if (decided) files.reverse();
   return (await readFileProposal(files[0]!)) ?? (await readFileProposal(files[1]!));
@@ -752,8 +752,12 @@ export interface Decision {
   admin?: boolean;
 }
 
-/** Why the decider may not ACCEPT `p` — only an admin accepts it, and they
- *  are not one — or undefined. Rejecting is never refused for it. */
+/** Whether `p` requires an admin to accept: the step's static `approver`
+ *  when it gives one for every call, else the record's. */
+export function needsAdmin(p: Pick<Proposal, "approver">, def?: Pick<AnyStepDef, "approver">): boolean {
+  return (stepWord(def) ?? p.approver) === "admin";
+}
+
 /** Whether a person decides proposal `p` as its card shows it to them: the
  *  person whose ask made it — accepting runs it as them, with their
  *  connectors and their bill, so nobody else does — and, for one only an
@@ -764,11 +768,13 @@ export interface Decision {
  *  `proposal/get` tells the page (`viewer.decides`). */
 export function decides(p: Pick<Proposal, "by" | "approver">, viewer: { actor?: string; admin?: boolean }, def?: Pick<AnyStepDef, "approver">): boolean {
   if (viewer.actor && p.by.actor === viewer.actor) return true;
-  return viewer.admin === true && (stepWord(def) ?? p.approver) === "admin";
+  return viewer.admin === true && needsAdmin(p, def);
 }
 
+/** Why the decider may not ACCEPT `p` — only an admin accepts it, and they
+ *  are not one — or undefined. Rejecting is never refused for it. */
 export function acceptRefusal(p: Pick<Proposal, "step" | "title" | "approver">, def: Pick<AnyStepDef, "approver"> | undefined, admin: boolean): string | undefined {
-  if (admin || (stepWord(def) ?? p.approver) !== "admin") return undefined;
+  if (admin || !needsAdmin(p, def)) return undefined;
   return `admin_required: only an admin of this strut server accepts "${p.title}" (${p.step}) — ask one to accept it. You may still reject it.`;
 }
 

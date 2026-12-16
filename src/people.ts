@@ -45,11 +45,15 @@ import { qrSvg } from "./move/link.js";
 export const NAME_MAX = 80;
 /** The most actors one read asks for. */
 export const PEOPLE_READ_MAX = 200;
+/** The most admins one `PUT /people/roles` sync accepts. */
+export const PEOPLE_ROLES_MAX = 500;
 /** The store in memory, gone with the process. */
 export const PEOPLE_IN_MEMORY = ":memory:";
 
 /** Who said a name: a host signing the person in, or the person. */
 export type NameBy = "host" | "self";
+/** A person's org role on this box (kept in `people.db`, synced from the host). */
+export type OrgRole = "admin" | "member";
 
 /** Each actor asked, with its name when one is kept. */
 export type Names = Record<string, { name?: string }>;
@@ -106,6 +110,17 @@ export interface People extends PeopleReader {
   hostOf(name: string): Promise<HostSelf | undefined>;
   /** Keeps what host `name` says of itself. */
   setHost(name: string, account: Account, hook: string): Promise<HostSelf>;
+  /** Records `actor`'s org role (`"admin"` or `"member"`). */
+  setRole(actor: string, role: OrgRole): Promise<void>;
+  /** Atomically replaces the admin set: sets every listed actor to `'admin'`
+   *  and demotes any previously-admin actor not in the list. Returns the
+   *  sorted admin list. */
+  syncAdmins(admins: readonly string[]): Promise<string[]>;
+  /** Whether `actor` currently holds the `'admin'` role here. Reads no file
+   *  that is not yet on disk. */
+  isAdmin(actor: string): Promise<boolean>;
+  /** Every actor currently holding the `'admin'` role, sorted. */
+  listAdmins(): Promise<string[]>;
   /** Folds the WAL into the file. */
   close(): Promise<void>;
 }
@@ -354,6 +369,15 @@ async function openDb(file: string): Promise<DatabaseSync> {
        at INTEGER NOT NULL
      )`,
   );
+  // Org role per actor, synced from the host (`PUT /people/roles`, `POST /auth/ticket`,
+  // standalone key-login): separate from `people` because an admin may have no name yet.
+  db.exec(
+    `CREATE TABLE IF NOT EXISTS roles (
+       actor TEXT PRIMARY KEY,
+       role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+       updated_at INTEGER NOT NULL
+     )`,
+  );
   return db;
 }
 
@@ -531,6 +555,46 @@ export function createPeople(file: string, opts: PeopleOptions = {}): People {
         .prepare("INSERT INTO hosts (name, account, hook, at) VALUES (?, ?, ?, ?) ON CONFLICT (name) DO UPDATE SET account = excluded.account, hook = excluded.hook, at = excluded.at")
         .run(self.name, self.account, self.hook, self.at);
       return self;
+    },
+    async setRole(actor, role) {
+      const clean = actor.trim();
+      if (!clean) return;
+      (await open())
+        .prepare(
+          `INSERT INTO roles (actor, role, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT (actor) DO UPDATE SET role = excluded.role, updated_at = excluded.updated_at`,
+        )
+        .run(clean, role, Date.now());
+    },
+    async syncAdmins(admins) {
+      const clean = [...new Set(admins.map((a) => a.trim()).filter(Boolean))].sort();
+      if (!clean.length && !kept()) return [];
+      const conn = await open();
+      const at = Date.now();
+      conn.exec("BEGIN");
+      try {
+        conn.prepare("UPDATE roles SET role = 'member', updated_at = ? WHERE role = 'admin'").run(at);
+        const upsert = conn.prepare(
+          `INSERT INTO roles (actor, role, updated_at) VALUES (?, 'admin', ?)
+           ON CONFLICT (actor) DO UPDATE SET role = 'admin', updated_at = excluded.updated_at`,
+        );
+        for (const actor of clean) upsert.run(actor, at);
+        conn.exec("COMMIT");
+      } catch (err) {
+        conn.exec("ROLLBACK");
+        throw err;
+      }
+      return clean;
+    },
+    async isAdmin(actor) {
+      if (!actor || !kept()) return false;
+      const row = (await open()).prepare("SELECT role FROM roles WHERE actor = ?").get(actor) as { role: string } | undefined;
+      return row?.role === "admin";
+    },
+    async listAdmins() {
+      if (!kept()) return [];
+      const rows = (await open()).prepare("SELECT actor FROM roles WHERE role = 'admin' ORDER BY actor").all() as Array<{ actor: string }>;
+      return rows.map((r) => r.actor).sort();
     },
     async close() {
       const conn = await db?.catch(() => undefined);

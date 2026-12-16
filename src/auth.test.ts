@@ -2,7 +2,7 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { Hono } from "hono";
 import type { Context } from "hono";
-import { inviteOf, inviteToken } from "./auth.js";
+import { inviteOf, inviteToken, linkChallenge, readLinkChallenge, redeemLinkChallenge } from "./auth.js";
 import { requireApiKey, fileToken, fileScopeOf, carriesFileToken, carriesBadFileToken, scopeFromKey, actorFromHeader, _resetAuthState, sessionToken, verifySessionToken, personToken, verifyPersonToken, channelTicket, verifyChannelTicket, issueSession, sessionCookie, sessionOf, sessionFromCookie, sessionTtlMs, apiKeyMatches, carriesApiKey, foreignUpgrade, bareOrigin } from "./auth.js";
 
 /**
@@ -637,3 +637,35 @@ describe("channel tickets (plans/app-channels.md §2)", () => {
     assert.equal(verifyChannelTicket("strut-channel.not-json."), undefined);
   });
 });
+
+describe("link challenges with optional proposal claim", () => {
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(() => {
+    for (const k of ["STRUT_API_KEY", "STRUT_SECRET_KEY"]) {
+      saved[k] = process.env[k];
+      delete process.env[k];
+    }
+    process.env["STRUT_API_KEY"] = "deploy-key";
+  });
+  afterEach(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  it("round-trips proposal claim, spends once, and refuses expired or tampered challenges", () => {
+    const made = linkChallenge({ host: "box.example", proposal: "prop_12345678" }, 60_000)!;
+    assert.match(made.challenge, /^strut-link\./);
+    const claims = readLinkChallenge(made.challenge);
+    assert.equal(claims?.host, "box.example");
+    assert.equal(claims?.proposal, "prop_12345678");
+    assert.equal(claims?.actor, undefined);
+    assert.equal(readLinkChallenge(made.challenge, made.exp + 1), undefined, "expired");
+    assert.equal(readLinkChallenge(`${made.challenge.slice(0, -2)}xx`), undefined, "tampered");
+    // Redeem spends nonce once.
+    assert.equal(redeemLinkChallenge(made.challenge)?.proposal, "prop_12345678");
+    assert.equal(redeemLinkChallenge(made.challenge), undefined, "replay refused");
+  });
+});
+

@@ -27,7 +27,11 @@ import {
   requireApproval,
   type Proposal,
 } from "./proposals.js";
-import { personToken } from "./auth.js";
+import { linkChallenge, personToken } from "./auth.js";
+import { secp256k1 } from "@noble/curves/secp256k1";
+import { lnSign } from "./test-util/public-door.js";
+import { readRunStart } from "./journal.js";
+import { publicEvent } from "./public-surface.js";
 import { jobRoot, readJobRecord, type JobUpdateInput } from "./jobs.js";
 import { RUN_STEP_FLOW } from "./run-step.js";
 import { proposerOf } from "./steps/lib/knowledge/_shared.js";
@@ -882,3 +886,440 @@ describe("requireApproval: a step that reaches past this strut", () => {
     );
   });
 });
+
+describe("linked-account Peel admin proposals and @server standing", () => {
+  const BOX = "box.test";
+  const KEY = "api";
+  const PEER = "peer";
+  const HOST_KEY = "host-sphinx-key";
+  const json = { "content-type": "application/json" };
+  const hex = (b: Uint8Array) => Buffer.from(b).toString("hex");
+  const peelKey = () => {
+    const priv = secp256k1.utils.randomPrivateKey();
+    const key = hex(secp256k1.getPublicKey(priv, true));
+    return { key, signed: (challenge: string) => ({ challenge, key, sig: hex(lnSign(priv, challenge)) }) };
+  };
+
+  let dir = "";
+  let strut: Strut;
+  const savedEnv: Record<string, string | undefined> = {};
+  let installed: Array<{ name: string; by?: string }> = [];
+  let failInstallOnce = false;
+
+  const install = defineStep({
+    type: "dev/install",
+    description: "Install a package.",
+    approver: "admin",
+    input: z.object({ name: z.string() }),
+    output: z.any(),
+    async run(cfg, c) {
+      if (failInstallOnce) {
+        failInstallOnce = false;
+        throw new Error("transient install failure");
+      }
+      installed.push({ name: cfg.name, ...(c.actor ? { by: c.actor } : {}) });
+      return { installed: cfg.name };
+    },
+  });
+
+  const dynamicAdmin = defineStep({
+    type: "dev/dynamic-admin",
+    description: "Dynamic admin step.",
+    approver: () => "admin",
+    input: z.object({ name: z.string() }),
+    output: z.any(),
+    async run(cfg, c) {
+      installed.push({ name: cfg.name, ...(c.actor ? { by: c.actor } : {}) });
+      return { ok: cfg.name };
+    },
+  });
+
+  const req = (path: string, opts: { method?: string; bearer?: string; actor?: string; account?: string; body?: unknown; host?: string } = {}) =>
+    strut.app.request(`http://${opts.host ?? BOX}${path}`, {
+      method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
+      headers: {
+        ...(opts.bearer ? { authorization: `Bearer ${opts.bearer}` } : {}),
+        ...(opts.actor ? { "x-strut-actor": opts.actor } : {}),
+        ...(opts.account ? { "x-strut-account": opts.account } : {}),
+        ...(opts.body !== undefined ? json : {}),
+      },
+      ...(opts.body !== undefined ? { body: JSON.stringify(opts.body) } : {}),
+    });
+
+  const linkPeel = async (actor: string, who = peelKey()) => {
+    const challenge = linkChallenge({ host: BOX, actor })!.challenge;
+    const res = await req("/people/link", { method: "POST", body: who.signed(challenge) });
+    assert.equal(res.status, 200, await res.clone().text());
+    const { token } = (await res.json()) as { token: string };
+    return { who, token };
+  };
+
+  const setAdmins = async (admins: string[]) => {
+    const res = await req("/people/roles", { method: "PUT", bearer: KEY, body: { admins } });
+    assert.equal(res.status, 200, await res.clone().text());
+  };
+
+  const proposalChallenge = async (proposalId: string) => {
+    const res = await req(`/people/challenge?proposal=${encodeURIComponent(proposalId)}`);
+    assert.equal(res.status, 200, await res.clone().text());
+    return ((await res.json()) as { challenge: string }).challenge;
+  };
+
+  const boot = async (extraSteps: Parameters<typeof createRegistry>[0] = []) => {
+    strut = await createStrut({
+      workspace: new WorkspaceManager(join(dir, "ws")),
+      dataDir: dir,
+      registry: await createRegistry([write, install, dynamicAdmin, ...(extraSteps ?? [])]),
+      store: new MemoryRunStore(),
+      serveUi: false,
+      enableChat: false,
+      scheduler: false,
+      autoResume: false,
+      views: false,
+      jamie: false,
+      knowledge: false,
+      job: false,
+      orchestrator: false,
+      builder: false,
+      browserWorkflows: false,
+      privacyWorkflows: false,
+      mediaWorkflows: false,
+      systemWorkflows: false,
+    });
+  };
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), "strut-peel-admin-proposals-"));
+    installed = [];
+    failInstallOnce = false;
+    for (const k of ["STRUT_API_KEY", "STRUT_PEER_KEY", "STRUT_SECRET_KEY", "STRUT_HOST_KEYS", "STRUT_PUBLIC_URL"]) {
+      savedEnv[k] = process.env[k];
+    }
+    process.env["STRUT_API_KEY"] = KEY;
+    process.env["STRUT_PEER_KEY"] = PEER;
+    process.env["STRUT_HOST_KEYS"] = `sphinx:${HOST_KEY}`;
+    delete process.env["STRUT_PUBLIC_URL"];
+  });
+
+  afterEach(async () => {
+    await strut?.close?.().catch(() => {});
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  it("viewer.admin on GET /proposals and GET /proposals/:id reflects live role while keeping listing own-only", async () => {
+    await boot();
+    const tom = await linkPeel("tom");
+    const ann = await linkPeel("ann");
+    await setAdmins(["tom"]);
+
+    const bag = strut.services as unknown as { proposals: ReturnType<typeof proposalsCapability> };
+    const pTom = await bag.proposals.propose({ step: "dev/install", input: { name: "a" }, title: "Install a.", approver: "admin", by: { workflow: "wf", runId: "r1", path: "wf/t", actor: "tom", session: "tom/c1" } });
+    const pAnn = await bag.proposals.propose({ step: "dev/install", input: { name: "b" }, title: "Install b.", approver: "admin", by: { workflow: "wf", runId: "r2", path: "wf/t", actor: "ann", session: "ann/c1" } });
+    const pAuto = await bag.proposals.propose({ step: "dev/install", input: { name: "c" }, title: "Install c.", approver: "admin", by: { workflow: "dream", runId: "r3", path: "dream/t" } });
+    const pHost = await bag.proposals.propose({ step: "dev/install", input: { name: "d" }, title: "Install d.", approver: "admin", by: { workflow: "wf", runId: "r4", path: "wf/t", actor: "tom", session: "host/sphinx/t1" } });
+
+    // Full scope sees all and viewer.admin = true.
+    const fullList = (await (await req("/proposals", { bearer: KEY })).json()) as { proposals: Proposal[]; viewer: { admin: boolean } };
+    assert.equal(fullList.viewer.admin, true);
+    assert.equal(fullList.proposals.length, 4);
+    const fullOne = (await (await req(`/proposals/${pTom.id}`, { bearer: KEY })).json()) as Proposal & { viewer: { admin: boolean } };
+    assert.equal(fullOne.viewer.admin, true);
+
+    // Linked Peel admin sees viewer.admin = true, but list stays own-only (no ann, no threadless automation, no host thread).
+    const tomList = (await (await req("/proposals", { bearer: tom.token })).json()) as { proposals: Proposal[]; viewer: { admin: boolean } };
+    assert.deepEqual(tomList.viewer, { admin: true });
+    assert.deepEqual(tomList.proposals.map((p) => p.id), [pTom.id], "own threads only");
+    const tomOne = (await (await req(`/proposals/${pTom.id}`, { bearer: tom.token })).json()) as Proposal & { viewer: { admin: boolean } };
+    assert.deepEqual(tomOne.viewer, { admin: true });
+
+    // Linked Peel non-admin sees viewer.admin = false.
+    const annList = (await (await req("/proposals", { bearer: ann.token })).json()) as { proposals: Proposal[]; viewer: { admin: boolean } };
+    assert.deepEqual(annList.viewer, { admin: false });
+    assert.deepEqual(annList.proposals.map((p) => p.id), [pAnn.id]);
+    const annOne = (await (await req(`/proposals/${pAnn.id}`, { bearer: ann.token })).json()) as Proposal & { viewer: { admin: boolean } };
+    assert.deepEqual(annOne.viewer, { admin: false });
+
+    // Box-to-box peering token (POST /peers/tokens) for admin tom sees viewer.admin = false.
+    const peerTokRes = await req("/peers/tokens", { method: "POST", bearer: KEY, body: { actor: "tom" } });
+    const peerTok = ((await peerTokRes.json()) as { token: string }).token;
+    const peerList = (await (await req("/proposals", { bearer: peerTok })).json()) as { proposals: Proposal[]; viewer: { admin: boolean } };
+    assert.deepEqual(peerList.viewer, { admin: false });
+    const peerOne = (await (await req(`/proposals/${pTom.id}`, { bearer: peerTok })).json()) as Proposal & { viewer: { admin: boolean } };
+    assert.deepEqual(peerOne.viewer, { admin: false });
+
+    // Host key and plain peer key see viewer.admin = false.
+    const hostList = (await (await req("/proposals", { bearer: HOST_KEY, account: `sphinx:${tom.who.key}` })).json()) as { proposals: Proposal[]; viewer: { admin: boolean } };
+    assert.deepEqual(hostList.viewer, { admin: false });
+    assert.deepEqual(hostList.proposals.map((p) => p.id), [pHost.id]);
+    const hostOne = (await (await req(`/proposals/${pHost.id}`, { bearer: HOST_KEY, account: `sphinx:${tom.who.key}` })).json()) as Proposal & { viewer: { admin: boolean } };
+    assert.deepEqual(hostOne.viewer, { admin: false });
+    const plainPeerList = (await (await req("/proposals", { bearer: PEER })).json()) as { proposals: Proposal[]; viewer: { admin: boolean } };
+    assert.deepEqual(plainPeerList.viewer, { admin: false });
+    assert.deepEqual(plainPeerList.proposals, []);
+
+    // Live demotion immediately flips viewer.admin to false without renewing the token.
+    await setAdmins([]);
+    const demotedList = (await (await req("/proposals", { bearer: tom.token })).json()) as { proposals: Proposal[]; viewer: { admin: boolean } };
+    assert.deepEqual(demotedList.viewer, { admin: false });
+    assert.equal(((await (await req(`/proposals/${pTom.id}`, { bearer: tom.token })).json()) as { viewer: { admin: boolean } }).viewer.admin, false);
+    assert.ok(pAuto.id);
+  });
+
+  it("linked Peel admin accepts own admin-only proposal with fresh proposal signature (sets decision.admin=true); non-admin, demoted, peering, apps-only and other user's proposals are refused", async () => {
+    await boot();
+    const tom = await linkPeel("tom");
+    const ann = await linkPeel("ann");
+    await setAdmins(["tom"]);
+    const bag = strut.services as unknown as { proposals: ReturnType<typeof proposalsCapability> };
+
+    // 1. Valid accept by linked Peel admin sets decision.admin = true.
+    const p1 = await bag.proposals.propose({ step: "dev/install", input: { name: "pkg1" }, title: "Install pkg1.", approver: "admin", by: { workflow: "wf", runId: "r1", path: "wf/t", actor: "tom", session: "tom/c1" } });
+    const ch1 = await proposalChallenge(p1.id);
+    const ok = await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(ch1) } });
+    assert.equal(ok.status, 200, await ok.clone().text());
+    const applied = (await ok.json()) as Proposal;
+    assert.equal(applied.status, "applied");
+    assert.equal(applied.decision?.admin, true);
+    assert.equal(applied.decision?.by, "tom");
+    assert.deepEqual(installed, [{ name: "pkg1", by: "tom" }]);
+
+    // Already applied → 409 even without signature.
+    assert.equal((await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept" } })).status, 409);
+
+    // Dynamic approver step (approver is function, rec.approver === "admin") also requires signature and succeeds.
+    const pDyn = await bag.proposals.propose({ step: "dev/dynamic-admin", input: { name: "dyn1" }, title: "Dynamic.", approver: "admin", by: { workflow: "wf", runId: "r1", path: "wf/t", actor: "tom", session: "tom/c1" } });
+    assert.equal((await req(`/proposals/${pDyn.id}/decide`, { bearer: tom.token, body: { action: "accept" } })).status, 403);
+    const dynOk = await req(`/proposals/${pDyn.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(await proposalChallenge(pDyn.id)) } });
+    assert.equal(dynOk.status, 200, await dynOk.clone().text());
+    assert.equal(((await dynOk.json()) as Proposal).decision?.admin, true);
+
+    // 2. Rejecting an admin proposal and accepting a non-admin proposal need no signature.
+    const pRej = await bag.proposals.propose({ step: "dev/install", input: { name: "nope" }, title: "Install nope.", approver: "admin", by: { workflow: "wf", runId: "r1", path: "wf/t", actor: "tom", session: "tom/c1" } });
+    const rej = await req(`/proposals/${pRej.id}/decide`, { bearer: tom.token, body: { action: "reject", reason: "no thanks" } });
+    assert.equal(rej.status, 200);
+    assert.equal(((await rej.json()) as Proposal).status, "rejected");
+
+    const pWrite = await bag.proposals.propose({ step: "dev/write", input: { name: "w1", n: 1 }, title: "Write.", by: { workflow: "wf", runId: "r1", path: "wf/t", actor: "tom", session: "tom/c1" } });
+    const wOk = await req(`/proposals/${pWrite.id}/decide`, { bearer: tom.token, body: { action: "accept" } });
+    assert.equal(wOk.status, 200);
+    assert.equal(((await wOk.json()) as Proposal).status, "applied");
+
+    // 3. Another user's admin proposal is refused (d3 = a), even for linked admin with a valid signature.
+    const pAnn = await bag.proposals.propose({ step: "dev/install", input: { name: "ann-pkg" }, title: "Install ann-pkg.", approver: "admin", by: { workflow: "wf", runId: "r2", path: "wf/t", actor: "ann", session: "ann/c1" } });
+    const other = await req(`/proposals/${pAnn.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(await proposalChallenge(pAnn.id)) } });
+    assert.equal(other.status, 403);
+    assert.match(((await other.json()) as { error: string }).error, /not yours to decide/);
+
+    // 4. Non-admin linked Peel account gets 403 admin_required (even with a valid signature).
+    const annRefused = await req(`/proposals/${pAnn.id}/decide`, { bearer: ann.token, body: { action: "accept", signature: ann.who.signed(await proposalChallenge(pAnn.id)) } });
+    assert.equal(annRefused.status, 403);
+    assert.match(((await annRefused.json()) as { error: string }).error, /^admin_required: /);
+
+    // 5. Box-to-box peering token (POST /peers/tokens for admin tom) gets 403 admin_required even with signature.
+    const p2 = await bag.proposals.propose({ step: "dev/install", input: { name: "pkg2" }, title: "Install pkg2.", approver: "admin", by: { workflow: "wf", runId: "r1", path: "wf/t", actor: "tom", session: "tom/c1" } });
+    const peerTok = ((await (await req("/peers/tokens", { method: "POST", bearer: KEY, body: { actor: "tom" } })).json()) as { token: string }).token;
+    const peerRefused = await req(`/proposals/${p2.id}/decide`, { bearer: peerTok, body: { action: "accept", signature: tom.who.signed(await proposalChallenge(p2.id)) } });
+    assert.equal(peerRefused.status, 403);
+    assert.match(((await peerRefused.json()) as { error: string }).error, /^admin_required: /);
+
+    // 6. Apps-only tokens are refused (both minted with account and via /peers/tokens).
+    const appsWithAcct = personToken("tom", 60_000, { account: `sphinx:${tom.who.key}`, apps: true })!.token;
+    assert.equal((await req(`/proposals/${p2.id}/decide`, { bearer: appsWithAcct, body: { action: "accept", signature: tom.who.signed(await proposalChallenge(p2.id)) } })).status, 403);
+    const appsPeer = ((await (await req("/peers/tokens", { method: "POST", bearer: KEY, body: { actor: "tom", apps: true } })).json()) as { token: string }).token;
+    assert.equal((await req(`/proposals/${p2.id}/decide`, { bearer: appsPeer, body: { action: "accept" } })).status, 403);
+
+    // 7. Demoted admin gets 403 admin_required immediately.
+    await setAdmins([]);
+    const demoted = await req(`/proposals/${p2.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(await proposalChallenge(p2.id)) } });
+    assert.equal(demoted.status, 403);
+    assert.match(((await demoted.json()) as { error: string }).error, /^admin_required: /);
+    assert.equal((await readProposal(proposalsRoot(dir), p2.id))!.status, "pending");
+  });
+
+  it("signature checks on admin-only Accept: missing, bad format, wrong key, wrong proposal, wrong host, expired, bad sig, and replay", async () => {
+    await boot();
+    const tom = await linkPeel("tom");
+    const otherKey = peelKey();
+    await setAdmins(["tom"]);
+    const bag = strut.services as unknown as { proposals: ReturnType<typeof proposalsCapability> };
+
+    const p1 = await bag.proposals.propose({ step: "dev/install", input: { name: "sig-pkg" }, title: "Install sig-pkg.", approver: "admin", by: { workflow: "wf", runId: "r1", path: "wf/t", actor: "tom", session: "tom/c1" } });
+    const pOther = await bag.proposals.propose({ step: "dev/install", input: { name: "other-pkg" }, title: "Install other.", approver: "admin", by: { workflow: "wf", runId: "r1", path: "wf/t", actor: "tom", session: "tom/c1" } });
+
+    // Missing signature → 403 admin_signature_required:
+    const missing = await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept" } });
+    assert.equal(missing.status, 403);
+    assert.match(((await missing.json()) as { error: string }).error, /^admin_signature_required: /);
+
+    const goodCh = await proposalChallenge(p1.id);
+
+    // Bad signature formats → 400.
+    for (const badSig of ["not-an-object", null, [], { key: tom.who.key, sig: "ab" }, { ...tom.who.signed(goodCh), key: "not-hex" }]) {
+      const bad = await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: badSig } });
+      assert.equal(bad.status, 400, JSON.stringify(badSig));
+    }
+
+    // Expired challenge → 401.
+    const expired = linkChallenge({ host: BOX, proposal: p1.id }, -1)!.challenge;
+    assert.equal((await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(expired) } })).status, 401);
+
+    // Tampered HMAC → 401.
+    assert.equal((await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(`${goodCh.slice(0, -2)}xx`) } })).status, 401);
+
+    // Renewal challenge (no proposal claim) and link challenge (actor claim) → 401.
+    const renewCh = ((await (await req("/people/challenge")).json()) as { challenge: string }).challenge;
+    assert.equal((await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(renewCh) } })).status, 401);
+    const linkCh = linkChallenge({ host: BOX, actor: "tom" })!.challenge;
+    assert.equal((await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(linkCh) } })).status, 401);
+
+    // Wrong proposal ID → 401 (does not burn the challenge for pOther).
+    const otherCh = await proposalChallenge(pOther.id);
+    assert.equal((await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(otherCh) } })).status, 401);
+
+    // Wrong host → 401 (does not burn goodCh).
+    assert.equal((await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, host: "other.test", body: { action: "accept", signature: tom.who.signed(goodCh) } })).status, 401);
+
+    // Bad ln-message signature → 401 (does not burn goodCh).
+    const forgedSig = { ...tom.who.signed(goodCh), sig: otherKey.signed(goodCh).sig };
+    assert.equal((await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: forgedSig } })).status, 401);
+
+    // Valid signature by a DIFFERENT Sphinx key → 403 (does not burn goodCh).
+    const wrongAcct = await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: otherKey.signed(goodCh) } });
+    assert.equal(wrongAcct.status, 403);
+    assert.match(((await wrongAcct.json()) as { error: string }).error, /linked to this token/);
+
+    // goodCh is still unspent after all those refusals! Fail the apply once so we can test replay on retry.
+    failInstallOnce = true;
+    const failed = await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(goodCh) } });
+    assert.equal(failed.status, 200);
+    assert.equal(((await failed.json()) as Proposal).status, "failed");
+
+    // Replaying goodCh on the failed proposal retry is refused (401 already_used).
+    const replay = await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(goodCh) } });
+    assert.equal(replay.status, 401);
+    assert.match(((await replay.json()) as { error: string }).error, /already used/);
+
+    // A fresh challenge succeeds on retry.
+    const retry = await req(`/proposals/${p1.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(await proposalChallenge(p1.id)) } });
+    assert.equal(retry.status, 200);
+    assert.equal(((await retry.json()) as Proposal).status, "applied");
+
+    // And otherCh was not burned by the earlier wrong-proposal refusal.
+    const otherOk = await req(`/proposals/${pOther.id}/decide`, { bearer: tom.token, body: { action: "accept", signature: tom.who.signed(otherCh) } });
+    assert.equal(otherOk.status, 200);
+    assert.equal(((await otherOk.json()) as Proposal).status, "applied");
+  });
+
+  it("@server peer launch standing (d2 = a): linked Peel admin gets peerAccount + personIsAdmin + proposal/standing; peering and host tokens stay non-admin", async () => {
+    const seen: Array<{ wf: string; standing: boolean | undefined; isAdmin: boolean | undefined; proposed?: string; err?: string }> = [];
+    const probe = defineStep({
+      type: "dev/probe",
+      input: z.object({ startJob: z.boolean().default(false), tryPropose: z.boolean().default(false) }),
+      output: z.any(),
+      async run(cfg, c) {
+        const bag = c.services as { proposals: ReturnType<typeof proposalsCapability>; jobs: { launch(o: unknown): Promise<unknown> } };
+        const standStep = c.registry!["proposal/standing"]!;
+        const st = (await standStep.run({}, c)) as { admin?: boolean };
+        const adm = await bag.proposals.personIsAdmin!(c.runId);
+        let proposed: string | undefined;
+        let err: string | undefined;
+        if (cfg.tryPropose) {
+          const tool = buildRegistryTools(["dev/install"], { "dev/install": install }, c, (d: unknown) => d, { approve: new Set(["dev/install"]), session: `${c.actor}/s1` })["dev_install"] as { execute(a: unknown, o: unknown): Promise<unknown> };
+          try {
+            const r = (await tool.execute({ name: "from-peel" }, { strutToolPath: `${c.path}/001-dev_install` })) as { proposal: string };
+            proposed = r.proposal;
+          } catch (e) {
+            err = e instanceof Error ? e.message : String(e);
+          }
+        }
+        seen.push({ wf: c.workflow ?? "", standing: st.admin, isAdmin: adm, ...(proposed ? { proposed } : {}), ...(err ? { err } : {}) });
+        if (cfg.startJob) {
+          await bag.jobs.launch({ job: `j-${c.runId}`, workflow: "job", input: { tryPropose: cfg.tryPropose }, from: c.runId, ...(c.actor ? { actor: c.actor } : {}) });
+        }
+        return {};
+      },
+    });
+    await boot([probe]);
+    await strut.workspace.publishWorkflow(
+      "turn",
+      "v1",
+      'name: turn\npeer: person\nparams:\n  wake: "w"\ninput:\n  session: { type: string, required: false }\n  startJob: { type: boolean, required: false }\n  tryPropose: { type: boolean, required: false }\nsteps:\n  - id: s\n    type: dev/probe\n    config:\n      startJob: "{{ input.startJob }}"\n      tryPropose: "{{ input.tryPropose }}"\n',
+    );
+    await strut.workspace.publishWorkflow(
+      "job",
+      "v1",
+      'name: job\ninput:\n  tryPropose: { type: boolean, required: false }\nsteps:\n  - id: s\n    type: dev/probe\n    config:\n      tryPropose: "{{ input.tryPropose }}"\n',
+    );
+    const wait = async (n: number) => {
+      for (let i = 0; i < 200 && seen.length < n; i++) await new Promise((r) => setTimeout(r, 20));
+      assert.equal(seen.length, n, JSON.stringify(seen));
+      return seen.splice(0);
+    };
+
+    const tom = await linkPeel("tom");
+    await setAdmins(["tom"]);
+
+    // 1. Linked Peel admin launch records peerAccount: true, gets admin standing on turn & child job, and can propose admin-only step.
+    const r1 = await req("/workflows/turn/run", { bearer: tom.token, body: { input: { session: "tom/chat1", startJob: true, tryPropose: true } } });
+    assert.equal(r1.status, 202, await r1.clone().text());
+    const { runId: run1 } = (await r1.json()) as { runId: string };
+    const [t1, j1] = await wait(2);
+    assert.deepEqual([t1!.wf, t1!.standing, t1!.isAdmin], ["turn", true, true]);
+    assert.ok(t1!.proposed, "linked admin turn proposed admin-only step");
+    assert.deepEqual([j1!.wf, j1!.standing, j1!.isAdmin], ["job", true, true]);
+    assert.ok(j1!.proposed, "child job inherited linked admin standing");
+
+    // Verify run.start has peerAccount: true, readRunStart keeps it, and publicEvent strips it.
+    const events1 = await strut.store.getRunEvents("turn", run1);
+    const start1 = readRunStart(events1);
+    assert.equal(start1?.peerPerson, true);
+    assert.equal(start1?.peerAccount, true);
+    const rawStart1 = events1.find((e) => e.type === "run.start")!;
+    assert.equal("peerAccount" in publicEvent(rawStart1, (p) => p), false, "PRIVATE_RUN_FIELDS strips peerAccount");
+
+    // Versioned launch endpoint also sets peerAccount: true.
+    const r1v = await req("/workflows/turn/v1/run", { bearer: tom.token, body: { input: { session: "tom/chat1", startJob: false, tryPropose: false } } });
+    assert.equal(r1v.status, 202, await r1v.clone().text());
+    const { runId: run1v } = (await r1v.json()) as { runId: string };
+    const [t1v] = await wait(1);
+    assert.deepEqual([t1v!.standing, t1v!.isAdmin], [true, true]);
+    assert.equal(readRunStart(await strut.store.getRunEvents("turn", run1v))?.peerAccount, true);
+
+    // 2. Box-to-box peering token (POST /peers/tokens for the SAME admin actor tom) does NOT get peerAccount or admin standing,
+    //    and cannot resume a peerAccount run.
+    const peerTok = ((await (await req("/peers/tokens", { method: "POST", bearer: KEY, body: { actor: "tom" } })).json()) as { token: string }).token;
+    const rPeer = await req("/workflows/turn/run", { bearer: peerTok, body: { input: { session: "tom/chat2", startJob: false, tryPropose: true } } });
+    assert.equal(rPeer.status, 202, await rPeer.clone().text());
+    const { runId: runPeer } = (await rPeer.json()) as { runId: string };
+    const [tPeer] = await wait(1);
+    assert.deepEqual([tPeer!.standing, tPeer!.isAdmin], [false, false]);
+    assert.match(tPeer!.err ?? "", /^admin_required:/);
+    assert.equal(readRunStart(await strut.store.getRunEvents("turn", runPeer))?.peerAccount, undefined);
+
+    const badResume = await req(`/workflows/turn/runs/${run1}/resume`, { bearer: peerTok, body: { from: "turn/s" } });
+    assert.equal(badResume.status, 403, "box-to-box peering token cannot resume a peerAccount run");
+    const goodResume = await req(`/workflows/turn/runs/${run1}/resume`, { bearer: tom.token, body: { from: "turn/s" } });
+    assert.equal(goodResume.status, 202, await goodResume.clone().text());
+    await wait(2);
+
+    // 3. Host key (origin: "host" for tom's linked Sphinx account) stays strictly non-admin.
+    const rHost = await req("/workflows/turn/run", { bearer: HOST_KEY, account: `sphinx:${tom.who.key}`, body: { input: { session: "host/sphinx/t1", startJob: false, tryPropose: true } } });
+    assert.equal(rHost.status, 202, await rHost.clone().text());
+    const [tHost] = await wait(1);
+    assert.deepEqual([tHost!.standing, tHost!.isAdmin], [false, false]);
+    assert.match(tHost!.err ?? "", /^admin_required:/);
+
+    // 4. Live demotion immediately flips standing on subsequent Peel runs to false.
+    await setAdmins([]);
+    const rDemoted = await req("/workflows/turn/run", { bearer: tom.token, body: { input: { session: "tom/chat1", startJob: false, tryPropose: true } } });
+    assert.equal(rDemoted.status, 202, await rDemoted.clone().text());
+    const [tDemoted] = await wait(1);
+    assert.deepEqual([tDemoted!.standing, tDemoted!.isAdmin], [false, false]);
+    assert.match(tDemoted!.err ?? "", /^admin_required:/);
+  });
+});
+

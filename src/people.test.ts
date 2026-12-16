@@ -252,3 +252,51 @@ describe("accounts (plans/people-and-hosts.md §2)", () => {
     restore();
   });
 });
+
+describe("roles (people.db)", () => {
+  it("setRole, syncAdmins, isAdmin, listAdmins: reads create no file, syncAdmins reconciles atomically and survives reopen", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-people-roles-"));
+    try {
+      const file = peoplePath(join(dir, "data"));
+      const people = createPeople(file);
+      assert.equal(await people.isAdmin("tom"), false);
+      assert.deepEqual(await people.listAdmins(), []);
+      assert.equal(existsSync(file), false, "a read opens no file that is not there");
+      assert.deepEqual(await people.syncAdmins([]), []);
+      assert.equal(existsSync(file), false, "an empty sync with no file creates none");
+
+      await people.setRole("tom", "admin");
+      await people.setRole("ann", "member");
+      assert.equal(await people.isAdmin("tom"), true);
+      assert.equal(await people.isAdmin("ann"), false);
+      assert.equal(await people.isAdmin("unknown"), false);
+      assert.deepEqual(await people.listAdmins(), ["tom"]);
+
+      // Atomic reconciliation promotes new admins, demotes removed admins, deduplicates and sorts.
+      assert.deepEqual(await people.syncAdmins(["zoe", "ada", "zoe"]), ["ada", "zoe"]);
+      assert.equal(await people.isAdmin("tom"), false, "removed admin demoted");
+      assert.equal(await people.isAdmin("ada"), true);
+      assert.equal(await people.isAdmin("zoe"), true);
+      assert.deepEqual(await people.listAdmins(), ["ada", "zoe"]);
+
+      // Explicit demotion via setRole.
+      await people.setRole("ada", "member");
+      assert.equal(await people.isAdmin("ada"), false);
+      assert.deepEqual(await people.listAdmins(), ["zoe"]);
+
+      await people.close();
+      // Kept across reopen.
+      const again = createPeople(file);
+      assert.equal(await again.isAdmin("zoe"), true);
+      assert.equal(await again.isAdmin("ada"), false);
+      assert.deepEqual(await again.listAdmins(), ["zoe"]);
+      assert.deepEqual(await again.syncAdmins([]), []);
+      assert.equal(await again.isAdmin("zoe"), false);
+      assert.deepEqual(await again.listAdmins(), []);
+      await again.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+

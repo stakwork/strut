@@ -812,6 +812,11 @@ export interface RunEvent {
    *  open that actor's sessions (plans/chained-orchestrators.md §2). Read
    *  back by a resume. */
   peerPerson?: true;
+  /** On a peer run's `run.start`: launched by a linked-account person token
+   *  (`PersonToken.account`, not `apps`-only — Peel, never box-to-box
+   *  peering tokens from `POST /peers/tokens`). `personIsAdmin` checks live
+   *  `people.isAdmin(actor)` for these launches. Read back by a resume. */
+  peerAccount?: true;
   /** On `run.start`: the conversation a PERSON's turn continues
    *  (plans/jamie-app.md §2.2) — a session outside the person's own ids
    *  (`<actor>`, `<actor>/…`) that they took a turn in, or a shared one,
