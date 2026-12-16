@@ -274,6 +274,26 @@ describe("acp/prompt: strut's tools over MCP", () => {
     assert.ok(!events.some((e) => e.stepType === "note"), "nothing set that it ignores: no note");
   });
 
+  it("a thread on an agent over ACP is told the decisions on its proposals once, the applied output whole, before the prompt", async () => {
+    const { decideProposal, proposalsRoot, PROPOSAL_RESULT_PREFIX } = await import("../../../proposals.js");
+    const proposals = (strut.services as { proposals: ProposalsCapability }).proposals;
+    const rec = await proposals.propose({ step: "dev/write", input: { name: "peer-answer" }, title: "Write a thing.", by: { workflow: "job", runId: "r0", path: "job/work/001-dev_write", job: "j1", session: "told-1" } });
+    const decided = await decideProposal(proposalsRoot(dir), rec.id, { action: "accept" }, { registry: strut.getRegistry(), services: strut.services });
+    assert.equal((decided.body as { status: string }).status, "applied");
+
+    const first = await agentTurn({ session: "told-1", prompt: "and now?" });
+    const [head, rest] = first.seen.prompt.replace(/^SYSTEM\n\n/, "").split("\n\nand now?");
+    assert.equal(rest, "", "the prompt after the decision");
+    assert.ok(head.startsWith(`${PROPOSAL_RESULT_PREFIX} ${rec.id} applied · dev/write "Write a thing." · its output`), head);
+    assert.ok(head.includes(JSON.stringify({ wrote: "peer-answer" }, null, 2)), "what the step returned, not only that it was applied");
+    assert.ok((await proposals.get(rec.id))?.reportedAt, "stamped told once the turn committed");
+
+    const second = await agentTurn({ session: "told-1", prompt: "later" });
+    assert.ok(second.seen.prompt.endsWith("later") && !second.seen.prompt.includes(PROPOSAL_RESULT_PREFIX), "told once");
+    // Another thread's decision is not this one's.
+    assert.ok(!(await agentTurn({ session: "told-2", prompt: "x" })).seen.prompt.includes(PROPOSAL_RESULT_PREFIX));
+  });
+
   it("an agent that takes a system prompt gets `system` as its own, every turn: the thread's first, never on the message", async () => {
     const agent = `${process.execPath} ${agentFile} --system-prompt`;
     const appended = (text: string) => ({ mode: "append", content: [{ type: "text", text }] });
