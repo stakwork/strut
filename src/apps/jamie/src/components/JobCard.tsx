@@ -19,6 +19,7 @@ import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, nextTurn, runPeer, settledChecklist, sinceWords, type HoldView, type LiveUpdate } from "../lib/jobs";
 import { goalsForJob } from "../lib/goals";
+import { formatClockTime, formatDuration, formatExactDateTime, relativeTime, relativeTimeLong } from "../lib/time";
 import { planConcepts } from "../lib/trace";
 import { jobViewQuery, useConceptPage, useLinkedGoals, useStop } from "../hooks";
 import { inFlight } from "../lib/chat";
@@ -32,6 +33,7 @@ import { GoalPill } from "./GoalPill";
 import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
 import { Pill, errorText } from "./bits";
+import { Timestamp } from "./Timestamp";
 import { ConceptNodeIcon } from "strut/views";
 import { ConceptHoverCard } from "./ConceptHoverCard";
 import { ConceptGroup, Plan } from "./Concepts";
@@ -66,6 +68,10 @@ interface JobCardProps {
   /** The job's newest card in the thread: it follows the job's newer turns
    *  (`cardTurn`), so a job continued from elsewhere shows as it is now. */
   follows?: boolean;
+  /** Fallback ISO timestamp (the turn that launched this job) before `job/get` loads. */
+  at?: string;
+  /** Current clock epoch ms for relative timestamps. */
+  now?: number;
 }
 
 /** A turn that names no workflow for its job run (saved before
@@ -76,7 +82,9 @@ export function JobCard(props: JobCardProps) {
   return <JobRunCard {...props} {...(workflow ? { workflow } : {})} />;
 }
 
-function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversation, showDetails, follows = false }: JobCardProps) {
+function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversation, showDetails, follows = false, at: fallbackAt, now: nowProp }: JobCardProps) {
+  const { timeZone } = useHost();
+  const now = nowProp ?? Date.now();
   // Read again every few seconds while the turn runs or waits on an answer,
   // which may come from elsewhere (a Go, another tab, the assistant).
   const [watch, setWatch] = useState(false);
@@ -167,7 +175,20 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
   const actors = view.data?.actors;
   const linkedGoals = useLinkedGoals(!!job);
   const jobGoals = goalsForJob(linkedGoals.data ?? [], job);
-  const details = showDetails ? view.data?.runs.find((r) => r.runId === runId)?.details : undefined;
+  const runRecord = view.data?.runs.find((r) => r.runId === runId);
+  const details = showDetails ? runRecord?.details : undefined;
+  const startedAt = runRecord?.details?.startedAt ?? runRecord?.at ?? fallbackAt;
+  const finishedAt = runRecord?.details?.finishedAt;
+  const durationMs = runRecord?.details?.durationMs ?? runRecord?.durationMs ?? run.data?.durationMs;
+  const jobRel = relativeTime(startedAt, now, { timeZone });
+  const jobExact = formatExactDateTime(startedAt, timeZone);
+  const jobDur = !running ? formatDuration(durationMs) : undefined;
+  const finishedClock = finishedAt ? formatClockTime(finishedAt, timeZone) : undefined;
+  const jobSub = [
+    relativeTimeLong(startedAt, now, timeZone),
+    running ? "Running" : finishedClock ? `Finished ${finishedClock}` : undefined,
+    jobDur,
+  ].filter(Boolean).join(" · ");
   const secret = status === "success" && !peer ? askedSecret(out.ask) : null;
   const secretBox =
     secret && (!actors || (!!viewer && actors.includes(viewer))) && !answeredSince(view.data?.runs, runId) ? (
@@ -181,6 +202,16 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
           <Bot className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
           <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>
           {tag && <span className="shrink-0 text-xs text-muted-foreground">{tag}</span>}
+          {startedAt && jobRel && jobExact && (
+            <Timestamp
+              at={startedAt}
+              label={jobRel}
+              exact={`Started ${jobExact}`}
+              {...(jobSub ? { sub: jobSub } : {})}
+              {...(jobDur ? { suffix: jobDur, suffixClassName: "hidden sm:inline" } : {})}
+              testId="job-time"
+            />
+          )}
           <Pill tone={look.tone} spin={running}>{isStopping ? "Stopping" : look.label}</Pill>
         </button>
         {jobGoals.length > 0 && (

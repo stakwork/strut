@@ -35,6 +35,7 @@ import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROP
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { canvasGoalLink, goalStatusDot, goalsForJob, goalsForThread, parseChatSessions, parseGoalNode, parseStringList } from "./jamie/src/lib/goals.js";
 import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, foldEarlier, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
+import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -60,6 +61,96 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(toolCalls({ job_start: 1 })?.label, "1 tool call");
     assert.equal(toolCalls(undefined), undefined);
     assert.equal(toolCalls({}), undefined);
+  });
+
+  it("relativeTime & relativeTimeLong: full and compact labels across seconds, minutes, hours, calendar days, weeks, months, years", () => {
+    const now = Date.parse("2026-12-16T11:52:00.000Z");
+    assert.equal(relativeTime("2026-12-16T11:51:45.000Z", now, { timeZone: "UTC" }), "Just now");
+    assert.equal(relativeTime("2026-12-16T11:51:45.000Z", now, { compact: true, timeZone: "UTC" }), "now");
+    assert.equal(relativeTime("2026-12-16T11:52:30.000Z", now, { timeZone: "UTC" }), "Just now", "slight future clock skew clamps to Just now");
+    assert.equal(relativeTime("2026-12-16T11:48:00.000Z", now, { timeZone: "UTC" }), "4m ago");
+    assert.equal(relativeTime("2026-12-16T11:48:00.000Z", now, { compact: true, timeZone: "UTC" }), "4m");
+    assert.equal(relativeTime("2026-12-16T10:32:00.000Z", now, { timeZone: "UTC" }), "1h ago");
+    assert.equal(relativeTime("2026-12-16T10:32:00.000Z", now, { compact: true, timeZone: "UTC" }), "1h");
+    // 45.5 hours ago (Dec 14 afternoon when now is Dec 16 morning): 2 calendar days ago, never "1d ago".
+    assert.equal(relativeTime("2026-12-14T14:18:00.000Z", now, { timeZone: "UTC" }), "2d ago");
+    assert.equal(relativeTime("2026-12-14T14:18:00.000Z", now, { compact: true, timeZone: "UTC" }), "2d");
+    assert.equal(relativeTime("2026-12-01T10:00:00.000Z", now, { timeZone: "UTC" }), "2w ago");
+    assert.equal(relativeTime("2026-09-10T10:00:00.000Z", now, { timeZone: "UTC" }), "3mo ago");
+    assert.equal(relativeTime("2025-11-01T10:00:00.000Z", now, { timeZone: "UTC" }), "1y ago");
+    assert.equal(relativeTime(undefined, now), undefined);
+    assert.equal(relativeTime("not-a-date", now), undefined);
+
+    assert.equal(relativeTimeLong("2026-12-16T11:51:00.000Z", now, "UTC"), "1 minute ago");
+    assert.equal(relativeTimeLong("2026-12-16T11:48:00.000Z", now, "UTC"), "4 minutes ago");
+    assert.equal(relativeTimeLong("2026-12-16T10:32:00.000Z", now, "UTC"), "1 hour ago");
+    assert.equal(relativeTimeLong("2026-12-14T14:18:00.000Z", now, "UTC"), "2 days ago");
+  });
+
+  it("time formatters & senderLabel: zone handling, day dividers, duration, and sender names", () => {
+    const now = Date.parse("2026-12-16T11:52:00.000Z");
+    assert.equal(localDayKey(new Date("2026-12-16T02:00:00.000Z"), "America/New_York"), "2026-12-15");
+    assert.equal(calendarDaysBetween(new Date("2026-12-14T22:00:00.000Z"), new Date("2026-12-16T01:00:00.000Z"), "UTC"), 2);
+    assert.equal(formatDayDivider("2026-12-16T08:00:00.000Z", now, "UTC"), "Today");
+    assert.equal(formatDayDivider("2026-12-15T18:00:00.000Z", now, "UTC"), "Yesterday");
+    assert.match(formatDayDivider("2026-12-14T10:00:00.000Z", now, "UTC") ?? "", /Dec.*14|14.*Dec/);
+    assert.match(formatDayDivider("2025-12-14T10:00:00.000Z", now, "UTC") ?? "", /2025/);
+    assert.ok(formatExactDateTime("2026-12-16T11:48:00.000Z", "UTC")?.includes("2026"));
+    assert.ok(formatExactDateTime("2026-12-16T11:48:00.000Z", "Bad/Zone")?.includes("2026"));
+    assert.ok(formatExactDate("2026-12-14T10:00:00.000Z", "UTC")?.includes("2026"));
+    assert.ok(formatClockTime("2026-12-16T11:48:00.000Z", "UTC"));
+    assert.equal(formatDuration(4200), "4.2s");
+    assert.equal(formatDuration(134_000), "2m 14s");
+    assert.equal(formatDuration(3_720_000), "1h 02m");
+    assert.equal(formatDuration(undefined), undefined);
+
+    assert.equal(actorDisplayName("evanfeenstra-3b007eee77bca36abad1"), "evanfeenstra");
+    assert.equal(senderLabel("evanfeenstra-3b007eee77bca36abad1", "evanfeenstra-3b007eee77bca36abad1"), "Sent by you");
+    assert.equal(senderLabel("paul-a1b2c3d4e5f6a1b2", "evanfeenstra-3b007eee77bca36abad1"), "Sent by paul");
+    assert.equal(senderLabel(undefined, "evan"), "Sent by you");
+    assert.equal(senderLabel(undefined, "evan", { readOnly: true }), undefined);
+  });
+
+  it("turnMarkers: subtle day dividers, 15-minute gap headers, and skipping hidden silent wake turns", () => {
+    const now = Date.parse("2026-12-16T11:52:00.000Z");
+    const mkTurn = (runId: string, at: string, extra: Record<string, unknown> = {}) => ({
+      turn: 0,
+      runId,
+      workflow: "orchestrator",
+      at,
+      status: "success",
+      proposals: [],
+      jobs: [],
+      ...extra,
+    });
+    const turns = [
+      mkTurn("r1", "2026-12-14T10:00:00.000Z", { prompt: "Day 1 first" }),
+      // 5 min later on same day: neither day divider nor gap header
+      mkTurn("r2", "2026-12-14T10:05:00.000Z", { prompt: "Day 1 quick follow-up" }),
+      // Silent wake owned by carded job at 10:20: hidden, must not emit divider or reset gap clock
+      mkTurn("r3", "2026-12-14T10:20:00.000Z", { wake: { job: "j1", runId: "rj1" }, text: "[silent]" }),
+      // 25 min after r2 on same day: 15-minute gap header
+      mkTurn("r4", "2026-12-14T10:30:00.000Z", { prompt: "Day 1 later" }),
+      // Next calendar day: day divider ("Yesterday"), no redundant gap header
+      mkTurn("r5", "2026-12-15T16:20:00.000Z", { prompt: "Day 2" }),
+      // Today first turn: day divider ("Today")
+      mkTurn("r6", "2026-12-16T10:32:00.000Z", { prompt: "Today morning" }),
+      // Exactly 15 minutes later on Today: gap header
+      mkTurn("r7", new Date(Date.parse("2026-12-16T10:32:00.000Z") + GAP_HEADER_MS).toISOString(), { prompt: "Today +15m" }),
+    ];
+    const carded = new Set(["j1"]);
+    assert.equal(isTurnVisible(turns[2] as never, carded), false);
+    const markers = turnMarkers(turns as never, now, { timeZone: "UTC", carded });
+    assert.ok(markers[0]!.day && !markers[0]!.gap, "first turn gets day divider");
+    assert.equal(markers[1]!.day, undefined);
+    assert.equal(markers[1]!.gap, undefined, "5m gap gets no header");
+    assert.deepEqual(markers[2], {}, "hidden silent wake gets no marker");
+    assert.ok(markers[3]!.gap && !markers[3]!.day, "25m same-day gap gets gap header");
+    assert.equal(markers[4]!.day?.label, "Yesterday");
+    assert.equal(markers[4]!.gap, undefined, "day change gets divider only");
+    assert.equal(markers[5]!.day?.label, "Today");
+    assert.equal(markers[5]!.gap, undefined);
+    assert.ok(markers[6]!.gap?.label.includes("ago"), "15m same-day gap gets relative + clock header");
   });
 
   it("conceptsReadBy: what a run READ, in order; a page it was only given or saw in a search is left out", () => {

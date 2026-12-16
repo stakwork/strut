@@ -18,7 +18,7 @@
 // that admins can read conversations here. A turn its coding agent refused
 // because the person is not signed in to it shows how to sign in, and on the
 // newest turn Try again (./SignInCard).
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Eye, Hash, Info, Layers, Loader2, MessageCircle, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Square, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -29,9 +29,10 @@ import { cn } from "@/lib/utils";
 import { NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, turnEffort, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { goalsForThread } from "../lib/goals";
+import { formatDuration, formatExactDateTime, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
 import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns } from "../lib/trace";
 import type { ConversationTurn, WakeMark } from "../lib/types";
-import { useConversation, useConversationJobs, useEffortPick, useFork, useLinkedGoals, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useConversation, useConversationJobs, useEffortPick, useFork, useLinkedGoals, useModelPick, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
@@ -47,8 +48,9 @@ import { ErrorCard } from "./ErrorCard";
 import { ProposalCard } from "./ProposalCard";
 import { CopyButton, IconButton, Notice, RenameInput, errorText } from "./bits";
 import { ShareMenu } from "./Share";
+import { DayDivider, GapHeader, Timestamp } from "./Timestamp";
 import { TurnAttachments } from "./Attachments";
-import { ReadOnlyContext, useViewer } from "../viewer";
+import { ReadOnlyContext, useReadOnly, useViewer } from "../viewer";
 
 export interface ThreadProps {
   /** The conversation, or a new one's id before its first turn (`draft`). */
@@ -142,6 +144,11 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   // and so the jobs whose cards the thread shows: a wake on one of them needs no line.
   const jobCards = useMemo(() => newestJobCards(turns), [turns]);
   const carded = useMemo(() => new Set(jobCards.keys()), [jobCards]);
+  const now = useNow();
+  const markers = useMemo(
+    () => turnMarkers(turns, now, { timeZone: host.timeZone, carded }),
+    [turns, now, host.timeZone, carded],
+  );
   // A turn launched or settled may have continued a carded job: its card reads the job again.
   useEffect(() => {
     if (conv.view?.rev !== undefined) void qc.invalidateQueries({ queryKey: ["assistant", "job-view"] });
@@ -378,22 +385,30 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
           )}
           <ReadOnlyContext.Provider value={reading}>
             <ThreadCards.Provider value={cards}>
-              {turns.map((t) => (
-                <Turn
-                  key={t.runId}
-                  turn={t}
-                  conversation={session!}
-                  carded={carded}
-                  jobCards={jobCards}
-                  newest={t.runId === newest?.runId}
-                  details={details}
-                  cacheExpiresAt={t.runId === newest?.runId ? cacheExpiresAt : undefined}
-                  stopping={stopping && t.runId === running?.runId}
-                  onSecretStored={reading || hosted ? undefined : onSecretStored}
-                  onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
-                  onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent ? (pickedAgent(remembered) === startedAgent ? remembered : "") : (pickedAgent(remembered) ? "" : remembered))}
-                />
-              ))}
+              {turns.map((t, i) => {
+                const marker = markers[i];
+                return (
+                  <Fragment key={t.runId}>
+                    {marker?.day && <DayDivider at={marker.day.at} label={marker.day.label} exact={marker.day.exact} sub={marker.day.relative} />}
+                    {marker?.gap && <GapHeader at={marker.gap.at} label={marker.gap.label} exact={marker.gap.exact} sub={marker.gap.relative} />}
+                    <Turn
+                      turn={t}
+                      conversation={session!}
+                      carded={carded}
+                      jobCards={jobCards}
+                      newest={t.runId === newest?.runId}
+                      details={details}
+                      now={now}
+                      timeZone={host.timeZone}
+                      cacheExpiresAt={t.runId === newest?.runId ? cacheExpiresAt : undefined}
+                      stopping={stopping && t.runId === running?.runId}
+                      onSecretStored={reading || hosted ? undefined : onSecretStored}
+                      onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
+                      onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent ? (pickedAgent(remembered) === startedAgent ? remembered : "") : (pickedAgent(remembered) ? "" : remembered))}
+                    />
+                  </Fragment>
+                );
+              })}
             </ThreadCards.Provider>
           </ReadOnlyContext.Provider>
         </div>
@@ -495,6 +510,8 @@ function Turn({
   jobCards,
   newest,
   details,
+  now,
+  timeZone,
   cacheExpiresAt,
   stopping,
   onSecretStored,
@@ -509,6 +526,9 @@ function Turn({
   newest: boolean;
   /** Show the turn's details line. */
   details?: boolean;
+  /** Current clock epoch ms for relative timestamps. */
+  now: number;
+  timeZone?: string;
   /** When the conversation's prompt cache runs out: its countdown, on the
    *  newest turn's details line. */
   cacheExpiresAt?: string;
@@ -518,6 +538,8 @@ function Turn({
   /** Send this turn's message again, on the conversation's agent. */
   onRetry?: (prompt: string) => Promise<unknown>;
 }) {
+  const viewer = useViewer();
+  const readOnly = useReadOnly();
   const working = inFlight(turn.status);
   // Its coding agent is not signed in: how to sign in, and on the newest
   // turn the message again — its words back in the composer when it had files.
@@ -550,19 +572,34 @@ function Turn({
     const from = job ?? prJob;
     return <ArtifactCard key={`${job ?? ""}:${artifact.id}`} artifact={artifact} runs={runs} conversation={conversation} defaultOpen={!!open} {...(from ? { job: from } : {})} />;
   };
+  const userRel = relativeTime(turn.at, now, { timeZone });
+  const userExact = formatExactDateTime(turn.at, timeZone);
+  const userSub = [relativeTimeLong(turn.at, now, timeZone), senderLabel(turn.by, viewer, { readOnly })].filter(Boolean).join(" · ");
+  const replyAt = turn.details?.finishedAt ?? turn.at;
+  const replyRel = relativeTime(replyAt, now, { timeZone });
+  const replyExact = formatExactDateTime(replyAt, timeZone);
+  const replyDur = formatDuration(turn.details?.durationMs);
+  const replySub = [relativeTimeLong(replyAt, now, timeZone), "Jamie", replyDur ? `Replied in ${replyDur}` : undefined].filter(Boolean).join(" · ");
   return (
     <div className="flex flex-col gap-2 empty:hidden" data-testid="turn" data-run-id={turn.runId} data-status={turn.status}>
       {turn.wake ? (
-        !wakeCarded(turn.wake, carded) && <WakeLine wake={turn.wake} />
+        !wakeCarded(turn.wake, carded) && <WakeLine wake={turn.wake} at={turn.at} now={now} timeZone={timeZone} />
       ) : (
-        <div className="flex flex-col items-end gap-1.5">
+        <div className="flex flex-col items-end gap-1">
           {turn.prompt && (
             <div data-chat-bubble="you" className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-primary px-3 py-2 text-sm text-primary-foreground shadow-sm">
               {turn.prompt}
             </div>
           )}
-          {details && turn.prompt && <CopyButton text={turn.prompt} label="Copy message" className="-my-1 size-5 [&_svg]:size-3" />}
           {turn.attachments?.length ? <TurnAttachments files={turn.attachments} workflow={turn.workflow} runId={turn.runId} /> : null}
+          {(userRel && userExact) || (details && turn.prompt) ? (
+            <div className="flex items-center gap-1.5 px-1">
+              {details && turn.prompt && <CopyButton text={turn.prompt} label="Copy message" className="-my-1 size-5 [&_svg]:size-3" />}
+              {userRel && userExact && (
+                <Timestamp at={turn.at} label={userRel} exact={userExact} {...(userSub ? { sub: userSub } : {})} testId="message-time" />
+              )}
+            </div>
+          ) : null}
         </div>
       )}
       {working && (
@@ -574,10 +611,17 @@ function Turn({
       {/* What the turn read itself, before any job it starts reads its own. */}
       <ConceptGroup who="Orchestrator" concepts={orchestratorReads} defaultOpen className="px-1" />
       {showReply && (
-        <div data-chat-bubble="assistant" className="group/reply relative rounded-2xl bg-muted/40 py-2 pl-3 pr-8 shadow-sm">
-          {/* The question shows once, in the ask box below. */}
-          <Markdown text={withoutAsk(turn.text!, turn.ask)} />
-          <CopyButton text={turn.text!} label="Copy reply" className="absolute right-1 top-1 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/reply:opacity-100" />
+        <div className="flex flex-col gap-1">
+          <div data-chat-bubble="assistant" className="group/reply relative rounded-2xl bg-muted/40 py-2 pl-3 pr-8 shadow-sm">
+            {/* The question shows once, in the ask box below. */}
+            <Markdown text={withoutAsk(turn.text!, turn.ask)} />
+            <CopyButton text={turn.text!} label="Copy reply" className="absolute right-1 top-1 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/reply:opacity-100" />
+          </div>
+          {replyRel && replyExact && (
+            <div className="flex items-center px-1">
+              <Timestamp at={replyAt} label={replyRel} exact={replyExact} {...(replySub ? { sub: replySub } : {})} testId="reply-time" />
+            </div>
+          )}
         </div>
       )}
       {showAsk && (
@@ -630,6 +674,8 @@ function Turn({
           conversation={conversation}
           showDetails={!!details}
           follows={jobCards.get(j.job) === j.runId}
+          at={turn.at}
+          now={now}
         />
       ))}
       {/* A card a newer one replaced while it waited is gone: the newer one says it all. */}
@@ -648,20 +694,24 @@ function Turn({
 
 /** A wake on a job the thread has no card for (a host's, another strut's):
  *  it ended, and the assistant says what came of it. */
-function WakeLine({ wake }: { wake: WakeMark | true }) {
+function WakeLine({ wake, at, now, timeZone }: { wake: WakeMark | true; at: string; now: number; timeZone?: string }) {
   const jobs = wake === true ? [] : [wake, ...(wake.also ?? [])].filter((w) => w.proposal === undefined);
   const first = jobs[0];
   const job = useJob(first?.job ?? "", false);
   const more = Math.max(jobs.length - 1, 0);
   const name = first ? (job.data?.title ?? first.job) : "A job";
+  const rel = relativeTime(at, now, { timeZone });
+  const exact = formatExactDateTime(at, timeZone);
+  const sub = [relativeTimeLong(at, now, timeZone), "Background job update"].filter(Boolean).join(" · ");
   return (
     <div className={cn("flex items-center gap-1.5 px-1 text-xs text-muted-foreground")} data-testid="wake-line">
-      <Zap className="size-3 text-amber-500" />
-      <span className="truncate">
+      <Zap className="size-3 shrink-0 text-amber-500" />
+      <span className="min-w-0 truncate">
         {name}
         {more ? ` and ${more} more` : ""}
         {first?.peer ? ` on @${first.peer}` : ""} finished
       </span>
+      {rel && exact && <Timestamp at={at} label={rel} exact={exact} {...(sub ? { sub } : {})} className="ml-auto" testId="wake-time" />}
     </div>
   );
 }
