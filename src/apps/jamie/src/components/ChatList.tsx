@@ -21,12 +21,14 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/h
 import { cn } from "@/lib/utils";
 import { groupByDay, hostPlace, ownerLabel, readsAsAdmin } from "../lib/chat";
 import { prHoverItems, prIconColor, prPill, prSummaryState, type PrStatus } from "../lib/pr";
+import { actorDisplayName, formatExactDateTime, relativeTime, relativeTimeLong } from "../lib/time";
 import type { ConversationJob, ConversationListItem, ConversationPr } from "../lib/types";
-import { PAGE, useConversationList, useUpdateConversation } from "../hooks";
+import { PAGE, useConversationList, useNow, useUpdateConversation } from "../hooks";
 import { useViewer } from "../viewer";
 import { IconButton, Notice, Pill, RenameInput, errorText } from "./bits";
 import { usePullRequestStatuses } from "./PullRequestCard";
 import { useShareChat } from "./Share";
+import { Timestamp } from "./Timestamp";
 
 export interface ChatListProps {
   active: string | null;
@@ -50,6 +52,8 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
   const archived = useConversationList({ archived: true, q: query, limit: 50, enabled: archivedOpen });
   const archivedCount = useConversationList({ archived: true, limit: 1, enabled: !archivedOpen });
   const viewer = useViewer();
+  const { timeZone } = useHost();
+  const now = useNow();
   // One person's strut (the list says so): nobody to share with, nobody
   // else's to read.
   const solo = !!open.data?.solo;
@@ -63,7 +67,7 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
   const rows = open.data?.conversations ?? [];
   // Shared by someone else, not opened yet: a group of their own, first.
   const team = rows.filter((r) => r.team);
-  const groups = groupByDay(rows.filter((r) => !r.team), new Date());
+  const groups = groupByDay(rows.filter((r) => !r.team), new Date(now));
   const closeSearch = () => {
     setQuery("");
     setSearching(false);
@@ -124,6 +128,9 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
                 key={item.id}
                 item={item}
                 active={item.id === active}
+                now={now}
+                timeZone={timeZone}
+                viewer={viewer}
                 onOpen={(job) => onOpen(item.id, job)}
                 onRename={(title) => update.mutate({ session: item.id, title })}
                 {...(solo ? {} : { share })}
@@ -142,6 +149,9 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
                 key={item.id}
                 item={item}
                 active={item.id === active}
+                now={now}
+                timeZone={timeZone}
+                viewer={viewer}
                 onOpen={(job) => onOpen(item.id, job)}
                 onRename={(title) => update.mutate({ session: item.id, title })}
                 {...(solo ? {} : { share })}
@@ -162,6 +172,9 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
                 key={item.id}
                 item={item}
                 active={item.id === active}
+                now={now}
+                timeZone={timeZone}
+                viewer={viewer}
                 onOpen={(job) => onOpen(item.id, job)}
                 onRename={(title) => update.mutate({ session: item.id, title })}
                 {...(solo ? {} : { share })}
@@ -175,7 +188,7 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
             <div data-testid="everyone">
               {everyone.isError && <Notice tone="error">{errorText(everyone.error)}</Notice>}
               {(everyone.data?.conversations ?? []).map((item) => (
-                <EveryoneRow key={item.id} item={item} active={item.id === active} onOpen={() => onOpen(item.id, undefined, readsAsAdmin(item, viewer))} />
+                <EveryoneRow key={item.id} item={item} active={item.id === active} now={now} timeZone={timeZone} onOpen={() => onOpen(item.id, undefined, readsAsAdmin(item, viewer))} />
               ))}
               {everyone.data?.conversations.length === 0 && <div className="px-2 py-2 text-sm text-muted-foreground">{query ? "No chats match." : "No chats yet."}</div>}
               {everyone.data?.next && (
@@ -216,6 +229,9 @@ function Group({ label, expanded, onToggle, children }: { label: string; expande
 function Row({
   item,
   active,
+  now,
+  timeZone,
+  viewer,
   onOpen,
   onRename,
   share,
@@ -223,6 +239,9 @@ function Row({
 }: {
   item: ConversationListItem;
   active: boolean;
+  now: number;
+  timeZone?: string;
+  viewer?: string;
   onOpen: (job?: string) => void;
   onRename: (title: string) => void;
   /** Sharing, where there is someone to share with: none on a solo strut. */
@@ -235,13 +254,21 @@ function Row({
   const unread = item.unread && !active;
   const prs = (item.jobs ?? []).flatMap((j) => j.prs ?? []);
   const prStatuses = usePullRequestStatuses(prs);
+  const rowRel = relativeTime(item.updatedAt, now, { compact: true, timeZone });
+  const rowExact = formatExactDateTime(item.updatedAt, timeZone);
+  const startedBy = item.startedBy
+    ? viewer && item.startedBy === viewer
+      ? "Started by you"
+      : `Started by ${actorDisplayName(item.startedBy)}`
+    : undefined;
+  const rowSub = [relativeTimeLong(item.updatedAt, now, timeZone), startedBy].filter(Boolean).join(" · ");
   return (
     <>
     <div
       data-testid="chat-row"
       data-chat-id={item.id}
       className={cn(
-        "group relative flex h-8 items-center gap-2 rounded-md px-2 text-sm transition-colors",
+        "group relative flex h-8 items-center gap-1.5 rounded-md px-2 text-sm transition-colors",
         active ? "bg-muted text-foreground" : "text-foreground/80 hover:bg-muted/60 hover:text-foreground",
       )}
     >
@@ -270,6 +297,18 @@ function Row({
       {item.host && !editing && <Hash className="relative z-10 size-3 shrink-0 text-muted-foreground" aria-label={`In ${hostPlace(item.host)}`} />}
       {share && item.shared && !editing && <Users className="relative z-10 size-3 shrink-0 text-muted-foreground" aria-label="Shared" />}
       {prs.length > 0 && !editing && <PrHover prs={prs} statuses={prStatuses} showCount />}
+      {!editing && rowRel && rowExact && (
+        <Timestamp
+          at={item.updatedAt}
+          label={rowRel}
+          exact={rowExact}
+          {...(rowSub ? { sub: rowSub } : {})}
+          side="right"
+          onClick={() => onOpen()}
+          className="relative z-10 cursor-pointer"
+          testId="chat-row-time"
+        />
+      )}
       <span className="relative z-10 flex size-5 shrink-0 items-center justify-center">
         {(item.running || unread) && (
           <span
@@ -344,14 +383,18 @@ function Row({
 
 /** A row of an admin's Everyone: its title and whose it is, a tribe's with
  *  a #. No menu: a rename, a share and archive are its people's. */
-function EveryoneRow({ item, active, onOpen }: { item: ConversationListItem; active: boolean; onOpen: () => void }) {
+function EveryoneRow({ item, active, now, timeZone, onOpen }: { item: ConversationListItem; active: boolean; now: number; timeZone?: string; onOpen: () => void }) {
   const owner = ownerLabel(item);
+  const rowRel = relativeTime(item.updatedAt, now, { compact: true, timeZone });
+  const rowExact = formatExactDateTime(item.updatedAt, timeZone);
+  const ownerName = owner ? actorDisplayName(owner) : "";
+  const rowSub = [relativeTimeLong(item.updatedAt, now, timeZone), ownerName ? `Started by ${ownerName}` : undefined].filter(Boolean).join(" · ");
   return (
     <div
       data-testid="everyone-row"
       data-chat-id={item.id}
       className={cn(
-        "relative flex h-8 items-center gap-2 rounded-md px-2 text-sm transition-colors",
+        "relative flex h-8 items-center gap-1.5 rounded-md px-2 text-sm transition-colors",
         active ? "bg-muted text-foreground" : "text-foreground/80 hover:bg-muted/60 hover:text-foreground",
       )}
     >
@@ -365,7 +408,19 @@ function EveryoneRow({ item, active, onOpen }: { item: ConversationListItem; act
         {item.title || "Untitled"}
       </button>
       {item.host && <Hash className="relative z-10 size-3 shrink-0 text-muted-foreground" aria-label={`In ${hostPlace(item.host)}`} />}
-      {owner && <span className="max-w-[40%] shrink-0 truncate text-xs text-muted-foreground" data-testid="chat-owner">{owner}</span>}
+      {owner && <span className="max-w-[35%] shrink-0 truncate text-xs text-muted-foreground" data-testid="chat-owner">{owner}</span>}
+      {rowRel && rowExact && (
+        <Timestamp
+          at={item.updatedAt}
+          label={rowRel}
+          exact={rowExact}
+          {...(rowSub ? { sub: rowSub } : {})}
+          side="right"
+          onClick={onOpen}
+          className="relative z-10 cursor-pointer"
+          testId="chat-row-time"
+        />
+      )}
     </div>
   );
 }

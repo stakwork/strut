@@ -24,6 +24,7 @@
 // person's strut (`solo`, STRUT_SOLO) there is no one else's: neither.
 import { useEffect, useRef, useState } from "react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { newConversationId, offersConnect } from "./lib/chat";
 import { useConversationList, useDraftSweep, useLinks } from "./hooks";
@@ -124,6 +125,7 @@ export default function App() {
 
   return (
     <ViewerContext.Provider value={viewer}>
+      <TooltipProvider delayDuration={200}>
       <div className="relative flex h-dvh w-full overflow-hidden bg-background text-foreground" data-testid="assistant">
         {showList && narrow && (
           <button type="button" aria-label="Hide chats" onClick={hideList} className="absolute inset-0 z-10 bg-black/40" data-testid="chats-scrim" />
@@ -173,6 +175,7 @@ export default function App() {
           )}
         </main>
       </div>
+      </TooltipProvider>
     </ViewerContext.Provider>
   );
 }

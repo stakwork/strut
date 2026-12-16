@@ -449,6 +449,28 @@ export function useReached(at: string | undefined): boolean {
   return reached;
 }
 
+/** The time now (epoch ms), ticking periodically while the tab is visible so
+ *  relative timestamps ("4m ago", "1h ago") stay fresh without wasting work
+ *  in the background. Refreshes immediately when the tab becomes visible. */
+export function useNow(intervalMs = 30_000): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const id = setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) tick();
+    }, intervalMs);
+    const onVisible = () => {
+      if (!document.hidden) tick();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(id);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [intervalMs]);
+  return now;
+}
+
 /** `job/get` as Jamie reads a job, with each run's Concepts: one entry that
  *  `JobCard`, `CaptchaCard`, `PullRequestCard` and `useConversationJobs`
  *  share, so each reads it the same way. */
