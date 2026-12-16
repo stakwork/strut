@@ -870,6 +870,64 @@ describe("useAppState: what this viewer's page remembers", () => {
     }
     await h.unmount();
   });
+
+  it("flush() sends pending writes immediately without waiting for the batch delay", async () => {
+    const { client, calls, server } = stateClient();
+    const h = await renderHook(() => useAppState("model", ""), { client });
+    await until(() => h.result()[2].loaded, "the read");
+    await act(async () => {
+      h.result()[1]("anthropic/claude-opus-5-5");
+      h.result()[2].flush();
+    });
+    // Well inside APP_STATE_WRITE_MS: flush() sent it right away.
+    await until(() => calls.length === 2, "flushed immediately", APP_STATE_WRITE_MS / 5);
+    assert.deepEqual(calls[1], { type: APP_STATE_STEP, config: { set: { model: "anthropic/claude-opus-5-5" } } });
+    assert.deepEqual(server(), { model: "anthropic/claude-opus-5-5" });
+    await h.unmount();
+  });
+
+  it("re-reads server state when the page becomes visible again (cross-tab updates and transient load recovery)", async () => {
+    let fail = true;
+    const remote: Record<string, unknown> = { model: "anthropic/claude-opus-5-5", effort: "high" };
+    const { client: base, calls } = fakeClient({
+      [APP_STATE_STEP]: (c) => {
+        if (fail) throw new Error("transient network blip");
+        for (const [k, v] of Object.entries((c.config?.set ?? {}) as Record<string, unknown>)) {
+          if (v === null) delete remote[k];
+          else remote[k] = v;
+        }
+        return { state: { ...remote } };
+      },
+    });
+    const client: StrutClient = { run: base.run, app: { name: "bench", version: "v1" } };
+    const h = await renderHook(() => ({ model: useAppState("model", ""), effort: useAppState("effort", "medium") }), { client });
+    await until(() => h.result().model[2].loaded, "initial read settled");
+    assert.equal(h.result().model[0], "", "fallback after failed initial read");
+    assert.equal(h.result().effort[0], "medium");
+    assert.match(h.result().model[2].error?.message ?? "", /transient/);
+
+    // Recover on visibilitychange -> visible.
+    fail = false;
+    const desc = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    try {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await until(() => h.result().model[0] === "anthropic/claude-opus-5-5", "recovered on visible");
+      assert.equal(h.result().effort[0], "high");
+      assert.equal(h.result().model[2].error, null);
+
+      // Another tab updates both keys on the server; returning to this tab picks them up.
+      remote.model = "google/gemini-4-neon";
+      remote.effort = "xhigh";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await until(() => h.result().model[0] === "google/gemini-4-neon" && h.result().effort[0] === "xhigh", "refreshed on visible");
+      assert.equal(calls.length, 3);
+    } finally {
+      if (desc) Object.defineProperty(document, "visibilityState", desc);
+      else delete (document as unknown as Record<string, unknown>).visibilityState;
+    }
+    await h.unmount();
+  });
 });
 
 describe("the live helpers", () => {

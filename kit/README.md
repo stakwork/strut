@@ -110,10 +110,11 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   minutes); a host that cannot pay leaves a `{ payment_required }` result,
   which `useLaunch` throws as a `payment_required: …` error, never a launch;
   `paymentRequiredOf` reads one),
-  `useAppState(key, initial)` → `[value, set, { loaded, error }]` (`app/state`:
+  `useAppState(key, initial)` → `[value, set, { loaded, error, flush }]` (`app/state`:
   what this viewer's page remembers across visits — the page has no browser
   storage; writes go out within `APP_STATE_WRITE_MS`, every key set meanwhile
-  in one call), `useSql(sql, params?, { maxRows?, refetchInterval? })` →
+  in one call, or right away with `flush()`; becoming visible again re-reads
+  server state), `useSql(sql, params?, { maxRows?, refetchInterval? })` →
   `{ columns, rows, truncated }` and `useSqlMutation()` → `{ exec(sql,
   params?), batch(statements) }` (`sqlite/query`, `sqlite/exec`,
   `sqlite/batch`: the app's own tables, made by its `db/*.sql` migrations,
