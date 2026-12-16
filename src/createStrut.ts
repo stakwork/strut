@@ -151,7 +151,7 @@ import { boxWorkerPage, TASKS_APP } from "./apps/tasks-link.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
-import { createPeerPages } from "./apps/peer-pages.js";
+import { createPeerPages, type PeerPagesReads } from "./apps/peer-pages.js";
 import { DOCUMENT_FILE, readBuildInfo, withFileLinks, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
 import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, readCapped, unpackZip } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
@@ -2625,6 +2625,16 @@ export async function createStrut<TServices = unknown>(
     apps,
     worker: () => humanProvider?.package,
   });
+  // What the package that answers `human` reads of one peer's pages here:
+  // each one's last failed copy, so the customer whose page it is is told.
+  // On the server's bag; the fence hands that package `peerPages`, bound to
+  // it, and takes this off every package's bag (src/packages/fence.ts).
+  (services as Record<string, unknown>)["peerPageReads"] = {
+    async list(pkg, peer) {
+      if (humanProvider?.package !== pkg) throw new Error(`peer_pages_fenced: ${pkg} does not answer the human step here, so it reads no linked box's pages`);
+      return peerPages.list(peer);
+    },
+  } satisfies PeerPagesReads;
   // Journeys (plans/app-journeys.md, src/journeys/): `app/journey` plays an
   // app's journeys on a throwaway copy of this server, in its browser. On a
   // graph they are the app's claims (plans/journey-claims.md): the claims

@@ -776,7 +776,10 @@ instead of baked into env at deploy time.
   `humanStart` (src/human-provider.ts, docs/tasks.md "Work a person
   starts"): only the package that answers `human` here holds it, only in a
   call with a person, and it starts only a workflow whose first step asks
-  for that work and runs nothing before it, as the workflow's owner. And an
+  for that work and runs nothing before it, as the workflow's owner. That
+  package alone also reads a linked box's pages copied here, one peer's at a
+  time, each with its last failed copy (`peerPages`, src/apps/peer-pages.ts),
+  so it can tell the customer whose page it is. And an
   admin's app (`admin: true`, strut's or a package's) answers an admin
   alone: a page's call of one without `AppRef.admin` — a member holding
   its token — is refused before its grants (`is an admin's app`,

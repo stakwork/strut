@@ -99,6 +99,18 @@ the data directory). For each of our versions: the peer, their app and
 version, and what is relayed. A version an admin publishes over the copy is
 in no record, so it is a plain app of ours.
 
+**A copy that fails** (2026-12-15, Evan: "Build it"). Strut keeps each
+page's last failed copy in the record (`failed: { version?, at, why }`):
+their version it was copying (absent when their box could not be asked
+which), when, and why (a build's own errors, or what went wrong). The log
+line stays. It is cleared whenever the copy here is their live version:
+after a good copy, or a check that finds nothing new. The package that
+answers `human` reads one peer's pages, a page never copied included, with
+`ctx.services.peerPages.list(peer)`: `[{ name, app, failed? }]`. Its fence
+binds it from the server's `peerPageReads` (refused once another package
+answers `human`), and no other step's bag has either. So Stakwork shows a
+customer why their page is not served, or not their latest.
+
 ### 3. A call from the copy
 
 `step_run` on `/public/mcp` or `/mcp`, with our identity for the copy:
@@ -151,6 +163,10 @@ in its public view.
   refused.
 - B publishes again: A serves the new version once the minute has passed.
 - B is down: the worker call still runs; the relayed call fails.
+- A page of B's that does not build on A (it imports a kit of B's): no
+  copy, and A's `human` package reads B's version, when and why, for B
+  alone; another package of A's has no such read. B's next version builds:
+  once the minute is past, A copies it and the failure is gone.
 - A launch of B's workflow with a file over 10 MB sent in parts here:
   their box takes two parts through its own `app/upload`, and their run
   reads the same bytes. A file inside the call goes as it is. An upload A
