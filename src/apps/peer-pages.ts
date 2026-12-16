@@ -16,6 +16,10 @@
  * over the link, as this box's account there (`relay`): the customer's own
  * logic stays theirs. Nothing else of theirs comes over: no database, no
  * graph types, no host it may load from.
+ * A file a relayed call names by its `upload` (sent here in parts first,
+ * `app/upload` running here) is sent to their box the same way, through
+ * their own `app/upload`, and the call names theirs (`uploadsNamed`,
+ * `withUploads`): their box is never sent an upload it does not have.
  *
  * The copy's record (`peer-pages.json` in the data directory) is written by
  * the copy alone. Per version of ours: the peer, the app and version there,
@@ -27,9 +31,10 @@
  * yet is copied before the page is served. Their box out of reach, the copy
  * here is served, and only the relayed calls fail.
  */
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { MAX_ATTACHMENT_BYTES, UPLOAD_PART_BYTES, formatBytes, namesUpload, openUpload } from "../ai/attachments.js";
 import { globToRegExp } from "../closure.js";
 import type { PeerFetchInit } from "../peers.js";
 import { dumpYaml, loadYaml } from "../yaml.js";
@@ -112,6 +117,32 @@ export function identityIn(html: string): string | undefined {
   const raw = html.match(new RegExp(`<meta name="${TOKEN_META}" content="([^"]*)">`))?.[1];
   return raw?.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 }
+
+/** The files a call names by an upload (`namesUpload`, src/ai/attachments.ts:
+ *  `{ name, mediaType?, upload }`, sent in parts first), anywhere in it —
+ *  run/launch's `attachments`, job/upload's own fields, a step of theirs
+ *  that takes files — each upload once. Pure. */
+export function uploadsNamed(value: unknown, out: Map<string, string> = new Map()): Map<string, string> {
+  if (Array.isArray(value)) for (const v of value) uploadsNamed(v, out);
+  else if (isRecord(value)) {
+    if (namesUpload(value) && !out.has(value.upload)) out.set(value.upload, value.name.trim());
+    for (const v of Object.values(value)) uploadsNamed(v, out);
+  }
+  return out;
+}
+
+/** `value` with each upload `moved` names replaced by the one it moved to. Pure. */
+export function withUploads(value: unknown, moved: ReadonlyMap<string, string>): unknown {
+  if (Array.isArray(value)) return value.map((v) => withUploads(v, moved));
+  if (!isRecord(value)) return value;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) out[k] = withUploads(v, moved);
+  if (namesUpload(value) && moved.has(value.upload)) out["upload"] = moved.get(value.upload);
+  return out;
+}
+
+/** A relayed call refused here, its reason as the page reads it. */
+class RelayRefused extends Error {}
 
 /** A path of an app's files as a URL's, each segment encoded. */
 const urlPath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
@@ -273,7 +304,8 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
     },
 
     async relay(page, call) {
-      const once = async (identity: string): Promise<{ result: unknown } | { error: string }> => {
+      /** One `step_run` on their `/mcp`, with their identity for the version. */
+      const stepRun = async (identity: string, type: string, config: Record<string, unknown>, input: unknown): Promise<{ result: unknown } | { error: string }> => {
         const res = await deps.fetch(page.peer, "/mcp", {
           method: "POST",
           headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
@@ -281,7 +313,7 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
             jsonrpc: "2.0",
             id: 1,
             method: "tools/call",
-            params: { name: STEP_RUN, arguments: { app: identity, type: call.type, config: call.config, ...(call.input !== undefined ? { input: call.input } : {}) } },
+            params: { name: STEP_RUN, arguments: { app: identity, type, config, ...(input !== undefined ? { input } : {}) } },
           }),
         });
         const text = await res.text();
@@ -302,16 +334,67 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
           out = content;
         }
         if (!body.result?.isError) return { result: out };
-        return { error: isRecord(out) && typeof out["error"] === "string" ? out["error"] : String(content ?? `${call.type} failed on ${page.peer}`) };
+        return { error: isRecord(out) && typeof out["error"] === "string" ? out["error"] : String(content ?? `${type} failed on ${page.peer}`) };
       };
+      let identity: string | undefined;
+      /** One call there. Their signing secret moved since the identity was
+       *  read: read it again, once. */
+      const there = async (type: string, config: Record<string, unknown>, input?: unknown) => {
+        identity ??= identities.get(identityKey(page)) ?? (await readIdentity(page));
+        const out = await stepRun(identity, type, config, input);
+        if (!("error" in out) || !/not a valid app identity/.test(out.error)) return out;
+        identity = await readIdentity(page);
+        return stepRun(identity, type, config, input);
+      };
+      /** A file sent here in parts, sent there in parts the same way (their
+       *  own `app/upload`, which every page has): their upload's id. */
+      const send = async (file: { name: string; path: string; size: number }): Promise<string> => {
+        if (file.size > MAX_ATTACHMENT_BYTES) throw new RelayRefused(`step_run refused: ${file.name} is ${formatBytes(file.size)}; the limit is ${formatBytes(MAX_ATTACHMENT_BYTES)}`);
+        const handle = await open(file.path, "r");
+        try {
+          let theirs: string | undefined;
+          let at = 0;
+          do {
+            const part = Buffer.alloc(Math.min(UPLOAD_PART_BYTES, file.size - at));
+            const { bytesRead } = await handle.read(part, 0, part.length, at);
+            if (bytesRead !== part.length) throw new RelayRefused(`step_run refused: ${file.name} changed while it was sent to ${page.peer}`);
+            const out = await there("app/upload", { ...(theirs ? { upload: theirs } : {}), at, data: part.toString("base64") });
+            if ("error" in out) throw new RelayRefused(`step_run refused: ${file.name} could not be sent to ${page.peer}, where this call runs: ${out.error}`);
+            const got = out.result as { upload?: unknown; size?: unknown } | null;
+            if (typeof got?.upload !== "string" || got.size !== at + part.length) {
+              throw new RelayRefused(`step_run refused: ${page.peer} answered a part of ${file.name} with ${JSON.stringify(got)}`);
+            }
+            theirs = got.upload;
+            at += part.length;
+          } while (at < file.size);
+          return theirs;
+        } finally {
+          await handle.close();
+        }
+      };
+      // The files the call names by an upload are this box's (`app/upload`
+      // runs here for a copy's page): each is sent to their box first, and
+      // the call names theirs. One this box does not have is refused, never
+      // sent on.
+      const named = new Map([...uploadsNamed(call.config), ...uploadsNamed(call.input)]);
+      const files: Array<{ id: string; name: string; path: string; size: number }> = [];
       try {
-        const key = identityKey(page);
-        const out = await once(identities.get(key) ?? (await readIdentity(page)));
-        // Their signing secret moved since the identity was read: read it again, once.
-        if ("error" in out && /not a valid app identity/.test(out.error)) return await once(await readIdentity(page));
-        return out;
+        for (const [id, name] of named) files.push({ id, name, ...openUpload(id, `${call.type} (${name})`) });
       } catch (err) {
+        return { error: `step_run refused: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      try {
+        const moved = new Map<string, string>();
+        for (const file of files) moved.set(file.id, await send(file));
+        const config = moved.size ? (withUploads(call.config, moved) as Record<string, unknown>) : call.config;
+        const input = moved.size && call.input !== undefined ? withUploads(call.input, moved) : call.input;
+        return await there(call.type, config, input);
+      } catch (err) {
+        if (err instanceof RelayRefused) return { error: err.message };
         return { error: `${page.peer} could not be reached: ${err instanceof Error ? err.message : String(err)}` };
+      } finally {
+        // The call takes the files it names, sent or not, as every reader of an upload does.
+        await Promise.all(files.map((f) => rm(f.path, { force: true })));
       }
     },
   };

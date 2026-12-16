@@ -105,6 +105,18 @@ in no record, so it is a plain app of ours.
 
 If their box is down, only the relayed calls fail.
 
+**A relayed call's files** (2026-12-15, Evan: "Yes, fix the relay"). A
+page sends a file over 10 MB in parts first (`app/upload`, which every page
+has, so it runs here for a copy) and names it by its `upload`: `{ name,
+mediaType?, upload }`, wherever it would put `{ name, mediaType?, data }`.
+Before a relayed call goes, each file it names that way (`namesUpload`,
+the test every reader of a call's files applies) is sent to their box in
+parts through their own `app/upload`, as our account with their identity,
+and the call names their upload in its place. The call takes ours, sent or
+not. An upload this box does not have refuses the call, and a part their
+box refuses refuses it too: their box is never sent an upload it does not
+have. A file inside the call (`data`) goes as it is.
+
 ### 4. The account corner
 
 Unchanged: the copy is one of our apps. Stakwork's package decides what
@@ -128,8 +140,11 @@ in its public view.
   refused.
 - B publishes again: A serves the new version once the minute has passed.
 - B is down: the worker call still runs; the relayed call fails.
+- A launch of B's workflow with a file over 10 MB sent in parts here:
+  their box takes two parts through its own `app/upload`, and their run
+  reads the same bytes. A file inside the call goes as it is. An upload A
+  does not have is refused, and B is sent nothing.
 
 ## Not in this slice
 
 - A package's own door to add a peer's page to the public view.
-- A relayed call's own files (`app/upload` parts are on our box).

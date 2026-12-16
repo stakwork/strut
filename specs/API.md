@@ -5648,8 +5648,13 @@ under their `worker:` granted as ours), and nothing that reaches out
 `live-video` permission). The steps and workflows their app grants are
 RELAYED: the page's call of one runs on their box (`step_run` on its
 `/mcp`, with their app's identity), as this server's account there, for a
-signed-in caller alone, each a write against a visitor's limit. A call of
-the copy's own worker steps carries `ctx.app.peer`, the peer's id, from the
+signed-in caller alone, each a write against a visitor's limit. A file such
+a call names by its `upload` (`{ name, mediaType?, upload }`, sent here in
+parts with `app/upload`, which runs here) is sent to their box first, in
+parts through their own `app/upload`, and the call names theirs; the call
+takes the upload here. An upload this server does not have, or a part
+their box refuses, refuses the call: their box is never sent an upload it
+does not have. A call of the copy's own worker steps carries `ctx.app.peer`, the peer's id, from the
 copy's record (`peer-pages.json` in the data directory), never from the
 page. Such an entry is never held: the copy follows what their box has
 live. A copy never replaces an app here that no copy made.
