@@ -18,7 +18,7 @@ import { WorkspaceManager } from "../workspace.js";
 import { loadYaml } from "../yaml.js";
 import { existsSync } from "node:fs";
 import { UPLOADS_DIR, UPLOAD_PART_BYTES } from "../ai/attachments.js";
-import { copiedManifest, createPeerPages, identityIn, PEER_PAGE_CHECK_MS, relayed, uploadsNamed, withUploads, type PeerPagesDeps } from "./peer-pages.js";
+import { copiedFile, copiedManifest, createPeerPages, identityIn, PEER_PAGE_CHECK_MS, relayed, uploadsNamed, withUploads, type PeerPagesDeps } from "./peer-pages.js";
 
 const isRecord = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -93,6 +93,11 @@ describe("the copy's app.yaml", () => {
     assert.equal(moved.photo.upload, "t2");
     assert.deepEqual([moved.note, moved.both], [{ upload: "u3" }, { name: "x", upload: "u4", data: "aGk=" }]);
     assert.equal(config.photo.upload, "u2", "the call as sent is left as it was");
+  });
+
+  it("takes their sources, and leaves out what is theirs alone: the build, the journeys, the database", () => {
+    for (const path of ["app.yaml", "src/App.tsx", "public/logo.png", "screenshots/one.png", "src/journeys/list.tsx", "src/db/rows.ts"]) assert.equal(copiedFile(path), true, path);
+    for (const path of ["dist/index.html", "journeys/scan-a-document.yaml", "journeys/personas.yaml", "journeys/fixtures/page.jpg", "db/001_notes.sql", "data.db"]) assert.equal(copiedFile(path), false, path);
   });
 
   it("reads their identity off their document", () => {
@@ -290,6 +295,10 @@ const page = (n: number) => ({
     "",
   ].join("\n"),
   "src/App.tsx": `export default function App() { return <p>scanner ${n}</p>; }\n`,
+  // Theirs alone: a journey that ends in their Documents app, which our box
+  // does not have, and their database's migrations.
+  "journeys/scan-a-document.yaml": "claim: A worker scans a page and finds it in Documents\nsteps:\n  - open: .\n  - open: documents\n",
+  "db/001_notes.sql": "CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT);\n",
 });
 
 async function writeTree(dir: string, files: Record<string, string>): Promise<string> {
@@ -320,6 +329,9 @@ describe("a linked box's work page, served to a worker here", () => {
     const theirReq = (path: string, init: RequestInit = {}) => there.app.request(`http://theirs.test${path}`, init);
     assert.equal((await theirReq("/packages/install", { method: "POST", headers: auth, body: JSON.stringify({ ref: `file:${await writeTree(join(root, "src", "theirs"), THEIRS)}` }) })).status, 201);
     await there.workspace.publishWorkflow("title-check", "v1", { steps: [{ id: "check", type: "pack", config: { page: "{{ input.page }}", online: false } }] });
+    // Their Documents app, which their page's journey ends in: on their box alone.
+    const documents = await theirReq("/apps", { method: "POST", headers: auth, body: JSON.stringify({ name: "documents", files: { "app.yaml": "title: Documents\n", "src/App.tsx": "export default function App() { return <p>Documents</p>; }\n" } }) });
+    assert.equal(documents.status, 201, await documents.clone().text());
     const published = await theirReq("/apps", { method: "POST", headers: auth, body: JSON.stringify({ name: "scan", files: page(1) }) });
     assert.equal(published.status, 201, await published.clone().text());
     // The link: a person token for the apps alone, minted there for our account.
@@ -361,6 +373,15 @@ describe("a linked box's work page, served to a worker here", () => {
     assert.deepEqual(rec?.manifest.grants, { workflows: [], steps: ["stak/work/next", "stak/work/me", "stak/work/history"], sqlite: false, automations: [] });
     assert.equal(rec?.manifest.csp, undefined);
     assert.equal(rec?.publisher, "peer:bco");
+    // Their journey (which opens an app we don't have) and their migrations stayed theirs.
+    const filesOf = async (strut: Strut, name: string) =>
+      ((await (await strut.app.request(`/apps/${encodeURIComponent(name)}/v1/files`, { headers: auth })).json()) as { files: string[] }).files;
+    const theirs = await filesOf(there, "scan");
+    assert.ok(theirs.includes("journeys/scan-a-document.yaml") && theirs.includes("db/001_notes.sql"), theirs.join(", "));
+    const ours = await filesOf(here, "bco/scan");
+    assert.ok(ours.includes("src/App.tsx"), ours.join(", "));
+    assert.deepEqual(ours.filter((f) => f.startsWith("journeys/") || f.startsWith("db/")), []);
+    assert.equal(await here.workspace.getApp("documents").catch(() => null), null, "and their Documents app is nowhere here");
   });
 
   it("a worker call runs here, as the signed-in worker, with the peer on ctx.app", async () => {

@@ -79,9 +79,20 @@ The copy's `app.yaml` is theirs, rewritten:
   `csp` (so the page loads from no host but ours), `tasks`, `admin` and
   `workers` are dropped, and so is the `live-video` permission. A shared
   state here would be every worker's at once.
+- **Their files alone.** The copy takes their app's files but `dist/`
+  (built here), `journeys/` and `db/` (2026-12-15, Evan: "Yes, fix
+  strut"). Their journeys are played on their box, in practice mode, and
+  open apps of theirs: a build here checks that each app a journey opens is
+  on this box, so cfj's Document Scanner, whose journey ends in cfj's
+  Documents app, never built on Stakwork's box. Their migrations would make
+  a database here that the copy cannot read (`sqlite` is dropped).
 
 Kept: title, description, icon, entry, screenshots, account and the other
 permissions (the camera).
+
+What else a build here reads off this box: the workflows its grants name
+(none: the copy grants no workflow), its screenshots (its own files), and
+the apps its code imports (below, not in this slice).
 
 **The copy's record** is a file strut alone writes (`peer-pages.json` in
 the data directory). For each of our versions: the peer, their app and
@@ -148,3 +159,8 @@ in its public view.
 ## Not in this slice
 
 - A package's own door to add a peer's page to the public view.
+- A page whose code imports another app of theirs (`import … from
+  "<app>/…"`, plans/apps.md §3.4): the build here finds no such app, and
+  the copy is refused, naming it. Its code needs that app, so it can't be
+  left out the way a journey is; copying the apps it imports would be the
+  fix, when a page needs it.
