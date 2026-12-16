@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, ArrowLeft, ArrowRight, ChevronRight, History, Loader2, Moon, Network, PanelLeftClose, PanelLeftOpen, Plus, Search } from "lucide-react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
-import { ConceptNodeIcon, MermaidDiagrams, NodeGraph, readableLabel } from "strut/views";
+import { ConceptNodeIcon, edgeColor, MermaidDiagrams, NodeGraph, readableLabel } from "strut/views";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
 import { useChanges, useClaimed, useConceptTree, useCycles, useOntology, useSearch } from "./lib/read";
@@ -32,7 +32,7 @@ import {
   visibleTrail,
   type SelectionHistory,
 } from "./lib/history";
-import { isSystemType, typePlural } from "./lib/ontology";
+import { isSystemType, matchEdgeTypes, matchNodeTypes, typePlural } from "./lib/ontology";
 import { Tree } from "./components/Tree";
 import { TypeList } from "./components/TypeList";
 import { TypesMenu } from "./components/TypesMenu";
@@ -42,7 +42,7 @@ import { Changes } from "./components/Changes";
 import { CyclesView } from "./components/Cycles";
 import { OntologyView, type OntologyViewMode } from "./components/OntologyView";
 import { WaitingMenu } from "./components/WaitingMenu";
-import { Dot, NodeRow, type Picked } from "./components/bits";
+import { Dot, NodeRow, SectionLabel, type Picked } from "./components/bits";
 import "./styles.css";
 
 /** Narrower than this, the sidebar and the graph take the page in turn. */
@@ -113,6 +113,7 @@ function Knowledge() {
   const tree = q.data?.tree;
   const ontology = useOntology();
   const types = ontology.data?.types ?? [];
+  const edgeTypes = ontology.data?.edgeTypes ?? [];
   const schemas = ontology.data?.schemas ?? [];
   /** The types a node may be made in: not a system type and not one another package keeps to itself. */
   const creatable = schemas.filter((s) => !s.keptBy && !isSystemType(s.type));
@@ -138,6 +139,15 @@ function Knowledge() {
   const search = useSearch(typed);
   const searching = typed.length > 1;
   const [only, setOnly] = useState<string | null>(null);
+  const [openSearchType, setOpenSearchType] = useState<string | null>(null);
+  const [openSearchEdge, setOpenSearchEdge] = useState<string | null>(null);
+  useEffect(() => {
+    setOnly(null);
+    setOpenSearchType(null);
+    setOpenSearchEdge(null);
+  }, [typed]);
+  const matchedNodeTypes = useMemo(() => (searching ? matchNodeTypes(types, typed) : []), [searching, types, typed]);
+  const matchedEdgeTypes = useMemo(() => (searching ? matchEdgeTypes(edgeTypes, typed) : []), [searching, edgeTypes, typed]);
   const hits = useMemo(() => (search.data ?? []).filter((h) => !only || h.node_type === only), [search.data, only]);
   const hitTypes = useMemo(() => {
     const m = new Map<string, number>();
@@ -318,25 +328,123 @@ function Knowledge() {
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {searching ? (
-          <div className="space-y-2 p-2" data-testid="search-results">
-            {search.isError && <p className="px-2 text-sm text-muted-foreground">Couldn't search the graph.</p>}
-            {hitTypes.length > 1 && (
-              <div className="flex flex-wrap gap-1.5 px-1 pt-1">
-                <button type="button" onClick={() => setOnly(null)} className={cn("rounded-md border px-2 py-0.5 text-xs", !only && "border-primary/50 bg-primary/10")}>
-                  All <span className="tabular-nums text-muted-foreground">{search.data?.length ?? 0}</span>
-                </button>
-                {hitTypes.map(([t, c]) => (
-                  <button key={t} type="button" onClick={() => setOnly(only === t ? null : t)} className={cn("inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs", only === t && "border-primary/50 bg-primary/10")}>
-                    <Dot type={t} />
-                    {t} <span className="tabular-nums text-muted-foreground">{c}</span>
-                  </button>
-                ))}
+          <div className="space-y-3 p-2" data-testid="search-results">
+            {matchedNodeTypes.length > 0 && (
+              <div className="space-y-0.5" data-testid="search-node-types">
+                <div className="px-2 pt-1">
+                  <SectionLabel>Node types</SectionLabel>
+                </div>
+                {matchedNodeTypes.map((t) => {
+                  const isOpen = openSearchType === t.type;
+                  return (
+                    <div key={t.type}>
+                      <button
+                        type="button"
+                        onClick={() => setOpenSearchType(isOpen ? null : t.type)}
+                        aria-expanded={isOpen}
+                        className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-muted/60"
+                        title={t.description || undefined}
+                        data-testid="search-node-type"
+                      >
+                        <ChevronRight className={cn("size-3.5 text-muted-foreground transition-transform duration-150", isOpen && "rotate-90")} />
+                        <Dot type={t.type} />
+                        <span className="flex-1 truncate font-medium">{typePlural(t.type)}</span>
+                        <span className="text-xs tabular-nums text-muted-foreground">{t.count.toLocaleString()}</span>
+                      </button>
+                      {isOpen &&
+                        (t.type === TREE_TYPE && tree ? (
+                          <div className="pl-3">
+                            <Tree
+                              tree={tree}
+                              open={open}
+                              onToggle={toggleRow}
+                              selectedKey={selKey}
+                              onPath={onPath}
+                              onSelect={(r) => pick({ ref_id: r.id, node_type: TREE_TYPE, name: tree.nodes[r.id]!.name })}
+                            />
+                          </div>
+                        ) : (
+                          <TypeList type={t.type} selected={sel?.ref_id ?? null} onSelect={(n) => pick(n)} />
+                        ))}
+                    </div>
+                  );
+                })}
               </div>
             )}
-            {search.data && !hits.length && <p className="px-2 text-sm text-muted-foreground">Nothing matches “{typed}”.</p>}
-            {hits.map((h) => (
-              <NodeRow key={h.ref_id} node={h} selected={sel?.ref_id === h.ref_id} onSelect={(n) => pick(n)} />
-            ))}
+            {matchedEdgeTypes.length > 0 && (
+              <div className="space-y-0.5" data-testid="search-edge-types">
+                <div className="px-2 pt-1">
+                  <SectionLabel>Edge types</SectionLabel>
+                </div>
+                {matchedEdgeTypes.map((e) => {
+                  const isOpen = openSearchEdge === e.edge_type;
+                  const color = edgeColor(e.edge_type);
+                  return (
+                    <div key={e.edge_type}>
+                      <button
+                        type="button"
+                        onClick={() => setOpenSearchEdge(isOpen ? null : e.edge_type)}
+                        aria-expanded={isOpen}
+                        className="flex h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-muted/60"
+                        data-testid="search-edge-type"
+                      >
+                        <ChevronRight className={cn("size-3.5 text-muted-foreground transition-transform duration-150", isOpen && "rotate-90")} />
+                        <span aria-hidden className="inline-block h-0.5 w-3 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+                        <span className="flex-1 truncate font-mono text-xs font-medium">{e.edge_type}</span>
+                        <span className="text-xs tabular-nums text-muted-foreground">{e.triples.length}</span>
+                      </button>
+                      {isOpen && (
+                        <div className="space-y-0.5 pb-1 pl-7 pr-2" data-testid="search-edge-triples">
+                          {e.triples.map((tr, i) => {
+                            const focusType = tr.source_type !== "*" ? tr.source_type : tr.target_type !== "*" ? tr.target_type : null;
+                            return (
+                              <button
+                                key={`${tr.source_type}-${tr.target_type}-${i}`}
+                                type="button"
+                                onClick={() => openOntology("graph", focusType)}
+                                className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-left text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                                title="View in Ontology graph"
+                              >
+                                <span className="truncate font-mono text-foreground">{tr.source_type}</span>
+                                <ArrowRight className="size-3 shrink-0 text-muted-foreground" />
+                                <span className="truncate font-mono text-foreground">{tr.target_type}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <div className="space-y-2" data-testid="search-nodes">
+              {(matchedNodeTypes.length > 0 || matchedEdgeTypes.length > 0) && (search.data?.length ?? 0) > 0 && (
+                <div className="px-2 pt-1">
+                  <SectionLabel>Nodes</SectionLabel>
+                </div>
+              )}
+              {search.isError && <p className="px-2 text-sm text-muted-foreground">Couldn't search the graph.</p>}
+              {hitTypes.length > 1 && (
+                <div className="flex flex-wrap gap-1.5 px-1 pt-1">
+                  <button type="button" onClick={() => setOnly(null)} className={cn("rounded-md border px-2 py-0.5 text-xs", !only && "border-primary/50 bg-primary/10")}>
+                    All <span className="tabular-nums text-muted-foreground">{search.data?.length ?? 0}</span>
+                  </button>
+                  {hitTypes.map(([t, c]) => (
+                    <button key={t} type="button" onClick={() => setOnly(only === t ? null : t)} className={cn("inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs", only === t && "border-primary/50 bg-primary/10")}>
+                      <Dot type={t} />
+                      {t} <span className="tabular-nums text-muted-foreground">{c}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              {search.data && !matchedNodeTypes.length && !matchedEdgeTypes.length && !hits.length && (
+                <p className="px-2 text-sm text-muted-foreground">Nothing matches “{typed}”.</p>
+              )}
+              {hits.map((h) => (
+                <NodeRow key={h.ref_id} node={h} selected={sel?.ref_id === h.ref_id} onSelect={(n) => pick(n)} />
+              ))}
+            </div>
           </div>
         ) : (
           <nav className="py-2" aria-label="Ontology" data-testid="ontology">
