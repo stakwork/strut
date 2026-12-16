@@ -202,7 +202,7 @@ jobs:
           node --input-type=module -e "const m = await import('./aieo/dist/index.js'); if (m.canonicalModelName('sonnet').provider !== 'anthropic') process.exit(1)"
 
   graph:
-    name: graph (${{ matrix.shard }}/5)
+    name: graph (${{ matrix.shard }}/6)
     needs: changes
     if: needs.changes.outputs.concepts_only != 'true'
     runs-on: ubuntu-latest
@@ -210,7 +210,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6]
     services:
       neo4j:
         image: neo4j:5.19.0
@@ -247,7 +247,7 @@ jobs:
           STRUT_TEST_NEO4J_URI: bolt://localhost:7687
           STRUT_TEST_NEO4J_PASSWORD: struttest
           STRUT_TEST_LADYBUG: "off"
-          STRUT_TEST_SHARD: ${{ matrix.shard }}/5
+          STRUT_TEST_SHARD: ${{ matrix.shard }}/6
 
   # Single non-matrix check for GitHub branch protection. Skipping a matrix job
   # (`test`, `graph`) via top-level `if:` skips it before matrix expansion, so
