@@ -150,14 +150,15 @@ steps:
       job: "{{ $job }}"
   # Whichever ran; the other was skipped and reads as undefined (a ternary
   # evaluates both sides, so `?.` and `||`). `peer` says whose the artifacts
-  # are.
+  # are. A coding agent over ACP that never called final_answer leaves its
+  # text, the files it edited and its mode's ask, as in job.yaml.
   - id: result
     type: pack
     depends: [build, remote]
     config:
-      text: "{{ build?.object?.text || remote?.output?.text }}"
-      artifacts: "{{ build?.object?.artifacts || remote?.output?.artifacts }}"
-      ask: "{{ build?.object?.ask || remote?.output?.ask }}"
+      text: "{{ build?.object?.text || build?.text || remote?.output?.text }}"
+      artifacts: "{{ build?.object?.artifacts || build?.artifacts || remote?.output?.artifacts }}"
+      ask: "{{ build?.object?.ask || build?.ask || remote?.output?.ask }}"
       cost: "{{ build?.cost || remote?.output?.cost }}"
       session: "{{ build?.session || remote?.output?.session }}"
       peer: "{{ input.peer }}"

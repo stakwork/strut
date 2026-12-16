@@ -288,11 +288,14 @@ steps:
   # refuses (a file from an earlier message, a job busy) never fails the turn:
   # the session already holds the reply, so the reply goes out saying the job
   # did not start, and `startError` says why.
+  # A coding agent over ACP that ends its turn in text and never calls
+  # final_answer (a wake's `[silent]`) leaves no `turn.object`: its reply is
+  # `turn.text`, and it started no job.
   - id: wantsJob
     type: if
     depends: turn
     config:
-      cond: "{{ !!turn.object.start?.brief }}"
+      cond: "{{ !!turn.object?.start?.brief }}"
   - id: started
     type: job/start
     depends: wantsJob
@@ -327,16 +330,16 @@ steps:
     depends: [turn, started]
     config:
       # Both arms are evaluated (src/expr.ts never short-circuits): `?.` in each.
-      text: "{{ started?.error ? turn.object.text + ' (The job did not start: ' + started?.error + ')' : turn.object.text }}"
+      text: "{{ started?.error ? (turn.object?.text ?? turn.text) + ' (The job did not start: ' + started?.error + ')' : turn.object?.text ?? turn.text }}"
       startError: "{{ started?.error }}"
-      artifacts: "{{ turn.object.artifacts }}"
-      ask: "{{ turn.object.ask }}"
+      artifacts: "{{ turn.object?.artifacts }}"
+      ask: "{{ turn.object?.ask }}"
       # The job the reply started: { job, runId, callback, workflow }; undefined when none.
       job: "{{ started?.job }}"
       runId: "{{ started?.runId }}"
       # A TRIAL only (src/trials.ts): the job this reply would have started,
       # which was held — its brief is part of what the turn is judged on.
-      held: "{{ started?.held ? turn.object.start : undefined }}"
+      held: "{{ started?.held ? turn.object?.start : undefined }}"
       cost: "{{ turn.cost }}"
       session: "{{ turn.session }}"
 params:

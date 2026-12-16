@@ -583,7 +583,8 @@ false } })` (or `STRUT_HOST_CONFIG`'s `orchestrator.wake`) turns it off.
 conversation — by one of its turns or by a job it started — strut wakes it
 the same way, so the assistant goes on without being told it was decided:
 the turn's prompt is the decision's `[proposal-result]` line (the job named
-at its end when a job made the card), and its mark names the card,
+at its end when a job made the card; on an applied card the conversation
+made itself, what the apply returned, between markers), and its mark names the card,
 `wake: { proposal, runId, job? }` — `runId` the run that proposed it, `job`
 the job, if any. Several that wait go as one turn, beside any job's end
 (`also`; the jobs first). Once per card and outcome: a failed apply

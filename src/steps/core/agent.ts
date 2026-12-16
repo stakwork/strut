@@ -1230,11 +1230,18 @@ async function acpAgentTurn(cfg: Record<string, any>, cwd: string, ctx: StepCont
   // A turn the runner stopped waiting on never reaches the `finally`.
   if (thread) ctx.onRunEnd?.(() => thread.release());
   try {
+    // What the thread has not been told (plans/proposals.md §5), as strut's
+    // own loop does: the decisions on its proposals before the prompt, a
+    // line the prompt already carries (a wake on that decision) not twice,
+    // stamped told once the turn commits.
+    const proposals = thread ? proposalsOf(ctx.services) : undefined;
+    const toTell = proposals ? await proposals.unreported(cfg.session).catch(() => []) : [];
+    const told = proposalResultLines(toTell).filter((l) => !cfg.prompt.includes(l));
     const out = await acp.run(
       acp.input.parse({
         agent: cfg.agent,
         cwd,
-        prompt: cfg.prompt,
+        prompt: told.length ? `${told.join("\n")}\n\n${cfg.prompt}` : cfg.prompt,
         session: cfg.session,
         mode: cfg.mode,
         model: cfg.model,
@@ -1267,6 +1274,7 @@ async function acpAgentTurn(cfg: Record<string, any>, cwd: string, ctx: StepCont
           ...(typeof out.cost === "number" ? { cost: out.cost } : {}),
         },
       });
+      if (toTell.length) await proposals?.markReported(toTell.map((p) => p.id)).catch(() => {});
     }
     return { ...out, result: out.object !== undefined ? JSON.stringify(out.object) : out.text, ...session };
   } finally {

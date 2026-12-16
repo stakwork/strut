@@ -1754,7 +1754,9 @@ input?, reason? }, result?: { output?, outcome?, error?, cost?, nodes?, at },
 reportedAt? }`. `result.outcome` is the step's line on what the apply did
 (`StepDef.outcome`, markdown, cut to 500 characters), when it has one: a
 host shows it on the applied card, and the agent's `[proposal-result]` line
-ends with it (`package/commit`: the pull request still to merge). `by.conversation` is the thread the work belongs to: the
+carries it (`package/commit`: the pull request still to merge), followed by
+`result.output` between markers, cut at 20,000 characters (the rest: the
+`proposal/result` step). `by.conversation` is the thread the work belongs to: the
 session the root run's launch named, or, for a job's run, the session of
 the turn that started it (`startedBy`). `input` is what the step's schema parsed at proposal time;
 on accept it runs with `decision.input` merged over it. `reportedAt` is
