@@ -245,7 +245,7 @@ import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
 import { sandboxedSteps, type SandboxedSteps } from "./step-runner.js";
 import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
-import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, settleJobChecklist, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobsCapability } from "./jobs.js";
+import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, settleJobChecklist, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobRun, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import { createFollowUps } from "./follow-ups.js";
@@ -1833,6 +1833,18 @@ export async function createStrut<TServices = unknown>(
   };
   /** A run of the job is in flight: what `job/start` refuses on. */
   const jobBusy = (job: string) => [...controllers.values()].some((c) => c.job?.id === job);
+  /** A job turn's `input` with each of the job's `CARRIED_INPUTS` it leaves
+   *  out taken from `last`, the job's newest turn (`turnOf`): its kind, the
+   *  peer a build runs on, the coding agent its turns run on with that
+   *  agent's mode and model, the folder it works in. Every door that sends
+   *  a job its next turn carries them (job/continue, strut's own turns, a
+   *  card's run/launch), so a job on a coding agent stays on it. */
+  const carryJobInputs = async (last: JobRun | undefined, input: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const missing = CARRIED_INPUTS.filter((k) => input[k] === undefined);
+    if (!last || !missing.length) return input;
+    const was = (await store.getRunStart(last.workflow, last.runId).catch(() => null))?.input as Record<string, unknown> | undefined;
+    return { ...input, ...Object.fromEntries(missing.flatMap((k) => (typeof was?.[k] === "string" ? [[k, was[k]]] : []))) };
+  };
   /** One turn of a job that strut sends as a person (pr-checks,
    *  follow-ups): the job's own workflow, naming the conversation with
    *  `wake: true`, so its end wakes it (src/wake.ts). It carries the job's
@@ -1848,13 +1860,11 @@ export async function createStrut<TServices = unknown>(
     const record = await readJobRecord(jobRoot(dataDir, o.job));
     const spent = jobBudgetProblem(o.job, record);
     if (spent) throw new Error(spent);
-    const last = turnOf(record?.runs);
-    const was = last ? ((await store.getRunStart(last.workflow, last.runId).catch(() => null))?.input as Record<string, unknown> | undefined) : undefined;
-    const carried = Object.fromEntries(CARRIED_INPUTS.flatMap((k) => (typeof was?.[k] === "string" ? [[k, was[k]]] : [])));
+    const input = await carryJobInputs(turnOf(record?.runs), { prompt: o.prompt });
     if (jobBusy(o.job)) throw new Error(`job_busy: job "${o.job}" has a run in flight`);
     return launchDetached(
       flow,
-      { input: { prompt: o.prompt, ...carried }, job: o.job, ...(o.conversation ? { conversation: o.conversation, wake: true } : {}), ...(o.model ? { params: { model: o.model } } : {}) },
+      { input, job: o.job, ...(o.conversation ? { conversation: o.conversation, wake: true } : {}), ...(o.model ? { params: { model: o.model } } : {}) },
       { ...(o.actor ? { actor: o.actor } : {}), ...(o.principal ? { principal: o.principal } : {}) },
     );
   };
@@ -10748,12 +10758,7 @@ export async function createStrut<TServices = unknown>(
       if (!wanted && workflow === "builder" && typeof input["kind"] === "string") {
         throw new Error(`kind: job "${job}" builds a workflow or an app (workflow: builder), and a continue keeps a job's workflow; code in a repository is a new job: job/start with its repos and its kind`);
       }
-      const carried = CARRIED_INPUTS.filter((k) => input[k] === undefined);
-      if (last && carried.length) {
-        const start = (await store.getRunEvents(last.workflow, last.runId)).find((e) => e.type === "run.start") as { input?: unknown } | undefined;
-        const was = start?.input as Record<string, unknown> | undefined;
-        for (const k of carried) if (typeof was?.[k] === "string") input = { ...input, [k]: was[k] };
-      }
+      input = await carryJobInputs(last, input);
       // A builder job on a peer runs there (builder.yaml's `remote`
       // branch), and strut/run-workflow carries no files.
       if (attachments?.length && typeof input["peer"] === "string") {
@@ -11192,6 +11197,12 @@ export async function createStrut<TServices = unknown>(
         const problem = idProblem(q.job);
         if (problem) throw new Error(`job "${q.job}" ${problem}`);
       }
+      // A job's next turn from a card (Go on, Fix, a captcha's answer) stays
+      // on the job's kind and coding agent, as job/continue's does.
+      const input =
+        q.job && (JOB_WORKFLOWS as readonly string[]).includes(flow.name) && q.input && typeof q.input === "object" && !Array.isArray(q.input)
+          ? await carryJobInputs(turnOf((await readJobRecord(jobRoot(dataDir, q.job)))?.runs), q.input as Record<string, unknown>)
+          : q.input;
       const attachments = parseAttachments(q.attachments);
       if (attachments.length) requireRunFiles();
       // A job turn's conversation (plans/jamie-app.md §5): strut's own app
@@ -11225,7 +11236,7 @@ export async function createStrut<TServices = unknown>(
       const runId = launchDetached(
         flow,
         {
-          input: q.input,
+          input,
           ...(q.params ? { params: q.params } : {}),
           ...(q.job ? { job: q.job } : {}),
           ...(q.job && q.title ? { title: q.title } : {}),
