@@ -31,6 +31,13 @@ export interface EditCfg {
 /** Why this edit is refused before it is made or proposed, or undefined. */
 export async function refusal(cfg: EditCfg, ctx: StepContext<StrutCapabilities>): Promise<string | undefined> {
   const edits = cfg.edits ?? [];
+  const touchesOwner =
+    Object.keys(cfg.node_data ?? {}).some((k) => k.toLowerCase() === "owner_actor") ||
+    (cfg.properties_to_be_deleted ?? []).some((k) => k.toLowerCase() === "owner_actor") ||
+    edits.some((e) => (e.property ?? "").toLowerCase() === "owner_actor");
+  if (touchesOwner) {
+    return "graph/edit-node: owner_actor is immutable and cannot be set, altered, or deleted.";
+  }
   const both = edits.map((e) => e.property || "docs").find((p) => cfg.node_data && p in cfg.node_data);
   if (both) return `graph/edit-node: ${both} is in both node_data and edits; change it one way`;
   if (!edits.length && typeof cfg.node_data?.["docs"] !== "string") return undefined;

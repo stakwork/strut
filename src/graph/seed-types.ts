@@ -32,6 +32,8 @@ import type { AttrType } from "./strut-schemas.js";
 export const CONCEPT_TYPE = "Concept";
 /** A person; the user is the one Person marked `is_owner` (no `Self` type). */
 export const PERSON_TYPE = "Person";
+/** Links an employee's `Person` node to their root work preferences `Concept` (1-to-1). */
+export const HAS_WORK_CONCEPT_EDGE = "HAS_WORK_CONCEPT";
 
 /** A seed type under `Thing`, as the resolver reports one. */
 export const seedType = (
@@ -120,6 +122,9 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     // A read step whose items show under the page (`context/recent`,
     // plans/recent-work.md §2): a page under `Recent Work` names one.
     step: "?string",
+    // The employee actor who owns a personal work-preferences Concept subtree
+    // (`work-concept.ts`). Unset on shared Concepts.
+    owner_actor: "?string",
   }, { role: "concept" }),
   // Anyone: someone memory knows of, or someone who signs in here. Two
   // people may share a name, so a Person is keyed by its ref_id and found by
@@ -248,4 +253,6 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "LAUNCHED", source: PERSON_TYPE, target: "StrutRun" },
   // Who started a job: the actor of its first run, wherever it started.
   { edge: "STARTED", source: PERSON_TYPE, target: "StrutJob" },
+  // An employee's root work-preferences Concept (1-to-1 per Person).
+  { edge: HAS_WORK_CONCEPT_EDGE, source: PERSON_TYPE, target: CONCEPT_TYPE },
 ];

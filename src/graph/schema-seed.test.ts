@@ -82,11 +82,11 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // Neo4j the type tree's own CHILD_OF links (Concept to Thing) already
     // allow it, through the ancestor walk. 21 since an app's claims
     // (plans/journey-claims.md): ABOUT StrutApp, and ABOUT and HAS_SOURCE
-    // StrutAppVersion; 23 since a Person's LAUNCHED and STARTED. A package
-    // node's two rules are registered when its first claim is, never seeded
-    // (plans/workspace-journey-claims.md).
+    // 23 since a Person's LAUNCHED and STARTED; 24 since HAS_WORK_CONCEPT.
+    // A package node's two rules are registered when its first claim is, never
+    // seeded (plans/workspace-journey-claims.md).
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
-    assert.equal(seedRows.length, 23);
+    assert.equal(seedRows.length, 24);
     assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), "Person-[SENT]->StrutAgentSession", ...seedRows]);
     assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));

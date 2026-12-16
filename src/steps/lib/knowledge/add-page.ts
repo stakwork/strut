@@ -2,6 +2,7 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import { defineStep, type CardField, type ProposalDescription, type StepContext } from "../../../core.js";
 import createTriplet from "../graph/create-triplet.js";
 import { describeNodes, namesOf } from "../graph/_shared.js";
+import { composeNodeKey } from "../../../graph/node-writer.js";
 import { graphFor } from "../../../graph/scope.js";
 import { requireTree } from "./_shared.js";
 
@@ -64,6 +65,100 @@ async function touchesGit(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promis
   };
 }
 
+const ownerOf = (v: unknown): string | null => (typeof v === "string" && v.trim() ? v.trim() : null);
+
+/** Ownership inheritance and key-collision guard for personal work Concept
+ *  subtrees:
+ *  (a) a child Concept added under a parent carrying `owner_actor` inherits
+ *      `owner_actor = parent.owner_actor`;
+ *  (b) an inline Concept whose `concept-name` key collides with an existing
+ *      Concept of a different `owner_actor` (or a shared Concept) is refused
+ *      with a disambiguation prompt rather than merged;
+ *  (c) linking an existing `target_ref_id` with a mismatched `owner_actor`
+ *      is refused. */
+async function checkOwnership(
+  cfg: Cfg,
+  ctx: StepContext<StrutCapabilities>,
+): Promise<{ refusal?: Record<string, unknown>; ownerActor: string | null }> {
+  const wired = ctx.services?.graph;
+  if (!wired) return { ownerActor: null };
+  const g = graphFor(wired, ctx);
+
+  const findByName = async (name: string) => {
+    if (typeof g.reader?.getNodeByKey !== "function") return null;
+    const schema = (await g.schemas?.schema?.("Concept").catch(() => null)) ?? { type: "Concept", key_spec: "concept-name" };
+    return g.reader.getNodeByKey("Concept", composeNodeKey(schema, { name }), cfg.namespace).catch(() => null);
+  };
+
+  let parentOwner: string | null = null;
+  if (cfg.source_ref_id && typeof g.reader?.getNode === "function") {
+    const parent = await g.reader.getNode(cfg.source_ref_id).catch(() => null);
+    parentOwner = ownerOf(parent?.properties?.["owner_actor"]);
+  } else if (cfg.source_data) {
+    const src = cfg.source_data as Record<string, unknown>;
+    parentOwner = ownerOf(src["owner_actor"]);
+    if (!parentOwner && typeof src["name"] === "string" && src["name"].trim()) {
+      const existingParent = await findByName(src["name"].trim());
+      parentOwner = ownerOf(existingParent?.properties?.["owner_actor"]);
+    }
+  }
+
+  if (cfg.target_data && "owner_actor" in cfg.target_data) {
+    const requestedOwner = ownerOf((cfg.target_data as Record<string, unknown>)["owner_actor"]);
+    if (parentOwner && requestedOwner !== null && requestedOwner !== parentOwner) {
+      return {
+        ownerActor: parentOwner,
+        refusal: {
+          status: "refused",
+          note: `Nothing written: cannot set owner_actor to "${requestedOwner}" under a Concept owned by "${parentOwner}".`,
+        },
+      };
+    }
+    if (!parentOwner && requestedOwner !== null) {
+      return {
+        ownerActor: null,
+        refusal: {
+          status: "refused",
+          note: `Nothing written: cannot set owner_actor on a Concept under a shared parent Concept.`,
+        },
+      };
+    }
+  }
+
+  if (cfg.target_ref_id && typeof g.reader?.getNode === "function") {
+    const target = await g.reader.getNode(cfg.target_ref_id).catch(() => null);
+    if (target) {
+      const targetOwner = ownerOf(target.properties?.["owner_actor"]);
+      if (targetOwner !== parentOwner) {
+        const label = target.name ?? cfg.target_ref_id;
+        const note = parentOwner
+          ? `Nothing written: cannot link existing Concept "${label}" (${targetOwner ? `owned by "${targetOwner}"` : "shared, no owner_actor"}) under a Concept owned by "${parentOwner}". Create a new Concept with a disambiguated name (e.g. "<Display Name> · <Topic>") instead.`
+          : `Nothing written: cannot link employee-owned Concept "${label}" (owned by "${targetOwner}") under a shared Concept.`;
+        return { ownerActor: parentOwner, refusal: { status: "refused", note } };
+      }
+    }
+  }
+
+  if (cfg.target_data && typeof (cfg.target_data as Record<string, unknown>)["name"] === "string") {
+    const targetName = ((cfg.target_data as Record<string, unknown>)["name"] as string).trim();
+    if (targetName) {
+      const existing = await findByName(targetName);
+      if (existing) {
+        const existingOwner = ownerOf(existing.properties?.["owner_actor"]);
+        if (existingOwner !== parentOwner) {
+          const label = existing.name ?? targetName;
+          const note = parentOwner
+            ? `Nothing written: a Concept named "${label}" already exists as ${existingOwner ? `a Concept owned by "${existingOwner}"` : "a shared Concept"}. Choose a disambiguated name (e.g. "<Display Name> · ${targetName}") so personal work memory does not merge across employees or into shared Concepts.`
+            : `Nothing written: a Concept named "${label}" already exists as an employee-owned Concept (owned by "${existingOwner}"). Choose a different name so shared Concepts do not merge into an employee's work tree.`;
+          return { ownerActor: parentOwner, refusal: { status: "refused", note } };
+        }
+      }
+    }
+  }
+
+  return { ownerActor: parentOwner };
+}
+
 /** The person's CARD for a new page: its name, the page it goes under and
  *  what it says, where `graph/create-triplet`'s own card shows the link
  *  alone (`Job -PARENT_OF-> Release Notes`), in the graph's words. Any
@@ -115,10 +210,18 @@ export default defineStep({
   },
   async answerGated(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/add-page");
-    return (await notAPage(cfg, ctx)) ?? touchesGit(cfg, ctx);
+    return (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx)) ?? (await checkOwnership(cfg, ctx)).refusal;
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/add-page");
-    return (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx)) ?? createTriplet.run(cfg, ctx);
+    const early = (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx));
+    if (early) return early;
+    const ownership = await checkOwnership(cfg, ctx);
+    if (ownership.refusal) return ownership.refusal;
+    const nextCfg =
+      ownership.ownerActor && cfg.target_data
+        ? { ...cfg, target_data: { ...cfg.target_data, owner_actor: ownership.ownerActor } }
+        : cfg;
+    return createTriplet.run(nextCfg, ctx);
   },
 });
