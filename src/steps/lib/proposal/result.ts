@@ -7,7 +7,8 @@ import { PROPOSAL_OUTPUT_MAX, proposalOutputText, proposalsOf } from "../../../p
  *  PROPOSAL_OUTPUT_MAX characters and names this read, with `from`, for what
  *  did not fit. A read (`effect: read`), so a conversation's turn runs it
  *  through meta/run-step too. Only the proposer's: the run's job, or its
- *  person. */
+ *  person; on a strut with no people (no actor or principal on the card or
+ *  the run), anyone's. */
 export default defineStep({
   type: "proposal/result",
   effect: "read",
@@ -23,11 +24,13 @@ export default defineStep({
     const cap = proposalsOf(ctx.services);
     if (!cap) throw new Error("proposal/* steps need strut's proposals (ctx.services.proposals); the standard strut server provides them.");
     const p = await cap.get(cfg.id);
+    const same = (a: string | undefined, b: string | undefined) => !!a && a === b;
     const mine =
       !!p &&
-      ((!!p.by.job && ctx.job === p.by.job) ||
-        (!!p.by.actor && ctx.actor === p.by.actor) ||
-        (!!p.by.principal && ctx.principal === p.by.principal));
+      (same(p.by.job, ctx.job) ||
+        same(p.by.actor, ctx.actor) ||
+        same(p.by.principal, ctx.principal) ||
+        !(p.by.actor || p.by.principal || ctx.actor || ctx.principal));
     if (!p || !mine) throw new Error(`No proposal "${cfg.id}" of yours`);
     if (p.status !== "applied") return { id: p.id, status: p.status, text: "", from: 0, total: 0 };
     const all = p.result?.output === undefined ? "" : proposalOutputText(p.result.output);

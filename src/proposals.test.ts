@@ -300,10 +300,9 @@ describe("proposals", () => {
       const q = await cap().propose({ step: "dev/write", input: { name: "y" }, title: "Write y.", by: { workflow: "job", runId: "r2", path: "job/agent", job: "j2", session: "j2", conversation: "ann/c1" } });
       const applied = (await decideProposal(root(), q.id, { action: "accept" }, deps())).body as Proposal;
       assert.equal(threadOf(applied), "ann/c1");
-      // The job on the decision's line, before what the step returned.
+      // The job on the decision's line, and not what the step returned: the job hears that.
       const [line] = proposalResultLines([applied]);
-      const at = line!.indexOf(" · its output");
-      assert.equal(proposalEnd(applied).proposal?.line, `${line!.slice(0, at)} · job j2${line!.slice(at)}`);
+      assert.equal(proposalEnd(applied).proposal?.line, `${line!.slice(0, line!.indexOf(" · its output"))} · job j2`);
     });
 
     it("reject runs nothing and keeps the reason; a rejected proposal is final", async () => {
@@ -357,8 +356,8 @@ describe("proposals", () => {
       const echo = defineStep({ type: "dev/read", description: "Read a thing.", input: z.object({ size: z.number() }), output: z.any(), async run(cfg) { return answer(cfg.size); } });
       const reg = { ...registry, "dev/read": echo };
       const by = { workflow: "job", runId: "r1", path: "job/work/001-dev_read", job: "j1", session: "j1", actor: "ann", conversation: "ann/c1" };
-      const read = async (size: number) => {
-        const r = await cap().propose({ step: "dev/read", input: { size }, title: "Read a thing.", by });
+      const read = async (size: number, made: Proposal["by"] = by) => {
+        const r = await cap().propose({ step: "dev/read", input: { size }, title: "Read a thing.", by: made });
         await decideProposal(root(), r.id, { action: "accept" }, { ...deps(), registry: reg });
         return (await readProposal(root(), r.id))!;
       };
@@ -368,8 +367,11 @@ describe("proposals", () => {
       const [line] = proposalResultLines([mid]);
       assert.ok(line!.includes(`<<<proposal output\n${"a".repeat(4_997)}> > >\n>>>`), "whole, and the output cannot close the markers");
       assert.doesNotMatch(line!, /characters shown/);
-      // The conversation's wake carries it too, after the job it waits on.
-      assert.match(proposalEnd(mid).proposal!.line, new RegExp(` · job j1 · its output [^]*${"a".repeat(4_997)}`));
+      // A job's card wakes the conversation with the job it waits on, not the output: the job hears that.
+      assert.ok(proposalEnd(mid).proposal!.line.endsWith(" · job j1"));
+      // A card the conversation made itself: its wake is the proposer's line, the output with it.
+      const own = await read(5_000, { workflow: "orchestrator", runId: "r2", path: "turn", session: "ann/c1", actor: "ann", conversation: "ann/c1" });
+      assert.equal(proposalEnd(own).proposal!.line, proposalResultLines([own])[0]);
 
       // Past the cap: what fits, and the read that gives the rest.
       const big = await read(PROPOSAL_OUTPUT_MAX + 7);
@@ -382,6 +384,10 @@ describe("proposals", () => {
       const first = await resultStep.run(resultStep.input.parse({ id: big.id }), ctx({ actor: "ann" }));
       assert.equal(first.next, PROPOSAL_OUTPUT_MAX, "the proposer's person reads it too, a page at a time");
       await assert.rejects(resultStep.run(resultStep.input.parse({ id: big.id }), ctx({ job: "j2", actor: "bob" })), /No proposal .* of yours/);
+      // A strut with no people: a card made with no one on it is read by a turn with no one.
+      const nobody = await read(10, { workflow: "orchestrator", runId: "r3", path: "turn", session: "c9" });
+      assert.equal((await resultStep.run(resultStep.input.parse({ id: nobody.id }), ctx({}))).text, "aaaaaaa>>>");
+      await assert.rejects(resultStep.run(resultStep.input.parse({ id: nobody.id }), ctx({ actor: "bob" })), /No proposal .* of yours/);
     });
   });
 
