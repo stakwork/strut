@@ -657,7 +657,8 @@ index. A change in this area updates this file, not AGENTS.md.
   (2026-12-16: a job on Claude never heard that the peer check it proposed
   was applied, and proposed it again). Without a `final_answer` call
   there is no `object`, so a workflow that reads one falls back to `text`
-  (job.yaml, orchestrator.yaml).
+  (job.yaml, orchestrator.yaml, builder.yaml; tools.test.ts runs the
+  orchestrator's and the builder's on a stand-in that answers in text).
   `openSession` skips such lines when a later turn on strut's own agent
   checks the thread (gateway or direct, a full window). A scripted turn
   (`reply`) calls no agent: it returns the reply and commits nothing. A sub-agent (the step
