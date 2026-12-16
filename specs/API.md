@@ -1728,11 +1728,15 @@ admin's act; so do `package/commit`, `remote/buy-credit` and `app/make-public`, 
 from the step at proposal time. An admin is a decider with full scope: the
 deployment key, a key login, an admin's session (a ticket with `role:
 "admin"`), a host's server holding the key (Hive decides with the swarm
-key). Anyone else — a member's session through strut's own app, a person
-token — gets `403 { error, proposal }` on `accept`, the error `admin_required:
-only an admin of this strut server accepts "<title>" (<step>) — …`, and the
-proposal stays as it was; they may still `reject` their own. A person token
-names a person, never their role here, so it counts as no admin. The step's
+key) — and the token Peel holds on a link made as an admin's (§13.6,
+`AccountLink.role`), which accepts one of its own and any card only an
+admin accepts, as an admin's session does. Anyone else — a member's session
+through strut's own app, any other person token — gets `403 { error,
+proposal }` on `accept`, the error `admin_required: only an admin of this
+strut server accepts "<title>" (<step>) — …`, and the proposal stays as it
+was; they may still `reject` their own. `GET /proposals` and `GET
+/proposals/:id` answer `viewer: { admin }`, whether the reader is one, so a
+device draws Accept only where it holds. The step's
 word holds over a record from before it, and the record's over a step that
 dropped it. A turn whose person is known NOT to be an admin is refused the
 proposal itself — the gated tool call fails with `admin_required: <step> is
@@ -1763,11 +1767,11 @@ lines).
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/proposals?job=&session=&runId=&status=&limit=` | `{ proposals: Proposal[] }`, newest first; `status` one of the five; `limit` a positive integer (200 when none is given), applied after what the caller may see (a person token: its own; a host key: its own conversations') |
+| GET    | `/proposals?job=&session=&runId=&status=&limit=` | `{ proposals: Proposal[], viewer: { admin: boolean } }`, newest first; `viewer.admin`: whether this reader accepts a proposal only an admin accepts (above); `status` one of the five; `limit` a positive integer (200 when none is given), applied after what the caller may see (a person token: its own; a host key: its own conversations') |
 | GET    | `/proposals/changes?cursor=&wait=&limit=` | `{ cursor, reset?, more?, events: [{ event: "created" \| "decided" \| "applied" \| "failed", id, status, kind: "tool" \| "step", title, summary?, actor?, at }] }` — what happened to proposals after a cursor (`plans/live-feeds.md`, "Proposal feed"; the `proposal/changes` step is the same read), for a reader that would otherwise poll the list: one event per change, oldest first, never folded — `decided` is an accept or a reject (`status` says which), then `applied` or `failed`. The envelope only: title and summary cut at 200 chars, never the input, rationale, card or result — read the record by id. `actor` is the proposer on `created`, the decider after. Scoped like the list: the deployment key every event, a person token its own threads', a host key its own conversations', the plain peer key none. The last 1 000 events, in memory. `cursor` (`since` also accepted), `wait` (at most 55 000) and `reset` as `GET /jobs/:id/updates`; `limit` at most 200 (`more: true`, read again from `cursor`) |
-| GET    | `/proposals/:id` | one record (a person token: any, by its id; a host key: one of its own conversations'); 404 |
+| GET    | `/proposals/:id` | one record, with `viewer: { admin: boolean }` as the list's (a person token: any, by its id; a host key: one of its own conversations'); 404 |
 | GET    | `/workflows/:name/runs/:runId/proposals` | `{ workflow, runId, proposals: [{ id, step, title, summary?, card?, approver?, status, url, rationale?, createdAt, decidedAt? }] }` — what the run proposed, the `run.end` field's twin (`CALLBACKS.md` §6) |
-| POST   | `/proposals/:id/decide` | `{ action: "accept" \| "reject", input?: object, reason?: string }` → the record after the decision. `accept` merges `input` (one level) onto the proposal's, re-parses with the step's schema (400, still pending, when it does not fit), records the decision, runs the step under a minimal context (the decider — the request's actor — as `ctx.actor`, the proposing run's principal binding its secrets, its job, the registry), and records `result`. `reject` records `reason`, runs nothing. 403 `admin_required:`, still pending, for an `accept` of a proposal only an admin accepts (`approver: "admin"`) by anything but full scope. 409 with the record once decided (`failed` may be accepted again); 409 too, still pending, while a proposal its step waits for (`StepDef.after`: `meta/set-automation` waits for a pending `meta/publish-workflow` of its workflow) is pending; 400 for a step no longer in the registry; 404 |
+| POST   | `/proposals/:id/decide` | `{ action: "accept" \| "reject", input?: object, reason?: string }` → the record after the decision. `accept` merges `input` (one level) onto the proposal's, re-parses with the step's schema (400, still pending, when it does not fit), records the decision, runs the step under a minimal context (the decider — the request's actor — as `ctx.actor`, the proposing run's principal binding its secrets, its job, the registry), and records `result`. `reject` records `reason`, runs nothing. 403 `admin_required:`, still pending, for an `accept` of a proposal only an admin accepts (`approver: "admin"`) by anything but full scope or Peel's token on an admin's link (§13.6). 409 with the record once decided (`failed` may be accepted again); 409 too, still pending, while a proposal its step waits for (`StepDef.after`: `meta/set-automation` waits for a pending `meta/publish-workflow` of its workflow) is pending; 400 for a step no longer in the registry; 404 |
 
 A step that reaches past this strut — `strut/run-workflow`, another org's
 strut — holds to the host's gate by any route: when a host delta's `approve:`
@@ -2142,6 +2146,7 @@ interface AccountLink {
   address?: string;  // where the account is reached
   name?: string;     // the account's own name, as its holder wrote it
   host?: string;     // the host that vouched for the key; none for a link Peel made (§13.6)
+  role?: "admin";    // the link was made as an admin's (§13.6); none: a member's
   at: number;        // when it was linked (ms)
 }
 ```
@@ -2295,9 +2300,10 @@ the lasting credential: no device flow, no device record.
    step `account/link {}` → `{ challenge, exp, link, qr }`; a host that
    links Peel in its own settings calls `POST /people/accounts/challenge`
    for the same (below). `challenge` is
-   `strut-link.<base64url { host, actor, name?, nonce, exp }>.<hmac>`,
+   `strut-link.<base64url { host, actor, name?, role?, nonce, exp }>.<hmac>`,
    signed like strut's other tokens, naming the viewer (and their name, for
-   Peel to show), ten minutes, good once. `host` is the host name in
+   Peel to show), ten minutes, good once. `role: "admin"` when the viewer is
+   an admin here (`AppRef.admin`), or the host said so. `host` is the host name in
    strut's address as the page's request reached it (`STRUT_PUBLIC_URL`
    first). `link` is `peel://strut/link?url=<that address, mount path
    included>&challenge=<…>`, both percent-encoded; `qr` is it as a QR, an
@@ -2312,6 +2318,13 @@ the lasting credential: no device flow, no device record.
    every request strut checks that the account is still linked to the
    token's actor: removing the link (`account/unlink`, Connect's Remove)
    ends it at once (`401`). Peel renews it by signing again.
+4. **The role.** The link keeps the challenge's `role` (`AccountLink.role`),
+   and the token is an admin's for the proposals only an admin accepts while
+   the link says so (§12, "Only an admin accepts some"), read on every
+   request as the link is. The token names no role, so renewing keeps it.
+   It holds until the link is made again, by a challenge naming the role
+   anew (none: a member's), or removed: a host whose person's role changes
+   removes their links, and they link Peel again.
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
@@ -2366,12 +2379,13 @@ a peer and a member's session are `403`, as for `GET /people`. No actor is
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET    | `/people/accounts` | → `{ links: AccountLink[] }` (§13.4), the person's, newest first, without `actor`: `account/links`' shape |
-| POST   | `/people/accounts/challenge` | → `{ challenge, exp, link, qr }` (`cache-control: no-store`): `account/link`'s. `link` is `peel://strut/link?url=<STRUT_PUBLIC_URL>&challenge=<…>`, the challenge bound to `STRUT_PUBLIC_URL`, else to the request's origin (and `x-forwarded-prefix`). A host calls strut on the box network, so a box sets `STRUT_PUBLIC_URL`. Peel posts it to `POST /people/link` as above. `503 no_secret:` with nothing to sign it with |
+| POST   | `/people/accounts/challenge` | `{ role?: "admin" \| "member" }` (or no body) → `{ challenge, exp, link, qr }` (`cache-control: no-store`): `account/link`'s. `role` is the host's word for the person, as on a sign-in ticket (§13.1); none is a member's, and an admin's makes an admin's link (step 4 above). `400` for another role. `link` is `peel://strut/link?url=<STRUT_PUBLIC_URL>&challenge=<…>`, the challenge bound to `STRUT_PUBLIC_URL`, else to the request's origin (and `x-forwarded-prefix`). A host calls strut on the box network, so a box sets `STRUT_PUBLIC_URL`. Peel posts it to `POST /people/link` as above. `503 no_secret:` with nothing to sign it with |
 | DELETE | `/people/accounts/:account` | → `{ removed }`. `:account` is `<kind>:<key>` percent-encoded (`sphinx%3A<66 hex>`); `removed: false` when it is not this person's, and nothing changes. Peel's token for it stops working at once. `400` for one that is not an account |
 
 ```bash
-# Stadeum's server, for the signed-in person:
-curl -s -X POST http://strut:3000/people/accounts/challenge -H "authorization: Bearer $STRUT_API_KEY" -H "x-strut-actor: ada-3f9a…"
+# Stadeum's server, for the signed-in person (an admin there):
+curl -s -X POST http://strut:3000/people/accounts/challenge -H "authorization: Bearer $STRUT_API_KEY" -H "x-strut-actor: ada-3f9a…" \
+  -H "content-type: application/json" -d '{"role":"admin"}'
 # → { "challenge": "strut-link.…", "exp": 1795000600000, "link": "peel://strut/link?url=https%3A%2F%2Fstrut.box.example&challenge=…", "qr": "data:image/svg+xml;base64,…" }
 curl -s http://strut:3000/people/accounts -H "authorization: Bearer $STRUT_API_KEY" -H "x-strut-actor: ada-3f9a…"
 curl -s -X DELETE "http://strut:3000/people/accounts/sphinx%3A02ab…" -H "authorization: Bearer $STRUT_API_KEY" -H "x-strut-actor: ada-3f9a…"

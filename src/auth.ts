@@ -1047,9 +1047,12 @@ function spendNonce(nonce: string, exp: number, now: number): boolean {
 // ── Link challenges (plans/people-and-hosts.md §2.1) ─────────────────────
 //
 // Peel links its Sphinx key to a person here by SIGNING a link challenge:
-// `strut-link.<claims>.<hmac>`, claims `{ host, actor?, name?, nonce, exp }`.
-// The person's own signed-in page mints one naming them (`account/link`, ten
-// minutes): `POST /people/link` links the key that signed it to `actor`.
+// `strut-link.<claims>.<hmac>`, claims `{ host, actor?, name?, role?, nonce,
+// exp }`. The person's own signed-in page mints one naming them
+// (`account/link`, ten minutes): `POST /people/link` links the key that
+// signed it to `actor`. `role: "admin"`: whoever minted it vouched that the
+// person is an admin here, as a host's sign-in ticket does, and the link
+// keeps it (plans/member-rights.md, "An admin in Peel").
 // `GET /people/challenge` mints one naming nobody (a minute): Peel signs it
 // again for a new token (`POST /people/token`). Stateless, and good ONCE, as
 // a visitor's challenge is.
@@ -1061,18 +1064,21 @@ export const LINK_CHALLENGE_MS = 10 * 60_000;
 export const RENEW_CHALLENGE_MS = 60_000;
 
 /** What a link challenge holds: the box it is for, and the person it
- *  links (with the name Peel shows), or nobody (a renewal). */
+ *  links (with the name Peel shows, and `admin` when the minter vouched they
+ *  are one), or nobody (a renewal). */
 export interface LinkChallenge {
   host: string;
   actor?: string;
   name?: string;
+  role?: "admin";
   nonce: string;
   exp: number;
 }
 
-/** A link challenge for `host`, naming `actor` (and their `name`) or
- *  nobody, living `ttlMs` — or undefined with no secret to sign it. */
-export function linkChallenge(claims: { host: string; actor?: string; name?: string }, ttlMs = LINK_CHALLENGE_MS): { challenge: string; exp: number } | undefined {
+/** A link challenge for `host`, naming `actor` (and their `name` and
+ *  `role`) or nobody, living `ttlMs` — or undefined with no secret to sign
+ *  it. */
+export function linkChallenge(claims: { host: string; actor?: string; name?: string; role?: "admin" }, ttlMs = LINK_CHALLENGE_MS): { challenge: string; exp: number } | undefined {
   const exp = Date.now() + ttlMs;
   const signed = signClaims("link", { ...claims, nonce: randomBytes(16).toString("hex"), exp });
   return signed ? { challenge: `${LINK_PREFIX}${signed}`, exp } : undefined;
@@ -1084,9 +1090,9 @@ export function readLinkChallenge(challenge: unknown, now = Date.now()): LinkCha
   if (typeof challenge !== "string" || !challenge.startsWith(LINK_PREFIX)) return undefined;
   const claims = readClaims("link", challenge.slice(LINK_PREFIX.length), now);
   if (!claims) return undefined;
-  const { host, actor, name, nonce } = claims;
-  if (typeof host !== "string" || typeof nonce !== "string" || (actor !== undefined && typeof actor !== "string") || (name !== undefined && typeof name !== "string")) return undefined;
-  return { host, ...(actor ? { actor } : {}), ...(name ? { name } : {}), nonce, exp: claims.exp };
+  const { host, actor, name, role, nonce } = claims;
+  if (typeof host !== "string" || typeof nonce !== "string" || (actor !== undefined && typeof actor !== "string") || (name !== undefined && typeof name !== "string") || (role !== undefined && role !== "admin")) return undefined;
+  return { host, ...(actor ? { actor } : {}), ...(name ? { name } : {}), ...(role ? { role } : {}), nonce, exp: claims.exp };
 }
 
 /** Why `readLinkChallenge` refuses a challenge, for logs only (call it on the

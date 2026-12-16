@@ -692,6 +692,49 @@ describe("proposals", () => {
       assert.equal(installed, 1);
     });
 
+    it("Peel's token on a link made as an admin's accepts what only an admin does, and the reads say so (viewer.admin); a member's link does not", async () => {
+      let installed = 0;
+      const install = defineStep({ type: "dev/install", approver: "admin", input: z.object({ name: z.string() }), output: z.any(), async run() { return { installed: ++installed }; } });
+      await boot({ registry: await createRegistry([write, install]) });
+      const bag = strut.services as unknown as { proposals: ReturnType<typeof proposalsCapability> };
+      const mk = (actor: string) => bag.proposals.propose({ step: "dev/install", input: { name: "pkg" }, title: "Install pkg.", approver: "admin", by: { workflow: "wf", runId: "r1", path: "wf/t", actor, session: `${actor}/c1` } });
+      // The token POST /people/link answers, on a link the host vouched for
+      // (people-link.test.ts makes both through the routes).
+      const linked = async (actor: string, key: string, role?: "admin") => {
+        await strut.people.link({ kind: "sphinx", key }, actor, role ? { role } : {});
+        return personToken(actor, 3_600_000, { account: `sphinx:${key}` })!.token;
+      };
+      const TOM_KEY = `02${"a".repeat(64)}`;
+      const tom = await linked("tom", TOM_KEY, "admin");
+      const ann = await linked("ann", `02${"b".repeat(64)}`);
+      const toms = await mk("tom");
+      const anns = await mk("ann");
+      const viewerOf = async (path: string, bearer: string) => ((await (await req(path, bearer)).json()) as { viewer?: { admin: boolean } }).viewer;
+      assert.deepEqual(await viewerOf("/proposals", tom), { admin: true });
+      assert.deepEqual(await viewerOf(`/proposals/${toms.id}`, tom), { admin: true });
+      assert.deepEqual(await viewerOf("/proposals", ann), { admin: false });
+      assert.deepEqual(await viewerOf(`/proposals/${anns.id}`, ann), { admin: false });
+      assert.deepEqual(await viewerOf("/proposals", personToken("tom")!.token), { admin: false }, "a person token on no link names no role");
+      assert.deepEqual(await viewerOf("/proposals", "api"), { admin: true }, "the key is an admin's");
+      // A member's link: refused and still pending, as any person token's.
+      const refused = await decide(anns.id, ann);
+      assert.equal(refused.status, 403);
+      assert.match(((await refused.json()) as { error: string }).error, /^admin_required: /);
+      assert.equal((await readProposal(root(), anns.id))!.status, "pending");
+      // An admin's link: their own card, and one a member's ask left waiting on an admin.
+      const own = await decide(toms.id, tom);
+      assert.equal(own.status, 200, await own.clone().text());
+      assert.equal(((await own.json()) as Proposal).status, "applied");
+      assert.equal((await decide(anns.id, tom)).status, 200);
+      assert.equal(installed, 2);
+      // The link made again as a member's: the same token is a member's now.
+      const later = await mk("tom");
+      await strut.people.link({ kind: "sphinx", key: TOM_KEY }, "tom");
+      assert.deepEqual(await viewerOf("/proposals", tom), { admin: false });
+      assert.equal((await decide(later.id, tom)).status, 403);
+      assert.equal(installed, 2);
+    });
+
     it("a turn's records say whether its person is an admin: a peer's launch and a job it started are not; a launch with the key says nothing", async () => {
       const seen: Array<[string, boolean | undefined]> = [];
       const standing = defineStep({
