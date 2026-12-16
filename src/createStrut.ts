@@ -3485,6 +3485,9 @@ export async function createStrut<TServices = unknown>(
    *  link challenge and the key's signature over it are the credential. */
   const PEEL_POSTS = new Set(["/people/link", "/people/token"]);
   const PEEL_CHALLENGE_PATH = "/people/challenge";
+  /** The requests of a token Peel holds on a link made as an admin's
+   *  (`AccountLink.role`), marked in the gate as it reads the link. */
+  const linkedAdmins = new WeakSet<Request>();
   app.use("*", async (c, next) => {
     const path = c.req.path;
     const read = c.req.method === "GET" || c.req.method === "HEAD";
@@ -3501,12 +3504,16 @@ export async function createStrut<TServices = unknown>(
     // A person token Peel holds for a link (plans/people-and-hosts.md §2.1)
     // names the account it stands on: it holds while that account is still
     // linked to its actor, and not a request longer.
+    // The link's role rides along: an admin's link makes the request an
+    // admin's for the proposals only an admin accepts.
     const person = personOf(c);
     if (person?.account) {
       const account = parseAccount(person.account);
-      if ((account ? await people.linkOf(account) : undefined)?.actor !== person.actor) {
+      const link = account ? await people.linkOf(account) : undefined;
+      if (link?.actor !== person.actor) {
         return c.json({ error: `unauthorized: ${person.account} is no longer linked to ${person.actor} here — link Peel again` }, 401);
       }
+      if (link.role === "admin") linkedAdmins.add(c.req.raw);
     }
     // A person token minted for the apps alone (`POST /peers/tokens { apps:
     // true }`): the apps, as a member's session opens them (`appsTokenMay`),
@@ -3694,8 +3701,13 @@ export async function createStrut<TServices = unknown>(
   app.post("/people/accounts/challenge", async (c) => {
     const actor = await accountsActor(c);
     if (actor instanceof Response) return actor;
+    // The role is the host's to name, as on a sign-in ticket: none is a
+    // member's. The link Peel makes with the challenge keeps it.
+    const body = (await c.req.json().catch(() => null)) as { role?: unknown } | null;
+    const role = body?.role ?? "member";
+    if (role !== "admin" && role !== "member") return c.json({ error: 'role must be "admin" or "member": an admin runs this strut server, a member uses its apps' }, 400);
     try {
-      const offer = await requestAccounts(c).challenge(actor);
+      const offer = await requestAccounts(c).challenge(actor, { admin: role === "admin" });
       c.header("cache-control", "no-store");
       return c.json(offer);
     } catch (err) {
@@ -6202,7 +6214,7 @@ export async function createStrut<TServices = unknown>(
       console.log(`[people/link] 409 reason=linked_elsewhere host=${boxHost(c)} key=${account.key.slice(0, 8)}`);
       return c.json({ error: `linked_elsewhere: ${accountText(account)} is linked to another person here — they remove it from their settings first (Jamie's Connect on a strut with no host settings)` }, 409);
     }
-    await people.link(account, claims.actor, { name: body["name"], address: body["address"] });
+    await people.link(account, claims.actor, { name: body["name"], address: body["address"], ...(claims.role ? { role: claims.role } : {}) });
     return peelToken(c, claims.actor, account);
   });
 
@@ -8660,6 +8672,10 @@ export async function createStrut<TServices = unknown>(
     const host = hostCalls.get(c.req.raw)?.host;
     return { scope: await scopeOf(c), ...(actor ? { actor } : {}), ...(host ? { host } : {}) };
   };
+  /** Is this request an admin's for the proposals only an admin accepts
+   *  (plans/member-rights.md)? Full scope, or the token Peel holds on a
+   *  link made as an admin's. */
+  const proposalAdmin = async (c: Context): Promise<boolean> => linkedAdmins.has(c.req.raw) || (await scopeOf(c)) === "full";
   const STATUSES: ReadonlySet<string> = new Set(["pending", "accepted", "rejected", "applied", "failed"]);
   /** A person's decision, applied in code: the route's, and `proposal/decide`'s
    *  (a first-party page's, plans/jamie-app.md §3) through the bag. */
@@ -8697,7 +8713,9 @@ export async function createStrut<TServices = unknown>(
       ...(c.req.query("runId") !== undefined ? { runId: c.req.query("runId") } : {}),
       ...(status !== undefined ? { status: status as ProposalStatus } : {}),
     });
-    return c.json({ proposals });
+    // `viewer.admin`: whether this reader accepts a card only an admin
+    // accepts, so a device draws its Accept (proposal/get's word).
+    return c.json({ proposals, viewer: { admin: await proposalAdmin(c) } });
   });
 
   // What happened to proposals after a cursor (plans/live-feeds.md, "Proposal
@@ -8721,7 +8739,7 @@ export async function createStrut<TServices = unknown>(
   app.get("/proposals/:id", async (c) => {
     const p = await readProposal(proposalsDir, c.req.param("id"));
     const viewer = await proposalViewer(c);
-    return p && visibleTo(viewer.scope, viewer.actor, p, { byId: true, host: viewer.host }) ? c.json(p) : c.json({ error: `No proposal "${c.req.param("id")}"` }, 404);
+    return p && visibleTo(viewer.scope, viewer.actor, p, { byId: true, host: viewer.host }) ? c.json({ ...p, viewer: { admin: await proposalAdmin(c) } }) : c.json({ error: `No proposal "${c.req.param("id")}"` }, 404);
   });
 
   app.post("/proposals/:id/decide", async (c) => {
@@ -8758,6 +8776,8 @@ export async function createStrut<TServices = unknown>(
       ...(body.reason ? { reason: body.reason } : {}),
       ...(actor ? { by: actor } : {}),
       scope: await scopeOf(c),
+      // Peel's token on an admin's link accepts what only an admin does.
+      ...(linkedAdmins.has(c.req.raw) ? { admin: true } : {}),
     });
     return c.json(outcome.body, outcome.status);
   });

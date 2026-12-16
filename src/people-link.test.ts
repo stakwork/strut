@@ -308,6 +308,48 @@ describe("A host's /people/accounts routes (plans/people-and-hosts.md §2.1)", (
     assert.equal(readLinkChallenge(((await made.json()) as { challenge: string }).challenge)?.actor, "gus", "a session names its actor; the header does not");
   });
 
+  it("the host names the role, as on a sign-in ticket: an admin's challenge makes an admin's link, read live, kept through renewal, and made again as a member's it is one", async () => {
+    const challengeAs = async (actor: string, body: unknown) => {
+      const res = await req("/people/accounts/challenge", { method: "POST", headers: { ...as(actor), ...json }, body: JSON.stringify(body) });
+      assert.equal(res.status, 200, await res.clone().text());
+      return (await res.json()) as { challenge: string; link: string };
+    };
+    const bad = await req("/people/accounts/challenge", { method: "POST", headers: { ...as("hal"), ...json }, body: JSON.stringify({ role: "visitor" }) });
+    assert.equal(bad.status, 400);
+    assert.match(((await bad.json()) as { error: string }).error, /^role must be "admin" or "member"/);
+    const offer = await challengeAs("hal", { role: "admin" });
+    assert.equal(readLinkChallenge(offer.challenge)?.role, "admin");
+    assert.equal(readLinkChallenge((await challengeAs("hal", { role: "member" })).challenge)?.role, undefined);
+    assert.equal(readLinkChallenge((await challenge("hal")).challenge)?.role, undefined, "no body: a member's, as a ticket with no role");
+
+    const hal = peel();
+    const { token } = await peelLinks(hal, offer.link);
+    const account = `sphinx:${hal.key}`;
+    assert.deepEqual(verifyPersonToken(token), { actor: "hal", exp: verifyPersonToken(token)!.exp, account }, "the token names no role: the link holds it");
+    assert.equal((await strut.people.linkOf({ kind: "sphinx", key: hal.key }))?.role, "admin");
+    assert.equal((await list("hal"))[0]!["role"], "admin", "listed for the host");
+    // What Peel reads, with the token it holds: whether it accepts what only an admin does.
+    const viewer = async (t: string) => {
+      const res = await req("/proposals", { headers: { authorization: `Bearer ${t}` } });
+      assert.equal(res.status, 200, await res.clone().text());
+      return ((await res.json()) as { viewer: { admin: boolean } }).viewer;
+    };
+    assert.deepEqual(await viewer(token), { admin: true });
+    // Renewed, still an admin's: the role is the link's, not the token's.
+    const { challenge: renewal } = (await (await strut.app.request(`${PUBLIC}/people/challenge`)).json()) as { challenge: string };
+    const renewed = await strut.app.request(`${PUBLIC}/people/token`, { method: "POST", headers: json, body: JSON.stringify(hal.signed(renewal)) });
+    assert.equal(renewed.status, 200, await renewed.clone().text());
+    assert.deepEqual(await viewer(((await renewed.json()) as { token: string }).token), { admin: true });
+    // Linked again from a member's challenge, it is a member's — the token
+    // Peel already holds included, at its next request.
+    await peelLinks(hal, (await challenge("hal")).link);
+    assert.equal((await strut.people.linkOf({ kind: "sphinx", key: hal.key }))?.role, undefined);
+    assert.deepEqual(await viewer(token), { admin: false });
+    // And removed, the token ends.
+    await unlink("hal", account);
+    assert.equal((await req("/proposals", { headers: { authorization: `Bearer ${token}` } })).status, 401);
+  });
+
   it("the bag's account/links answers the host's jamieConnect", () => {
     assert.equal((strut.services as { accounts: { jamieConnect: boolean } }).accounts.jamieConnect, false);
   });

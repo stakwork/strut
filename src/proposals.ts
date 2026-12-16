@@ -746,9 +746,11 @@ export interface Decision {
    *  Only an admin accepts a proposal of a step with `approver: "admin"`.
    *  Default: the scope is `full` (or absent) — the deployment key, an
    *  admin's session, a host's server with the key. A person token is not
-   *  one: it names a person, never their role here. `proposal/decide` says
-   *  it from the page's viewer (`AppRef.admin`), since it decides as
-   *  `peer:person` — the viewer's own proposals — whatever their role. */
+   *  one: it names a person, not their role here — except Peel's on a link
+   *  made as an admin's (`AccountLink.role`), for which the decide route
+   *  says it. `proposal/decide` says it from the page's viewer
+   *  (`AppRef.admin`), since it decides as `peer:person` — the viewer's own
+   *  proposals — whatever their role. */
   admin?: boolean;
 }
 

@@ -235,7 +235,8 @@ container in the compose (strut and any service that registers steps).
   a step it runs by name carry too); any other run asks its records
   (createStrut's `personIsAdmin`, over the root's `run.start`): true for a
   job an admin's page turn started and a wake of it, false for a peer's
-  launch (a person token names a person, never a role), a host's and a
+  launch (a person token's launch says nothing of a role, even Peel's on an
+  admin's link), a host's and a
   public visitor's, and undefined when nothing says (a launch with the key,
   an automation), which is never a yes. A package's admin-only READ asks
   it, so it answers an admin who asks the assistant from a job, whose run
@@ -389,7 +390,18 @@ container in the compose (strut and any service that registers steps).
   (`PersonToken.account`), for `LINKED_TOKEN_DAYS` (7). **The gate checks
   it on every request:** a person token that names an account holds only
   while that account is linked to its actor (`people.linkOf`), so
-  `account/unlink` ends it at once (401). Peel renews by signing again:
+  `account/unlink` ends it at once (401). **The link carries the role**
+  (plans/member-rights.md, "An admin in Peel"): the host names it when it
+  asks for the challenge (`POST /people/accounts/challenge { role }`, the
+  sign-in ticket's word; Jamie's Connect from `AppRef.admin`), the challenge
+  carries `role: "admin"`, and `/people/link` keeps it on the account
+  (`AccountLink.role`). The gate, reading the link anyway, marks the request
+  of a token on an admin's link (`linkedAdmins`), and that request alone
+  accepts a proposal only an admin accepts (`POST /proposals/:id/decide`
+  passes `admin`) and reads `viewer: { admin: true }` on the proposal reads.
+  The token itself names no role, so a renewal keeps the link's; a link
+  made again with no role is a member's, and a host whose person's role
+  changes unlinks them. Peel renews by signing again:
   `GET /people/challenge` (`{ host, nonce }`, a minute) then `POST
   /people/token { challenge, key, sig }` — a linked key gets a new token,
   an unlinked one `403 not_linked:`. **These three routes are open** (the

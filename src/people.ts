@@ -86,8 +86,9 @@ export interface People extends PeopleReader {
    *  `self`. False when nothing changed. */
   setAccountName(account: Account, raw: unknown): Promise<boolean>;
   /** Links `account` to `actor`, replacing any link it had: whoever holds
-   *  the key says whose it is. */
-  link(account: Account, actor: string, extra?: { host?: string; name?: unknown; address?: unknown }): Promise<AccountLink>;
+   *  the key says whose it is. `role`: the link's (`AccountLink.role`); none
+   *  makes it a member's, whatever it was. */
+  link(account: Account, actor: string, extra?: { host?: string; name?: unknown; address?: unknown; role?: "admin" }): Promise<AccountLink>;
   /** Removes `actor`'s link of `account`, and the places it linked. False
    *  when they had none. */
   unlink(account: Account, actor: string): Promise<boolean>;
@@ -205,6 +206,12 @@ export interface AccountLink {
   /** The host that vouched for the key, when one did (a link Peel made
    *  has none: the key signed for itself). */
   host?: string;
+  /** `admin` when whoever minted the challenge that made this link vouched
+   *  the person is an admin here (`LinkChallenge.role`), else a member. The
+   *  request of a token on this link is an admin's for the proposals only an
+   *  admin accepts (plans/member-rights.md, "An admin in Peel"). It holds until the link
+   *  is made again or removed. */
+  role?: "admin";
   at: number;
 }
 
@@ -266,6 +273,7 @@ interface AccountRow {
   address: string | null;
   name: string | null;
   host: string | null;
+  role: string | null;
   at: number;
 }
 
@@ -278,6 +286,7 @@ function linkOfRow(r: AccountRow): AccountLink {
     ...(r.address ? { address: r.address } : {}),
     ...(r.name ? { name: r.name } : {}),
     ...(r.host ? { host: r.host } : {}),
+    ...(r.role === "admin" ? { role: "admin" as const } : {}),
     at: r.at,
   };
 }
@@ -328,11 +337,14 @@ async function openDb(file: string): Promise<DatabaseSync> {
        address TEXT,
        name TEXT,
        host TEXT,
+       role TEXT,
        at INTEGER NOT NULL,
        PRIMARY KEY (kind, key)
      )`,
   );
   db.exec("CREATE INDEX IF NOT EXISTS accounts_actor ON accounts (actor)");
+  // The role a link was made with, on an accounts table from before it (none: a member).
+  if (!(db.prepare("PRAGMA table_info(accounts)").all() as Array<{ name: string }>).some((c) => c.name === "role")) db.exec("ALTER TABLE accounts ADD COLUMN role TEXT");
   // One linker per place; `account` is theirs, `<kind>:<key>`.
   db.exec(
     `CREATE TABLE IF NOT EXISTS places (
@@ -448,14 +460,15 @@ export function createPeople(file: string, opts: PeopleOptions = {}): People {
     async link(account, actor, extra = {}) {
       const name = cleanName(extra.name);
       const address = accountAddress(account, extra.address);
+      const role = extra.role === "admin" ? "admin" : null;
       const at = Date.now();
       (await open())
         .prepare(
-          `INSERT INTO accounts (kind, key, actor, address, name, host, at) VALUES (?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (kind, key) DO UPDATE SET actor = excluded.actor, address = excluded.address, name = excluded.name, host = excluded.host, at = excluded.at`,
+          `INSERT INTO accounts (kind, key, actor, address, name, host, role, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (kind, key) DO UPDATE SET actor = excluded.actor, address = excluded.address, name = excluded.name, host = excluded.host, role = excluded.role, at = excluded.at`,
         )
-        .run(account.kind, account.key, actor, address ?? null, name ?? null, extra.host ?? null, at);
-      return linkOfRow({ kind: account.kind, key: account.key, actor, address: address ?? null, name: name ?? null, host: extra.host ?? null, at });
+        .run(account.kind, account.key, actor, address ?? null, name ?? null, extra.host ?? null, role, at);
+      return linkOfRow({ kind: account.kind, key: account.key, actor, address: address ?? null, name: name ?? null, host: extra.host ?? null, role, at });
     },
     async unlink(account, actor) {
       if (!kept()) return false;
@@ -587,9 +600,11 @@ export interface LinkOffer {
  *  alone calls the steps (they check); a host calls the routes for its
  *  signed-in person. */
 export interface AccountsCapability {
-  /** A link challenge naming `actor`, for Peel to sign. `no_secret:` when
-   *  strut has nothing to sign it with. */
-  challenge(actor: string): Promise<LinkOffer>;
+  /** A link challenge naming `actor`, for Peel to sign. `admin`: the
+   *  caller vouches `actor` is an admin here, and the link keeps it
+   *  (`AccountLink.role`). `no_secret:` when strut has nothing to sign it
+   *  with. */
+  challenge(actor: string, opts?: { admin?: boolean }): Promise<LinkOffer>;
   /** `actor`'s links, the newest first, each as a page shows it: without
    *  whose it is, which the caller knows. */
   links(actor: string): Promise<Omit<AccountLink, "actor">[]>;
@@ -608,10 +623,10 @@ export interface AccountsCapability {
 export function accountsCapability(people: People, box?: { base: string; host: string }, opts: { jamieConnect?: boolean } = {}): AccountsCapability {
   return Object.freeze({
     jamieConnect: opts.jamieConnect !== false,
-    async challenge(actor: string): Promise<LinkOffer> {
+    async challenge(actor: string, opts: { admin?: boolean } = {}): Promise<LinkOffer> {
       if (!box) throw new Error("a link challenge names this strut server's address: it is made for a page a person opened here (or set STRUT_PUBLIC_URL)");
       const name = await people.nameOf(actor);
-      const minted = linkChallenge({ host: box.host, actor, ...(name ? { name } : {}) });
+      const minted = linkChallenge({ host: box.host, actor, ...(name ? { name } : {}), ...(opts.admin ? { role: "admin" as const } : {}) });
       if (!minted) throw new Error("no_secret: a link challenge is signed with STRUT_API_KEY or STRUT_SECRET_KEY: set one");
       const link = `${PEEL_LINK}?url=${encodeURIComponent(box.base)}&challenge=${encodeURIComponent(minted.challenge)}`;
       return { ...minted, link, qr: `data:image/svg+xml;base64,${Buffer.from(qrSvg(link)).toString("base64")}` };
