@@ -14,8 +14,11 @@
  * other grants, steps and workflows, are RELAYED, kept beside the copy and
  * never in it. A call the page makes to one of those runs on their box,
  * over the link, as this box's account there (`relay`): the customer's own
- * logic stays theirs. Nothing else of theirs comes over: no database, no
- * graph types, no host it may load from.
+ * logic stays theirs. Nothing else of theirs comes over: no database (its
+ * file or its migrations), no graph types, no host it may load from, and
+ * no journeys (`copiedFile`): theirs open apps of their box, in practice
+ * mode there, and a journey naming an app this box does not have fails the
+ * copy's build.
  * A file a relayed call names by its `upload` (sent here in parts first,
  * `app/upload` running here) is sent to their box the same way, through
  * their own `app/upload`, and the call names theirs (`uploadsNamed`,
@@ -39,6 +42,7 @@ import { globToRegExp } from "../closure.js";
 import type { PeerFetchInit } from "../peers.js";
 import { dumpYaml, loadYaml } from "../yaml.js";
 import { DOCUMENT_FILE, TOKEN_META } from "./build.js";
+import { MIGRATIONS_DIR } from "./data.js";
 import { writeAppFiles } from "./files.js";
 import { MANIFEST_FILE } from "./manifest.js";
 
@@ -143,6 +147,21 @@ export function withUploads(value: unknown, moved: ReadonlyMap<string, string>):
 
 /** A relayed call refused here, its reason as the page reads it. */
 class RelayRefused extends Error {}
+
+/** The folders of their app's files a copy leaves out (`copiedFile`):
+ *  `dist/`, which is built here; `journeys/`, theirs to play on their box,
+ *  whose journeys open apps of theirs (a build here checks each is on this
+ *  box, and refuses the copy); and `db/`, the migrations of a database the
+ *  copy has none of (`sqlite` is dropped). */
+const NOT_COPIED = ["dist", "journeys", MIGRATIONS_DIR] as const;
+
+/** Is this file of their app's (a path in its listing) one a copy takes?
+ *  Not under a folder it leaves out (`NOT_COPIED`), and not their
+ *  database. Pure. */
+export function copiedFile(path: string): boolean {
+  const segments = path.split("/");
+  return !(NOT_COPIED as readonly string[]).includes(segments[0]!) && !segments.includes("data.db");
+}
 
 /** A path of an app's files as a URL's, each segment encoded. */
 const urlPath = (path: string) => path.split("/").map(encodeURIComponent).join("/");
@@ -250,8 +269,8 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
     if (here && page?.versions[here.version]?.version === live) return;
 
     const { base, t, files: listing } = await filesOf(peer, app, live);
-    // The sources: `dist/` is built here, and their database stays theirs.
-    const sources = listing.filter((path) => path !== "dist" && !path.startsWith("dist/") && !path.split("/").includes("data.db"));
+    // The sources, without what is theirs alone (`copiedFile`).
+    const sources = listing.filter(copiedFile);
     const files: Record<string, string | { base64: string }> = Object.fromEntries(
       await Promise.all(sources.map(async (path) => [path, { base64: Buffer.from(await (await reply(peer, `${base}/${urlPath(path)}${t}`)).arrayBuffer()).toString("base64") }] as const)),
     );

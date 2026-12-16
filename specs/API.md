@@ -5645,7 +5645,10 @@ page is served, and their box out of reach serves the copy here. The copy's
 package that answers `human` here, each worker job their grants reach
 under their `worker:` granted as ours), and nothing that reaches out
 (`sqlite`, `automations`, `data`, `hosts`, `wallet`, `csp`, `tasks`, the
-`live-video` permission). The steps and workflows their app grants are
+`live-video` permission). Their files come over but `dist/` (built here),
+`journeys/` (played on their box; theirs open apps this server may not
+have) and `db/` (the copy has no database). A page whose code imports
+another app of theirs does not build here. The steps and workflows their app grants are
 RELAYED: the page's call of one runs on their box (`step_run` on its
 `/mcp`, with their app's identity), as this server's account there, for a
 signed-in caller alone, each a write against a visitor's limit. A file such
