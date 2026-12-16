@@ -28,17 +28,17 @@ import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, turnEffort, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
-import { goalsForThread } from "../lib/goals";
 import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
 import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns } from "../lib/trace";
 import type { ConversationTurn, WakeMark } from "../lib/types";
-import { useConversation, useConversationJobs, useEffortPick, useFork, useLinkedGoals, useModelPick, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
 import { DetailsLine } from "./DetailsLine";
-import { GoalPill } from "./GoalPill";
+import { NodePill } from "./NodePill";
+import { nodesOnce } from "../lib/about";
 import { ThreadCards } from "./PullRequestCard";
 import { Composer } from "./Composer";
 import { JobCard, useJob } from "./JobCard";
@@ -65,6 +65,9 @@ export interface ThreadProps {
   /** One person's strut (`conversation/list`'s `solo`): nobody to share with,
    *  so no Share. */
   solo?: boolean;
+  /** The node the draft is about: its first turn carries it, so strut
+   *  links the conversation as it starts. */
+  about?: string;
   /** The draft's first turn was sent: it is a conversation now. */
   onStarted: (id: string) => void;
   /** Open another conversation (a fork of this one). */
@@ -74,7 +77,7 @@ export interface ThreadProps {
   focusJob?: { job: string; at: number };
 }
 
-export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo = false, onStarted, onOpen, onShowList, focusJob }: ThreadProps) {
+export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo = false, about, onStarted, onOpen, onShowList, focusJob }: ThreadProps) {
   const host = useHost();
   const qc = useQueryClient();
   const viewer = useViewer();
@@ -126,10 +129,10 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   // Each job's view, for its artifacts and whether it still runs.
   const convJobs = useConversationJobs(turns, !draft && turns.length > 0);
   const jobIds = useMemo(() => conversationJobIds(turns), [turns]);
-  const linkedGoals = useLinkedGoals(!draft && !!session);
-  const threadGoals = useMemo(
-    () => goalsForThread(linkedGoals.data ?? [], draft ? null : session, jobIds),
-    [linkedGoals.data, draft, session, jobIds],
+  // The nodes it is linked to, then its jobs'.
+  const threadNodes = useMemo(
+    () => (draft ? [] : nodesOnce(conv.view?.about, ...jobIds.map((j) => convJobs.jobsById.get(j)?.about))),
+    [draft, conv.view?.about, jobIds, convJobs.jobsById],
   );
   const live = conversationLive(turns, convJobs.jobsById);
   const allDeliverables = useMemo(
@@ -257,6 +260,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
         context: turnContext(new Date(), host.timeZone),
         ...(agent ? { agent, ...(agentModel ? { agentModel } : {}) } : pick ? { model: pick } : {}),
         ...(effortFixed ? {} : { effort }),
+        ...(draft && about ? { about } : {}),
         files,
       });
       if (draft) onStarted(session);
@@ -326,10 +330,10 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
         ) : (
           <h1 className="min-w-0 flex-1 truncate text-sm font-medium" title={title}>{title}</h1>
         )}
-        {threadGoals.length > 0 && (
-          <div className="flex shrink-0 items-center gap-1" data-testid="thread-goals">
-            {threadGoals.slice(0, 2).map((g) => (
-              <GoalPill key={g.ref_id} goal={g} />
+        {threadNodes.length > 0 && (
+          <div className="flex shrink-0 items-center gap-1" data-testid="thread-nodes">
+            {threadNodes.slice(0, 2).map((n) => (
+              <NodePill key={n.node} node={n} />
             ))}
           </div>
         )}

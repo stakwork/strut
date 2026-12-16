@@ -338,6 +338,10 @@ export const manifestSchema = z
       .optional(),
     /** The kinds of work the app's page answers (`appTasksSchema`). */
     tasks: appTasksSchema.optional(),
+    /** The graph node types the app shows (plans/work-about-a-node.md): a
+     *  chat or a job linked to such a node opens the app on it, with
+     *  `input: node=<ref_id>`. A type no app opens opens in Knowledge. */
+    opens: z.array(z.string().regex(/^[A-Z][A-Za-z0-9_]*$/, "a node type is CapitalizedLikeThis")).optional(),
   })
   .strict();
 

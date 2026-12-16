@@ -8500,7 +8500,7 @@ export async function createStrut<TServices = unknown>(
     const mine = c.req.query("mine") === "1";
     const { jobs, searchedSince } = mine && !actor
       ? { jobs: [], searchedSince: undefined }
-      : await jobsCap.list({ q: c.req.query("q"), workflow: c.req.query("workflow"), ...(mine ? { actor } : {}), ...(limit > 0 ? { limit } : {}) });
+      : await jobsCap.list({ q: c.req.query("q"), workflow: c.req.query("workflow"), ...(c.req.query("about") ? { about: c.req.query("about") } : {}), ...(mine ? { actor } : {}), ...(limit > 0 ? { limit } : {}) });
     return c.json({ jobs, ...(searchedSince ? { searchedSince } : {}), ...(actor ? { actor } : {}) });
   });
 
@@ -11222,6 +11222,7 @@ export async function createStrut<TServices = unknown>(
           throw new Error(`conversation_not_yours: "${q.conversation}" is not a conversation you may continue — your own (${by.actor}/…), one you took a turn in, or a shared one`);
         }
       }
+      if (q.about !== undefined && !isConversationFlow(flow)) throw new Error(`about names what a new CHAT is about, for its first turn; "${q.workflow}" holds no chat`);
       // A first-party page's turn may continue a conversation the viewer
       // is in (plans/jamie-app.md §2.2).
       const cont = isFirstParty(by.app) ? await continuesFor(flow, q.input, by.actor) : {};
@@ -11256,6 +11257,9 @@ export async function createStrut<TServices = unknown>(
           ...(cont.continues ? { continues: cont.continues } : {}),
           // Launched from a trial: one too (src/trials.ts).
           ...(by.trial ? { trial: by.trial } : {}),
+          // Linked as the chat's record is written, a moment after this
+          // returns: until then there is no chat for about/link to find.
+          ...(q.about ? { opens: { about: q.about } } : {}),
         },
       );
       if (key) launchKeys.set(key, runId);

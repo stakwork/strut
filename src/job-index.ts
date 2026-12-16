@@ -27,7 +27,8 @@ import type { RunStore } from "./store.js";
 import type { SessionInfo, SessionStore } from "./session-store.js";
 import { idProblem, sessionInfo } from "./session-store.js";
 import { artifactEntriesOf, artifactIdOf, artifactKind, resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
-import { jobBudgetOf, jobFilePath, jobHolder, jobRoot, jobsByUse, jobSpentUsd, listJobFiles, noteJobSessions, readJobRecord, turnOf, type JobBudget, type JobHold, type JobRecord, type JobRun } from "./jobs.js";
+import { aboutNodes, liveLinks, type AboutLink } from "./about.js";
+import { jobBudgetOf, jobFilePath, jobHolder, jobRoot, jobsAbout, jobsByUse, jobSpentUsd, listJobFiles, noteJobSessions, readJobRecord, turnOf, type JobBudget, type JobHold, type JobRecord, type JobRun } from "./jobs.js";
 import { foldJobThreads, type JobThread, type ThreadRun } from "./job-threads.js";
 import { runConcepts, type RunConcept } from "./run-concepts.js";
 import { turnDetails, type TurnDetails } from "./run-details.js";
@@ -111,6 +112,8 @@ export interface JobListing {
   /** What it delivered, the newest run's first: only when `list` was
    *  asked for them (`artifacts: true`). */
   artifacts?: JobArtifact[];
+  /** The nodes it is about, by ref_id (src/about.ts). */
+  about?: string[];
 }
 
 export interface JobRunView extends JobRun {
@@ -138,7 +141,9 @@ export interface JobArtifact extends ArtifactRef {
 }
 
 /** `GET /jobs/:id`. */
-export interface JobView extends Omit<JobListing, "runs" | "holds"> {
+export interface JobView extends Omit<JobListing, "runs" | "holds" | "about"> {
+  /** Its live links (src/about.ts): `job/get` names each node. */
+  about?: AboutLink[];
   holds: JobHold[];
   /** The address of what the job holds, by kind: the first hold of each
    *  kind that has a `url` (`{ pod: "https://…" }`), then each hold's named
@@ -228,12 +233,14 @@ export interface JobIndex {
    *  sidebar's filter when one is selected); `actor` the jobs that actor
    *  launched a run of (`GET /jobs?mine=1`); `prefix` the jobs whose id
    *  starts with it (an app's own, `app/<name>/`, plans/apps.md §12),
-   *  decided before a record is read. `artifacts` adds each row's current
+   *  decided before a record is read. `about` the jobs linked to that node
+   *  (src/about.ts), read off its marks (`jobsAbout`) and never every
+   *  record. `artifacts` adds each row's current
    *  deliverables (the fold `q` reads). A search stops reading after
    *  `searchBudgetMs` and says how far back it got (`searchedSince`); a
    *  job whose runs have all settled keeps its search text, so the next
    *  search reads further. */
-  list(opts?: { q?: string; workflow?: string; actor?: string; prefix?: string; limit?: number; artifacts?: boolean }): Promise<JobList>;
+  list(opts?: { q?: string; workflow?: string; actor?: string; prefix?: string; about?: string; limit?: number; artifacts?: boolean }): Promise<JobList>;
   /** One job; `null` when there is neither a record nor a directory. */
   get(job: string, opts?: GetJobOptions): Promise<JobView | null>;
   /** The job's runs as its record lists them, newest first — no status,
@@ -314,6 +321,7 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
       holds: rec.holds?.length ?? 0,
       ...(spentUsd > 0 ? { spentUsd } : {}),
       ...(budget ? { budget } : {}),
+      ...(aboutNodes(rec.about).length ? { about: aboutNodes(rec.about) } : {}),
     };
   };
 
@@ -551,7 +559,9 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
       let oldest: string | undefined;
       let searchedSince: string | undefined;
       const found: Array<{ name: string; description?: string; row: JobListing }> = [];
-      for await (const rec of jobsByUse(deps.dataDir, opts.prefix ? (job) => job.startsWith(opts.prefix!) : undefined)) {
+      const keep = opts.prefix ? (job: string) => job.startsWith(opts.prefix!) : undefined;
+      const records = opts.about ? (await jobsAbout(deps.dataDir, opts.about)).filter((r) => !keep || keep(r.name)) : jobsByUse(deps.dataDir, keep);
+      for await (const rec of records) {
         if (q && oldest !== undefined && Date.now() - started >= budget) {
           searchedSince = oldest;
           break;
@@ -597,7 +607,8 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
         runs.push(view);
       }
       const sessions = (await sessionsOf(rec)).map((s) => ({ ...s, ...(deps.sessionHolder?.(s.id) ? { busy: true as const } : {}) }));
-      const { runs: _n, holds: _h, ...head } = listing(rec);
+      const { runs: _n, holds: _h, about: _a, ...head } = listing(rec);
+      const about = liveLinks(rec.about);
       const { settled: _s, ...folded } = await fold(rec, readable);
       const read = opts.threads === false ? undefined : await threadsOf(rec, sessions, opts, readable);
       // Off the logs the threads were folded from, else read for them alone.
@@ -609,6 +620,7 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
       }
       return {
         ...head,
+        ...(about.length ? { about } : {}),
         holds: rec.holds ?? [],
         urls: holdUrls(rec.holds ?? []),
         repos: Object.keys(rec.repos).map((dir) => relative(root, dir)),
