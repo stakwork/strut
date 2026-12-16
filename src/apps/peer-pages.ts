@@ -14,11 +14,15 @@
  * other grants, steps and workflows, are RELAYED, kept beside the copy and
  * never in it. A call the page makes to one of those runs on their box,
  * over the link, as this box's account there (`relay`): the customer's own
- * logic stays theirs. Nothing else of theirs comes over: no database (its
- * file or its migrations), no graph types, no host it may load from, and
- * no journeys (`copiedFile`): theirs open apps of their box, in practice
- * mode there, and a journey naming an app this box does not have fails the
- * copy's build.
+ * logic stays theirs. So does their app's own database: the copy has none
+ * (no file, no migrations), and its `sqlite/*` calls, when their app grants
+ * `sqlite: true`, run on theirs, migrated at their publish — so a version
+ * that adds a migration works here the moment it is published there. And
+ * so do their graph's nodes (the graph steps their app grants are relayed).
+ * Nothing else of theirs comes over: no graph types, no host it may load
+ * from, and no journeys (`copiedFile`): theirs open apps of their box, in
+ * practice mode there, and a journey naming an app this box does not have
+ * fails the copy's build.
  * A file a relayed call names by its `upload` (sent here in parts first,
  * `app/upload` running here) is sent to their box the same way, through
  * their own `app/upload`, and the call names theirs (`uploadsNamed`,
@@ -50,6 +54,9 @@ import { MANIFEST_FILE } from "./manifest.js";
  *  the step of each is `<worker package>/<job>`. */
 export const WORKER_JOBS = ["next", "submit", "skip", "file", "me", "history", "withdraw", "list", "save"] as const;
 
+/** The steps that run on an app's own database (`sqlite/query`, `sqlite/exec`, `sqlite/batch`). */
+const SQLITE_PREFIX = "sqlite/";
+
 /** How often their box is asked for a page's live version, at most. */
 export const PEER_PAGE_CHECK_MS = 60_000;
 
@@ -60,6 +67,10 @@ const STEP_RUN = "step_run";
 export interface PeerRelay {
   steps: string[];
   workflows: string[];
+  /** Their app's own database (`grants.sqlite`): its `sqlite/*` calls run
+   *  there. Absent from a record written before it was kept: such a
+   *  version is copied again (`copy`), so the record says. */
+  sqlite?: boolean;
   /** Their `worker:`: its worker jobs are never relayed (their worker is not ours). */
   worker?: string;
 }
@@ -86,10 +97,10 @@ const KEPT = ["title", "description", "icon", "entry", "screenshots", "account"]
  * The copy's `app.yaml`, from theirs (parsed), and what it relays. `worker`
  * is the package that answers `human` here. The copy grants this box's
  * worker job for each one their grants reach under their `worker:`; their
- * grants, steps and workflows, are what is relayed; and nothing else that
- * reaches out comes over (`sqlite`, `automations`, `data`, `hosts`,
- * `wallet`, `csp`, `tasks`, `admin`, `workers`, the `live-video`
- * permission). Pure.
+ * grants, steps and workflows, and their database (`sqlite`), are what is
+ * relayed; and nothing else that reaches out comes over (`automations`,
+ * `data`, `hosts`, `wallet`, `csp`, `tasks`, `admin`, `workers`, the
+ * `live-video` permission). Pure.
  */
 export function copiedManifest(theirs: unknown, worker: string | undefined): { manifest: Record<string, unknown>; relay: PeerRelay } {
   const m = isRecord(theirs) ? theirs : {};
@@ -104,15 +115,17 @@ export function copiedManifest(theirs: unknown, worker: string | undefined): { m
   if (permissions.length) manifest["permissions"] = permissions;
   if (worker && theirWorker) manifest["worker"] = worker;
   manifest["grants"] = { workflows: [], steps: ours, sqlite: false, automations: [] };
-  return { manifest, relay: { steps, workflows, ...(theirWorker ? { worker: theirWorker } : {}) } };
+  return { manifest, relay: { steps, workflows, sqlite: grants["sqlite"] === true, ...(theirWorker ? { worker: theirWorker } : {}) } };
 }
 
 /** Is this call one the copy relays to their box: a step their app grants,
- *  or `run/*` on a workflow it grants? Never a worker job of their worker.
- *  `type` is the bare type. Pure. */
+ *  `run/*` on a workflow it grants, or `sqlite/*` on its own database when
+ *  it grants one? Never a worker job of their worker. `type` is the bare
+ *  type. Pure. */
 export function relayed(relay: PeerRelay, type: string, config: Record<string, unknown>): boolean {
   if (relay.worker && WORKER_JOBS.some((job) => type === `${relay.worker}/${job}`)) return false;
   if (type.startsWith("run/")) return typeof config["workflow"] === "string" && relay.workflows.includes(config["workflow"]);
+  if (type.startsWith(SQLITE_PREFIX)) return relay.sqlite === true;
   return reaches(relay.steps, type);
 }
 
@@ -266,7 +279,11 @@ export function createPeerPages(deps: PeerPagesDeps): PeerPages {
     if (here && !page?.versions[here.version]) {
       throw new Error(`"${name}" ${here.version} is an app of this box that no copy made: a copy of ${peer}'s ${app} never replaces it`);
     }
-    if (here && page?.versions[here.version]?.version === live) return;
+    // Copied already, under a record that says all a copy relays (one from
+    // before `sqlite` was kept is copied again: the same files, the same
+    // version here, the record made whole).
+    const had = page?.versions[here?.version ?? ""];
+    if (here && had?.version === live && had.relay.sqlite !== undefined) return;
 
     const { base, t, files: listing } = await filesOf(peer, app, live);
     // The sources, without what is theirs alone (`copiedFile`).
