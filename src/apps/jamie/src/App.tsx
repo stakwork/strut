@@ -3,7 +3,7 @@
 // draws them (`ChatsLayout`): the chat list beside the thread. The page
 // opens on a new conversation; a row in the list or a deep link
 // (`?app=strut/jamie&input=session%3D…`) opens an earlier one, and one with
-// `about=<ref_id>` a new one about that node, linked at its first message. A
+// `about=<ref_id>` a new one about that node, which its first message links. A
 // first-party app (src/apps/tools.ts `firstPartyApp`): it acts with its
 // viewer's own rights. The thread always shows: wide, the list is docked
 // beside it and folds away (remembered per viewer); narrow — a phone, or a
@@ -24,7 +24,7 @@
 // themselves opens that way too, so their own address to it reloads. On one
 // person's strut (`solo`, STRUT_SOLO) there is no one else's: neither.
 import { useEffect, useRef, useState } from "react";
-import { useAppLink, useAppState, useHost, useStrutClient, useToolInput } from "@strut/kit";
+import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { newConversationId, offersConnect } from "./lib/chat";
@@ -52,7 +52,6 @@ export default function App() {
   const connectOffered = offersConnect(useLinks(false).data);
   const viewer = list.data?.viewer;
   const input = useToolInput<{ session?: string; about?: string }>();
-  const client = useStrutClient();
   const host = useHost();
   const link = useAppLink();
   /** The conversation whose link the page last opened itself: when the host
@@ -69,8 +68,8 @@ export default function App() {
   const [everyone, setEveryone] = useState(false);
   /** A new conversation's id, before its first turn makes it one. */
   const [draft, setDraft] = useState<string | null>(null);
-  /** The node a new conversation is about (a link's `about`): linked once
-   *  its first turn makes it one. */
+  /** The node a new conversation is about (a link's `about`): its first
+   *  turn carries it, and strut links the conversation as it starts. */
   const [draftAbout, setDraftAbout] = useState<string | null>(null);
   const narrow = useNarrow();
   /** Wide: the person folded the list away. */
@@ -179,8 +178,8 @@ export default function App() {
               solo={!!list.data?.solo}
               {...(list.data?.admin && !list.data.solo ? { onReadAsAdmin: () => setEveryone(true) } : {})}
               {...(focusJob ? { focusJob } : {})}
+              {...(draft && draftAbout ? { about: draftAbout } : {})}
               onStarted={(id) => {
-                if (draftAbout) void client.run("about/link", { node: draftAbout, chat: id }).catch(() => undefined);
                 setDraftAbout(null);
                 setDraft(null);
                 setActive(id);

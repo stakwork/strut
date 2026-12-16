@@ -65,6 +65,9 @@ export interface ThreadProps {
   /** One person's strut (`conversation/list`'s `solo`): nobody to share with,
    *  so no Share. */
   solo?: boolean;
+  /** The node the draft is about: its first turn carries it, so strut
+   *  links the conversation as it starts. */
+  about?: string;
   /** The draft's first turn was sent: it is a conversation now. */
   onStarted: (id: string) => void;
   /** Open another conversation (a fork of this one). */
@@ -74,7 +77,7 @@ export interface ThreadProps {
   focusJob?: { job: string; at: number };
 }
 
-export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo = false, onStarted, onOpen, onShowList, focusJob }: ThreadProps) {
+export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo = false, about, onStarted, onOpen, onShowList, focusJob }: ThreadProps) {
   const host = useHost();
   const qc = useQueryClient();
   const viewer = useViewer();
@@ -257,6 +260,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
         context: turnContext(new Date(), host.timeZone),
         ...(agent ? { agent, ...(agentModel ? { agentModel } : {}) } : pick ? { model: pick } : {}),
         ...(effortFixed ? {} : { effort }),
+        ...(draft && about ? { about } : {}),
         files,
       });
       if (draft) onStarted(session);

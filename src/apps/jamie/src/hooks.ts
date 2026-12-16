@@ -325,7 +325,7 @@ export function useConceptPage(name: string | undefined) {
 export function useSend() {
   const client = useStrutClient();
   return useMutation({
-    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; agentModel?: string; effort?: string; files?: readonly File[] }) => {
+    mutationFn: async (v: { session: string; prompt: string; context: Record<string, unknown>; model?: string; agent?: string; agentModel?: string; effort?: string; about?: string; files?: readonly File[] }) => {
       const attachments = v.files?.length ? await filesData(v.files, client) : undefined;
       return client.run<{ runId: string }>("run/launch", {
         workflow: ASSISTANT,
@@ -333,6 +333,8 @@ export function useSend() {
         input: { prompt: v.prompt, session: v.session, context: v.context, ...(v.agent ? { agent: v.agent, ...(v.agentModel ? { model: v.agentModel } : {}) } : {}) },
         ...modelParams(v.model ?? "", v.effort ?? ""),
         ...(attachments ? { attachments } : {}),
+        // A new chat about a node: linked as strut writes the chat.
+        ...(v.about ? { about: v.about } : {}),
       });
     },
   });

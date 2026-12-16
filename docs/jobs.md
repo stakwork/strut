@@ -63,7 +63,8 @@ index. A change in this area updates this file, not AGENTS.md.
   `{ node, by, auto?, why?, at, removed? }` each), so a chat's link is as
   private as the chat and reading either reads its links with no graph
   scan. Made by `about/link { node, chat | job, why? }`, `job/start {
-  about }` and `conversation/start { about }`; taken away by `about/unlink`,
+  about }`, `conversation/start { about }` and a page's first turn of a
+  new chat (`run/launch { about }`); taken away by `about/unlink`,
   which keeps the link marked `removed`: readers leave it out, and only a
   PERSON links it again — a page's own call, as its viewer (`linker`,
   `pageCall`); any other run links as its workflow (`auto`), and is refused
@@ -630,7 +631,7 @@ A chat's or a job's links to graph nodes (plans/work-about-a-node.md; "Work abou
 
 ### `src/steps/lib/about/`
 
-about/link { node, chat | job, why? } and about/unlink { node, chat | job } → `{ about }` (effect write, refused in a trial): one chat's (`conversations.link`) or one job's (`linkJob`, src/jobs.ts) link changed, as `linker` says — the viewer in a page's own call, else the run's workflow (`auto`). `_shared.ts` also reads links for a reader: `readAbout` (the nodes from the graph, `graphCtx`, none with no graph; `appsOpening`, app.yaml `opens:` over the live apps) → `aboutViews` (pure), what conversation/get and job/get answer. job/start { about } links the job it started the same way; job/list { about } lists a node's jobs.
+about/link { node, chat | job, why? } and about/unlink { node, chat | job } → `{ about }` (effect write, refused in a trial): one chat's (`conversations.link`) or one job's (`linkJob`, src/jobs.ts) link changed, as `linker` says — the viewer in a page's own call, else the run's workflow (`auto`). `_shared.ts` also reads links for a reader: `readAbout` (the nodes from the graph, `graphCtx`, none with no graph; `appsOpening`, app.yaml `opens:` over the live apps) → `aboutViews` (pure), what conversation/get and job/get answer. job/start { about } links the job it started the same way, writing the job's record when the job's run has not yet (`linkJob`'s `starting`: the run's first write, a moment after the launch returns, keeps the link; `about/link` still refuses a job not on file); job/list { about } lists a node's jobs.
 
 ### `src/steps/lib/conversation/`
 

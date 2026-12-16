@@ -172,8 +172,10 @@ No graph schema entry: the links live in the records, not the graph.
    (package work). `unlinked_work` becomes removals, so the pass keeps
    leaving them out.
 4. **"Start new chat" opens Jamie** on a new chat about the card
-   (`?app=strut/jamie&input=about%3D<ref_id>`); Jamie links it at its first
-   message.
+   (`?app=strut/jamie&input=about%3D<ref_id>`); its first message carries
+   the node (`run/launch { about }`), and strut links the chat as it
+   writes it: the chat is not on file when the launch returns, so a
+   separate `about/link` would find nothing.
 5. Two apps that open one type: the first by name (above).
 
 ## Open questions as first written, each with a default

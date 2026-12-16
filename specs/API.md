@@ -1262,8 +1262,9 @@ reports in it. Its record and rows say `from` (the package) and link it to
 
 **Work about a node** (`plans/work-about-a-node.md`): a conversation or a
 job linked to any graph node, kept on its own record — by
-`conversation/start { about }`, `job/start { about }` and the
-`about/link` / `about/unlink` steps. A row's `about` is the nodes it is
+`conversation/start { about }`, `job/start { about }`, a page's first
+turn of a new chat (`run/launch { about }`) and the `about/link` /
+`about/unlink` steps. A row's `about` is the nodes it is
 linked to; `?about=<ref_id>` lists the ones linked to that node, archived
 or not. `/conversations/item` and `/jobs/:id` answer the live links
 (`about: AboutLink[]`); the `conversation/get` and `job/get` steps answer

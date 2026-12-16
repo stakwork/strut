@@ -79,6 +79,10 @@ export interface RunLaunchQuery {
    *  Strut's own app alone names one, and only one its viewer may
    *  continue (§2.2): a captcha's answer is a job turn the page launches. */
   conversation?: string;
+  /** A new chat's first turn: the graph node the chat is about, linked as
+   *  the person when strut writes the chat's record (src/about.ts). A
+   *  page's own call alone; a chat already on file keeps its links. */
+  about?: string;
 }
 
 /** Who is launching, and for what — from the calling step's context. */

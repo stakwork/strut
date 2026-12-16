@@ -155,9 +155,10 @@ export default defineStep({
       ...(attachments ? { attachments } : {}),
       ...(cfg.budgetUsd !== undefined ? { budgetUsd: cfg.budgetUsd } : {}),
     });
-    // Linked once its record is there. A resume links it again, which changes nothing.
+    // Its run writes its record a moment from now: the link may write it
+    // first (`starting`). A resume links it again, which changes nothing.
     const dataDir = (ctx.services as { dataDir?: string } | undefined)?.dataDir;
-    if (cfg.about && out.job && !out.held && dataDir) await linkJob(jobRoot(dataDir, out.job), out.job, { node: cfg.about }, linker(ctx));
+    if (cfg.about && out.job && !out.held && dataDir) await linkJob(jobRoot(dataDir, out.job), out.job, { node: cfg.about }, linker(ctx), true);
     return out;
   },
 });

@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 
 import { createStrut, type Strut } from "./createStrut.js";
 import type { RunEvent, StepContext } from "./core.js";
+import type { RunsCapability } from "./runs.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { ORCHESTRATOR_WORKFLOW } from "./orchestrator-seed.js";
@@ -258,6 +259,21 @@ describe("conversation/start: a package starts a chat with the assistant", () =>
     assert.deepEqual(((await listStep.run({}, page)) as { conversations: any[] }).conversations.map((c) => c.id).sort(), [again.session, other.session].sort(), "its viewer's own, archived left out");
     await assert.rejects(() => listStep.run({ everyone: true }, page) as Promise<unknown>, /an admin's/);
     await assert.rejects(() => listStep.run({}, { ...page, actor: undefined } as unknown as StepContext) as Promise<unknown>, /not available to an app's page/);
+  });
+
+  it("a new chat's first turn carries its node (run/launch { about }): linked as the person when strut writes the chat", async () => {
+    const { strut, req, idle } = await boot();
+    const runs = (strut.services as { runs: RunsCapability }).runs;
+    const session = "bob/0123456789ab";
+    // Returned before the chat is on file: the link rides with the launch.
+    const jamie = { actor: "bob", app: { name: "strut/jamie", version: "v1", firstParty: true } };
+    await runs.launch({ workflow: ORCHESTRATOR_WORKFLOW, input: { prompt: "hi", session }, about: "ws-9" }, jamie);
+    await idle();
+    const row = ((await req("/conversations?about=ws-9", { actor: "bob" })).body.conversations as any[]).map((c) => [c.id, c.about]);
+    assert.deepEqual(row, [[session, ["ws-9"]]]);
+    const view = (await req(`/conversations/item?id=${encodeURIComponent(session)}`, { actor: "bob" })).body;
+    assert.deepEqual((view.about as any[]).map((l) => [l.node, l.by, !!l.auto]), [["ws-9", "bob", false]], "the person's link: no pass undoes their unlink");
+    await assert.rejects(() => runs.launch({ workflow: "job", input: { prompt: "x" }, about: "ws-9" }, jamie), /holds no chat/);
   });
 
   it("refuses with no person, inside a job's run and in a trial; a host's launch with `prepared` in its input is a model's turn", async () => {

@@ -549,12 +549,16 @@ async function unindexJob(root: string, rec: JobRecord | null): Promise<void> {
  * Link a job to a node, or unlink it (src/about.ts `changeLinks`), under its
  * record's lock: the job's live links after. Not a use (`usedAt` stays).
  * The node's mark in `jobs/.about/` follows the link: there while it is
- * live. Refused for a job with no record.
+ * live. Refused for a job with no record, unless it is `starting`: a job
+ * just launched (job/start) has none until its run's first write, a moment
+ * later, so the link writes it, and that write keeps the link.
  */
-export async function linkJob(root: string, name: string, change: AboutChange, by: AboutBy): Promise<AboutLink[]> {
+export async function linkJob(root: string, name: string, change: AboutChange, by: AboutBy, starting = false): Promise<AboutLink[]> {
   return withLock(`${root}.json`, async () => {
-    const rec = await readJobRecord(root);
-    if (!rec) throw new Error(`No job "${name}"`);
+    const read = await readJobRecord(root);
+    if (!read && !starting) throw new Error(`No job "${name}"`);
+    const now = new Date().toISOString();
+    const rec: JobRecord = read ?? { name, createdAt: now, usedAt: now, repos: {} };
     const about = changeLinks(rec.about, change, by);
     if (!about) return liveLinks(rec.about);
     rec.about = about;
@@ -565,6 +569,7 @@ export async function linkJob(root: string, name: string, change: AboutChange, b
       await writeFile(mark, "");
     }
     await writeJobRecord(root, rec);
+    if (!read) await indexJob(root, rec);
     return liveLinks(about);
   });
 }

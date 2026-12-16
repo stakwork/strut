@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { aboutLinks, aboutNodes, changeLinks, liveLinks, openLink } from "./about.js";
 import { createConversations, type ConversationRecord } from "./conversations.js";
 import { createJobIndex } from "./job-index.js";
-import { deleteJob, jobRoot, jobsAbout, linkJob, readJobRecord, touchJob } from "./jobs.js";
+import { deleteJob, jobRoot, jobsAbout, jobsByUse, linkJob, readJobRecord, touchJob } from "./jobs.js";
 import { shellCapability } from "./capabilities.js";
 import { MemoryRunStore } from "./store.js";
 import { encodeId } from "./session-store.js";
@@ -24,6 +24,7 @@ import { aboutViews, linker } from "./steps/lib/about/_shared.js";
 import linkStep from "./steps/lib/about/link.js";
 import unlinkStep from "./steps/lib/about/unlink.js";
 import startStep from "./steps/lib/job/start.js";
+import launchStep from "./steps/lib/run/launch.js";
 
 const PERSON = { by: "alice" };
 const PASS = { by: "acme/canvas/upkeep", auto: true };
@@ -194,20 +195,36 @@ describe("about: chats and jobs keep their links", () => {
     await assert.rejects(() => linkJob(jobRoot(dir, "nope"), "nope", { node: "f1" }, PERSON), /No job "nope"/);
   });
 
-  it("job/start { about } links the job it starts, as the run's workflow", async () => {
-    const services = {
-      dataDir: dir,
-      jobs: {
-        launch: async (o: { job: string }) => {
-          await touchJob(jobRoot(dir, o.job), o.job);
-          return { job: o.job, runId: "r-job", callback: false };
-        },
-      },
-    };
+  it("job/start { about } links the job it starts, as the run's workflow, before its run writes the record", async () => {
+    // As the real launcher: the job's run writes its record a moment after
+    // the launch returns, so there is none yet when job/start links it.
+    const services = { dataDir: dir, jobs: { launch: async (o: { job: string }) => ({ job: o.job, runId: "r-job", callback: false }) } };
     const ctx = { actor: "alice", workflow: "acme/canvas/implement", services, runId: "r-impl", path: "acme/canvas/implement/start" } as unknown as StepContext;
     const out = (await startStep.run({ prompt: "Build it", title: "Passkey login", about: "f1" } as never, ctx)) as { job: string };
     assert.deepEqual((await jobsAbout(dir, "f1")).map((r) => r.name), [out.job]);
     assert.deepEqual((await readJobRecord(jobRoot(dir, out.job)))?.about?.map((l) => [l.node, l.by]), [["f1", "acme/canvas/implement"]]);
+    // The run's own first write keeps the link, and the job is listed.
+    await touchJob(jobRoot(dir, out.job), out.job);
+    assert.deepEqual(aboutNodes((await readJobRecord(jobRoot(dir, out.job)))?.about), ["f1"]);
+    const listed: string[] = [];
+    for await (const r of jobsByUse(dir)) listed.push(r.name);
+    assert.deepEqual(listed, [out.job]);
+    // about/link still refuses a job that is not on file.
+    await assert.rejects(() => linkStep.run({ node: "f1", job: "nope" }, pass(services)) as Promise<unknown>, /No job "nope"/);
+  });
+});
+
+describe("about: a page's new chat about a node", () => {
+  it("run/launch { about } hands the node to the launch from a page's own call, and refuses a workflow's", async () => {
+    const seen: unknown[] = [];
+    const services = { runs: { launch: async (q: unknown) => (seen.push(q), { runId: "r-1" }) } };
+    const q = { workflow: "orchestrator", input: { prompt: "hi", session: "alice/0123456789ab" }, about: "f1" };
+    const page = { app: { name: "strut/jamie", version: "v1" }, actor: "alice", services, runId: "r-page", path: "__run_step__/run/launch" } as unknown as StepContext;
+    assert.deepEqual(await launchStep.run(q as never, page), { runId: "r-1" });
+    assert.equal((seen[0] as { about?: string }).about, "f1");
+    const run = { actor: "alice", workflow: "acme/canvas/upkeep", services, runId: "r-pass", path: "acme/canvas/upkeep/launch" } as unknown as StepContext;
+    await assert.rejects(() => launchStep.run(q as never, run) as Promise<unknown>, /a page's own call only/);
+    assert.equal(seen.length, 1);
   });
 });
 
