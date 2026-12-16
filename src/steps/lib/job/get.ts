@@ -4,6 +4,7 @@ import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { jobRoot, type JobsCapability } from "../../../jobs.js";
+import { readAbout } from "../about/_shared.js";
 import { requireJobIndex } from "./_shared.js";
 
 /**
@@ -24,6 +25,7 @@ export default defineStep({
     `\`artifacts\`: the job's CURRENT deliverables, the latest version of each — { id, kind, title, summary?, url, path?, runId } (\`path\` is what job/read takes; one tagged \`peer\` is on that server, in its \`job\` there — job/read cannot open it) — and \`text\`, the job's latest reply. ` +
     `\`claims\` (where claims are kept here): what the job must deliver, each claim with its status — supported | refuted | stale (verified on an earlier turn) | unknown (never verified) — its latest evidence (content, \`about\` = the turn, \`locator\` = a screenshot's url) and its checks; refuted or unknown means the work is not done. ` +
     `A run of a sealed workflow shows its status and nothing more. ` +
+    `\`about\`: the graph nodes the job is linked to, each { node, type, name, status?, why?, by, at, open } — \`open\` opens it in the app that shows it. ` +
     `With \`threads: true\`, also \`threads\`: the job's agent threads — every agent execution grouped by session, each turn with its run, tool-call count, tokens and cost, and what it spawned (sub-agents, child runs, peer runs) — the job's execution as a tree. ` +
     `With \`concepts: true\` (or the threads), each run's \`concepts\`: the Concepts it read or was given — { ref_id, name, peer?, uses, at }, in the order first read — and, once it settled, \`details\`: its model, effort, time, tokens, cost and calls per tool.`,
   input: z.object({
@@ -40,6 +42,8 @@ export default defineStep({
     // in a tool result at the start of a turn — the forcing function.
     const ledger = (ctx.services as { jobs?: JobsCapability } | undefined)?.jobs?.claims;
     const claims = ledger ? await ledger(cfg.job) : null;
-    return { ...view, dir: jobRoot(dataDir, cfg.job), ...(claims ? { claims } : {}) };
+    const about = await readAbout(ctx, view.about);
+    const { about: _links, ...rest } = view;
+    return { ...rest, ...(about.length ? { about } : {}), dir: jobRoot(dataDir, cfg.job), ...(claims ? { claims } : {}) };
   },
 });

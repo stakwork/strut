@@ -43,6 +43,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { aboutNodes, changeLinks, liveLinks, type AboutBy, type AboutChange, type AboutLink } from "./about.js";
 import { postCallback } from "./callback.js";
 import { roomsFor } from "./rooms.js";
 import type { McpServer, StartedBy, StepContext, StepRegistry } from "./core.js";
@@ -113,6 +114,10 @@ export interface JobRecord {
    *  so it has no entry. Kept with or without a budget, so one set later
    *  counts what was spent before. */
   spent?: Record<string, number>;
+  /** The nodes the job is ABOUT (plans/work-about-a-node.md, src/about.ts):
+   *  linked by `job/start { about }` or `about/link`, a removed one kept
+   *  marked. Each live one is marked in `jobs/.about/` (`jobsAbout`). */
+  about?: AboutLink[];
 }
 
 /** A pull request's automatic fixes (`JobRecord.prFixes`): when the last
@@ -493,6 +498,9 @@ export async function touchJob(
 const USED_DIR = ".used";
 const SWEEP_DIR = ".sweep";
 const INDEXED_FILE = ".indexed";
+/** The jobs about each node (`linkJob`): `.about/<encoded node>/<encoded job>`, empty. */
+const ABOUT_DIR = ".about";
+const aboutFile = (root: string, node: string): string => join(dirname(root), ABOUT_DIR, encodeId(node), basename(root));
 /** The jobs with a follow-up pending (`editFollowUps`): one empty file each. */
 const FOLLOW_UPS_DIR = ".follow-ups";
 const followUpFile = (root: string): string => join(dirname(root), FOLLOW_UPS_DIR, basename(root));
@@ -530,10 +538,52 @@ async function indexJob(root: string, rec: JobRecord, was?: string): Promise<voi
   }
 }
 
-/** Take a removed job out of both indexes. */
+/** Take a removed job out of the indexes. */
 async function unindexJob(root: string, rec: JobRecord | null): Promise<void> {
   if (rec) await rm(usedFile(root, rec.usedAt), { force: true });
   await rm(sweepFile(root), { force: true });
+  for (const node of aboutNodes(rec?.about)) await rm(aboutFile(root, node), { force: true });
+}
+
+/**
+ * Link a job to a node, or unlink it (src/about.ts `changeLinks`), under its
+ * record's lock: the job's live links after. Not a use (`usedAt` stays).
+ * The node's mark in `jobs/.about/` follows the link: there while it is
+ * live. Refused for a job with no record.
+ */
+export async function linkJob(root: string, name: string, change: AboutChange, by: AboutBy): Promise<AboutLink[]> {
+  return withLock(`${root}.json`, async () => {
+    const rec = await readJobRecord(root);
+    if (!rec) throw new Error(`No job "${name}"`);
+    const about = changeLinks(rec.about, change, by);
+    if (!about) return liveLinks(rec.about);
+    rec.about = about;
+    const mark = aboutFile(root, change.node.trim());
+    if (change.remove) await rm(mark, { force: true });
+    else {
+      await mkdir(dirname(mark), { recursive: true });
+      await writeFile(mark, "");
+    }
+    await writeJobRecord(root, rec);
+    return liveLinks(about);
+  });
+}
+
+/** The records of the jobs about `node`, newest-used first: the node's
+ *  marks alone are read. A mark whose job no longer links it is dropped. */
+export async function jobsAbout(dataDir: string, node: string): Promise<JobRecord[]> {
+  const dir = join(dataDir, "jobs", ABOUT_DIR, encodeId(node));
+  const out: JobRecord[] = [];
+  for (const file of await readdir(dir).catch(() => [] as string[])) {
+    const root = join(dataDir, "jobs", file);
+    const rec = await readJobRecord(root);
+    if (rec && aboutNodes(rec.about).includes(node)) out.push(rec);
+    // Under the lock, as `linkJob` marks before it writes the record.
+    else await withLock(`${root}.json`, async () => {
+      if (!aboutNodes((await readJobRecord(root))?.about).includes(node)) await rm(join(dir, file), { force: true });
+    });
+  }
+  return out.sort((a, b) => b.usedAt.localeCompare(a.usedAt));
 }
 
 const indexing = new Map<string, Promise<void>>();

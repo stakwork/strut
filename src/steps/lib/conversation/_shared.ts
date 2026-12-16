@@ -7,9 +7,10 @@
  * Refused from an app's page (`ctx.app`): a page is code a model wrote, and
  * a person's conversations are theirs. A FIRST-PARTY page (strut's own app,
  * plans/jamie-app.md §3) reads them as its viewer's person token does. Any
- * page its manifest grants it may ask `conversation/list { about }`: its
- * viewer's chats about one node (plans/package-seams.md §7), how an app finds
- * "the chat about this" one it started (`conversation/start`).
+ * page its manifest grants it may ask `conversation/list`: its viewer's own
+ * chats, a row each (title, id, the nodes it is about, its jobs' titles),
+ * never a turn: how a page links one to its node (plans/work-about-a-node.md),
+ * or finds "the chat about this" with `about` (plans/package-seams.md §7).
  *
  * `everyone` (`conversation/list`, `get`, `fork`; plans/jamie-app.md §2.3)
  * reads every person's conversations, as `knowledge/cycles` reads what the
@@ -34,13 +35,13 @@ export function adminPageCall(ctx: { app?: AppRef; nested?: true; path?: string;
 
 export function requireConversations(
   ctx: { services?: unknown; app?: AppRef; nested?: true; actor?: string; path?: string; workflow?: string },
-  ask: { type?: string; everyone?: boolean; about?: boolean } = {},
+  ask: { type?: string; everyone?: boolean; list?: boolean } = {},
 ): {
   conversations: ConversationsCapability;
   viewer: ConversationViewer;
 } {
-  if (ctx.app && !isFirstParty(ctx.app) && !(ask.about && ctx.actor)) {
-    throw new Error("conversation/* steps are not available to an app's page (strut's own app gets them: plans/jamie-app.md §3); a page may ask conversation/list { about } for its viewer's chats about a node");
+  if (ctx.app && !isFirstParty(ctx.app) && !(ask.list && ctx.actor)) {
+    throw new Error("conversation/* steps are not available to an app's page (strut's own app gets them: plans/jamie-app.md §3); a page may ask conversation/list for its viewer's own chats");
   }
   const conversations = (ctx.services as { conversations?: ConversationsCapability } | undefined)?.conversations;
   if (!conversations) {

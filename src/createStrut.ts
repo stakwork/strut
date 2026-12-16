@@ -8500,7 +8500,7 @@ export async function createStrut<TServices = unknown>(
     const mine = c.req.query("mine") === "1";
     const { jobs, searchedSince } = mine && !actor
       ? { jobs: [], searchedSince: undefined }
-      : await jobsCap.list({ q: c.req.query("q"), workflow: c.req.query("workflow"), ...(mine ? { actor } : {}), ...(limit > 0 ? { limit } : {}) });
+      : await jobsCap.list({ q: c.req.query("q"), workflow: c.req.query("workflow"), ...(c.req.query("about") ? { about: c.req.query("about") } : {}), ...(mine ? { actor } : {}), ...(limit > 0 ? { limit } : {}) });
     return c.json({ jobs, ...(searchedSince ? { searchedSince } : {}), ...(actor ? { actor } : {}) });
   });
 

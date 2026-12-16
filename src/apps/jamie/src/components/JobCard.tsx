@@ -18,10 +18,9 @@ import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, nextTurn, runPeer, settledChecklist, sinceWords, type HoldView, type LiveUpdate } from "../lib/jobs";
-import { goalsForJob } from "../lib/goals";
 import { formatClockTime, formatDuration, formatExactDateTime, relativeTime, relativeTimeLong } from "../lib/time";
 import { planConcepts } from "../lib/trace";
-import { jobViewQuery, useConceptPage, useLinkedGoals, useStop } from "../hooks";
+import { jobViewQuery, useConceptPage, useStop } from "../hooks";
 import { inFlight } from "../lib/chat";
 import { artifactLink, carded } from "../lib/artifacts";
 import type { ArtifactRef, JobView } from "../lib/types";
@@ -29,7 +28,7 @@ import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ClaimsPanel } from "./ClaimsPanel";
 import { Deliverables } from "./Deliverables";
 import { DetailsLine } from "./DetailsLine";
-import { GoalPill } from "./GoalPill";
+import { NodePill } from "./NodePill";
 import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
 import { Pill, errorText } from "./bits";
@@ -173,8 +172,7 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
     );
   };
   const actors = view.data?.actors;
-  const linkedGoals = useLinkedGoals(!!job);
-  const jobGoals = goalsForJob(linkedGoals.data ?? [], job);
+  const nodes = view.data?.about ?? [];
   const runRecord = view.data?.runs.find((r) => r.runId === runId);
   const details = showDetails ? runRecord?.details : undefined;
   const startedAt = runRecord?.details?.startedAt ?? runRecord?.at ?? fallbackAt;
@@ -214,10 +212,10 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
           )}
           <Pill tone={look.tone} spin={running}>{isStopping ? "Stopping" : look.label}</Pill>
         </button>
-        {jobGoals.length > 0 && (
-          <div className={cn("flex shrink-0 items-center gap-1", !showStop && "mr-2")} data-testid="job-goals">
-            {jobGoals.slice(0, 2).map((g) => (
-              <GoalPill key={g.ref_id} goal={g} />
+        {nodes.length > 0 && (
+          <div className={cn("flex shrink-0 items-center gap-1", !showStop && "mr-2")} data-testid="job-nodes">
+            {nodes.slice(0, 2).map((n) => (
+              <NodePill key={n.node} node={n} />
             ))}
           </div>
         )}

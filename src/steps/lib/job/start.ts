@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { defineStep, isFirstParty, type StepContext } from "../../../core.js";
-import { BUILD_KIND, JOB_WORKFLOWS } from "../../../jobs.js";
+import { BUILD_KIND, JOB_WORKFLOWS, jobRoot, linkJob } from "../../../jobs.js";
 import { appScoped } from "../../../session-store.js";
+import { ABOUT_NODE_MAX } from "../../../about.js";
+import { linker } from "../about/_shared.js";
 import { attachmentsField, handedOn, launchOnce, launchOutput, requireJobLaunch } from "./_shared.js";
 
 /**
@@ -95,6 +97,12 @@ export default defineStep({
         "The job's budget in dollars: a cap on what its model calls may spend, it and everything it runs, kept by the server — the job stops when it is spent. Only the amount the PERSON gave in this conversation (\"$100\"), never one you chose; leave it out when they named none.",
       ),
     attachments: attachmentsField,
+    about: z
+      .string()
+      .min(1)
+      .max(ABOUT_NODE_MAX)
+      .optional()
+      .describe("The graph node the job is for (its ref_id), when the work is about one: the job is linked to it, so it shows the node and the node finds the job."),
     agent: z
       .string()
       .optional()
@@ -128,7 +136,7 @@ export default defineStep({
     const agent = ctx.agentTool ? ctx.acpAgent : cfg.agent;
     const model = ctx.agentTool ? ctx.acpModel : cfg.model;
     const attachments = await handedOn(ctx, cfg.attachments);
-    return launchOnce(ctx, launch, {
+    const out = await launchOnce(ctx, launch, {
       // A turn an APP launched starts its jobs in the app's namespace, where
       // its pages read them (plans/apps.md §12); a first-party app's are its
       // person's own (plans/jamie-app.md §3).
@@ -147,5 +155,9 @@ export default defineStep({
       ...(attachments ? { attachments } : {}),
       ...(cfg.budgetUsd !== undefined ? { budgetUsd: cfg.budgetUsd } : {}),
     });
+    // Linked once its record is there. A resume links it again, which changes nothing.
+    const dataDir = (ctx.services as { dataDir?: string } | undefined)?.dataDir;
+    if (cfg.about && out.job && !out.held && dataDir) await linkJob(jobRoot(dataDir, out.job), out.job, { node: cfg.about }, linker(ctx));
+    return out;
   },
 });

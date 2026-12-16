@@ -150,7 +150,8 @@ describe("conversations: the pure parts", () => {
     ] as const) {
       await assert.rejects(() => call(ctx), /conversation\/list \{ everyone \} is an admin's/, why);
     }
-    await assert.rejects(() => call({ app: { name: "plain", version: "v1", admin: true }, path: "__run_step__/s" }), /not available to an app's page/);
+    // A model-written page may list its viewer's own (plans/work-about-a-node.md), never everyone's.
+    await assert.rejects(() => call({ app: { name: "plain", version: "v1", admin: true }, path: "__run_step__/s" }), /conversation\/list \{ everyone \} is an admin's/);
     const out = await call({ app: { ...jamie, admin: true }, path: "__run_step__/s" });
     assert.deepEqual([out, asked], [{ conversations: [], viewer: "root", admin: true }, [{ actor: "root", person: true, everyone: true }]]);
     asked.length = 0;

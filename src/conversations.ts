@@ -50,6 +50,7 @@
 import { randomBytes } from "node:crypto";
 import { appendFile, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { aboutNodes, changeLinks, liveLinks, type AboutBy, type AboutChange, type AboutLink } from "./about.js";
 import type { ArtifactRef } from "./artifact-refs.js";
 import type { Flow, PreparedJob, RunAttachment, RunEvent, RunSummary, WakeMark } from "./core.js";
 import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
@@ -202,10 +203,11 @@ export interface ConversationRecord {
    *  continued again moves to the end). Absent on a record from before
    *  they were kept: filled in when it is next listed. */
   jobs?: string[];
-  /** The graph node it is about (a ref_id), when `conversation/start`
-   *  started it about one (plans/package-seams.md §7): what
-   *  `list { about }` finds. */
-  about?: string;
+  /** The nodes it is ABOUT (plans/work-about-a-node.md, src/about.ts):
+   *  linked by `conversation/start { about }` (plans/package-seams.md §7) or
+   *  `about/link`, a removed one kept marked. What `list { about }` finds. A
+   *  record from before the list keeps one node's ref_id. */
+  about?: AboutLink[] | string;
   /** The package whose workflow or page started it (`conversation/start`):
    *  shown as "from <package>". */
   from?: string;
@@ -248,8 +250,10 @@ export interface ConversationEntry {
   /** Who took its first turn. In an admin's Everyone, for a row from before
    *  it was kept, the actor its id is under. */
   startedBy?: string;
-  /** The record's `about`, `from`, `reasoning` and `agent`. */
-  about?: string;
+  /** The nodes its live links name (the record's `about`). A row from
+   *  before the list keeps one ref_id. */
+  about?: string[] | string;
+  /** The record's `from`, `reasoning` and `agent`. */
   from?: string;
   reasoning?: ConversationEffort;
   agent?: string;
@@ -259,7 +263,9 @@ export interface ConversationEntry {
 }
 
 /** A row of `conversation/list`. */
-export interface ConversationListItem extends Omit<ConversationEntry, "jobs"> {
+export interface ConversationListItem extends Omit<ConversationEntry, "jobs" | "about"> {
+  /** The nodes it is about, by ref_id. */
+  about?: string[];
   /** Something happened since `seenAt`. */
   unread: boolean;
   /** A turn of it is in flight in this process. */
@@ -382,6 +388,8 @@ export interface ConversationTurn {
 
 export interface ConversationView {
   conversation: ConversationListItem;
+  /** Its live links (src/about.ts): `conversation/get` names each node. */
+  about?: AboutLink[];
   /** Who took a turn in it. */
   participants: string[];
   /** Newest first. */
@@ -465,6 +473,11 @@ export interface ConversationStart {
   runId: string;
 }
 
+/** `link`: one conversation's link to a node made or removed. */
+export interface ConversationLink extends AboutChange {
+  session: string;
+}
+
 export interface ConversationsCapability {
   /** A new conversation whose first turn is a PREPARED one: the person's
    *  message, strut's fixed reply, the job started — awaited, so the job's
@@ -476,6 +489,10 @@ export interface ConversationsCapability {
   update(q: ConversationUpdate, by: ConversationViewer): Promise<ConversationListItem>;
   /** A new session with the source's messages, so the agent remembers. */
   fork(q: { session: string; id?: string }, by: ConversationViewer): Promise<ConversationListItem>;
+  /** Link the conversation to a node, or unlink it (src/about.ts
+   *  `changeLinks`): its live links after. A person's (`viewer`) must be
+   *  one they may read; a workflow's run may link any. */
+  link(q: ConversationLink, by: AboutBy & { viewer?: ConversationViewer }): Promise<AboutLink[]>;
   /** The conversations whose record changed at or after `since` (ISO 8601),
    *  whoever's list they are in, newest first: for strut's own work over
    *  them (the dream, `dream/turns`), never a person's list. Read off the
@@ -561,6 +578,8 @@ async function writeJson(file: string, value: unknown): Promise<void> {
 }
 
 const keyOf = (by: ConversationViewer) => by.actor ?? "";
+/** A row's nodes: a list, or one ref_id on a row from before the list. */
+const nodesOf = (v: unknown): string[] => (typeof v === "string" ? (v ? [v] : []) : Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
 /** A host's conversation (`host/<name>/…`) is nobody's own: the host opened
  *  it, and it is listed for each person who took a turn in it. */
 const isOwn = (id: string, actor: string | undefined) => !!actor && !hostOfSession(id) && (id === actor || id.startsWith(`${actor}/`));
@@ -583,7 +602,7 @@ function factsOf(rec: ConversationRecord): Facts {
     ...(rec.forkedFrom ? { forkedFrom: rec.forkedFrom } : {}),
     ...(rec.jobs ? { jobs: rec.jobs } : {}),
     ...(rec.turns[0]?.by ? { startedBy: rec.turns[0].by } : {}),
-    ...(rec.about ? { about: rec.about } : {}),
+    ...(aboutNodes(rec.about).length ? { about: aboutNodes(rec.about) } : {}),
     ...(rec.from ? { from: rec.from } : {}),
     ...(rec.reasoning ? { reasoning: rec.reasoning } : {}),
     ...(rec.agent ? { agent: rec.agent } : {}),
@@ -835,10 +854,11 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     return itemOf(idx?.conversations[rec.id] ?? factsOf(rec));
   };
 
-  const itemOf = ({ jobs: _jobs, ...e }: ConversationEntry): ConversationListItem => {
+  const itemOf = ({ jobs: _jobs, about, ...e }: ConversationEntry): ConversationListItem => {
     const host = hostOfSession(e.id);
     return {
       ...e,
+      ...(nodesOf(about).length ? { about: nodesOf(about) } : {}),
       unread: !e.seenAt || e.seenAt < e.updatedAt,
       ...(deps.running(e.id) ? { running: true as const } : {}),
       ...(host ? { host } : {}),
@@ -1022,7 +1042,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
             viewers: owner ? [owner] : [],
             turns: [],
             jobs: [],
-            ...(opens?.about ? { about: opens.about } : {}),
+            // A package's: the person may unlink it, and the package not again.
+            ...(opens?.about ? { about: changeLinks(undefined, { node: opens.about }, { by: opens.from ?? by ?? "", auto: !!opens.from }, now) ?? [] } : {}),
             ...(opens?.from ? { from: opens.from } : {}),
           };
           // Chosen by its first turn, and again by a person's turn once the
@@ -1103,7 +1124,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         // or not; the words may also name who started it, or its host.
         found = (await everyRow()).filter((e) => {
           const text = `${e.title} ${e.startedBy ?? ownerOf(e.id) ?? ""} ${hostOfSession(e.id) ?? ""}`.toLowerCase();
-          return words.every((w) => text.includes(w)) && (!q.about || e.about === q.about);
+          return words.every((w) => text.includes(w)) && (!q.about || nodesOf(e.about).includes(q.about));
         });
       } else {
         const idx = await readJson<{ conversations: Record<string, ConversationEntry> }>(viewerFile(keyOf(by)));
@@ -1113,7 +1134,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         isTeam = new Set(team.map((e) => e.id));
         found = [...Object.values(mine), ...team]
           // The ones about a node, archived or not: a lookup, not the inbox.
-          .filter((e) => (q.about ? e.about === q.about : q.archived ? e.archived : !e.archived))
+          .filter((e) => (q.about ? nodesOf(e.about).includes(q.about) : q.archived ? e.archived : !e.archived))
           .filter((e) => words.every((w) => e.title.toLowerCase().includes(w)));
       }
       const rows = found.sort((a, b) => cursor(b).localeCompare(cursor(a))).filter((e) => !q.before || cursor(e) < q.before);
@@ -1185,13 +1206,27 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       for (let i = page.length - 1; i >= 0; i--) {
         turns.push({ turn: start + i, ...reads[i]!, proposals: (byTurn.get(i) ?? []).map(briefOf) });
       }
+      const about = liveLinks(rec.about);
       return {
         conversation,
+        ...(about.length ? { about } : {}),
         participants: [...new Set(rec.turns.map((t) => t.by).filter((b): b is string => !!b))],
         turns,
         ...(start > 0 ? { next: start } : {}),
         rev: rec.rev,
       };
+    },
+
+    async link(q, by) {
+      const rec = await recordOf(q.session);
+      if (!rec || (by.viewer && !canRead(rec, by.viewer))) throw notFound(q.session);
+      const out = await mutate(q.session, (r) => {
+        const about = r && changeLinks(r.about, q, by);
+        if (!r || !about) return false;
+        r.about = about;
+        return r;
+      });
+      return liveLinks(out?.about);
     },
 
     async update(q, by) {

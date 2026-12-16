@@ -1,6 +1,8 @@
 # Work about a node: a chat or a job linked to any node
 
-Status (2026-12-15): proposed, not ruled.
+Status (2026-12-16): ruled (below, "Rulings"); strut's side built — the
+links, the steps, the reads, `opens`, Jamie's pill (this PR). The canvas's
+side (section 6) is stakwork/strut-canvas's work, not started.
 
 Written against strut `main` @016dcff9 and stakwork/strut-canvas `main`
 @4d84f7c.
@@ -84,8 +86,10 @@ about?: Array<{
 `about/link { node, chat? | job?, why? }` and `about/unlink { node, chat? |
 job? }`, both `effect: "write"`, granted like any step.
 
-- **A chat:** one the run's person may read. **A job:** any job here, as
-  `job/list` lists every job.
+- **Who:** a page's own call is its viewer's link; any other run's is its
+  workflow's (`auto`), as a scheduled pass is.
+- **A chat:** a person's, one they may read; a workflow's run, any chat
+  (ruling 1). **A job:** any job here, as `job/list` lists every job.
 - **Linking what a person removed:** a person may (they changed their
   mind). A workflow run may not, and the step answers why (story 2).
 - **Linking a link that exists** changes nothing.
@@ -112,7 +116,8 @@ opens: [Initiative, Milestone, Feature]
 
 The app is then opened on one with `input: node=<ref_id>`. That is
 Knowledge's word, and the canvas already reads `node`. Strut takes `opens`
-from the active versions of the apps here. With no app for the type, `open`
+from the live versions of the apps here (when two open one type, the first
+by name: no install time is at hand to pick the last installed). With no app for the type, `open`
 is Knowledge (`?app=strut/knowledge&input=node=<ref_id>`, the link Jamie
 already makes in `lib/jobs.ts`).
 
@@ -156,7 +161,22 @@ and every canvas name in strut.
 
 No graph schema entry: the links live in the records, not the graph.
 
-## Open questions, each with a default
+## Rulings (2026-12-16)
+
+1. **An automatic pass links jobs AND chats**, as `upkeep` does today: it
+   keeps reading every person's chat titles (`StrutChat`), and `about/link`
+   lets a workflow's run link any chat.
+2. **A page granted `conversation/list` lists its viewer's own chats**
+   (rows, never turns; never `everyone`).
+3. **The canvas copies its existing links once**, then drops the fields
+   (package work). `unlinked_work` becomes removals, so the pass keeps
+   leaving them out.
+4. **"Start new chat" opens Jamie** on a new chat about the card
+   (`?app=strut/jamie&input=about%3D<ref_id>`); Jamie links it at its first
+   message.
+5. Two apps that open one type: the first by name (above).
+
+## Open questions as first written, each with a default
 
 1. **Does an automatic pass link people's chats?** Today `upkeep` reads
    every person's chats from the graph and links them. Default: a pass

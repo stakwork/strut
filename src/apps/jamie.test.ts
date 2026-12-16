@@ -33,7 +33,7 @@ import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverIte
 import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
-import { canvasGoalLink, goalStatusDot, goalsForJob, goalsForThread, parseChatSessions, parseGoalNode, parseStringList } from "./jamie/src/lib/goals.js";
+import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
 import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, foldEarlier, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
 
@@ -1343,72 +1343,23 @@ describe("strut/jamie — the pure parts", () => {
     }
   });
 
-  it("goals: parses chats/jobs JSON, filters removed cards, matches thread & job, and builds canvas deep links", () => {
-    assert.deepEqual(parseStringList('["job-1", "job-2", "job-1", " "]'), ["job-1", "job-2"]);
-    assert.deepEqual(parseStringList("not-json"), []);
-    assert.deepEqual(
-      parseChatSessions(JSON.stringify([{ session: "s-1", title: "A" }, { session: "s-2" }, { session: "s-1" }, "s-3"])),
-      ["s-1", "s-2", "s-3"],
-    );
-    assert.deepEqual(parseChatSessions("{bad"), []);
+  it("a chat's and its jobs' linked nodes: each once, the chat's first, named by type and name", () => {
+    const n = (node: string, o: Record<string, unknown> = {}) => ({ node, by: "alice", at: "t", open: `?app=x&input=node%3D${node}`, ...o });
+    const chat = [n("f1", { type: "Feature", name: "Passkey login", why: "linked by hand" })];
+    const job = [n("f1", { type: "Feature", name: "Passkey login", by: "acme/upkeep" }), n("m1", { type: "Milestone", name: "Sign-in" })];
+    assert.deepEqual(nodesOnce(chat, undefined, job).map((x) => [x.node, x.why]), [["f1", "linked by hand"], ["m1", undefined]]);
+    assert.equal(nodeLabel(job[1]!), "Milestone: Sign-in");
+    assert.equal(nodeLabel(n("c1", { name: "Billing" })), "Billing");
+    assert.equal(nodeLabel(n("bare")), "bare");
+  });
 
-    const feat = parseGoalNode(
-      {
-        ref_id: "ref-feat",
-        node_type: "Feature",
-        name: "Reverse Navigation",
-        properties: { status: "active", chats: JSON.stringify([{ session: "chat-1" }]), jobs: JSON.stringify(["job-1"]) },
-      },
-      "Feature",
-    )!;
-    const milestone = parseGoalNode(
-      {
-        ref_id: "ref-ms",
-        node_type: "Milestone",
-        name: "M1: Two-Way Links",
-        properties: { status: "planned", blocked: true, jobs: JSON.stringify(["job-1", "job-2"]) },
-      },
-      "Milestone",
-    )!;
-    const init = parseGoalNode(
-      {
-        ref_id: "ref-init",
-        node_type: "Initiative",
-        name: "Canvas Goal Links",
-        properties: { status: "done", chats: JSON.stringify([{ session: "chat-1" }]) },
-      },
-      "Initiative",
-    )!;
-    const removed = parseGoalNode(
-      {
-        ref_id: "ref-old",
-        node_type: "Feature",
-        name: "Removed Feature",
-        properties: { status: "active", removed_at: 1700000000000, chats: JSON.stringify([{ session: "chat-1" }]) },
-      },
-      "Feature",
-    );
-    assert.equal(removed, null);
-    assert.equal(milestone.blocked, true);
-
-    assert.deepEqual(
-      goalsForThread([init, milestone, feat], "chat-1", ["job-1"]).map((g) => g.ref_id),
-      ["ref-feat", "ref-init", "ref-ms"],
-    );
-    assert.deepEqual(
-      goalsForJob([init, milestone, feat], "job-1").map((g) => g.ref_id),
-      ["ref-feat", "ref-ms"],
-    );
-    assert.deepEqual(goalsForJob([init, milestone, feat], "job-999"), []);
-
-    assert.equal(goalStatusDot("active", false).label, "Active");
-    assert.equal(goalStatusDot("active", true).label, "Blocked");
-    assert.equal(goalStatusDot("done", false).label, "Done");
-    assert.equal(goalStatusDot("dropped", false).label, "Dropped");
-    assert.equal(goalStatusDot("planned", false).label, "Planned");
-
-    assert.equal(canvasGoalLink("ref-feat"), "?app=stadeum/canvas/canvas&input=focus%3Dref-feat");
-    assert.equal(canvasGoalLink("a/b", { open: "tab" }), "?app=stadeum/canvas/canvas&input=focus%3Da%252Fb&open=tab");
+  it("knows no app's node types: the pill reads the chat's and job's links, never every card", async () => {
+    const src = join(JAMIE_DIR, "src");
+    const files = ["hooks.ts", "components/Thread.tsx", "components/JobCard.tsx", "components/NodePill.tsx"];
+    for (const f of files) {
+      const text = await readFile(join(src, f), "utf-8");
+      assert.doesNotMatch(text, /stadeum\/canvas|Initiative|Milestone|"Feature"/, `${f} names no app's node types`);
+    }
   });
 });
 

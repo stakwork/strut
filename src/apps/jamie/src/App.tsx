@@ -2,7 +2,8 @@
 // conversations with the workspace's `orchestrator`, as Hive's org page
 // draws them (`ChatsLayout`): the chat list beside the thread. The page
 // opens on a new conversation; a row in the list or a deep link
-// (`?app=strut/jamie&input=session%3D…`) opens an earlier one. A
+// (`?app=strut/jamie&input=session%3D…`) opens an earlier one, and one with
+// `about=<ref_id>` a new one about that node, linked at its first message. A
 // first-party app (src/apps/tools.ts `firstPartyApp`): it acts with its
 // viewer's own rights. The thread always shows: wide, the list is docked
 // beside it and folds away (remembered per viewer); narrow — a phone, or a
@@ -23,7 +24,7 @@
 // themselves opens that way too, so their own address to it reloads. On one
 // person's strut (`solo`, STRUT_SOLO) there is no one else's: neither.
 import { useEffect, useRef, useState } from "react";
-import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
+import { useAppLink, useAppState, useHost, useStrutClient, useToolInput } from "@strut/kit";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { newConversationId, offersConnect } from "./lib/chat";
@@ -50,7 +51,8 @@ export default function App() {
   /** Read once at load, under Connect's own key: whether to offer it. */
   const connectOffered = offersConnect(useLinks(false).data);
   const viewer = list.data?.viewer;
-  const input = useToolInput<{ session?: string }>();
+  const input = useToolInput<{ session?: string; about?: string }>();
+  const client = useStrutClient();
   const host = useHost();
   const link = useAppLink();
   /** The conversation whose link the page last opened itself: when the host
@@ -67,6 +69,9 @@ export default function App() {
   const [everyone, setEveryone] = useState(false);
   /** A new conversation's id, before its first turn makes it one. */
   const [draft, setDraft] = useState<string | null>(null);
+  /** The node a new conversation is about (a link's `about`): linked once
+   *  its first turn makes it one. */
+  const [draftAbout, setDraftAbout] = useState<string | null>(null);
   const narrow = useNarrow();
   /** Wide: the person folded the list away. */
   const [listHidden, setListHidden] = useAppState<boolean>("chatsHidden", false);
@@ -87,6 +92,15 @@ export default function App() {
     }
   }, [input?.session]);
 
+  // A link about a node opens a new conversation about it.
+  useEffect(() => {
+    if (!input?.about || !viewer) return;
+    setActive("");
+    setDraft(newConversationId(viewer));
+    setDraftAbout(input.about);
+    setEveryone(false);
+  }, [input?.about, viewer]);
+
   // Nothing open: a new conversation. An earlier one opens only when the
   // person picks it or a link names it.
   useEffect(() => {
@@ -103,6 +117,7 @@ export default function App() {
   const [linkOffer, setLinkOffer] = useState<Offer>(null);
   const open = (id: string, job?: string, asReader = false) => {
     setDraft(null);
+    setDraftAbout(null);
     setActive(id);
     setEveryone(asReader);
     follow(id);
@@ -113,6 +128,7 @@ export default function App() {
   const newChat = () => {
     if (!viewer) return;
     setDraft(newConversationId(viewer));
+    setDraftAbout(null);
     setEveryone(false);
     follow(null);
     setDrawer(false);
@@ -164,6 +180,8 @@ export default function App() {
               {...(list.data?.admin && !list.data.solo ? { onReadAsAdmin: () => setEveryone(true) } : {})}
               {...(focusJob ? { focusJob } : {})}
               onStarted={(id) => {
+                if (draftAbout) void client.run("about/link", { node: draftAbout, chat: id }).catch(() => undefined);
+                setDraftAbout(null);
                 setDraft(null);
                 setActive(id);
                 setEveryone(false);

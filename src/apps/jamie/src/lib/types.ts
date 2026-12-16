@@ -272,8 +272,24 @@ export interface TurnDetails {
 }
 
 /** `conversation/get`. */
+/** A node a chat or a job is linked to, as conversation/get and job/get name it. */
+export interface AboutView {
+  node: string;
+  type?: string;
+  name?: string;
+  status?: string;
+  why?: string;
+  by: string;
+  auto?: true;
+  at: string;
+  /** Opens the node in the app that shows it. */
+  open: string;
+}
+
 export interface ConversationView {
   conversation: ConversationListItem;
+  /** The nodes it is linked to. */
+  about?: AboutView[];
   participants: string[];
   /** Newest first. */
   turns: ConversationTurn[];
@@ -300,6 +316,8 @@ export interface LedgerClaim {
 /** `job/get`: what the cards read. */
 export interface JobView {
   job: string;
+  /** The nodes it is linked to. */
+  about?: AboutView[];
   title?: string;
   workflow?: string;
   busy?: unknown;

@@ -16,6 +16,7 @@ grants:
     - conversation/get
     - conversation/update
     - conversation/fork
+    - about/link
     - account/link
     - account/links
     - account/unlink
