@@ -687,7 +687,8 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     });
   }
 
-  /** USES_STEP → every custom step the version references; DEPENDS_ON →
+  /** USES_STEP → every step type the version references (core, lib and
+   *  custom: one hop from a type to the versions that use it); DEPENDS_ON →
    *  every workflow its subflow steps call. Only targets that exist are
    *  linked (the graph pays off in "which workflows use step X"). */
   private async linkVersionDeps(versionRef: string, yamlStr: string): Promise<void> {
