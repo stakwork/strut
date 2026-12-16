@@ -54,6 +54,9 @@ export interface StrutSchema {
    *  node of the type. jarvis-typed nodes carry the same mark on their
    *  Schema node, which the resolver reads (plans/semantic-search.md §4). */
   embed?: false;
+  /** `false`: an untyped search (no `type` and no `domains`) leaves this
+   *  type's nodes out; a search that names the type or its domain finds them. */
+  untyped_search?: false;
   icon: string;
   shape: string;
   primary_color: string;
@@ -326,6 +329,30 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
   },
   {
     ...base,
+    type: "StrutWorkflowStep",
+    key_spec: "strutworkflowstep-workflow_name-content_hash-step_path",
+    exact_key: true,
+    index: ["step_id", "step_type", "workflow_name"],
+    embed: false,
+    untyped_search: false,
+    title_key: "step_id",
+    description_key: "step_type",
+    type_description: "One step instance inside a strut workflow version",
+    attributes: {
+      workflow_name: "string",
+      content_hash: "string",
+      step_id: "string",
+      step_path: "string",
+      step_type: "string",
+      step_version: "?string",
+      step_index: "int",
+      when_gate: "?boolean",
+      parent_step_id: "?string",
+      config_json: "?string",
+    },
+  },
+  {
+    ...base,
     type: "StrutStep",
     key_spec: "strutstep-step_type",
     exact_key: true,
@@ -333,9 +360,10 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
     vector_index: ["input_schema", "output_schema"],
     title_key: "step_type",
     description_key: "description",
-    type_description: "A published strut step type (custom tier)",
+    type_description: "A strut step type (core, lib, or custom tier)",
     attributes: {
       step_type: "string",
+      tier: "?string",
       description: "?string",
       publisher: "?string",
       active_version: "?string",
@@ -729,6 +757,10 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   { edge: "ACTIVE_VERSION", source: "StrutStep", target: "StrutStepVersion" },
   { edge: "USES_STEP", source: "StrutWorkflowVersion", target: "StrutStep" },
   { edge: "DEPENDS_ON", source: "StrutWorkflowVersion", target: "StrutWorkflow" },
+  { edge: "FIRST_STEP", source: "StrutWorkflowVersion", target: "StrutWorkflowStep" },
+  { edge: "NEXT", source: "StrutWorkflowStep", target: "StrutWorkflowStep" },
+  { edge: "STEP_TYPE", source: "StrutWorkflowStep", target: "StrutStep" },
+  { edge: "HAS_CHILD_STEP", source: "StrutWorkflowStep", target: "StrutWorkflowStep" },
   // Apps (plans/apps.md §1.3): a version's grants name the workflows it reads and launches.
   { edge: "VERSION_OF", source: "StrutAppVersion", target: "StrutApp" },
   { edge: "ACTIVE_VERSION", source: "StrutApp", target: "StrutAppVersion" },

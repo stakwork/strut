@@ -67,9 +67,17 @@ describe("ladybug ontology: the seed", { skip: tb.skip }, () => {
     const step = (await b.schemas.schema("StrutStep"))!;
     assert.equal(step.isStrut, true);
     assert.equal(step.exact_key, true);
+    assert.equal(step.attributes["tier"], "?string");
     assert.deepEqual(step.vector_index, []);
     assert.deepEqual(step.domainLabels, ["Domain_strut"]);
     assert.equal(step.attributes["weight"], undefined);
+    const wfStep = (await b.schemas.schema("StrutWorkflowStep"))!;
+    assert.equal(wfStep.isStrut, true);
+    assert.equal(wfStep.exact_key, true);
+    assert.equal(wfStep.embed, false);
+    assert.equal((await b.schemaSource.schemaRow("StrutWorkflowStep"))!.props["untyped_search"], false);
+    assert.equal(wfStep.attributes["step_index"], "int");
+    assert.equal(wfStep.attributes["when_gate"], "?boolean");
     assert.equal((await b.schemas.schema("StrutWorkflow"))!.attributes["name"], "string", "a Strut type keeps its required name");
     assert.equal(await b.schemas.resolveType("StrutToolCall"), null, "the types the seed leaves out stay out");
     assert.equal(await b.schemas.resolveType("Schema"), null, "Schema is not a type a node is written as");

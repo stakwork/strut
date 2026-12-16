@@ -24,6 +24,7 @@ import {
   liftFactsOverEnds,
   linkedClause,
   overfetch,
+  readPast,
   parseLinks,
   pyRound,
   rankHits,
@@ -607,7 +608,7 @@ for (const tb of testBackends()) {
 
     it("ontology: listSchemas and getSchema mirror jarvis's shapes", { skip: neoOnly("the Schema meta-graph with Thing") }, async () => {
       const { schemas, edges } = await reader.listSchemas();
-      assert.equal(schemas.length, 23, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person) and dictation's (Lingo, Mishearing)");
+      assert.equal(schemas.length, 24, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person) and dictation's (Lingo, Mishearing)");
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
       assert.equal(run["parent"], "Thing");
@@ -622,7 +623,7 @@ for (const tb of testBackends()) {
       assert.ok(edges.some((e) => e.edge_type === "ACCESSED" && e.target_type === "Thing"));
 
       const only = await reader.listSchemas({ domains: ["STRUT"] });
-      assert.equal(only.schemas.length, 14);
+      assert.equal(only.schemas.length, 15);
       assert.ok(only.edges.every((e) => e.source_type !== "Thing" && e.target_type !== "Thing"), "Thing is outside the domain and not a wildcard");
       assert.ok(!only.edges.some((e) => e.edge_type === "ACCESSED" || e.edge_type === "CHILD_OF"));
       assert.ok(only.edges.some((e) => e.edge_type === "IN_RUN"));
@@ -640,9 +641,9 @@ for (const tb of testBackends()) {
       assert.equal(await reader.getSchema("Nope"), null);
     });
 
-    it("ontology: the registry's twenty types and twenty-four edges, in jarvis's shapes", { skip: neo && "ladybug only" }, async () => {
+    it("ontology: the registry's twenty-one types and twenty-eight edges, in jarvis's shapes", { skip: neo && "ladybug only" }, async () => {
       const { schemas, edges } = await reader.listSchemas();
-      assert.deepEqual(schemas.map((s) => s.type).sort(), ["Check", "Claim", "Concept", "EdgeText", "Evidence", "Lingo", "Merge", "Mishearing", "Person", "StrutApp", "StrutAppVersion", "StrutArtifact", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion", "StrutWorkflow", "StrutWorkflowVersion", "TestCase"]);
+      assert.deepEqual(schemas.map((s) => s.type).sort(), ["Check", "Claim", "Concept", "EdgeText", "Evidence", "Lingo", "Merge", "Mishearing", "Person", "StrutApp", "StrutAppVersion", "StrutArtifact", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion", "StrutWorkflow", "StrutWorkflowStep", "StrutWorkflowVersion", "TestCase"]);
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
       assert.equal(run["parent"], "Thing");
@@ -655,7 +656,11 @@ for (const tb of testBackends()) {
       assert.equal(concept["domain"], undefined);
       assert.equal(concept["key_spec"], "concept-name");
       assert.equal(concept.attributes["file"], "?string");
-      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 24);
+      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 28);
+      assert.ok(edges.some((e) => e.edge_type === "FIRST_STEP" && e.source_type === "StrutWorkflowVersion" && e.target_type === "StrutWorkflowStep"));
+      assert.ok(edges.some((e) => e.edge_type === "NEXT" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutWorkflowStep"));
+      assert.ok(edges.some((e) => e.edge_type === "STEP_TYPE" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutStep"));
+      assert.ok(edges.some((e) => e.edge_type === "HAS_CHILD_STEP" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "LAUNCHED" && e.source_type === "Person" && e.target_type === "StrutRun"));
       assert.ok(edges.some((e) => e.edge_type === "STARTED" && e.source_type === "Person" && e.target_type === "StrutJob"));
       assert.ok(edges.some((e) => e.edge_type === "CHILD_OF" && e.source_type === "Concept" && e.target_type === "Concept"));
@@ -665,7 +670,7 @@ for (const tb of testBackends()) {
       assert.ok(edges.some((e) => e.edge_type === "IN_RUN" && e.source_type === "StrutProposal" && e.target_type === "StrutRun"));
 
       const only = await reader.listSchemas({ domains: ["STRUT"] });
-      assert.equal(only.schemas.length, 10);
+      assert.equal(only.schemas.length, 11);
       assert.ok(only.edges.every((e) => e.source_type.startsWith("Strut") && e.target_type.startsWith("Strut")));
 
       const single = await reader.getSchema("strutrun");
@@ -716,6 +721,21 @@ describe("index routing + typed over-fetch (pure)", () => {
     ks.length = 0;
     await overfetch(10, async (k) => (ks.push(k), []), { start: 2, growth: 3, maxK: 100 });
     assert.deepEqual(ks, [20, 60, 100]);
+  });
+  it("readPast reads at cap, and wider only while left-out nodes took places on a full page", async () => {
+    const ks: number[] = [];
+    const page = (hits: number, leftOut: number, full: boolean) => ({ hits: Array.from({ length: hits }, (_, i) => i), leftOut, full });
+    assert.equal((await readPast(120, async (k) => (ks.push(k), page(40, 0, false)))).length, 40);
+    assert.deepEqual(ks, [120], "nothing left out: one read at cap, as a search that leaves nothing out");
+    ks.length = 0;
+    await readPast(120, async (k) => (ks.push(k), page(40, 3, false)));
+    assert.deepEqual(ks, [120], "left out, but the index had no more: one read");
+    ks.length = 0;
+    assert.equal((await readPast(120, async (k) => (ks.push(k), page(k >= 480 ? 120 : 5, 115, true)))).length, 120);
+    assert.deepEqual(ks, [120, 480], "a page the left-out nodes filled is read again, wider, until cap stay");
+    ks.length = 0;
+    await readPast(120, async (k) => (ks.push(k), page(0, k, true)));
+    assert.deepEqual(ks, [120, 480, 1920, 2000], "never past the ceiling");
   });
 });
 
@@ -1240,7 +1260,7 @@ for (const tb of testBackends()) {
       const { default: step } = await import("../steps/lib/graph/get-ontology.js");
       const out = (await step.run({}, { services: { graph: b } } as never)) as { node_types: Record<string, Array<{ type: string; untyped_search?: false }>> };
       const marked = Object.values(out.node_types).flat().filter((t) => t.untyped_search === false).map((t) => t.type).sort();
-      assert.deepEqual(marked, ["Snippet", "SubSnippet"]);
+      assert.deepEqual(marked, ["Snippet", "StrutWorkflowStep", "SubSnippet"]);
     });
 
     it("a type that shares a domain with types that stay is dropped after the read", async () => {
@@ -1249,6 +1269,23 @@ for (const tb of testBackends()) {
       if (b.kind === "neo4j") await b.bolt.run(`CALL db.awaitIndexes(60)`);
       assert.deepEqual(await found("zebra quartz fragment", { limit: 1 }), [note]);
       assert.deepEqual(await found("zebra quartz fragment", { types: ["Fragment"], limit: 1 }), [fragment]);
+      if (b.kind === "neo4j") {
+        // The one fragment the read met cost nothing: one read of each index, at cap.
+        const read: string[] = [];
+        const restore = spyReads(b, read);
+        try {
+          assert.deepEqual(await found("zebra quartz", { limit: 1 }), [note]);
+        } finally {
+          restore();
+        }
+        assert.ok(read.length > 0 && new Set(read).size === read.length, read.join(", "));
+      }
+    });
+
+    it("reads past a page the left-out nodes fill", async () => {
+      await b.nodes.writeMany(Array.from({ length: 130 }, (_, i) => ({ type: "Fragment", data: { name: `zebra quartz fragment ${i}` } })));
+      if (b.kind === "neo4j") await b.bolt.run(`CALL db.awaitIndexes(60)`);
+      assert.deepEqual(await found("zebra quartz fragment", { limit: 1 }), [note]);
     });
 
     it("takes effect at the next search, both ways, with nothing rewritten", async () => {

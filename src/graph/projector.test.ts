@@ -432,7 +432,7 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
     );
     assert.equal(await count("StrutRun"), 1);
     assert.equal(await edges("EXECUTED"), 1);
-    assert.equal(await edgeCount(backend), 3, "VERSION_OF + ACTIVE_VERSION from the publish, EXECUTED from the projection — nothing else");
+    assert.equal(await edgeCount(backend), 4, "VERSION_OF + ACTIVE_VERSION + FIRST_STEP from the publish, EXECUTED from the projection — nothing else");
     const chats = new MemoryChatStore();
     await chats.createChat({ id: "c1", title: "Deliver", model: "claude" });
     await chats.appendMessages("c1", [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }]);

@@ -61,6 +61,7 @@ import {
   isExactQuery,
   liftFactsOverEnds,
   overfetch,
+  readPast,
   parseLinks,
   pyRound,
   refIdOf,
@@ -84,6 +85,7 @@ import {
   type ReadScope,
   type SchemaEnvelope,
   type SearchParams,
+  type PastRead,
   type SearchResult,
   untypedOut,
 } from "../search.js";
@@ -574,35 +576,39 @@ export class LadybugReader implements GraphReader {
     if (linked) clauses.push(linked);
     // An untyped search leaves out the types that say `untyped_search:
     // false` (`untypedOut`): the vector half never reads them (a projected
-    // graph without them), the keyword half drops them after its read.
+    // graph without them), the keyword half drops them after its read and
+    // reads wider only when they took places on the page (`readPast`).
     const out = types ? null : untypedOut((await this.engine.schemaSource.ontology()).schemas.map((s) => ({ type: s.type, ...s.props })));
-    if (out) {
-      clauses.push("NOT node.node_type IN $untyped_out");
-      base["untyped_out"] = out.types;
-    }
+    if (out) base["untyped_out"] = out.types;
     const vecGraph = out && this.opts.embedder ? await this.untypedGraph(out.types) : "Node";
     // Every other filter is a WHERE after the index's top-k (one index, no
     // routing), so any filter widens both halves.
     const widen = Boolean(types || excludeRe || linked || this.scope || notBranch);
-    const widenFts = widen || Boolean(out);
     const widenVec = widen || (Boolean(out) && vecGraph === "Node");
-    const filter = clauses.join(" AND ");
+    const kept = clauses.join(" AND ");
+    const filter = out ? `${kept} AND NOT node.node_type IN $untyped_out` : kept;
     const cap = fetchLimit(limit, skip);
     const warnings: string[] = [];
     const layer = retrieverLayer(warnings);
     const asHit = (r: Row): Hit => ({ node: hitNode(r["node"]), raw_score: Number(r["score"]) });
     const pnode = await this.project("node");
 
-    const runFts = async (terms: string, conjunctive: boolean, k: number): Promise<Hit[]> => {
+    const runFts = async (terms: string, conjunctive: boolean, k: number): Promise<PastRead<Hit>> => {
       const rows = await this.engine.query(
         `CALL QUERY_FTS_INDEX('Node', 'node_fts', $q, conjunctive := $conjunctive, top := $k)
-         WITH node, score WHERE ${filter}
-         RETURN ${pnode} AS node, score`,
+         WITH node, score WHERE ${kept}
+         RETURN ${pnode} AS node, score${out ? ", node.node_type IN $untyped_out AS left_out" : ""}`,
         { ...base, q: terms, conjunctive, k },
       );
-      return rows.map(asHit);
+      const hits = rows.filter((r) => r["left_out"] !== true).map(asHit);
+      return { hits, leftOut: rows.length - hits.length, full: rows.length >= k };
     };
-    const nodeFts = (terms: string, conjunctive: boolean) => (widenFts ? overfetch(cap, (k) => runFts(terms, conjunctive, k)) : runFts(terms, conjunctive, cap));
+    const nodeFts = async (terms: string, conjunctive: boolean): Promise<Hit[]> =>
+      widen
+        ? overfetch(cap, async (k) => (await runFts(terms, conjunctive, k)).hits)
+        : out
+          ? readPast(cap, (k) => runFts(terms, conjunctive, k))
+          : (await runFts(terms, conjunctive, cap)).hits;
 
     // Facts, through their search rows, unless the search asks for nodes of
     // some types (`type`, `domains`, `linked` say what a node is; a fact is none).
