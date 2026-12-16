@@ -16,7 +16,9 @@ import { kitForTests } from "../test-util/app-kit.js";
 import { keySignIn, publicAppToken, setEnv, stepCall } from "../test-util/public-door.js";
 import { WorkspaceManager } from "../workspace.js";
 import { loadYaml } from "../yaml.js";
-import { copiedManifest, createPeerPages, identityIn, PEER_PAGE_CHECK_MS, relayed, type PeerPagesDeps } from "./peer-pages.js";
+import { existsSync } from "node:fs";
+import { UPLOADS_DIR, UPLOAD_PART_BYTES } from "../ai/attachments.js";
+import { copiedManifest, createPeerPages, identityIn, PEER_PAGE_CHECK_MS, relayed, uploadsNamed, withUploads, type PeerPagesDeps } from "./peer-pages.js";
 
 const isRecord = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -74,6 +76,23 @@ describe("the copy's app.yaml", () => {
     assert.equal(relayed(relay, "run/launch", { workflow: "nightly" }), false);
     assert.equal(relayed(relay, "stakwork/client/next", {}), false);
     assert.equal(relayed(relay, "graph/search", {}), false);
+  });
+
+  it("finds every file a call names by an upload, wherever it is, and names theirs in its place", () => {
+    const config = {
+      workflow: "wf",
+      attachments: [{ name: " big.pdf ", upload: "u1" }, { name: "small.txt", data: "aGk=" }, { name: "again.pdf", upload: "u1" }],
+      photo: { name: "page.jpg", mediaType: "image/jpeg", upload: "u2" },
+      // Not a file: no name, or bytes beside the id.
+      note: { upload: "u3" },
+      both: { name: "x", upload: "u4", data: "aGk=" },
+    };
+    assert.deepEqual([...uploadsNamed(config)], [["u1", "big.pdf"], ["u2", "page.jpg"]]);
+    const moved = withUploads(config, new Map([["u1", "t1"], ["u2", "t2"]])) as typeof config;
+    assert.deepEqual(moved.attachments.map((a) => ("upload" in a ? a.upload : a.data)), ["t1", "aGk=", "t1"]);
+    assert.equal(moved.photo.upload, "t2");
+    assert.deepEqual([moved.note, moved.both], [{ upload: "u3" }, { name: "x", upload: "u4", data: "aGk=" }]);
+    assert.equal(config.photo.upload, "u2", "the call as sent is left as it was");
   });
 
   it("reads their identity off their document", () => {
@@ -386,6 +405,64 @@ describe("a linked box's work page, served to a worker here", () => {
     assert.match((await call(worker.token, "bco/scan/other")).error ?? "", /not granted to this app/);
     assert.match((await call(worker.token, "bco/client/next")).error ?? "", /not granted to this app/);
     assert.match((await call(worker.token, "run/launch", { workflow: "elsewhere" })).error ?? "", /not granted to this app/);
+  });
+
+  /** How many calls of `type` B's copy of the app took, as its monitor counts them. */
+  const callsThere = async (type: string): Promise<number> => {
+    const usage = (await (await there.app.request("/apps/scan/usage", { headers: auth })).json()) as { types: Array<{ type: string; calls: number }> };
+    return usage.types.find((t) => t.type === type)?.calls ?? 0;
+  };
+  const ranThere = async (runId: string) => {
+    for (let i = 0; i < 400; i++) {
+      const s = await there.store.getRunSummary("title-check", runId);
+      if (s && s.status !== "running") return s;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`title-check ${runId} did not end on their box`);
+  };
+
+  it("a launch of their workflow with a file over 10 MB sends the file to their box in parts, and their run reads the same bytes", async () => {
+    const worker = await keySignIn(req);
+    const bytes = Buffer.alloc(UPLOAD_PART_BYTES + 1024 * 1024);
+    for (let i = 0; i < bytes.length; i += 4096) bytes.writeUInt32BE(i, i);
+    // The page sends it in parts here, as the kit's fileData does: app/upload runs on our box.
+    let upload: string | undefined;
+    for (let at = 0; at < bytes.length; at += UPLOAD_PART_BYTES) {
+      const part = await call(worker.token, "app/upload", { ...(upload ? { upload } : {}), at, data: bytes.subarray(at, at + UPLOAD_PART_BYTES).toString("base64") });
+      assert.equal(part.error, undefined);
+      upload = part.result!["upload"] as string;
+    }
+    assert.ok(existsSync(join(UPLOADS_DIR, upload!)));
+    const partsBefore = await callsThere("app/upload");
+    const launched = await call(worker.token, "run/launch", { workflow: "title-check", input: { page: 1 }, attachments: [{ name: "thesis.pdf", mediaType: "application/pdf", upload }] });
+    assert.equal(launched.error, undefined);
+    const runId = launched.result!["runId"] as string;
+    assert.equal((await ranThere(runId)).status, "success");
+    assert.ok(Buffer.from(await there.services.artifacts!.read(runId, "attachments/thesis.pdf")).equals(bytes), "their run has the same bytes");
+    // It went there in two parts, through their own app/upload; the call took ours.
+    assert.equal((await callsThere("app/upload")) - partsBefore, 2);
+    assert.equal(existsSync(join(UPLOADS_DIR, upload!)), false);
+  });
+
+  it("a launch with a file inside the call is relayed as it is", async () => {
+    const worker = await keySignIn(req);
+    const partsBefore = await callsThere("app/upload");
+    const launched = await call(worker.token, "run/launch", { workflow: "title-check", input: { page: 2 }, attachments: [{ name: "note.txt", data: Buffer.from("page two").toString("base64") }] });
+    assert.equal(launched.error, undefined);
+    const runId = launched.result!["runId"] as string;
+    assert.equal((await ranThere(runId)).status, "success");
+    assert.equal(Buffer.from(await there.services.artifacts!.read(runId, "attachments/note.txt")).toString(), "page two");
+    assert.equal(await callsThere("app/upload"), partsBefore, "nothing sent in parts");
+  });
+
+  it("refuses a relayed call naming an upload this box does not have, and sends their box nothing", async () => {
+    const worker = await keySignIn(req);
+    const [partsBefore, launchesBefore] = [await callsThere("app/upload"), await callsThere("run/launch")];
+    for (const upload of ["A".repeat(24), "not-an-upload"]) {
+      const refused = await call(worker.token, "run/launch", { workflow: "title-check", input: { page: 3 }, attachments: [{ name: "x.pdf", upload }] });
+      assert.match(refused.error ?? "", /step_run refused: run\/launch \(x\.pdf\): no upload/);
+    }
+    assert.deepEqual([await callsThere("app/upload"), await callsThere("run/launch")], [partsBefore, launchesBefore]);
   });
 
   it("their box down: the page and its worker calls still work here, and only the relayed calls fail", async () => {
