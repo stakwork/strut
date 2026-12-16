@@ -104,6 +104,28 @@ export function buildRawOntology(
     }
   }
 
+  // If schemas reference a root parent (e.g. Thing on LadybugDB) that the backend
+  // omitted from node_types, synthesize it in ungrouped so the root hierarchy is shown.
+  for (const s of [...schemas]) {
+    if (s.parent && !seen.has(s.parent)) {
+      seen.add(s.parent);
+      domainSet.add("ungrouped");
+      schemas.push({
+        type: s.parent,
+        domain: "ungrouped",
+        description: s.parent === "Thing" ? "The highest-level root type in the ontology hierarchy." : "",
+        parent: null,
+        count: counts.get(s.parent) ?? 0,
+        system: isSystemType(s.parent),
+        deleted: false,
+        untypedSearch: false,
+        attributes: {},
+        inheritedAttributes: {},
+        raw: { type: s.parent, domain: null, attributes: {}, inherited_attributes: {} },
+      });
+    }
+  }
+
   schemas.sort((a, b) => a.type.localeCompare(b.type));
   const edges = (payload.edges ?? []).filter((e) => e && e.edge_type && e.source_type && e.target_type);
   return {

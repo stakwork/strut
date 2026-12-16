@@ -482,7 +482,7 @@ describe("strut/knowledge: unfiltered raw ontology and graph layout", () => {
     }
   });
 
-  it("flows same-depth schemas left-to-right along directed relationships when no root schema is present", () => {
+  it("synthesizes a missing Thing root on the far left and flows child layers rightward along directed relationships", () => {
     const flatPayload = {
       domains: ["strut"],
       node_types: {
@@ -505,6 +505,10 @@ describe("strut/knowledge: unfiltered raw ontology and graph layout", () => {
     const data = buildRawOntology(flatPayload);
     const graph = layoutOntologyGraph(data.schemas, data.edges);
     const byId = new Map(graph.nodes.map((n) => [n.id, n]));
+    assert.ok(byId.has("Thing"), "Thing root is synthesized when referenced by parent");
+    assert.equal(byId.get("Thing")!.depth, 0);
+    assert.ok(byId.get("Thing")!.x + byId.get("Thing")!.width < byId.get("StrutApp")!.x, "Thing sits on the far left of its children");
+    assert.ok(graph.edges.some((e) => e.inheritance && e.source === "StrutApp" && e.target === "Thing"), "CHILD_OF link connects StrutApp to Thing");
     assert.ok(byId.get("StrutApp")!.x < byId.get("StrutAppVersion")!.x, "StrutApp sits left of StrutAppVersion");
     assert.ok(byId.get("StrutAppVersion")!.x < byId.get("StrutWorkflow")!.x, "StrutAppVersion sits left of StrutWorkflow");
     assert.ok(byId.get("StrutWorkflow")!.x < byId.get("StrutWorkflowVersion")!.x, "StrutWorkflow sits left of StrutWorkflowVersion");
