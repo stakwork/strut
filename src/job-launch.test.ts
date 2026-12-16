@@ -422,6 +422,21 @@ describe("job/start and job/continue", () => {
     assert.equal(posts.filter((p) => p.workflow === "builder").length, 0, "the builder workflow never ran");
   });
 
+  it("a card's next turn (run/launch with `job`) carries the job's kind and coding agent from its newest turn, as continue does; what it names stands", async () => {
+    const { strut, store, settle } = await boot();
+    const runs = strut.services.runs!;
+    const by = { actor: "owner" };
+    const sent = async (input: Record<string, unknown>, title?: string) => {
+      const { runId } = await runs.launch({ workflow: "job", job: "card-job", ...(title ? { title } : {}), input }, by);
+      await settle("job", runId);
+      const start = (await store.getRunStart("job", runId)) as { input?: Record<string, unknown> } | null;
+      return start?.input;
+    };
+    assert.deepEqual(await sent({ prompt: "plan it", kind: "Plan", agent: "claude", model: "opus" }, "Plan"), { prompt: "plan it", kind: "Plan", agent: "claude", model: "opus" });
+    assert.deepEqual(await sent({ prompt: "[prd] Go on" }), { prompt: "[prd] Go on", kind: "Plan", agent: "claude", model: "opus" }, "the card's Go on: the job's kind, agent and model");
+    assert.deepEqual(await sent({ prompt: "build it", kind: "Code Change" }), { prompt: "build it", kind: "Code Change", agent: "claude", model: "opus" }, "a kind it names replaces the job's");
+  });
+
   it("model: a job runs on the model its turn picked — start and continue alike, a new pick reaching the job's next turn; a turn with no pick leaves the job on its own", async () => {
     const { launch, settle, until, toolOutput, store } = await boot();
     const ends = async (n: number) =>
