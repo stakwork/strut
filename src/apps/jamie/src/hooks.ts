@@ -11,7 +11,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { APP_STATE_STEP, filesData, useAppState, useStrutClient, type StrutClient } from "@strut/kit";
-import { draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, type Draft } from "./lib/chat";
+import { DEFAULT_EFFORT, draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, validEffort, type Draft } from "./lib/chat";
 import { GOAL_TYPES, parseGoalNode, type GoalCard, type RawGraphNode } from "./lib/goals";
 import { conversationJobIds } from "./lib/trace";
 import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
@@ -176,12 +176,35 @@ export function useAgentModels(names: readonly string[], read: (name: string) =>
 
 /** The viewer's model pick, remembered across their conversations
  *  (`useAppState`), and the model a turn sends with it now (`sentModel`).
- *  The composer's picker sets it; every turn the page launches — a message,
+ *  The composer's picker sets it and flushes at once so a quick close or
+ *  host tab switch never drops it; every turn the page launches — a message,
  *  and a job turn a card sends — runs on `sent`. */
 export function useModelPick(): { pick: string; set: (v: string) => void; sent: string } {
-  const [pick, set] = useAppState<string>("model", "");
+  const [pick, setPick, { flush }] = useAppState<string>("model", "");
   const models = useModels();
+  const set = useCallback(
+    (v: string) => {
+      setPick(v);
+      flush();
+    },
+    [setPick, flush],
+  );
   return { pick, set, sent: sentModel(pick, models.data) };
+}
+
+/** The viewer's reasoning effort pick, remembered across new conversations
+ *  (`useAppState`, key `"effort"`). Flushes immediately on change so reopening
+ *  Jamie always restores it. */
+export function useEffortPick(): { pick: string; set: (v: string) => void } {
+  const [raw, setPick, { flush }] = useAppState<string>("effort", DEFAULT_EFFORT);
+  const set = useCallback(
+    (v: string) => {
+      setPick(validEffort(v));
+      flush();
+    },
+    [setPick, flush],
+  );
+  return { pick: validEffort(raw), set };
 }
 
 /** How long typing pauses before a draft is kept: each write of the viewer's

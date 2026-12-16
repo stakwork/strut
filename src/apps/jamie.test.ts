@@ -25,7 +25,7 @@ import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, nextTurn, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -503,6 +503,19 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(effortLocked(false, 2), true, "fixed once a message was sent");
     assert.equal(effortLocked(false, undefined), true, "locked while it is read");
     assert.equal(effortLocked(false, 2, true), false, "open again once the prompt cache ran out");
+    // Remembered effort: validated against EFFORTS and used for new chats without overriding a locked chat's held effort.
+    assert.equal(validEffort("high"), "high");
+    assert.equal(validEffort("xhigh"), "xhigh");
+    assert.equal(validEffort("none"), DEFAULT_EFFORT, "unlisted value falls back to default");
+    assert.equal(validEffort(undefined), DEFAULT_EFFORT);
+    assert.equal(turnEffort("high", { draft: true, fixed: false, loaded: false }), "high", "new chat restores remembered effort");
+    assert.equal(turnEffort(undefined, { draft: true, fixed: false, loaded: false }), DEFAULT_EFFORT, "new chat with nothing saved uses default");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: true, loaded: false }), "xhigh", "draft just sent keeps remembered effort before view loads");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 0 }), "xhigh", "empty conversation uses remembered effort");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: true, loaded: true, turns: 2, held: "low" }), "low", "locked conversation shows its held effort");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: true, loaded: true, turns: 2 }), DEFAULT_EFFORT, "pre-effort locked conversation shows medium");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low" }), "low", "cache-expired conversation starts on its held effort");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low", override: "high" }), "high", "cache-expired conversation takes an explicit pick");
   });
 
   it("the prompt cache: expired once its time came, and a countdown to it", () => {

@@ -404,6 +404,30 @@ export const EFFORTS: ReadonlyArray<{ value: string; name: string }> = [
 /** A new conversation's, and the one a conversation from before efforts runs at. */
 export const DEFAULT_EFFORT = "medium";
 
+/** A remembered effort pick, kept when it is still one of `EFFORTS`, else `DEFAULT_EFFORT`. */
+export function validEffort(pick: unknown): string {
+  return typeof pick === "string" && EFFORTS.some((e) => e.value === pick) ? pick : DEFAULT_EFFORT;
+}
+
+/** What effort the composer shows and sends:
+ *  - a new chat (`draft`), a conversation with no turns yet (`turns === 0`),
+ *    or a draft just sent before its view loads (`!loaded`): an explicit pick
+ *    for this chat (`override`) if any, else the viewer's remembered default;
+ *  - a started conversation locked to its held effort (`fixed`): what the
+ *    conversation holds (`held`, else `DEFAULT_EFFORT` for one from before efforts);
+ *  - a started conversation whose prompt cache ran out (`!fixed`): an explicit
+ *    pick for this chat (`override`), else what the conversation held. */
+export function turnEffort(
+  remembered: unknown,
+  opts: { draft: boolean; fixed: boolean; loaded: boolean; turns?: number; held?: string; override?: string | null },
+): string {
+  const fallback = validEffort(remembered);
+  if (opts.draft || !opts.loaded || opts.turns === 0) return opts.override ? validEffort(opts.override) : fallback;
+  const conv = opts.held ? validEffort(opts.held) : DEFAULT_EFFORT;
+  if (opts.fixed) return conv;
+  return opts.override ? validEffort(opts.override) : conv;
+}
+
 /** The effort is a conversation's, chosen with its first message and held
  *  while its prompt cache is warm (strut holds it to that too): locked once
  *  it has a turn, and while an open conversation is still being read, until

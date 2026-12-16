@@ -447,9 +447,10 @@ function ModelPicker({
   );
 }
 
-/** The effort picker: how hard the model thinks, chosen per conversation
- *  before its first message, and again once its prompt cache ran out.
- *  Without `onChange` the conversation holds one: shown, locked. */
+/** The effort picker: how hard the model thinks, remembered per viewer
+ *  (`useAppState`) for new conversations, held per conversation while its
+ *  prompt cache is warm, and open again once that ran out. Without `onChange`
+ *  the conversation holds one: shown, locked. */
 function EffortPicker({ value, onChange }: { value: string; onChange?: (v: string) => void }) {
   const [open, setOpen] = useState(false);
   const name = EFFORTS.find((e) => e.value === value)?.name ?? value;

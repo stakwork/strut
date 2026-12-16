@@ -26,12 +26,12 @@ import { useAppState, useHost } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { DEFAULT_EFFORT, NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
+import { NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, turnEffort, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { goalsForThread } from "../lib/goals";
 import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns } from "../lib/trace";
 import type { ConversationTurn, WakeMark } from "../lib/types";
-import { useConversation, useConversationJobs, useFork, useLinkedGoals, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useConversation, useConversationJobs, useEffortPick, useFork, useLinkedGoals, useModelPick, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
@@ -150,17 +150,29 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   const running = newest && inFlight(newest.status) ? newest : undefined;
   const stopping = !!running && (stop.isPending || running.status === "cancelling" || stoppingRunId === running.runId);
   const unread = conv.view?.conversation.unread;
-  // The conversation's effort: picked before its first message, then its own
-  // while its prompt cache is warm, and open to a new pick once that ran out
-  // (never while a turn of it runs). Until the view loads, the pick stands
-  // (a chat just sent from a draft); unpicked, it is the conversation's.
+  // The conversation's effort: a new chat starts on the viewer's remembered
+  // effort (`useEffortPick`), then the conversation holds its own while its
+  // prompt cache is warm and opens to a new pick once that ran out (never
+  // while a turn of it runs). Picking an effort also updates the viewer's
+  // remembered default for future chats.
   const cacheExpiresAt = conv.view?.conversation.cacheExpiresAt;
   const cacheOut = useReached(cacheExpiresAt);
+  const { pick: rememberedEffort, set: setRememberedEffort } = useEffortPick();
   const [effortPick, setEffortPick] = useState<string | null>(null);
   useEffect(() => setEffortPick(null), [session]);
   const effortFixed = effortLocked(draft, conv.view?.conversation.turns, cacheOut && !running);
-  const held = conv.view?.conversation.reasoning ?? DEFAULT_EFFORT;
-  const effort = effortFixed && conv.view ? held : (effortPick ?? (conv.view ? held : DEFAULT_EFFORT));
+  const effort = turnEffort(rememberedEffort, {
+    draft,
+    fixed: effortFixed,
+    loaded: !!conv.view,
+    turns: conv.view?.conversation.turns,
+    held: conv.view?.conversation.reasoning,
+    override: effortPick,
+  });
+  const onEffortChange = (v: string) => {
+    if (!draft) setEffortPick(v);
+    setRememberedEffort(v);
+  };
 
   // Clear local stopping state once the run settles, and restore the prompt
   // into the composer when a user-stopped turn finishes cancelling.
@@ -423,7 +435,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
               disabled={!session}
               sending={send.isPending}
               onSend={onSend}
-              effort={{ value: effort, onChange: effortFixed ? undefined : setEffortPick }}
+              effort={{ value: effort, onChange: effortFixed ? undefined : onEffortChange }}
               started={started}
               running={running ? { stopping, onStop } : null}
               restore={restore}
