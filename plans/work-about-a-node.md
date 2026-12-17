@@ -1,8 +1,11 @@
 # Work about a node: a chat or a job linked to any node
 
-Status (2026-12-16): ruled (below, "Rulings"); strut's side built — the
-links, the steps, the reads, `opens`, Jamie's pill (this PR). The canvas's
-side (section 6) is stakwork/strut-canvas's work, not started.
+Status (2026-12-16): built, as ruled (below, "Rulings"). Strut's side (the
+links, the steps, the reads, `opens`, Jamie's pill) is stakwork/strut#1349,
+merged at 4668e2d1. The canvas's (section 6) is stakwork/strut-canvas#9,
+merged at 5073df31. A box takes that canvas only on a strut with #1349: an
+older strut refuses its `app.yaml` (`opens:`). Each card's links show in
+Jamie once the canvas's first hourly pass on the box has copied them.
 
 Written against strut `main` @016dcff9 and stakwork/strut-canvas `main`
 @4d84f7c.
@@ -130,20 +133,34 @@ and every canvas name in strut.
 
 ### 6. The canvas (stakwork/strut-canvas)
 
-- **The link picker** (`op.ts` `link_work` / `unlink_work`) calls
-  `about/link` / `about/unlink`.
+As built (strut-canvas#9):
+
+- **The link picker** lists the viewer's chats with `conversation/list`,
+  and links through a granted step of the package's own,
+  `stadeum/canvas/link { card, kind, id, unlink? }`, over `about/link` /
+  `about/unlink`, so the link is the viewer's. A page cannot call
+  `about/link` with a job itself (a page's `job` is moved into its app's
+  namespace), and a link made in the `ops` workflow would be the
+  workflow's. `op`'s `link_work` / `unlink_work` went.
 - **Implement** passes `about: <feature>` to `job/start`, and
-  `job-started` goes.
-- **`upkeep`'s link pass** (`link-apply.ts`, `link-candidates.ts`,
-  `upkeep-scope.ts`) calls `about/link` with `why`, and reads removed links
-  in place of `unlinked_work`.
-- **The card's Work tab** (`work.ts`, `Build.tsx`, `read.ts`) reads
-  `conversation/list { about }` and `job/list { about }`.
-- **No step reads `StrutChat` nodes any more** (`linkable.ts`, `work.ts`,
-  `threads.ts`, `upkeep-scope.ts`).
+  `job-started` went.
+- **`upkeep`'s link pass** calls `about/link` with the judge's `why`, as
+  the pass. A link a person removed is refused by strut and skipped.
+- **`links-copy`**, the pass's new first step, copies each card's `jobs`
+  and `chats` into links and its `unlinked_work` into removals, then drops
+  the fields (ruling 3). The copied links are the pass's own, including
+  ones a person had made.
+- **The card's Work tab** reads `conversation/list { about }` and
+  `job/list { about }`.
+- **Only `upkeep` still reads `StrutChat` nodes**, for every chat's title
+  (ruling 1). The picker and the threads no longer do.
 - **`app.yaml`** says `opens: [Initiative, Milestone, Feature]`.
-- **The `jobs`, `chats` and `unlinked_work` fields** leave the package's
-  node types (question 3).
+- **The `jobs`, `chats` and `unlinked_work` fields** left the package's
+  node types. A deployed graph keeps them declared (an update only adds
+  attributes) after the copy has dropped the values.
+- **A chat started in the canvas's own docked Jamie** is no longer linked
+  to the focused card: it lives in the app's space, with no record to link
+  (question 4).
 
 ## Tests
 
@@ -208,6 +225,10 @@ No graph schema entry: the links live in the records, not the graph.
   records later.
 - **Knowledge listing the chats and jobs about a node.** Section 3's
   lookups allow it; it is not built here.
+- **Unlinking a removed card's work.** A removed card keeps its links, so
+  Jamie can still show it. A removal can be undone, and a workflow's run
+  may not re-link what it unlinked, so Restore would lose the links; and a
+  workflow finds only its own viewer's chats about a card.
 - **`StrutChat` nodes and `graph/find`.** The canvas's reads suggest any
   page granted `graph/find` can read every person's chat titles. To check
   apart from this plan.
