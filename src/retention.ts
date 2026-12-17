@@ -7,8 +7,11 @@
  *
  * `retain: 1h` keeps a finished run's log for a window; `retain: { runs: 20 }`
  * keeps the newest 20 finished runs'. Past that a run's `events.jsonl` and
- * run directory go and its summary stays, with `parts.log.evictedAt`. Never touched:
- * running or waiting runs, runs whose artifacts another run references, and
+ * run directory go and its summary stays, with `parts.log.evictedAt`. With no
+ * archive its files (`artifacts/<runId>/`) go too, for good (`removeFiles`);
+ * with one they already leave this disk one by one (src/artifacts-archive.ts).
+ * Never touched: running or waiting runs, kept runs, runs whose artifacts
+ * another run references (its files are what the reference names), and
  * anything outside the workflow keys. Claim evidence does not hold a run: the
  * Evidence nodes keep their verdict and content, and a re-verify of an
  * evicted run skips it (`unknown-run`), so a checked workflow is evicted too
@@ -124,6 +127,10 @@ export interface RetentionDeps {
    *  settles when the bucket answers and rejects with why not: a sweep it
    *  rejects archives and evicts nothing. */
   archive?: { check(): Promise<void>; bytesPerSweep?: number };
+  /** Deletes a run's files (`artifacts/<runId>/`) for good. Given only with no
+   *  archive: the sweep then calls it for every run whose log it evicts, and
+   *  for a run evicted before that still holds files. */
+  removeFiles?: (runId: string) => Promise<void>;
   now?: () => number;
   intervalMs?: number;
 }
@@ -209,6 +216,15 @@ export function createRetention(deps: RetentionDeps): Retainer {
     }
     const refs = await artifactReferences(deps.store, names);
     const at = () => new Date(now()).toISOString();
+    /** A run's files go; one that cannot is said, and tried again next sweep. */
+    const removeFiles = async (id: string): Promise<void> => {
+      if (!deps.removeFiles) return;
+      try {
+        await deps.removeFiles(id);
+      } catch (err) {
+        console.warn(`[retention] could not remove the files of run ${id}: ${errorText(err)}`);
+      }
+    };
     let evicted = 0;
     const byWorkflow: string[] = [];
 
@@ -264,13 +280,19 @@ export function createRetention(deps: RetentionDeps): Retainer {
           crashed = true;
         }
         finished++;
-        if (logEvicted(s)) continue;
+        /** Held by a person or by another run's link to its files. */
+        const held = (s as { kept?: boolean }).kept || [...(refs.get(id) ?? [])].some((by) => by !== id);
+        if (logEvicted(s)) {
+          // Its files, when they outlived the log: evicted by an older strut,
+          // or held by a reference that is gone since.
+          if (!held) await removeFiles(id);
+          continue;
+        }
         const restoredAt = s.parts?.log?.restoredAt;
         const due = "runs" in policy ? finished > policy.runs : now() - Date.parse(s.finishedAt) > policy.windowMs;
         const stays =
           !due ||
-          (s as { kept?: boolean }).kept ||
-          [...(refs.get(id) ?? [])].some((by) => by !== id) ||
+          held ||
           // A log a read just restored: left a day, whatever the policy.
           (restoredAt !== undefined && now() - Date.parse(restoredAt) <= RESTORED_KEEP_MS);
         if (stays) {
@@ -278,12 +300,15 @@ export function createRetention(deps: RetentionDeps): Retainer {
           if (archive && !crashed && !s.parts?.log?.archive) later.push({ name, id, s });
           continue;
         }
-        const held = await hold(name, id, s);
-        if (!held) continue;
+        const inBucket = await hold(name, id, s);
+        if (!inBucket) continue;
         // A dead run resumed by hand while its log was uploaded is not dead.
         if (archive && crashed && deps.isLive?.(name, id)) continue;
-        const fallback = crashed ? (held.archive ? withPart(s, "log", { archive: held.archive }) : s) : undefined;
-        if (await deps.store.evictRun(name, id, at(), fallback)) evicted++;
+        const fallback = crashed ? (inBucket.archive ? withPart(s, "log", { archive: inBucket.archive }) : s) : undefined;
+        if (await deps.store.evictRun(name, id, at(), fallback)) {
+          evicted++;
+          await removeFiles(id);
+        }
       }
       if (evicted > before) byWorkflow.push(`${name} ${evicted - before}`);
     }

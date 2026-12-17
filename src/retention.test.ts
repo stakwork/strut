@@ -1,13 +1,16 @@
 import { mock, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, stat, utimes } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { z } from "zod";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseRetention, formatRetention, createRetention, fleetRetentionFromEnv } from "./retention.js";
 import { FileRunStore, MemoryRunStore, type RunStore } from "./store.js";
-import { flowFromYaml, renderWorkflowYaml, assertValidWorkflowYaml } from "./workspace.js";
+import { flowFromYaml, renderWorkflowYaml, assertValidWorkflowYaml, WorkspaceManager } from "./workspace.js";
 import { validateWorkflowYaml } from "./validate.js";
-import { logEvicted, type RunSummary } from "./core.js";
+import { defineStep, logEvicted, type RunSummary, type StepRegistry } from "./core.js";
+import { createStrut } from "./createStrut.js";
+import { fileArtifactsCapability } from "./capabilities.js";
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-11-14T12:00:00Z");
@@ -243,4 +246,130 @@ test("STRUT_RETENTION is the fleet default, STRUT_RUN_RETENTION its first name",
     warn.mock.restore();
   }
   assert.match(String(warn.mock.calls[0]?.arguments[0]), /ignoring STRUT_RETENTION="soon"/);
+});
+
+// ── A run's files (artifacts/<runId>/) go with its log when there is no archive ──
+
+/** A run's files on disk, with the capability strut wires by default. */
+async function runFiles() {
+  const root = await mkdtemp(join(tmpdir(), "ret-files-"));
+  const files = fileArtifactsCapability(root);
+  const has = (id: string) => stat(join(root, id)).then(() => true, () => false);
+  return { root, files, has, removeFiles: (id: string) => files.removeRun!(id) };
+}
+
+for (const [label, make] of [["memory", async () => new MemoryRunStore() as RunStore], ["file", async () => new FileRunStore(await mkdtemp(join(tmpdir(), "ret-"))) as RunStore]] as const) {
+  test(`files (${label}): an evicted run's files go with its log; kept, referenced, recent, waiting and in-flight runs keep theirs`, async () => {
+    const store = await make();
+    const f = await runFiles();
+    await seed(store, "1", summary("1", 5));
+    await seed(store, "2", summary("2", 5, { kept: true } as never));
+    await seed(store, "3", summary("3", 5)); // what 6 delivers
+    await seed(store, "4", summary("4", 0.5)); // inside the window
+    await seed(store, "6", summary("6", 0.2, { output: { artifacts: [{ id: "report", url: "/artifacts/3/report.md" }] } }));
+    await seed(store, "7", summary("7", 10, { status: "waiting" }));
+    await store.append("w", "8", { type: "run.start", ts: new Date(NOW - 20 * HOUR).toISOString(), runId: "8" } as never); // in flight
+    for (const id of ["1", "2", "3", "4", "6", "7", "8"]) await f.files.write(id, "out/report.md", `run ${id}`);
+    assert.equal(await sweeper(store, "1h", undefined, { isLive: (_w, id) => id === "8", removeFiles: f.removeFiles }).sweep(), 1);
+    assert.equal(logEvicted(await store.getRunSummary("w", "1")), true);
+    assert.equal(await f.has("1"), false);
+    for (const id of ["2", "3", "4", "6", "7", "8"]) assert.equal(await f.has(id), true, id);
+    assert.equal(Buffer.from(await f.files.read("3", "out/report.md")).toString(), "run 3");
+  });
+
+  test(`files (${label}): a run evicted before its files went with it loses them on the next sweep, unless something holds them`, async () => {
+    const store = await make();
+    const f = await runFiles();
+    const at = new Date(NOW - HOUR).toISOString();
+    await store.finalize("w", "1", { ...summary("1", 5), parts: { log: { evictedAt: at } } });
+    await store.finalize("w", "2", { ...summary("2", 5), parts: { log: { evictedAt: at } } });
+    await seed(store, "9", summary("9", 0.1, { output: { url: "/artifacts/2/x.txt" } }));
+    for (const id of ["1", "2"]) await f.files.write(id, "x.txt", id);
+    assert.equal(await sweeper(store, "1h", undefined, { removeFiles: f.removeFiles }).sweep(), 0); // no log evicted this time
+    assert.equal(await f.has("1"), false);
+    assert.equal(await f.has("2"), true);
+  });
+
+  test(`files (${label}): a crashed run's files go with it; a remover that fails is said and evicts the rest`, async () => {
+    const store = await make();
+    const f = await runFiles();
+    await seed(store, "1", summary("1", 5));
+    await seed(store, "2", summary("2", 5));
+    for (const id of ["1", "2"]) await f.files.write(id, "x.txt", id);
+    const warn = mock.method(console, "warn", () => {});
+    const log = mock.method(console, "log", () => {});
+    let n: number;
+    try {
+      const removeFiles = async (id: string) => {
+        if (id === "2") throw new Error("disk says no");
+        await f.removeFiles(id);
+      };
+      n = await sweeper(store, "1h", undefined, { removeFiles }).sweep();
+    } finally {
+      warn.mock.restore();
+      log.mock.restore();
+    }
+    assert.equal(n, 2);
+    assert.equal(await f.has("1"), false);
+    assert.equal(await f.has("2"), true);
+    assert.deepEqual(warn.mock.calls.map((c) => c.arguments[0]), ["[retention] could not remove the files of run 2: disk says no"]);
+  });
+}
+
+test("files: no remover (an archive, or a host's own capability without removeRun) leaves every file", async () => {
+  const store = new MemoryRunStore();
+  const f = await runFiles();
+  await seed(store, "1", summary("1", 5));
+  await f.files.write("1", "x.txt", "1");
+  assert.equal(await sweeper(store, "1h").sweep(), 1);
+  assert.equal(await f.has("1"), true);
+});
+
+test("fileArtifactsCapability.removeRun deletes the run's folder alone, never what a link in it names, and is quiet when there is none", async () => {
+  const f = await runFiles();
+  const outside = await mkdtemp(join(tmpdir(), "ret-outside-"));
+  await writeFile(join(outside, "keep.txt"), "keep");
+  await f.files.write("1", "a/b.txt", "1");
+  await f.files.write("2", "b.txt", "2");
+  await symlink(outside, join(f.root, "1", "link"));
+  await f.files.removeRun!("1");
+  await f.files.removeRun!("never");
+  assert.equal(await f.has("1"), false);
+  assert.equal(await f.has("2"), true);
+  assert.equal(await readFile(join(outside, "keep.txt"), "utf-8"), "keep");
+  await assert.rejects(f.files.removeRun!("../2"), /invalid runId/);
+});
+
+test("through createStrut with no archive: the sweep takes an evicted run's files off the disk, and the run that links another's keeps both", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "ret-strut-"));
+  const note = defineStep({
+    type: "note",
+    input: z.object({ link: z.string().optional() }),
+    output: z.any(),
+    async run(cfg, ctx) {
+      await ctx.services.artifacts!.write(ctx.runId, "note.md", "hi");
+      return cfg.link ? { url: cfg.link } : { path: "note.md" };
+    },
+  });
+  const workspace = new WorkspaceManager(dir);
+  const strut = await createStrut({ workspace, registry: { note } as StepRegistry, serveUi: false, enableChat: false, autoResume: false, scheduler: false });
+  const log = mock.method(console, "log", () => {});
+  try {
+    await workspace.publishWorkflowByContent("notes", "name: notes\nretain: 1s\nsteps:\n  - id: a\n    type: note\n    config: { link: \"{{ input.link }}\" }\n");
+    const shared = await strut.run("notes", {});
+    const alone = await strut.run("notes", {});
+    await new Promise((r) => setTimeout(r, 1100)); // past `retain: 1s`
+    const linker = await strut.run("notes", { link: `/artifacts/${shared.runId}/note.md` });
+    const has = (id: string) => stat(join(dir, "artifacts", id, "note.md")).then(() => true, () => false);
+    assert.equal(await strut.retention.sweep(), 1);
+    assert.equal(logEvicted(await strut.store.getRunSummary("notes", alone.runId)), true);
+    assert.equal(await has(alone.runId), false);
+    assert.equal(await has(shared.runId), true);
+    assert.equal(await has(linker.runId), true);
+    assert.equal((await strut.app.request(`/artifacts/${shared.runId}/note.md`)).status, 200);
+  } finally {
+    log.mock.restore();
+    await strut.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });

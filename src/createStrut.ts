@@ -11402,14 +11402,16 @@ export async function createStrut<TServices = unknown>(
   let settleResume: () => void = () => {};
   const resumeSettled = new Promise<void>((resolve) => (settleResume = resolve));
   // With an archive a log is uploaded before it goes, and a workflow with
-  // no policy keeps its logs here for `ARCHIVE_LOCAL_WINDOW`.
+  // no policy keeps its logs here for `ARCHIVE_LOCAL_WINDOW`. With none, a
+  // run's files go with its log (its run files leave one by one otherwise).
+  const removeRunFiles = artifacts?.removeRun?.bind(artifacts);
   const retention = createRetention({
     store,
     isLive: (workflow, runId) => controllers.has(`${workflow}/${runId}`),
     resumeSettled,
     workspace,
     ...(fleetRetention ? { fallback: fleetRetention.retention } : archive ? { fallback: ARCHIVE_LOCAL_WINDOW } : {}),
-    ...(archive ? { archive: { check: () => checkArchive(archive) } } : {}),
+    ...(archive ? { archive: { check: () => checkArchive(archive) } } : removeRunFiles ? { removeFiles: removeRunFiles } : {}),
   });
   if (archive) {
     // Said once at boot, when the bucket has answered or refused.

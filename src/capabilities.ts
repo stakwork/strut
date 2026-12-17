@@ -536,6 +536,11 @@ export interface ArtifactsCapability {
    *  that is not there is not an error. Optional: a host's own capability
    *  may lack it, and a caller then removes the file under `dir`. */
   remove?(runId: string, relPath: string): Promise<void>;
+  /** Delete ALL of a run's files from this disk for good: what run retention
+   *  calls when it evicts a run with no archive bucket (src/retention.ts). A
+   *  run with no files is not an error. Optional: a host's own capability may
+   *  lack it, and its files then stay. */
+  removeRun?(runId: string): Promise<void>;
 }
 
 /** Reject run ids / relative paths that could escape the RUN's directory
@@ -604,6 +609,10 @@ export function fileArtifactsCapability(root: string): ArtifactsCapability {
     },
     async remove(runId, relPath) {
       await rm(pathInside(artifactPath(root, runId), artifactPath(root, runId, relPath)), { force: true });
+    },
+    async removeRun(runId) {
+      // The run's folder itself: `rm` removes a link inside it, never what it names.
+      await rm(artifactPath(root, runId), { recursive: true, force: true });
     },
   };
 }
