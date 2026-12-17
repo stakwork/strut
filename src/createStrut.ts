@@ -105,6 +105,7 @@ import { applyScreenshots, screenshotsProblem, type ScreenshotEntry } from "./ap
 import { shotProblem } from "./steps/lib/app/look.js";
 import { buildProvenance } from "./provenance.js";
 import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, listEntryOf, matchesRunFilter, runsPage, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
+import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
 import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
 import { isFirstParty, type AppRef, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
@@ -3970,6 +3971,23 @@ export async function createStrut<TServices = unknown>(
     }))),
   );
 
+  /** `value` from the run as `by` reads it: every secret its steps made
+   *  (`StepDef.secretOutput`) blanked, unless `by` launched the run
+   *  (src/run-secrets.ts `launchedBy`). `events`: the log, when the caller read it. */
+  const asReadBy = async <T>(workflow: string, runId: string, by: { actor?: string; app?: { name: string } } | undefined, value: T, events?: RunEvent[]): Promise<T> => {
+    const log = events ?? (await store.getRunEvents(workflow, runId).catch(() => [] as RunEvent[]));
+    const secrets = runSecrets(log, registry);
+    return secrets.size && !launchedBy(log, by) ? blankSecrets(value, secrets) : value;
+  };
+  /** Who reads a run over HTTP, for its secrets: undefined for the
+   *  deployment key's equal, who reads them all; else the request's actor,
+   *  who reads them in a run they launched (`asReadBy`). */
+  const httpReader = async (c: Context): Promise<{ actor?: string } | undefined> => {
+    if ((await scopeOf(c)) === "full") return undefined;
+    const actor = await resolveActor(c);
+    return actor ? { actor } : {};
+  };
+
   // A page of the workflow's runs, newest first: `?limit=` (50, at most 500)
   // after `?before=<runId>`, the last row of the page before (`runsPage`).
   // A workflow on a swarm has thousands of runs, and each row is a summary
@@ -3977,16 +3995,20 @@ export async function createStrut<TServices = unknown>(
   app.get("/workflows/:name/runs", async (c) => {
     const name = c.req.param("name");
     const page = runsPage(await store.listRuns(name), { limit: c.req.query("limit"), before: c.req.query("before") });
-    const runs = await Promise.all(page.map(async (runId) =>
-      (await store.getRunSummary(name, runId)) ??
-        { runId, workflow: name, status: liveStatus(name, runId), ...liveJob(controllers.get(`${name}/${runId}`)) }));
+    const reader = await httpReader(c);
+    const runs = await Promise.all(page.map(async (runId) => {
+      const summary = await store.getRunSummary(name, runId);
+      if (!summary) return { runId, workflow: name, status: liveStatus(name, runId), ...liveJob(controllers.get(`${name}/${runId}`)) };
+      return reader ? asReadBy(name, runId, reader, summary) : summary;
+    }));
     return c.json(runs);
   });
 
   app.get("/workflows/:name/runs/:runId", async (c) => {
     const { name, runId } = c.req.param();
+    const reader = await httpReader(c);
     const summary = await store.getRunSummary(name, runId);
-    if (summary) return c.json(summary);
+    if (summary) return c.json(reader ? await asReadBy(name, runId, reader, summary) : summary);
     // No run.json — in-flight, or orphaned before finalize (crash/restart).
     // The event log is durable per-step, so serve a summary reconstructed
     // from it (`partial: true` is the discriminator) instead of a 404: a
@@ -3996,7 +4018,7 @@ export async function createStrut<TServices = unknown>(
     if (!partial) {
       return c.json({ error: `Run "${runId}" not found for workflow "${name}"` }, 404);
     }
-    return c.json(partial);
+    return c.json(reader ? await asReadBy(name, runId, reader, partial, events) : partial);
   });
 
   /** An event as the run read endpoints serve it: an agent session (can be
@@ -4022,7 +4044,9 @@ export async function createStrut<TServices = unknown>(
       const held = (await store.getRunSummary(name, runId))?.parts?.log?.archive;
       if (held) return c.json({ error: `The log of run ${runId} of "${name}" is in a run archive (${held.key}), and this strut has no archive configured (STRUT_ARCHIVE_S3_BUCKET)` }, 503);
     }
-    return c.json(events.map((e) => withTranscriptLink(name, e)));
+    const served = events.map((e) => withTranscriptLink(name, e));
+    const reader = await httpReader(c);
+    return c.json(reader ? await asReadBy(name, runId, reader, served, events) : served);
   });
 
   // A run's declared deliverables (plans/jobs.md §3), resolved as the run
@@ -4076,7 +4100,9 @@ export async function createStrut<TServices = unknown>(
   app.get("/workflows/:name/runs/:runId/transcripts/:path{.+}", async (c) => {
     const { name, runId, path } = c.req.param();
     const t = await readTranscript(name, runId, path, c.req.query("full") === "1");
-    return "error" in t ? c.json({ error: t.error }, 404) : c.json(t.messages);
+    if ("error" in t) return c.json({ error: t.error }, 404);
+    const reader = await httpReader(c);
+    return c.json(reader ? await asReadBy(name, runId, reader, t.messages) : t.messages);
   });
 
   // Reattach to a run (live or completed) — SSE tail of its event log.
@@ -4095,6 +4121,15 @@ export async function createStrut<TServices = unknown>(
     if (!Number.isInteger(skip) || skip < 0) {
       return c.json({ error: "skip must be a non-negative integer" }, 400);
     }
+    // Anyone but the deployment key's equal and the run's launcher reads its
+    // secrets blanked (`asReadBy`), the ones made before `skip` too. Who
+    // launched it is known from `run.start`, once the log has it.
+    const reader = await httpReader(c);
+    const before = reader ? await store.getRunEvents(name, runId).catch(() => [] as RunEvent[]) : [];
+    const secrets = secretsReader(registry);
+    for (const e of before) secrets.see(e);
+    let launcher = !reader || launchedBy(before, reader);
+    const blank = <T>(v: T): T => (launcher ? v : blankSecrets(v, secrets.secrets));
     return streamSSE(c, async (stream) => {
       const ac = new AbortController();
       stream.onAbort(() => ac.abort());
@@ -4112,14 +4147,16 @@ export async function createStrut<TServices = unknown>(
         // the controller before the 202 that names the run.
         live: () => controllers.has(`${name}/${runId}`),
       })) {
-        await stream.writeSSE({ data: JSON.stringify(withTranscriptLink(name, event)) });
+        if (reader && event.type === "run.start") launcher = launchedBy([event], reader);
+        secrets.see(event);
+        await stream.writeSSE({ data: JSON.stringify(blank(withTranscriptLink(name, event))) });
       }
       if (ac.signal.aborted) return;
       const summary = await store.getRunSummary(name, runId);
       const result = summary
         ? { runId, status: summary.status, output: summary.output, error: summary.error }
         : { runId, status: liveStatus(name, runId) };
-      await stream.writeSSE({ event: "done", data: JSON.stringify(result) });
+      await stream.writeSSE({ event: "done", data: JSON.stringify(blank(result)) });
     });
   });
 
@@ -11218,7 +11255,7 @@ export async function createStrut<TServices = unknown>(
         const summary = await store.getRunSummary(q.workflow, q.runId);
         if (summary) {
           const artifacts = (await artifactRefs(q.runId, summary.output, summary.job).catch(() => undefined)) ?? [];
-          return { ...summary, artifacts };
+          return asReadBy(q.workflow, q.runId, by, { ...summary, artifacts });
         }
         // In flight: hold while the caller's wait lasts, then answer with the
         // partial summary the log gives (the route's rule, `partial: true`).
@@ -11232,13 +11269,13 @@ export async function createStrut<TServices = unknown>(
           continue;
         }
         const partial = summarizeFromEvents(q.workflow, q.runId, events, liveStatus(q.workflow, q.runId));
-        return partial ? { ...partial, partial: true } : null;
+        return partial ? asReadBy(q.workflow, q.runId, by, { ...partial, partial: true }, events) : null;
       }
     },
     async events(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) return [];
       const events = await store.getRunEvents(q.workflow, q.runId);
-      return capEvents(events.map((e) => withTranscriptLink(q.workflow, e)), q.skip);
+      return asReadBy(q.workflow, q.runId, by, capEvents(events.map((e) => withTranscriptLink(q.workflow, e)), q.skip), events);
     },
     async launch(q, by) {
       const { flow, scoped } = await openFlow(q.workflow, by);
@@ -11365,12 +11402,12 @@ export async function createStrut<TServices = unknown>(
       if (!(await openRun(q.workflow, q.runId, by)).visible) throw new Error(`Run "${q.runId}" not found for workflow "${q.workflow}"`);
       const t = await readTranscript(q.workflow, q.runId, q.path, !!q.full);
       if ("error" in t) throw new Error(t.error);
-      return { path: q.path, ...capTranscript(t.messages as RunTranscript["messages"]), ...(t.full ? { full: true as const } : {}) };
+      return asReadBy(q.workflow, q.runId, by, { path: q.path, ...capTranscript(t.messages as RunTranscript["messages"]), ...(t.full ? { full: true as const } : {}) });
     },
     async provenance({ workflow, runId, ...subject }, by) {
       if (!(await openRun(workflow, runId, by)).visible) return null;
       const events = await store.getRunEvents(workflow, runId);
-      return events.length ? buildProvenance(events, subject) : null;
+      return events.length ? asReadBy(workflow, runId, by, buildProvenance(events, subject), events) : null;
     },
   };
   if (!(services as Record<string, unknown>)["runs"]) (services as Record<string, unknown>)["runs"] = runsCap;

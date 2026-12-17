@@ -439,6 +439,23 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
     assert.deepEqual((await projectChats(backend, chats)).chats, 0);
   });
 
+  it("a secret a step made for the run's launcher (StepDef.secretOutput) reads blanked in the graph, wherever the run copied it", async () => {
+    const hash = (await ws.getWorkflowHash(WF))!;
+    const secret = `tok-${"f".repeat(32)}`;
+    for (const e of [
+      ev(0, "run.start", WF, { input: {}, workflowHash: hash }),
+      ev(1, "step.start", `${WF}/mint`, { stepType: "test/mint", input: {} }),
+      ev(2, "step.end", `${WF}/mint`, { stepType: "test/mint", output: { token: secret }, secretOutput: ["token"] }),
+      ev(3, "run.end", WF, { output: { link: `https://x.example/?t=${secret}` } }),
+    ]) await store.append(WF, RUN, e);
+    await store.finalize(WF, RUN, {
+      runId: RUN, workflow: WF, startedAt: ts(0), finishedAt: ts(3), durationMs: 3000, status: "success", input: {}, output: { link: `https://x.example/?t=${secret}` },
+    });
+    assert.equal((await projectRuns(backend, store, { workflows: [WF] })).runs, 1);
+    const rows = await backend.query(`MATCH ${d().node("r", "StrutRun")} RETURN r.output_preview AS o`);
+    assert.equal(rows[0]?.["o"], '{"link":"https://x.example/?t=[secret]"}');
+  });
+
   it("projects runs into StrutRun / StrutAgentSession / StrutToolCall with IN_RUN, IN_SESSION, EXECUTED edges", neoOnly("agent sessions, tool calls and ACCESSED are not in the file"), async () => {
     const hash = (await ws.getWorkflowHash(WF))!;
     for (const e of sampleEvents(hash)) await store.append(WF, RUN, e);

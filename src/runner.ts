@@ -1426,6 +1426,7 @@ async function executeStep(
         path,
         stepType: baseType(step.type),
         output,
+        ...secretOutputOf(exec, step.type),
         durationMs,
         ...markers,
         ...(failedSpend ? addSpend(failedSpend, markers) : {}),
@@ -1712,6 +1713,7 @@ async function executeLoop(
       path: iterPath,
       stepType: baseType(rawBody.type),
       output: current,
+      ...secretOutputOf(exec, rawBody.type),
       durationMs: Date.now() - startTime,
       iteration: i,
       ...markersOf(current),
@@ -1853,6 +1855,7 @@ async function executeForeach(
       path: iterPath,
       stepType: baseType(rawBody.type),
       output,
+      ...secretOutputOf(exec, rawBody.type),
       durationMs: Date.now() - startTime,
       iteration: i,
       ...markersOf(output),
@@ -1927,6 +1930,13 @@ async function parkedIteration(exec: Exec, iterPath: string, body: Step, iterati
     }
     throw err;
   }
+}
+
+/** The output fields a step's type declares a secret for whoever started
+ *  the run (`StepDef.secretOutput`), for its `step.end`: by name alone. */
+function secretOutputOf(exec: Exec, type: string): { secretOutput?: readonly string[] } {
+  const fields = exec.registry[baseType(type)]?.secretOutput;
+  return fields?.length ? { secretOutput: fields } : {};
 }
 
 /** A step's input as its run events keep it: the fields its def names in

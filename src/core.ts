@@ -67,6 +67,12 @@ export interface StepDef<
    *  `"[redacted]"` in their place (src/runner.ts). For a value a person
    *  typed that no log may hold — `secret/add`'s `value`. */
   redact?: readonly string[];
+  /** Output fields that are a SECRET the step made for whoever started the
+   *  run: a token a device or a camera connects with. The run's log keeps
+   *  them; the run's launcher and the deployment key read them, and anyone
+   *  else who reads the run gets `"[secret]"` wherever one appears, in a
+   *  later step that copied it too (src/run-secrets.ts `blankSecrets`). */
+  secretOutput?: readonly string[];
   /** For a step an agent's `approve:` gates (src/proposals.ts): a proposal
    *  of it waits for every proposal of the step `step` not yet applied
    *  (pending, being applied, failed) whose input `when` returns true for —
@@ -762,6 +768,11 @@ export interface RunEvent {
   stepType?: string;
   input?: unknown;
   output?: unknown;
+  /** On a `step.end`: the output fields its step's type declares a secret
+   *  for whoever started the run (`StepDef.secretOutput`), by name — never
+   *  the values. What lets any reader of the log blank them
+   *  (src/run-secrets.ts `runSecrets`). */
+  secretOutput?: readonly string[];
   error?: { message: string; stack?: string };
   durationMs?: number;
   iteration?: number;
@@ -1354,6 +1365,8 @@ export interface AnyStepDef {
   effect?: StepEffect;
   /** Config fields its run events never keep (see `StepDef.redact`). */
   redact?: readonly string[];
+  /** Output fields only the run's launcher reads (see `StepDef.secretOutput`). */
+  secretOutput?: readonly string[];
   /** Which pending proposals one of its own waits for (see `StepDef.after`). */
   after?: { step: string; when: (cfg: any, input: unknown) => boolean };
   /** The person's card's title and summary (see `StepDef.describe`). */

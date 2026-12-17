@@ -83,6 +83,7 @@
  * are written with the backend's dialect helpers (`engine.ts`).
  */
 import type { AccessedNode, RunEvent, RunSummary } from "../core.js";
+import { blankSecrets, runSecrets } from "../run-secrets.js";
 import { executedWorkflowHash } from "../journal.js";
 import { countUsage, stepTypeOfRunKey, type RunStore } from "../store.js";
 import type { ChatMeta, ChatStore, StoredMessage } from "../chat-store.js";
@@ -898,7 +899,11 @@ export async function projectRun(
   people?: PeopleReader,
 ): Promise<string | null> {
   const { namespace: ns, dialect: d } = backend;
-  const [events, summary] = await Promise.all([store.getRunEvents(workflow, runId), store.getRunSummary(workflow, runId)]);
+  const [raw, rawSummary] = await Promise.all([store.getRunEvents(workflow, runId), store.getRunSummary(workflow, runId)]);
+  // Whoever reads the graph reads the run as anyone but its launcher does:
+  // a secret a step made for the launcher blanked (src/run-secrets.ts).
+  const secrets = runSecrets(raw);
+  const [events, summary] = [blankSecrets(raw, secrets), blankSecrets(rawSummary, secrets)];
   const p = projectRunEvents(workflow, runId, events, summary);
   if (!p) return null;
 
