@@ -472,3 +472,52 @@ export function conversationTraceSummary(nodes: readonly ConversationTraceNode[]
 
   return { turns, jobs: jobIds.size, runs, durationMs, tokens, cost, modelCalls, errors, live };
 }
+
+export type TraceFilter = "all" | "errors" | "concepts" | "jobs";
+
+export interface LoadedRunMeta {
+  errors: number;
+  retries: number;
+  model?: string;
+  reasoning?: string;
+}
+
+/** Check whether a trace node (or any descendant) matches the active filter pill and search query. */
+export function matchesTraceNode(
+  node: ConversationTraceNode,
+  filter: TraceFilter,
+  query: string,
+  metaByRun: Readonly<Record<string, LoadedRunMeta>> = {},
+): boolean {
+  const q = query.trim().toLowerCase();
+  const meta = metaByRun[node.run.runId];
+  const hasError =
+    node.run.status === "error" ||
+    Boolean(node.turnData?.error) ||
+    (meta?.errors ?? 0) > 0 ||
+    (meta?.retries ?? 0) > 0 ||
+    node.claims.some((c) => c.status === "refuted");
+  const rawConcepts = node.turnData?.concepts ?? node.jobView?.runs.find((r) => r.runId === node.run.runId)?.concepts;
+  const concepts = conceptsReadBy(rawConcepts);
+  const hasConcepts = concepts.length > 0;
+  const isJob = Boolean(node.run.job);
+
+  const selfMatchesFilter =
+    filter === "all" ||
+    (filter === "errors" && hasError) ||
+    (filter === "concepts" && hasConcepts) ||
+    (filter === "jobs" && isJob);
+
+  const selfMatchesSearch =
+    !q ||
+    (node.run.prompt ?? "").toLowerCase().includes(q) ||
+    (node.run.jobTitle ?? "").toLowerCase().includes(q) ||
+    node.run.workflow.toLowerCase().includes(q) ||
+    (node.turnData?.text ?? "").toLowerCase().includes(q) ||
+    concepts.some((c) => c.name.toLowerCase().includes(q)) ||
+    node.deliverables.some((d) => d.title.toLowerCase().includes(q)) ||
+    node.claims.some((c) => c.text.toLowerCase().includes(q));
+
+  if (selfMatchesFilter && selfMatchesSearch) return true;
+  return node.children.some((ch) => matchesTraceNode(ch, filter, query, metaByRun));
+}

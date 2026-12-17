@@ -1,0 +1,299 @@
+// Pure data structures and derivation helpers for TraceTimeline.
+// No React or DOM — tested directly under node:test.
+import type { AccessedNode, AgentTraceModel, TraceHarnessStep, TraceRow, TraceSession, TraceStatus, TraceTurn } from "@strut/kit";
+
+export type TimelineFilter = "all" | "errors" | "concepts" | "jobs";
+
+export interface TraceDeliverable {
+  id: string;
+  kind: string;
+  title: string;
+  label?: string;
+  summary?: string;
+  url?: string;
+  path?: string;
+  peer?: string;
+  job?: string;
+}
+
+export interface TraceClaim {
+  id: string;
+  text: string;
+  status: "supported" | "refuted" | "unknown" | "stale";
+  assertedOnly?: boolean;
+  unverified?: number;
+  latest?: { content?: string; observed_at?: number; mode?: string; about?: string; locator?: { url?: string; file?: string } };
+  checks: Array<{ id: string; name: string; external?: true }>;
+}
+
+export interface TraceProposal {
+  id: string;
+  step: string;
+  title: string;
+  summary?: string;
+  status: string;
+  approver?: string;
+}
+
+/** Selection emitted by TraceTimeline when a row, Concept pill, walk, claim, or deliverable is clicked. */
+export type InspectorTarget =
+  | {
+      kind: "span";
+      id: string;
+      title?: string;
+      badge?: string;
+      status?: TraceStatus;
+      startedAt?: number | null;
+      durationMs?: number | null;
+      input?: unknown;
+      output?: unknown;
+      error?: string;
+      session?: TraceSession;
+      turn?: TraceTurn;
+      harnessStep?: TraceHarnessStep;
+      runId?: string;
+      workflow?: string;
+    }
+  | { kind: "concept"; refId: string; name: string; peer?: string; injected?: boolean; listed?: number }
+  | { kind: "walk"; rootRefId: string; nodes: AccessedNode[] }
+  | { kind: "deliverable"; artifact: TraceDeliverable; jobTitle?: string }
+  | { kind: "claim"; claim: TraceClaim; jobTitle?: string };
+
+export interface InjectedConcept {
+  refId: string;
+  name: string;
+  peer?: string;
+  listed?: number;
+  step?: TraceHarnessStep;
+}
+
+export interface RunSetup {
+  injectedConcepts: InjectedConcept[];
+  recentWork?: TraceHarnessStep;
+  systemPrompt?: string;
+  startedAt: number | null;
+  durationMs: number | null;
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** Deterministic selection key for highlighting the active row in TraceTimeline. */
+export function inspectorTargetKey(target: InspectorTarget | null | undefined): string | null {
+  if (!target) return null;
+  switch (target.kind) {
+    case "span":
+      return target.id;
+    case "concept":
+      return `concept:${target.refId || target.name}`;
+    case "walk":
+      return `walk:${target.rootRefId}`;
+    case "deliverable":
+      return `deliverable:${target.artifact.id}`;
+    case "claim":
+      return `claim:${target.claim.id}`;
+  }
+}
+
+/** Format an elapsed offset relative to `origin` (e.g. "+0.0s", "+12.4s", "+1m04s"). */
+export function formatOffset(at: number | null | undefined, origin: number | null | undefined): string {
+  if (at == null || origin == null || !Number.isFinite(at) || !Number.isFinite(origin)) return "";
+  const delta = Math.max(0, at - origin);
+  if (delta < 60_000) return `+${(delta / 1000).toFixed(1)}s`;
+  const totalSec = Math.floor(delta / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `+${m}m${String(s).padStart(2, "0")}s`;
+}
+
+/** Proportional timing bar width (0–100%). */
+export function timingPercent(durationMs: number | null | undefined, maxMs: number): number {
+  if (!durationMs || durationMs <= 0 || !maxMs || maxMs <= 0) return 0;
+  return Math.max(4, Math.min(100, Math.round((durationMs / maxMs) * 100)));
+}
+
+/**
+ * Extract Session Setup / Job Setup from a folded `AgentTraceModel`:
+ * - `context/concept` harness steps → injected root Concepts (with `listed` TOC count)
+ * - `context/recent` harness step → `recentWork`
+ * - First root agent session's `system` → `systemPrompt`
+ * Remaining harness steps are returned chronologically in `otherHarnessSteps`.
+ */
+export function extractRunSetup(model: AgentTraceModel): { setup: RunSetup; otherHarnessSteps: TraceHarnessStep[] } {
+  const injectedConcepts: InjectedConcept[] = [];
+  const seenRef = new Set<string>();
+  let recentWork: TraceHarnessStep | undefined;
+  const otherHarnessSteps: TraceHarnessStep[] = [];
+  let minStart: number | null = null;
+  let maxEnd: number | null = null;
+
+  const trackTime = (step: TraceHarnessStep) => {
+    if (step.startedAt !== null && (minStart === null || step.startedAt < minStart)) minStart = step.startedAt;
+    if (step.endedAt !== null && (maxEnd === null || step.endedAt > maxEnd)) maxEnd = step.endedAt;
+  };
+
+  for (const step of model.harnessSteps ?? []) {
+    if (step.stepType === "context/concept") {
+      trackTime(step);
+      const out = isRecord(step.output) ? step.output : undefined;
+      const inp = isRecord(step.input) ? step.input : undefined;
+      const listed = typeof out?.listed === "number" ? out.listed : undefined;
+      const nodes = step.nodes?.length ? step.nodes : [];
+      if (nodes.length > 0) {
+        for (const n of nodes) {
+          const key = n.ref_id || n.name;
+          if (seenRef.has(key)) continue;
+          seenRef.add(key);
+          injectedConcepts.push({
+            refId: n.ref_id,
+            name: n.name,
+            ...(n.peer ? { peer: n.peer } : {}),
+            ...(listed !== undefined ? { listed } : {}),
+            step,
+          });
+        }
+      } else if (typeof inp?.name === "string" && inp.name.trim()) {
+        const name = inp.name.trim();
+        if (!seenRef.has(name)) {
+          seenRef.add(name);
+          injectedConcepts.push({
+            refId: name,
+            name,
+            ...(listed !== undefined ? { listed } : {}),
+            step,
+          });
+        }
+      }
+      continue;
+    }
+
+    if (step.stepType === "context/recent") {
+      trackTime(step);
+      if (!recentWork) recentWork = step;
+      continue;
+    }
+
+    otherHarnessSteps.push(step);
+  }
+
+  otherHarnessSteps.sort((a, b) => (a.startedAt ?? Infinity) - (b.startedAt ?? Infinity));
+  const systemPrompt = model.agents.find((a) => a.session.system)?.session.system;
+  const durationMs = minStart !== null && maxEnd !== null ? Math.max(0, maxEnd - minStart) : null;
+
+  return {
+    setup: {
+      injectedConcepts,
+      ...(recentWork ? { recentWork } : {}),
+      ...(systemPrompt ? { systemPrompt } : {}),
+      startedAt: minStart,
+      durationMs,
+    },
+    otherHarnessSteps,
+  };
+}
+
+/**
+ * Group an agent's top-level rows (at a given `depth`) into structured display items:
+ * - Consecutive `node` rows (Concept reads) collapse into one `walk` item
+ * - `agent` rows collect their nested sub-agent rows (`depth > parentDepth`) until the merge `response`
+ * - `pill`, `prompt`, and `response` rows stay in chronological order
+ */
+export type TimelineDisplayItem =
+  | { kind: "prompt"; row: Extract<TraceRow, { kind: "prompt" }>; id: string }
+  | { kind: "response"; row: Extract<TraceRow, { kind: "response" }>; id: string }
+  | { kind: "pill"; row: Extract<TraceRow, { kind: "pill" }>; id: string }
+  | { kind: "walk"; rows: Array<Extract<TraceRow, { kind: "node" }>>; id: string; at: number | null }
+  | { kind: "subagent"; row: Extract<TraceRow, { kind: "agent" }>; children: TimelineDisplayItem[]; id: string };
+
+export function groupAgentRows(rows: readonly TraceRow[], runId: string, baseDepth = 0): TimelineDisplayItem[] {
+  const items: TimelineDisplayItem[] = [];
+  let i = 0;
+
+  while (i < rows.length) {
+    const r = rows[i]!;
+    if (r.depth < baseDepth) break;
+
+    if (r.kind === "agent" && r.depth === baseDepth + 1) {
+      // Collect all nested rows belonging to this sub-agent until depth drops back to <= baseDepth.
+      const subRows: TraceRow[] = [];
+      let j = i + 1;
+      while (j < rows.length && rows[j]!.depth >= baseDepth + 1) {
+        if (rows[j]!.kind === "agent" && rows[j]!.depth === baseDepth + 1) break;
+        subRows.push(rows[j]!);
+        j++;
+      }
+      items.push({
+        kind: "subagent",
+        row: r,
+        children: groupAgentRows(subRows, runId, baseDepth + 1),
+        id: `${runId}:subagent:${r.session}`,
+      });
+      i = j;
+      continue;
+    }
+
+    if (r.kind === "node" && r.depth === baseDepth) {
+      const group: Array<Extract<TraceRow, { kind: "node" }>> = [r];
+      let j = i + 1;
+      while (j < rows.length && rows[j]!.kind === "node" && rows[j]!.depth === baseDepth) {
+        group.push(rows[j] as Extract<TraceRow, { kind: "node" }>);
+        j++;
+      }
+      const first = group[0]!;
+      items.push({
+        kind: "walk",
+        rows: group,
+        id: `${runId}:walk:${first.session}:${first.order}`,
+        at: first.at,
+      });
+      i = j;
+      continue;
+    }
+
+    if (r.kind === "prompt") {
+      items.push({ kind: "prompt", row: r, id: `${runId}:prompt:${r.session}` });
+    } else if (r.kind === "response") {
+      items.push({ kind: "response", row: r, id: `${runId}:response:${r.session}` });
+    } else if (r.kind === "pill") {
+      items.push({ kind: "pill", row: r, id: `${runId}:pill:${r.session}:${r.from}` });
+    }
+    i++;
+  }
+
+  return items;
+}
+
+/** Find the first failing step/turn/harness id in a folded model so an error/retry pill can jump straight to it. */
+export function findFirstErrorSpan(model: AgentTraceModel, runId: string): { id: string; pillId?: string } | null {
+  for (const step of model.harnessSteps ?? []) {
+    if (step.status === "error" || step.error) {
+      return { id: `${runId}:harness:${step.path}` };
+    }
+  }
+  for (const agent of model.agents) {
+    for (const row of agent.rows) {
+      if (row.kind === "pill" && row.errors > 0) {
+        const errTurn = row.turns.find((t) => t.error);
+        const pillId = `${runId}:pill:${row.session}:${row.from}`;
+        if (errTurn) return { id: `${runId}:turn:${row.session}:${errTurn.order}`, pillId };
+        return { id: pillId, pillId };
+      }
+      if (row.kind === "response" && row.error) {
+        return { id: `${runId}:response:${row.session}` };
+      }
+    }
+  }
+  return null;
+}
+
+/** Whether a folded run has any Concept interactions (injected or read/walked). */
+export function modelHasConcepts(model: AgentTraceModel): boolean {
+  for (const step of model.harnessSteps ?? []) {
+    if (step.stepType === "context/concept") return true;
+    if (step.nodes?.some((n) => n.node_type === "Concept")) return true;
+  }
+  for (const agent of model.agents) {
+    if (agent.rows.some((r) => r.kind === "node" && r.node.node_type === "Concept")) return true;
+  }
+  return false;
+}

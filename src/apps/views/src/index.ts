@@ -54,6 +54,18 @@ export { NodeGraph, type NodeGraphProps, type ProposedNode } from "./components/
 export { RunGraph, type RunGraphSelection } from "./components/run-graph/RunGraph";
 export { RunGraphNodeReader, NodeReaderBody } from "./components/run-graph/NodeReader";
 export { AgentTrace, AGENT_TRACE_INTERVAL_MS, type AgentTraceProps } from "./components/agent-trace/AgentTrace";
+export {
+  TraceTimeline,
+  type TraceTimelineProps,
+  type InspectorTarget,
+  type TimelineFilter,
+  type TraceClaim,
+  type TraceDeliverable,
+  type TraceProposal,
+  type InjectedConcept,
+} from "./components/agent-trace/TraceTimeline";
+export { parsePartialJson, turnTooltip, turnSummaryLine, conceptTooltip, harnessStepTooltip } from "./components/agent-trace/tooltip";
+export { snapshotHtml, downloadHtml, fileName } from "./components/agent-trace/snapshot";
 export { createReplayClock, type ReplayClock } from "./lib/replay-clock";
 export { WalkView, WALK_VIEW_INTERVAL_MS, type WalkViewProps, type WalkViewMode } from "./components/walk/WalkView";
 export { RunGraphReader } from "./components/run-graph/reader";

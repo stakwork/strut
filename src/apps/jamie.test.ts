@@ -34,7 +34,7 @@ import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
-import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
+import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, planConcepts } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
 
 /**
@@ -453,6 +453,15 @@ describe("strut/jamie — the pure parts", () => {
       live: true,
     });
     assert.deepEqual(conversationTraceTree([]), []);
+
+    // Filter pills & search matching across the causal tree.
+    assert.equal(matchesTraceNode(tree[0]!, "all", ""), true);
+    assert.equal(matchesTraceNode(tree[0]!, "jobs", ""), true, "parent matches Jobs filter via nested job child");
+    assert.equal(matchesTraceNode(tree[1]!, "jobs", ""), false, "turn with no nested job excluded by Jobs filter");
+    assert.equal(matchesTraceNode(tree[0]!, "errors", ""), true, "matches error via nested child browser-explore");
+    assert.equal(matchesTraceNode(tree[1]!, "errors", ""), false, "turn with no errors excluded by Errors filter");
+    assert.equal(matchesTraceNode(tree[0]!, "all", "login bug"), true, "search matches nested job title");
+    assert.equal(matchesTraceNode(tree[1]!, "all", "login bug"), false);
   });
 
   it("groupDeliverables: the artifacts index, a section per job under its title and one for Jamie's own, ordered by their newest", () => {
