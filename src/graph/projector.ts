@@ -54,6 +54,8 @@
  * (`HAS_ARTIFACT`), and gets a `DELIVERED` edge to each artifact its own
  * output declares. An artifact's `from` (plans/work-products.md §2) is a
  * `DERIVED_FROM` edge to each of those nodes the graph holds.
+ * A job's live links (plans/work-about-a-node.md) are `ABOUT` edges from
+ * its `StrutJob` to the nodes it is about (`writeJobAbout`).
  * A job whose `plan.md` has an items block also gets its `Plan` and one
  * `PlanStep` per item (plans/plan-nodes.md, `plans.ts`), written at the end
  * of each of its top-level runs the way the file says them then.
@@ -597,6 +599,8 @@ interface JobUpsert {
   /** The job's title and the files in its directory. */
   title?: string;
   files: string[];
+  /** The nodes its live links name (plans/work-about-a-node.md). */
+  about: string[];
   /** Artifact ref_ids by artifact id. */
   artifacts: Map<string, string>;
 }
@@ -613,7 +617,7 @@ async function upsertJob(backend: GraphBackend, jobs: JobReader | undefined, job
   if (!view) return null;
   const [node] = await backend.nodes.writeMany(await fit(backend, [jobNode(view)]), "upsert");
   const jobRef = node!.ref_id;
-  const out: JobUpsert = { jobRef, runs: view.runs, files: view.files ?? [], artifacts: new Map(), ...(view.title ? { title: view.title } : {}), ...(view.createdBy ? { createdBy: view.createdBy } : {}) };
+  const out: JobUpsert = { jobRef, runs: view.runs, files: view.files ?? [], about: [...new Set((view.about ?? []).map((l) => l.node))], artifacts: new Map(), ...(view.title ? { title: view.title } : {}), ...(view.createdBy ? { createdBy: view.createdBy } : {}) };
   const local = view.artifacts.filter((a) => !a.peer && !a.error);
   if (local.length && (await holds(backend, "StrutArtifact"))) {
     try {
@@ -630,6 +634,44 @@ async function upsertJob(backend: GraphBackend, jobs: JobReader | undefined, job
     }
   }
   return out;
+}
+
+/**
+ * A job's live links (plans/work-about-a-node.md) as `ABOUT` edges from its
+ * `StrutJob`, exactly: one to each linked node the graph holds, and an edge
+ * to a node no longer linked deleted. A node the graph does not hold gets
+ * none, and a write the graph refuses (another namespace's node, a
+ * package's private domain) is skipped with a warning.
+ */
+export async function writeJobAbout(backend: GraphBackend, jobRef: string, nodes: readonly string[]): Promise<{ written: number; removed: number }> {
+  const want = new Set(nodes);
+  const have = await backend.reader.neighbors(jobRef, { edge_types: ["ABOUT"], direction: "forward", limit: 1000 });
+  const present = new Set<string>();
+  let removed = 0;
+  for (const e of have.edges) {
+    if (e.source !== jobRef || e.edge_type !== "ABOUT") continue;
+    if (want.has(e.target)) present.add(e.target);
+    else if (await backend.edges.delete(e.ref_id)) removed++;
+  }
+  let written = 0;
+  for (const node of want) {
+    if (present.has(node) || !(await backend.reader.getNode(node).catch(() => null))) continue;
+    try {
+      await backend.edges.write({ edge: "ABOUT", source_ref_id: jobRef, target_ref_id: node });
+      written++;
+    } catch (e) {
+      console.warn(`[projector] ABOUT ${node} not written: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return { written, removed };
+}
+
+/** `writeJobAbout` for a job by its id, from about/link and about/unlink:
+ *  null when the graph has no node for the job yet (its first run's end
+ *  writes the node, links and all). */
+export async function writeJobAboutOf(backend: GraphBackend, job: string, nodes: readonly string[]): Promise<{ written: number; removed: number } | null> {
+  const node = await backend.reader.getNodeByKey("StrutJob", composeNodeKey(getStrutSchema("StrutJob")!, { job_id: job })).catch(() => null);
+  return node ? writeJobAbout(backend, node.ref_id, nodes) : null;
 }
 
 /** The job's `plan.md`, when it has an items block, as its `Plan` and
@@ -1015,6 +1057,16 @@ export async function projectRun(
         for (const id of declaredArtifactIds(summary.output)) {
           const ref = up.artifacts.get(id);
           if (ref) edges.push({ edge: "DELIVERED", source_ref_id: runRef, target_ref_id: ref });
+        }
+      }
+      // What the job is about: its live links as ABOUT edges, set again at
+      // the end of each of its turns (a link made or removed on a finished
+      // job is written by about/link and about/unlink themselves).
+      if (line && !line.parentRunId) {
+        try {
+          await writeJobAbout(backend, up.jobRef, up.about);
+        } catch (e) {
+          console.warn(`[projector] job ${p.job}: ABOUT edges not written: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
       // The job's plan (plans/plan-nodes.md): its `plan.md`'s items block as
