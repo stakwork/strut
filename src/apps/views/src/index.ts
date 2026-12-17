@@ -81,8 +81,13 @@ export {
 } from "./components/agent-trace/inspector-model";
 export {
   findActiveReplaySpan,
+  groupHarnessSteps,
+  hasRecentWorkText,
   inspectorTargetKey,
+  isPlumbingStep,
+  PLUMBING_STEP_TYPES,
   type ActiveReplaySpan,
+  type HarnessTimelineEntry,
 } from "./components/agent-trace/timeline-model";
 export {
   parsePartialJson, turnTooltip, turnSummaryLine, conceptTooltip, harnessStepTooltip, unwrapReplyText,
