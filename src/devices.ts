@@ -31,6 +31,10 @@ export const PAIR_CODE_MS = 10 * 60_000;
 export const PAIR_POLL_SECONDS = 5;
 /** The most codes that wait at once. */
 const PENDING_MAX = 1000;
+/** The most codes one address has waiting at once, so one client cannot
+ *  hold every code and keep the box's devices from pairing. A few robots
+ *  behind one router still pair: a refused one asks again in a moment. */
+export const PENDING_PER_ADDRESS = 5;
 /** No I, O, 0 or 1: a code is read off a small screen and typed on a phone. */
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const CODE_LENGTH = 8;
@@ -73,8 +77,11 @@ export interface DevicesCapability {
 }
 
 export interface Devices {
-  /** A code for a device to show, or undefined when too many wait. */
-  start(now?: number): PairStart | undefined;
+  /** A code for a device at `address` (the request's, as the per-address
+   *  budgets count it) to show; `busy` when that address has
+   *  `PENDING_PER_ADDRESS` codes waiting, `full` when the server has
+   *  `PENDING_MAX`. */
+  start(address: string, now?: number): PairStart | "busy" | "full";
   /** A device's poll: undefined for a handle strut cannot vouch for, or one
    *  already answered with a token. */
   poll(handle: unknown, now?: number): Promise<PairAnswer | undefined>;
@@ -102,22 +109,26 @@ function randomCode(): string {
 }
 
 export function createDevices(people: People): Devices {
-  /** The codes that wait: code → the device id it pairs, and its end. */
-  const pending = new Map<string, { device: string; exp: number }>();
+  /** The codes that wait: code → the device id it pairs, its end, and the
+   *  address that asked. */
+  const pending = new Map<string, { device: string; exp: number; address: string }>();
   const sweep = (now: number) => {
     for (const [code, p] of pending) if (p.exp <= now) pending.delete(code);
   };
   const waitsFor = (device: string, now: number) => [...pending.values()].some((p) => p.device === device && p.exp > now);
 
   return {
-    start(now = Date.now()) {
+    start(address, now = Date.now()) {
       sweep(now);
-      if (pending.size >= PENDING_MAX) return undefined;
+      if (pending.size >= PENDING_MAX) return "full";
+      let waiting = 0;
+      for (const p of pending.values()) if (p.address === address) waiting++;
+      if (waiting >= PENDING_PER_ADDRESS) return "busy";
       let code = randomCode();
       while (pending.has(code)) code = randomCode();
       const device = randomBytes(8).toString("hex");
       const exp = now + PAIR_CODE_MS;
-      pending.set(code, { device, exp });
+      pending.set(code, { device, exp, address });
       return { code: shown(code), poll: pairPoll(device, exp), expiresAt: exp, interval: PAIR_POLL_SECONDS };
     },
     async poll(handle, now = Date.now()) {

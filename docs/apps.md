@@ -238,7 +238,10 @@ index. A change in this area updates this file, not AGENTS.md.
   refused: `host.app` throws), it runs as the device's own actor
   (`device:<id>`), and `ctx.host.account` says which device. An admin
   pairs one from the app's page (`device/pair`, below); an app with no
-  `hosts.device` pairs none. Tested in src/devices.test.ts.
+  `hosts.device` pairs none. Its `run/*` reach only the runs it launched
+  itself, on every workflow, sealed or not (`openFlow`, runs.ts `RunCaller.host`),
+  while the app's pages still read the device's runs of an unsealed one.
+  Tested in src/devices.test.ts.
 
 - **An app's own SQLite** (plans/apps.md §4.4, work item 3;
   plans/people-and-hosts.md item 4; specs/API.md §14.17; `src/apps/data.ts`,
@@ -393,7 +396,7 @@ channel/send { channel, data, key? }, channel/read { channel, since?, wait?, lim
 
 ### `src/steps/lib/device/`
 
-device/pair { code, name }, device/list, device/remove { device } (src/devices.ts; docs/security.md "Paired devices"): an app's PAIRED DEVICES, only as an ADMIN's own page call of that app (`deviceDoor`: `pageCall` and `isAdmin`). `device/pair` pairs the device showing `code` on its screen with the app, as `name` (a code nobody shows is refused by name; an app whose `hosts:` names no `device` pairs none); its poll then gets the token that calls the app's `hosts.device` steps. `device/list` lists the app's devices, `{ device, name?, at }`, the newest first. `device/remove` unpairs one of the app's: its token is refused from its next call, and its sockets in the app's channels close now (`channels.revokeDevice`, so a channel device token a workflow mints for a paired device should name the device's id).
+device/pair { code, name }, device/list, device/remove { device } (src/devices.ts; docs/security.md "Paired devices"): an app's PAIRED DEVICES, only as an ADMIN's own page call of that app, never a preview's (`deviceDoor`: `pageCall`, `isAdmin`, not `isPreviewLabel`). `device/pair` pairs the device showing `code` on its screen with the app, as `name` (a code nobody shows is refused by name; an app whose `hosts:` names no `device` pairs none); its poll then gets the token that calls the app's `hosts.device` steps. `device/list` lists the app's devices, `{ device, name?, at }`, the newest first. `device/remove` unpairs one of the app's: its token is refused from its next call, and its sockets in the app's channels close now (`channels.revokeDevice`, so a channel device token a workflow mints for a paired device should name the device's id).
 
 ### `src/apps/summary.ts`
 

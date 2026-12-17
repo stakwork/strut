@@ -10,8 +10,10 @@ import { defineStep } from "./core.js";
 import { FileWorkspaceStore } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { appIdentity, hostKeys, pairPoll } from "./auth.js";
-import { normalCode } from "./devices.js";
+import { normalCode, PENDING_PER_ADDRESS } from "./devices.js";
 import { kitForTests } from "./test-util/app-kit.js";
+import { RUN_STEP_FLOW } from "./run-step.js";
+import { deviceDoor } from "./steps/lib/device/_shared.js";
 
 /**
  * A device pairs with an app (src/devices.ts): it asks for a code, an admin
@@ -123,8 +125,10 @@ describe("a device pairs with an app (src/devices.ts)", () => {
       mediaWorkflows: false,
       views: false,
     });
-    const grants = "grants:\n  steps: [device/pair, device/list, device/remove, test/receive]\n";
-    await publish("rover", `title: Rover\nhosts:\n  device:\n    steps: [test/receive]\n${grants}`);
+    // A robot's session: a workflow the rover's devices launch and read.
+    await strut.workspace.publishWorkflow("session", "v1", "name: session\nsteps:\n  - id: s\n    type: test/other\n");
+    const grants = "grants:\n  steps: [device/pair, device/list, device/remove, test/receive, run/launch, run/get, run/list, run/cancel]\n";
+    await publish("rover", `title: Rover\nhosts:\n  device:\n    steps: [test/receive, run/launch, run/get, run/list, run/cancel]\n${grants}  workflows: [session]\n`);
     await publish("garden", `title: Garden\nhosts:\n  device:\n    steps: [test/receive]\n${grants}`);
     await publish("closed", `title: Closed\n${grants}`);
   });
@@ -206,6 +210,31 @@ describe("a device pairs with an app (src/devices.ts)", () => {
     assert.ok(!((await page("rover", "device/list", {})).result.devices as Array<{ device: string }>).some((d) => d.device === id));
   });
 
+  it("reaches only the runs it launched: never another device's, nor a person's", async () => {
+    const a = await pairNew("rover", "Rover A");
+    const b = await pairNew("rover", "Rover B");
+    const launched = await device(a.token, { app: "rover", type: "run/launch", config: { workflow: "session", input: {} } });
+    assert.equal(launched.status, 200, launched.text);
+    const runId = launched.result.runId as string;
+    const get = (token: string, id: string) => device(token, { app: "rover", type: "run/get", config: { workflow: "session", runId: id } });
+    assert.equal((await get(a.token, runId)).status, 200, "its own run");
+
+    // Another robot of the same app: not there, and it cannot cancel it.
+    assert.match((await get(b.token, runId)).error ?? "", /not found/);
+    assert.match((await device(b.token, { app: "rover", type: "run/cancel", config: { workflow: "session", runId } })).error ?? "", /not found/);
+    const listed = await device(b.token, { app: "rover", type: "run/list", config: { workflow: "session" } });
+    assert.equal(listed.status, 200, listed.text);
+    assert.ok(!JSON.stringify(listed.result).includes(runId), "another robot's run is not listed");
+
+    // A person's run (the admin's page launched it): not the robot's either.
+    const person = await page("rover", "run/launch", { workflow: "session", input: {} });
+    assert.equal(person.error, undefined, person.error);
+    assert.match((await get(a.token, person.result.runId as string)).error ?? "", /not found/);
+
+    // The app's page still reads the robot's run, as the workflow is not sealed.
+    assert.equal((await page("rover", "run/get", { workflow: "session", runId })).error, undefined);
+  });
+
   it("refuses a code nobody shows, an app that takes no device, and anyone but an admin's page", async () => {
     assert.match((await page("rover", "device/pair", { code: "ABCD-EFGH", name: "Typo" })).error ?? "", /no device is showing "ABCD-EFGH"/);
 
@@ -223,6 +252,25 @@ describe("a device pairs with an app (src/devices.ts)", () => {
 
     // The code still waits for an admin.
     assert.equal((await poll(started.poll)).status, 202);
+  });
+
+  it("lets one address hold a few codes at a time, not every code", async () => {
+    // Every request here comes from one address (no socket: `unknown`).
+    const held: string[] = [];
+    for (;;) {
+      const res = await strut.app.request("/devices/pair", { method: "POST" });
+      if (res.status !== 200) {
+        assert.equal(res.status, 429);
+        assert.match(((await res.json()) as { error: string }).error, /from this address/);
+        break;
+      }
+      held.push(((await res.json()) as { code: string }).code);
+      assert.ok(held.length <= PENDING_PER_ADDRESS, "capped");
+    }
+    assert.ok(held.length >= 1);
+    // A typed code frees its place: the address asks again.
+    assert.equal((await page("rover", "device/pair", { code: held[0]!, name: "Freed" })).error, undefined);
+    assert.equal((await strut.app.request("/devices/pair", { method: "POST" })).status, 200);
   });
 
   it("tells a device whose code no longer waits to ask again, and refuses a poll it did not sign", async () => {
@@ -250,5 +298,27 @@ describe("a pairing code as typed (normalCode)", () => {
     assert.equal(normalCode("KQ7M-2PX0"), undefined); // 0 is never in a code
     assert.equal(normalCode("KQ7M"), undefined);
     assert.equal(normalCode(42), undefined);
+  });
+});
+
+describe("who reaches the device/* steps (deviceDoor)", () => {
+  const devices = { pair: async () => ({}), list: async () => [], remove: async () => false };
+  const app = { name: "acme/rover", version: "v3", admin: true as const };
+  /** An app's own page call (`step_run`): the single-step run, with its app. */
+  const page = (over: Record<string, unknown> = {}) => ({ workflow: RUN_STEP_FLOW, path: `${RUN_STEP_FLOW}/device/pair`, app, services: { devices }, ...over }) as never;
+
+  it("is an admin's page call of the published app, signed in by name or not", async () => {
+    assert.equal((await deviceDoor("device/pair", page({ actor: "alice" }))).app.name, "acme/rover");
+    assert.equal((await deviceDoor("device/pair", page())).app.name, "acme/rover", "an admin who signed in with the key alone");
+  });
+
+  it("is never a preview, a member's page, a nested call or a workflow's step", async () => {
+    const refused: Array<[string, never, RegExp]> = [
+      ["an admin's preview of the app", page({ app: { ...app, version: "preview-0123456789ab" } }), /a preview pairs/],
+      ["a member's page", page({ app: { name: app.name, version: app.version } }), /only an admin/],
+      ["a call the page's run nests", page({ nested: true }), /page call/],
+      ["a workflow's step", page({ workflow: "drive", path: "drive/pair" }), /page call/],
+    ];
+    for (const [what, ctx, why] of refused) await assert.rejects(deviceDoor("device/pair", ctx), why, what);
   });
 });

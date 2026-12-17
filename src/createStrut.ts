@@ -6344,12 +6344,14 @@ export async function createStrut<TServices = unknown>(
   // it into the app (`device/pair`); the robot's poll then answers its paired
   // token, once. Both open, budgeted per address as Peel's routes are: the
   // code nobody but the admin types and the poll handle strut signed are
-  // the credential.
+  // the credential. One address has a few codes waiting at most, so no one
+  // client holds every code.
   app.post("/devices/pair", peelBody, (c) => {
     const over = overVisitorBudget(c);
     if (over) return over;
-    const started = pairedDevices.start();
-    if (!started) return c.json({ error: "too many devices are waiting to pair here: try again in a few minutes" }, 503, { "retry-after": "60" });
+    const started = pairedDevices.start(visitorAddress(c));
+    if (started === "busy") return c.json({ error: "too many codes are waiting from this address: type one of them, or try again in a few minutes" }, 429, { "retry-after": "60" });
+    if (started === "full") return c.json({ error: "too many devices are waiting to pair here: try again in a few minutes" }, 503, { "retry-after": "60" });
     c.header("cache-control", "no-store");
     return c.json(started);
   });
@@ -11207,10 +11209,13 @@ export async function createStrut<TServices = unknown>(
    *  to that app's pages, `scoped`: they reach only the runs the app
    *  launched for the same viewer (`ownRun`) — a sealed workflow's runs are
    *  its people's conversations. A FIRST-PARTY page (plans/jamie-app.md §3)
-   *  needs no grant: it opens the viewer's own runs, whoever launched them. */
+   *  needs no grant: it opens the viewer's own runs, whoever launched them.
+   *  A PAIRED DEVICE (src/devices.ts) is scoped on every workflow, sealed or
+   *  not: it reaches only the runs it launched, so one robot's token never
+   *  reads or cancels another robot's session, or a person's run. */
   const openFlow = async (name: string, by?: RunCaller): Promise<{ flow: Flow; scoped: boolean }> => {
     const flow = await workspace.getWorkflow(name);
-    if (!flow.sealed) return { flow, scoped: false };
+    if (!flow.sealed) return { flow, scoped: by?.host === DEVICE_HOST };
     if (isFirstParty(by?.app) && by?.actor) return { flow, scoped: true };
     if (by?.app && (await appGrants.has(by.app.name, name))) return { flow, scoped: true };
     throw new Error(

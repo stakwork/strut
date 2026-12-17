@@ -2508,11 +2508,13 @@ and the device's poll gets its token. Nothing is copied onto the device.
    }
    ```
 
-   `503` when a thousand codes already wait; `429` past the per-address
-   budget the visitors' routes share.
+   `429` when this address already has five codes waiting (`too many codes
+   are waiting from this address`), or past the per-address budget the
+   visitors' routes share; `503` when a thousand codes already wait.
 2. **An admin types it into the app.** The app's page calls
    `device/pair { code, name }` → `{ device, name?, at }`: any case, dashes
-   and spaces ignored. Only an admin's own page call of the app; refused
+   and spaces ignored. Only an admin's own page call of the app, never a
+   preview of it; refused
    when no device is showing the code (a typo, a code from before a
    restart: "no device is showing …") and for an app whose `hosts:` names
    no `device` ("… lets no device call it"). `device/list {}` →
@@ -2534,7 +2536,9 @@ and the device's poll gets its token. Nothing is copied onto the device.
    type, config }` where `app` is the app it paired with (another app's
    name is refused) and `type` one the app's `hosts.device.steps` lists.
    It runs as the device's actor, `device:<id>`; `ctx.host` is `{ name:
-   "device", account: "device:<id>", unlinked: false }`. The answer is
+   "device", account: "device:<id>", unlinked: false }`. Its `run/*` reach
+   only the runs it launched, sealed workflow or not: another device's run
+   and a person's run are "not found" to it. The answer is
    synchronous JSON, as §13.5's. Every other route is `403`; a removed
    device's token is `401` (`unauthorized: this device is no longer paired
    with <app> here — pair it again`), and its sockets in the app's channels

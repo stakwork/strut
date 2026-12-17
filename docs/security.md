@@ -504,8 +504,11 @@ container in the compose (strut and any service that registers steps).
   which it shows on its own screen, and a POLL HANDLE (`strut-pair.<claims>.<hmac>`,
   `{ device, nonce, exp }`, ten minutes). An ADMIN types the code into the
   app: `device/pair { code, name }`, the app's own page call alone
-  (`pageCall`, `isAdmin`), refused for an app whose `hosts:` names no
-  `device`. A code nobody asked for — a typo, or one from before a restart
+  (`pageCall`, `isAdmin`, never a preview build's: `isPreviewLabel`, a page
+  no person published, which an agent opens with `app/look`), refused for
+  an app whose `hosts:` names no `device`. Not `adminClick`: it also needs
+  the admin signed in by name, and an admin of a strut on someone's own
+  network may sign in with the key alone. A code nobody asked for — a typo, or one from before a restart
   — is refused by name: the codes wait in memory, and a restart forgets
   them (the device asks again). The pairing IS a linked account:
   `device:<id>` linked to the actor `device:<id>` in people.db's
@@ -529,14 +532,20 @@ container in the compose (strut and any service that registers steps).
   its person linked: the app it paired with, and no other (a call naming
   another app is refused), the steps that app's `hosts.device` lists
   (docs/apps.md "A host calls an app's tools"), on the shared bag, as the
-  device's actor, with `ctx.host.account` saying which device. So a run it
-  launches reads back as its own (`ownRun`), and a stolen token reaches
-  that app's device steps until an admin removes it. `device/list` lists an
+  device's actor, with `ctx.host.account` saying which device. Its
+  `run/*` reach only the runs it launched (`openFlow` scopes a caller whose
+  `RunCaller.host` (runs.ts) is `device` on every workflow, sealed or not; `ownRun`):
+  another device's run, or a person's, is "not found" to it, so one
+  robot's stolen token never reads or cancels another robot's session. It
+  reaches that app's device steps until an admin removes it. `device/list` lists an
   app's devices. The door (`ctx.services.devices`) is on the shared bag for
   those steps; a package's step never holds it (the fence takes it off, as
   it takes the admin doors), so no package's code pairs or removes a device.
   Both routes are budgeted per address as the visitors' are,
-  bodies capped; at most a thousand codes wait at once.
+  bodies capped; at most a thousand codes wait at once, and at most five
+  from one address (`PENDING_PER_ADDRESS`, 429), so one client cannot hold
+  every code and keep the box's devices from pairing. An attacker with many
+  addresses still can, as with every per-address budget here.
   `src/devices.test.ts` runs the whole flow.
 - **Scope — what another strut may do** (plans/federation.md §3). Past the
   credential, the gate asks `createStrut({ resolveScope(c) })` — the twin of

@@ -93,6 +93,10 @@ export interface RunLaunchQuery {
 export interface RunCaller {
   actor?: string;
   app?: AppRef;
+  /** The host the call came through (`ctx.host.name`). A paired device's
+   *  (`device`, src/devices.ts) reaches only the runs it launched, sealed
+   *  or not: one robot never reads or cancels another's. */
+  host?: string;
 }
 
 export interface RunLaunchBy extends RunCaller {
