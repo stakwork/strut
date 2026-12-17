@@ -141,7 +141,10 @@ export interface Replayer {
 
 const subtle = webcrypto.subtle;
 const hex = (b: ArrayBuffer) => Buffer.from(new Uint8Array(b)).toString("hex");
-const sleep = (ms: number) => (ms > 0 ? new Promise<void>((r) => setTimeout(r, ms)) : Promise.resolve());
+/** Until the clock reads `at`: a timer may fire a millisecond early by `Date.now()`, so it is asked again. */
+const sleepUntil = async (at: number) => {
+  for (let ms = at - Date.now(); ms > 0; ms = at - Date.now()) await new Promise<void>((r) => setTimeout(r, ms));
+};
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
 
@@ -253,7 +256,7 @@ export function createReplay(o: ReplayOptions): Replayer {
 
   /** One copy: a new person per persona, then every call at its `t`. */
   async function playCopy(calls: JourneyCall[], personas: string[], copy: number, at: number, started: number, blob: BlobReader): Promise<PersonResult[]> {
-    await sleep(at - Date.now());
+    await sleepUntil(at);
     const t0 = Date.now();
     const signed = new Map(personas.map((as) => [as, signUp()] as const));
     const visits = new Map(personas.map((as) => [as, randomBytes(24).toString("base64url")] as const));
@@ -265,7 +268,7 @@ export function createReplay(o: ReplayOptions): Replayer {
       const skipped = (error: string) => ({ r: { ...head, at: Date.now() - t0, ms: 0, end: "skipped" as const, error } });
       const who = await signed.get(c.as)!;
       if ("end" in who) return skipped("this person never signed up");
-      await sleep(t0 + c.t - Date.now());
+      await sleepUntil(t0 + c.t);
       const needs = [...new Set(fromsIn([c.config, c.input]))];
       const carried = await Promise.all(needs.map((j) => answers[j]));
       const missing = needs.find((_, k) => carried[k] === undefined);
