@@ -4,8 +4,7 @@
 // sub-agents' fork and merge curves. A `TraceGeometry` is the layout: WIDE
 // keeps a time gutter on the left and the nodes on a rail on the right;
 // COMPACT, for a narrow container (a sidebar, a phone), packs the lanes to
-// the left and puts a node in its row, so nothing scrolls sideways. Every
-// tooltip is a `title`, so the downloaded snapshot keeps them.
+// the left and puts a node in its row, so nothing scrolls sideways.
 import type { CSSProperties, ReactNode } from "react";
 import type { AccessedNode, TraceRow, TraceTurn } from "@strut/kit";
 import { cn } from "@/lib/utils";

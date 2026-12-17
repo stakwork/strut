@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Download } from "lucide-react";
 import {
   foldAgentTrace, useRunEvents, useStrutClient, useTranscripts,
   type AccessedNode, type AgentTraceModel, type RunEvent, type RunGraphNodeBody, type TraceAgent, type TraceEvent, type TraceTranscripts, type TraceTurn,
@@ -14,7 +13,6 @@ import { RunGraphNodeReader } from "../run-graph/NodeReader";
 import { ConceptNodeIcon } from "../ConceptNodeIcon";
 import { RunStatus } from "../RunStatus";
 import type { ReplayClock } from "../../lib/replay-clock";
-import { downloadHtml, fileName, snapshotHtml } from "./snapshot";
 import { atOf, buildViewRows, Chip, foldKeys, geometryFor, LANE_TEXT, LanesSvg, ROW_H, TOP_PAD, TraceRowItem, tokensOf, type TraceGeometry, type ViewRow } from "./TraceRows";
 
 /** How often a live trace reads what its log gained: the server reads the
@@ -69,10 +67,9 @@ type Peek = { node: AccessedNode; state: "reading" } | { node: AccessedNode; sta
  * reasoning before them, the nodes a call read or wrote on the right (a click
  * opens one from the graph), sub-agents forking off on their own lane and
  * merging back, the response. A call opens whole: its input, its output and
- * the nodes it named. Live, it grows as the log does. "Download HTML" saves
- * what is on screen as one file. It fits its container's width: below
- * `COMPACT_BELOW` the lanes pack to the left and a node sits in its row
- * (`geometryFor`), so a sidebar never scrolls sideways.
+ * the nodes it named. Live, it grows as the log does. It fits its container's
+ * width: below `COMPACT_BELOW` the lanes pack to the left and a node sits in
+ * its row (`geometryFor`), so a sidebar never scrolls sideways.
  */
 export function AgentTrace({ workflow, runId, live, events: given, transcripts: givenTranscripts, reasoning = true, readTypes, intervalMs, cursor = null, clock, className }: AgentTraceProps) {
   const wf = workflow ?? "";
@@ -229,14 +226,9 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
           </>
         )}
         {s.nodes > 0 && <Chip label="nodes" value={s.nodes} />}
-        <span className="ml-auto inline-flex items-center gap-2" data-snapshot="omit">
-          <button type="button" onClick={() => root.current && downloadHtml(snapshotHtml(root.current, `${model.workflow}${runId ? ` · ${runId}` : ""} · agents`), `${fileName(model.workflow, runId, "agents")}.html`)} className="inline-flex items-center gap-1.5 rounded-md border px-3 py-1 font-mono text-[11px] text-muted-foreground hover:text-foreground">
-            <Download className="size-3" /> Download HTML
-          </button>
-          <button type="button" onClick={() => setOpen(allOpen ? new Set() : new Set([...open, ...allPills]))} className="rounded-md border px-3 py-1 font-mono text-[11px] text-muted-foreground hover:text-foreground">
-            {allOpen ? "collapse all" : "expand all"}
-          </button>
-        </span>
+        <button type="button" onClick={() => setOpen(allOpen ? new Set() : new Set([...open, ...allPills]))} className="ml-auto rounded-md border px-3 py-1 font-mono text-[11px] text-muted-foreground hover:text-foreground">
+          {allOpen ? "collapse all" : "expand all"}
+        </button>
       </div>
       <div className="pb-2">
         <div className="flex min-w-0 flex-col gap-1">

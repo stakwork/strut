@@ -424,7 +424,7 @@ const ENTRIES: Entry[] = [
   },
   {
     name: "AgentTrace",
-    what: "A run's agents as a nested cascade: one lane per agent step, the ones that ran together side by side, pills of tool calls that open into each call and the reasoning before it, the nodes a call read or wrote (a click opens one), sub-agents forking off and merging back. Live, it reads only what the log gained. Download HTML saves what is on screen as one file.",
+    what: "A run's agents as a nested cascade: one lane per agent step, the ones that ran together side by side, pills of tool calls that open into each call and the reasoning before it, the nodes a call read or wrote (a click opens one), sub-agents forking off and merging back. Live, it reads only what the log gained.",
     grants: "grants.workflows: the run's workflow · grants.steps: graph/graph-get-batched (to open a node)",
     usage: `<AgentTrace workflow="research" runId={runId} live />`,
     demo: () => <TraceDemo />,
