@@ -7,12 +7,15 @@
 // job's question (with a password box when it asks for a secret), why it
 // failed, a captcha. So does what the job holds at an address (a pod's
 // app, `urls` in `job/get`): a row that opens it beside the chat, or in a tab.
-import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+// A job that keeps a plan (`plan.md`) shows its items as a chart under its
+// title (PlanItems), collapsed or open.
+import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { ArrowUpRight, Bot, ChevronRight, ExternalLink, Loader2, Monitor, Square } from "lucide-react";
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
-import { WalkthroughStep } from "strut/views";
+import { PlanChart, WalkthroughStep } from "strut/views";
+import type { PlanChartItem } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, nextTurn, runPeer, settledChecklist, sinceWords, tokenBreakdown, type HoldView, type LiveUpdate } from "../lib/jobs";
@@ -87,10 +90,15 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
   const run = useRun(workflow ?? "", runId, { live: true });
   const status = run.data?.status ?? (run.isError ? "unreadable" : "running");
   const running = inFlight(status);
-  // Once more when the turn ends: what it made in its last seconds (a pod's link).
+  // Once more when the turn ends: what it made in its last seconds (a pod's
+  // link), and its plan, which the graph holds a moment after.
   const wasRunning = useRef(running);
+  const [endedAt, setEndedAt] = useState(0);
   useEffect(() => {
-    if (wasRunning.current && !running) void view.refetch();
+    if (wasRunning.current && !running) {
+      void view.refetch();
+      setEndedAt(Date.now());
+    }
     wasRunning.current = running;
   }, [running]);
   const holds = holdRows(job, view.data?.holds, view.data?.urls);
@@ -243,6 +251,7 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
       ) : (
         hasPlan && <div className="space-y-1 border-t px-3 py-2" data-testid="job-plan">{planned}</div>
       )}
+      {view.data?.files?.includes(PLAN_FILE) && <PlanItems job={job} endedAt={endedAt} />}
       {holds.map((h) => <HoldRow key={`${h.kind}:${h.id}`} hold={h} />)}
       {!open && ask && (
         <div className="border-t px-3 py-2">
@@ -304,6 +313,52 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
       )}
     </div>
   );
+}
+
+/** The file a job keeps its plan in (plans/plan-nodes.md). */
+const PLAN_FILE = "plan.md";
+/** How long after a turn ends its plan is read again, every few seconds: the
+ *  graph holds what the turn wrote a moment after it ends. */
+const PLAN_SETTLE_MS = 30_000;
+
+/** The items of the plan a job keeps (`job/plan`), as a chart: an item is
+ *  running when Jamie already reads its job running (its card is in the
+ *  thread), never fetched for that; a tap on an item that has a job opens
+ *  that job's card under the chart, a second tap closes it. */
+function PlanItems({ job, endedAt }: { job: string; endedAt: number }) {
+  const client = useStrutClient();
+  const plan = useQuery({
+    queryKey: ["assistant", "job-plan", job],
+    queryFn: () => client.run<{ items: PlanChartItem[] } | null>("job/plan", { job }),
+    staleTime: 10_000,
+    refetchInterval: () => (Date.now() - endedAt < PLAN_SETTLE_MS ? 3_000 : false),
+  });
+  const items = plan.data?.items;
+  const jobs = useMemo(() => [...new Set((items ?? []).flatMap((i) => i.jobs ?? []))], [items]);
+  const views = useQueries({ queries: jobs.map((j) => ({ ...jobViewQuery(client, j), enabled: false })) });
+  const runningKey = jobs.filter((_, i) => views[i]?.data?.runs.some((r) => inFlight(r.status))).join("\n");
+  const running = useMemo(() => new Set(runningKey ? runningKey.split("\n") : []), [runningKey]);
+  const [opened, setOpened] = useState<{ id: string; job: string } | null>(null);
+  if (!items?.length) return null;
+  return (
+    <div className="space-y-2 border-t px-3 py-2" data-testid="job-plan-chart">
+      <PlanChart
+        items={items}
+        running={running}
+        {...(opened ? { selected: opened.id } : {})}
+        onOpen={(n) => setOpened((o) => (o?.id === n.id || !n.job ? null : { id: n.id, job: n.job }))}
+      />
+      {opened && <ItemJob key={opened.job} job={opened.job} />}
+    </div>
+  );
+}
+
+/** The card of the job a plan's item was done in, at its newest turn. */
+function ItemJob({ job }: { job: string }) {
+  const view = useJob(job, false);
+  const turn = view.data?.runs.find((r) => !r.parentRunId);
+  if (!turn) return view.isError ? <p className="text-xs text-muted-foreground">{errorText(view.error)}</p> : null;
+  return <JobCard job={job} runId={turn.runId} workflow={turn.workflow} follows />;
 }
 
 /** The run a job's claims are about: its newest turn (whose files are the job's, where their evidence is read). */

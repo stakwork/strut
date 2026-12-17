@@ -5,7 +5,8 @@ import type { JobView } from "../job-index.js";
 import { seedStrutDomain } from "./schema-seed.js";
 import { nodeCount, testBackends } from "./test-util.js";
 import { ensureJobNode } from "./projector.js";
-import { PLAN_FILE, holdsPlans, planKeyOf, readPlanFile, writePlan } from "./plans.js";
+import { PLAN_FILE, holdsPlans, planKeyOf, readPlan, readPlanFile, writePlan } from "./plans.js";
+import jobPlan from "../steps/lib/job/plan.js";
 
 const FILE = `---
 title: Custom cake orders
@@ -151,6 +152,16 @@ for (const tb of testBackends()) describe(`plans on ${tb.name}`, { skip: tb.skip
     assert.deepEqual(await out(s.get("orders")!.ref, "IN_JOB"), [itemJob]);
     assert.deepEqual(await out(s.get("texts")!.ref, "AFTER"), [s.get("orders")!.ref]);
     assert.deepEqual(await out(s.get("texts")!.ref, "IN_JOB"), [], "the job the graph cannot find");
+
+    assert.deepEqual(await readPlan(backend, "p/1"), {
+      title: "Custom cake orders",
+      items: [
+        { id: "orders", title: "Order page on your website", state: "done", after: [], jobs: ["1792351234567"] },
+        { id: "texts", title: "A text for each order", state: "planned", after: ["orders"], jobs: [] },
+        { id: "delivery", title: "Delivery", state: "later", after: [], jobs: [] },
+      ],
+    }, "read back in the plan's order, an item's job by its id");
+    assert.equal(await readPlan(backend, "p-none"), null, "a job with no plan");
   });
 
   it("a later version of the file lands on the same nodes: a step no longer listed is deleted, and each step's edges are the ones the file names now", async () => {
@@ -193,6 +204,17 @@ items:
     assert.deepEqual(await out(s.get("texts")!.ref, "IN_JOB"), [itemJob]);
     assert.deepEqual(await out(s.get("pickup")!.ref, "AFTER"), [s.get("texts")!.ref]);
     assert.equal(await backend.reader.getNode(before.get("delivery")!.ref), null);
+    assert.deepEqual(
+      (await readPlan(backend, "p-2"))!.items.map((i) => [i.id, i.state, i.after, i.jobs]),
+      [["orders", "done", [], []], ["texts", "done", [], ["1792351234567"]], ["pickup", "planned", ["texts"], []]],
+    );
+  });
+
+  it("job/plan reads it for a card; nothing where there is no graph", async () => {
+    await writePlan(backend, readPlanFile(FILE)!, { job: "p-4", jobRef: await jobRef("p-4"), jobRefOf: async () => null });
+    const read = (services: object) => jobPlan.run({ job: "p-4" }, { services } as never);
+    assert.deepEqual(((await read({ graph: backend })) as { items: Array<{ id: string }> }).items.map((i) => i.id), ["orders", "texts", "delivery"]);
+    assert.equal(await read({}), null);
   });
 
   it("a step is found by its words", async () => {
