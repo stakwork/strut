@@ -34,7 +34,7 @@ import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
-import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, foldEarlier, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
+import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
 
 /**
@@ -346,6 +346,113 @@ describe("strut/jamie — the pure parts", () => {
     );
     assert.equal(conversationRuns(turns as never, jobsById as never).find((r) => r.runId === "1010")?.jobTitle, "Fix login bug");
     assert.deepEqual(conversationRuns([]), []);
+  });
+
+  it("conversationTraceTree: nests spawned jobs under their Jamie turn, child runs under their job turn, and attaches deliverables, claims, proposals, and summary", () => {
+    const turn = (n: number, runId: string, at: string, extra: Record<string, unknown> = {}) => ({
+      turn: n,
+      runId,
+      workflow: "orchestrator",
+      at,
+      status: "success",
+      proposals: [],
+      jobs: [],
+      ...extra,
+    });
+    const prArt = { id: "pr", kind: "pull_request", title: "Fix login", url: "https://github.com/stakwork/strut/pull/99", runId: "1010" };
+    const ownArt = { id: "note", kind: "markdown", title: "Summary note" };
+    const claim = { id: "cl-1", text: "Login works", status: "supported", assertedOnly: false, unverified: 0, checks: [] };
+    const proposal = { id: "p-1", step: "knowledge/edit-page", title: "Edit Concept", status: "pending", url: "/p/1", createdAt: "2026-12-07T10:00:02Z" };
+    // Passed newest-first (as conversation/get returns them) to verify chronological sorting.
+    const turns = [
+      turn(2, "4000", "2026-12-07T10:40:00Z", {
+        prompt: "Also signup",
+        jobs: [
+          { job: "j1", runId: "4010", workflow: "job" },
+          { job: "j2", runId: "4020", workflow: "builder" },
+        ],
+        details: { startedAt: "2026-12-07T10:40:00Z", finishedAt: "2026-12-07T10:40:04Z", durationMs: 4000, tokens: 500, cost: 0.01, modelCalls: 1 },
+      }),
+      turn(1, "3000", "2026-12-07T10:30:00Z", {
+        wake: { job: "j1", runId: "1010" },
+        delivered: [{ job: "j1", runId: "1010", workflow: "job", artifacts: [prArt] }],
+        details: { startedAt: "2026-12-07T10:30:00Z", finishedAt: "2026-12-07T10:30:02Z", durationMs: 2000, tokens: 300, cost: 0.005, modelCalls: 1 },
+      }),
+      turn(0, "1000", "2026-12-07T10:00:00Z", {
+        prompt: "Fix login",
+        jobs: [{ job: "j1", runId: "1010", workflow: "job" }],
+        artifacts: [ownArt],
+        proposals: [proposal],
+        details: { startedAt: "2026-12-07T10:00:00Z", finishedAt: "2026-12-07T10:00:03Z", durationMs: 3000, tokens: 400, cost: 0.008, modelCalls: 1 },
+      }),
+    ];
+    const jobsById = new Map([
+      [
+        "j1",
+        {
+          job: "j1",
+          title: "Fix login bug",
+          runs: [
+            { workflow: "job", runId: "4010", status: "running", at: "2026-12-07T10:40:05Z" },
+            { workflow: "browser-explore", runId: "1020", status: "error", at: "2026-12-07T10:05:00Z", parentRunId: "1010", durationMs: 5000 },
+            {
+              workflow: "job",
+              runId: "1010",
+              status: "success",
+              at: "2026-12-07T10:00:05Z",
+              details: { startedAt: "2026-12-07T10:00:05Z", finishedAt: "2026-12-07T10:00:25Z", durationMs: 20000, tokens: 2000, cost: 0.05, modelCalls: 4 },
+            },
+          ],
+          artifacts: [prArt],
+          claims: [claim],
+        },
+      ],
+    ]);
+
+    const tree = conversationTraceTree(turns as never, jobsById as never);
+    // 3 top-level Jamie turns, chronologically ordered.
+    assert.deepEqual(
+      tree.map((n) => [n.run.runId, n.run.turn, n.children.map((c) => c.run.runId)]),
+      [
+        ["1000", 1, ["1010"]],
+        ["3000", 2, []],
+        ["4000", 3, ["4020", "4010"]],
+      ],
+    );
+    // Turn 1 carries its own deliverables, proposals, and turnData.
+    assert.equal(tree[0]!.turnData?.runId, "1000");
+    assert.deepEqual(tree[0]!.deliverables.map((a) => a.id), ["note"]);
+    assert.deepEqual(tree[0]!.proposals.map((p) => p.id), ["p-1"]);
+
+    // Job j1 turn 1 (1010) is nested under Jamie turn 1, with browser-explore (1020) nested under it.
+    const j1t1 = tree[0]!.children[0]!;
+    assert.equal(j1t1.run.jobTitle, "Fix login bug");
+    assert.equal(j1t1.jobView?.job, "j1");
+    assert.deepEqual(j1t1.deliverables.map((a) => a.id), ["pr"]);
+    assert.deepEqual(j1t1.claims, []); // Claims attach to the newest own run of the job (4010).
+    assert.deepEqual(j1t1.children.map((c) => [c.run.runId, c.run.workflow, !!c.run.child]), [["1020", "browser-explore", true]]);
+
+    // Job j1 turn 2 (4010) carries the job's current claims; j2 (4020) is nested under Jamie turn 3 even before job/get loads.
+    const j1t2 = tree[2]!.children.find((c) => c.run.runId === "4010")!;
+    assert.deepEqual(j1t2.claims.map((c) => c.id), ["cl-1"]);
+    const j2t1 = tree[2]!.children.find((c) => c.run.runId === "4020")!;
+    assert.equal(j2t1.run.job, "j2");
+    assert.equal(j2t1.jobView, undefined);
+
+    // Summary totals roll up across the whole causal tree.
+    const sum = conversationTraceSummary(tree);
+    assert.deepEqual(sum, {
+      turns: 3,
+      jobs: 2,
+      runs: 7,
+      durationMs: 34000,
+      tokens: 3200,
+      cost: 0.073,
+      modelCalls: 7,
+      errors: 1,
+      live: true,
+    });
+    assert.deepEqual(conversationTraceTree([]), []);
   });
 
   it("groupDeliverables: the artifacts index, a section per job under its title and one for Jamie's own, ordered by their newest", () => {

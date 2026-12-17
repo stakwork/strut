@@ -418,6 +418,7 @@ describe("concept files (pure)", () => {
     const run = (config: Record<string, unknown>, sv: Record<string, unknown> = services) => conceptStep.run(conceptStep.input.parse(config), { services: sv } as never);
     const out = await run({ name: "Job", max: 10000 });
     assert.ok(out.text.startsWith('Knowledge on this server — the "Job" Concept'), out.text.slice(0, 80));
+    assert.equal(out.listed, read["children"].length, "listed reports the count of PARENT_OF children");
     assert.ok(out.text.includes("The work is done when it is VERIFIED") && out.text.includes("To record a new kind, add a child Concept here"), "the page's docs, whole under the cap the job gives it");
     assert.ok(out.text.includes("- Browser — Looking at a site or a running app"), "its kinds");
     assert.ok(out.text.includes('graph_graph_get({ node_type: "Concept", name: "<name>"'), "opened with the same tool");

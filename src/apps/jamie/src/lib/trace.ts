@@ -7,7 +7,7 @@ import { carded, turnDeliverables, type FileRun, type Shown } from "./artifacts"
 import { inFlight } from "./chat";
 import { prKey, prOf } from "./pr";
 import type { LiveItem } from "./jobs";
-import type { ConceptUse, ConversationTurn, JobView, RunConcept } from "./types";
+import type { ArtifactRef, ConceptUse, ConversationTurn, JobView, LedgerClaim, ProposalBrief, RunConcept } from "./types";
 
 /** Opened, listed the neighbours of, or edited: the Concept's page was read. */
 export function isRead(use: ConceptUse): boolean {
@@ -257,4 +257,218 @@ export function conversationRuns(turns: readonly ConversationTurn[], jobsById?: 
     }
   }
   return out.sort((a, b) => startOf(a) - startOf(b) || a.runId.localeCompare(b.runId));
+}
+
+/** One node in the causal conversation trace tree: a Jamie turn at the top,
+ *  spawned Job turns nested under the Jamie turn that started or continued
+ *  them, and child workflow runs nested under their parent Job turn. */
+export interface ConversationTraceNode {
+  run: TraceRun;
+  jobView?: JobView;
+  turnData?: ConversationTurn;
+  children: ConversationTraceNode[];
+  deliverables: ArtifactRef[];
+  claims: LedgerClaim[];
+  proposals: ProposalBrief[];
+}
+
+export interface ConversationTraceSummary {
+  turns: number;
+  jobs: number;
+  runs: number;
+  durationMs: number;
+  tokens: number;
+  cost: number;
+  modelCalls: number;
+  errors: number;
+  live: boolean;
+}
+
+const byStart = (a: ConversationTraceNode, b: ConversationTraceNode) =>
+  startOf(a.run) - startOf(b.run) || a.run.runId.localeCompare(b.run.runId);
+
+function sortTree(nodes: ConversationTraceNode[]): ConversationTraceNode[] {
+  nodes.sort(byStart);
+  for (const n of nodes) if (n.children.length) sortTree(n.children);
+  return nodes;
+}
+
+/**
+ * Causal conversation trace tree: nests spawned Job runs under the Jamie turn
+ * that started or continued them (`turn.jobs`), nests child workflow runs
+ * (`parentRunId`) under their parent Job turn, and attaches `deliverables`,
+ * `claims`, `proposals`, `jobView`, and `turnData`. Pure.
+ */
+export function conversationTraceTree(
+  turns: readonly ConversationTurn[],
+  jobsById?: ReadonlyMap<string, JobView>,
+): ConversationTraceNode[] {
+  const orderedTurns = [...turns].sort((a, b) => a.turn - b.turn || startOf(a) - startOf(b));
+  const roots: ConversationTraceNode[] = [];
+  const turnNodeByRunId = new Map<string, ConversationTraceNode>();
+  const jobRunOwner = new Map<string, string>();
+  const deliveredByRunId = new Map<string, ArtifactRef[]>();
+
+  for (const t of orderedTurns) {
+    const node: ConversationTraceNode = {
+      run: {
+        workflow: t.workflow,
+        runId: t.runId,
+        at: t.at,
+        status: t.status,
+        turn: t.turn + 1,
+        ...(t.wake ? { wake: true as const } : t.prompt ? { prompt: t.prompt } : {}),
+      },
+      turnData: t,
+      children: [],
+      deliverables: [...(t.artifacts ?? [])],
+      claims: [],
+      proposals: [...(t.proposals ?? [])],
+    };
+    roots.push(node);
+    turnNodeByRunId.set(t.runId, node);
+    for (const j of t.jobs) {
+      if (!jobRunOwner.has(j.runId)) jobRunOwner.set(j.runId, t.runId);
+    }
+    for (const d of t.delivered ?? []) {
+      if (d.artifacts?.length && !deliveredByRunId.has(d.runId)) {
+        deliveredByRunId.set(d.runId, [...d.artifacts]);
+      }
+    }
+  }
+
+  for (const job of conversationJobIds(orderedTurns)) {
+    const view = jobsById?.get(job);
+    if (!view) {
+      // Job not fetched yet: place runs named in `turn.jobs` under their spawning turn,
+      // and any run seen only in `turn.delivered` at top level.
+      const named = new Map<string, { workflow: string; runId: string; at: string; owner?: string }>();
+      for (const t of orderedTurns) {
+        for (const j of t.jobs) {
+          if (j.job === job && j.workflow && !named.has(j.runId)) {
+            named.set(j.runId, { workflow: j.workflow, runId: j.runId, at: t.at, owner: t.runId });
+          }
+        }
+        for (const d of t.delivered ?? []) {
+          if (d.job === job && d.workflow && !named.has(d.runId)) {
+            named.set(d.runId, { workflow: d.workflow, runId: d.runId, at: t.at });
+          }
+        }
+      }
+      [...named.values()]
+        .sort((a, b) => startOf(a) - startOf(b) || a.runId.localeCompare(b.runId))
+        .forEach((r, i) => {
+          const node: ConversationTraceNode = {
+            run: { workflow: r.workflow, runId: r.runId, at: r.at, job, turn: i + 1 },
+            children: [],
+            deliverables: deliveredByRunId.get(r.runId) ?? [],
+            claims: [],
+            proposals: [],
+          };
+          const parent = r.owner ? turnNodeByRunId.get(r.owner) : undefined;
+          if (parent) parent.children.push(node);
+          else roots.push(node);
+        });
+      continue;
+    }
+
+    const own = view.runs
+      .filter((r) => !r.parentRunId)
+      .sort((a, b) => startOf(a) - startOf(b) || a.runId.localeCompare(b.runId));
+    const turnOf = new Map(own.map((r, i) => [r.runId, i + 1]));
+    const newestOwnRunId = own.at(-1)?.runId;
+    const runIds = new Set(view.runs.map((r) => r.runId));
+
+    const artifactsByRun = new Map<string, ArtifactRef[]>();
+    for (const art of view.artifacts ?? []) {
+      const targetRunId = art.runId && runIds.has(art.runId) ? art.runId : newestOwnRunId;
+      if (!targetRunId) continue;
+      let list = artifactsByRun.get(targetRunId);
+      if (!list) artifactsByRun.set(targetRunId, (list = []));
+      list.push(art);
+    }
+
+    const nodeByRunId = new Map<string, ConversationTraceNode>();
+    for (const r of view.runs) {
+      const turn = turnOf.get(r.runId) ?? (r.parentRunId ? turnOf.get(r.parentRunId) : undefined) ?? 1;
+      const matched = artifactsByRun.get(r.runId);
+      const node: ConversationTraceNode = {
+        run: {
+          workflow: r.workflow,
+          runId: r.runId,
+          ...(r.at ? { at: r.at } : {}),
+          status: r.status,
+          job,
+          ...(view.title ? { jobTitle: view.title } : {}),
+          turn,
+          ...(r.parentRunId ? { child: true as const } : {}),
+        },
+        jobView: view,
+        children: [],
+        deliverables: matched?.length ? matched : (deliveredByRunId.get(r.runId) ?? []),
+        claims: r.runId === newestOwnRunId && view.claims?.length ? [...view.claims] : [],
+        proposals: [],
+      };
+      nodeByRunId.set(r.runId, node);
+    }
+
+    // Attach child workflow runs under their parent Job turn, and Job turns under
+    // the Jamie turn that started/continued them (or top-level if none).
+    for (const r of view.runs) {
+      const node = nodeByRunId.get(r.runId)!;
+      if (r.parentRunId) {
+        const parentJobTurn = nodeByRunId.get(r.parentRunId);
+        if (parentJobTurn) {
+          parentJobTurn.children.push(node);
+          continue;
+        }
+      }
+      const ownerTurnId = jobRunOwner.get(r.runId);
+      const ownerTurn = ownerTurnId ? turnNodeByRunId.get(ownerTurnId) : undefined;
+      if (ownerTurn) ownerTurn.children.push(node);
+      else roots.push(node);
+    }
+  }
+
+  return sortTree(roots);
+}
+
+/** Session-level totals derived from a causal conversation trace tree. */
+export function conversationTraceSummary(nodes: readonly ConversationTraceNode[]): ConversationTraceSummary {
+  const jobIds = new Set<string>();
+  let turns = 0;
+  let runs = 0;
+  let durationMs = 0;
+  let tokens = 0;
+  let cost = 0;
+  let modelCalls = 0;
+  let errors = 0;
+  let live = false;
+
+  const visit = (list: readonly ConversationTraceNode[]) => {
+    for (const node of list) {
+      runs++;
+      if (!node.run.job) turns++;
+      else jobIds.add(node.run.job);
+      if (inFlight(node.run.status)) live = true;
+      if (node.run.status === "error" || node.turnData?.error) errors++;
+
+      const details =
+        node.turnData?.details ??
+        node.jobView?.runs.find((r) => r.runId === node.run.runId)?.details;
+      if (details) {
+        durationMs += details.durationMs;
+        tokens += details.tokens ?? 0;
+        cost += details.cost ?? 0;
+        modelCalls += details.modelCalls ?? 0;
+      } else {
+        const jobRun = node.jobView?.runs.find((r) => r.runId === node.run.runId);
+        if (typeof jobRun?.durationMs === "number") durationMs += jobRun.durationMs;
+      }
+      if (node.children.length) visit(node.children);
+    }
+  };
+  visit(nodes);
+
+  return { turns, jobs: jobIds.size, runs, durationMs, tokens, cost, modelCalls, errors, live };
 }
