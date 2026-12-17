@@ -6,6 +6,7 @@
  * runner (./web.ts) both play a journey through `playInto`.
  */
 import type { Recording } from "../browser/walkthrough.js";
+import type { CallsSummary } from "./calls.js";
 import type { Journey, JourneyTarget } from "./journey.js";
 import { playJourney, type JourneyFailure, type PlayDeps } from "./play.js";
 
@@ -32,6 +33,9 @@ export interface JourneyResult {
   needsFullRun?: string[];
   /** The walkthrough's manifest: a frame per step. */
   walkthrough?: string;
+  /** The `step_run` calls the page made (./calls.ts), `calls.json` beside
+   *  the walkthrough: an app journey's, when it made any. */
+  calls?: CallsSummary;
   /** Dollars: the journey's own `judge` calls, and the apps' model calls in full mode. */
   cost: number;
 }
