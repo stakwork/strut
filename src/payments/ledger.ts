@@ -886,6 +886,13 @@ export interface LedgerStore {
    *  day's, in one transaction committed with `synchronous=full`. The same
    *  lease again writes nothing and answers the first row. */
   pay(input: PayInput): Promise<PayResult>;
+  /** A LOAD TEST's people forgotten (plans/scale-tests.md item 4): every pay
+   *  row, take-back restore, adjustment and payee row of these workers goes,
+   *  and the day's totals lose what they added. The one delete the books
+   *  take, for people who were never paid (src/tests.ts). An owner's account
+   *  entries for their answers stay: they are the owner's books. The rows
+   *  removed. */
+  forgetWorkers(workers: readonly string[]): Promise<number>;
   /** The earning a lease booked, if any. */
   payOf(lease: string): Promise<Earning | undefined>;
   /** The earnings these tasks' answers booked, by task then worker. */

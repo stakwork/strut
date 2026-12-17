@@ -317,6 +317,8 @@ export interface VisitorBudget {
   check(kind: BudgetKind, actor: string, limits: VisitorLimits): string | null;
   /** Count one. */
   spend(kind: BudgetKind, actor: string): void;
+  /** Drop these actors' counts (a deleted load test's people). */
+  forget(actors: readonly string[]): number;
 }
 
 /** The counts, in memory: a restart forgets the day's. */
@@ -346,6 +348,11 @@ export function createVisitorBudget(now: () => number = Date.now): VisitorBudget
       today();
       const k = `${kind}|${actor}`;
       counts.set(k, (counts.get(k) ?? 0) + 1);
+    },
+    forget(actors) {
+      let n = 0;
+      for (const a of actors) for (const kind of ["write", "launch"] as const) if (counts.delete(`${kind}|${a}`)) n++;
+      return n;
     },
   };
 }

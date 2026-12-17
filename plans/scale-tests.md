@@ -350,6 +350,45 @@ Where: `src/concepts/`; docs/knowledge.md.
     signed up with a key is a visitor, not a member, so the target refuses
     it and the call ends `step`. Recordings of member journeys need test
     people who are members (item 4) before they can be replayed.
+- **Item 4, test people: built** (job 5d5936d6, branch
+  `feature/test-people`). `src/tests.ts`, `src/test-cleanup.ts`,
+  `POST /tests`, `GET /tests`, `DELETE /tests/:id` (specs/API.md §8.4);
+  docs/security.md "Load tests", docs/payments.md "Test people are never
+  paid"; tests in `src/tests.test.ts` and `src/test-people.test.ts`.
+  Different from the plan:
+  - The record is a file (`<dataDir>/tests.json`), not the graph: nothing
+    reads it but strut, and the payer's doors ask it synchronously. The
+    token is kept only as its hash.
+  - Only a person this box has NEVER SEEN becomes a test person (the plan
+    said anyone who signs in with the token). "Seen" is a new `seen` table
+    in people.db, written at every visitor sign-in from this release on,
+    plus a name, a linked account, earnings, or a node or Person of theirs
+    in the graph. A visitor who signed in before this release and left
+    nothing in those is not known.
+  - The payer has more callers than the plan's three doors: `/visitors/
+    withdraw` (a browser key's payout, into `payouts.pay`), the payout's
+    own sends (`withdrawals.keysend` / `payout`) and the staff's Sphinx
+    invites. docs/payments.md lists each and why it is covered.
+  - Sessions are signed tokens, so "removing" them is refusing them: a
+    cleared person's sessions started before the delete get 401 for 30
+    days (a visitor session's life). Signing in again works.
+  - The ledger's tables refuse deletes by trigger. `forgetWorkers` is the
+    one delete it takes: the triggers stand down inside its transaction and
+    are restored before it commits. An owner account's charges for a test
+    person's answers stay (the owner's books): item 5 decides whether a
+    test's answers should charge an owner at all.
+  - A package's cleanup step is `provides.cleanup: <step>` in `strut.yaml`,
+    called with `{ people }`; it may answer `{ cleared: n }`. DELETE answers
+    `kept`: every installed package that names none. A cleanup step that
+    fails (or a run still going, which is cancelled) answers 502 and keeps
+    the test, so the same DELETE runs again.
+  - Not cleared (docs/security.md lists why): a run's proposals and jobs, an
+    app made here's own SQLite (closed to visitors), edges a test person
+    wrote between others' nodes, and, on Neo4j, nodes of types that keep no
+    `created_by` there (`OWN_CREATED_BY`). A LadybugDB box keeps it on
+    every node.
+  - Item 3's open point stands: test people are visitors (ruled for v1), so
+    a recording of a member's journey still cannot be replayed.
 
 ## Not in v1
 

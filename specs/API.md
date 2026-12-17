@@ -1190,6 +1190,51 @@ peer's credential. A sample (`PulseSample`; times in ms, sizes in bytes):
   (a stream until its last part).
 - `disk.free`: free bytes under the data dir (`null` until first read).
 
+### 8.4 Load tests — test people, never paid, cleared after (`src/tests.ts`)
+
+A **test** is a record on the box under test (plans/scale-tests.md item 4):
+`{ id, by, address?, until, createdAt, people }`, kept in
+`<dataDir>/tests.json`. Only an ADMIN may start, list or delete one: the
+key, an admin's session, or an admin's own peer link (a person token whose
+link has `role: "admin"`). Anyone else is 403.
+
+`POST /tests { minutes, address? }` → 201 `{ id, by, address?, until,
+createdAt, people: [], token }`. `minutes` is above 0 and at most 1440;
+`until` is now plus that. `address` (the address the test's requests come
+from) is stored for item 5 and used by nothing yet. `by` is the admin's
+actor, or `key`. The **token** is told this once: only its hash is kept.
+
+The token rides in the `x-strut-test` header (src/scale/replay.ts sends it
+on every request). A sign-up carrying a live token (`POST /visitors/session`
+by any method, or a visitor's ticket at `POST /auth/session`) adds that
+person to the test's `people` only when this box has never seen them
+(docs/security.md "Load tests" says what "seen" reads). A known person, an
+expired or unknown token, or no token adds no one, and the sign-in itself
+goes on as usual. Test people are visitors and are never made members.
+
+Test people are **never paid**: every door that sends sats refuses one
+before the payer is called — `POST /earnings/withdraw`, `POST
+/visitors/withdraw`, a worker's `<package>/withdraw`, and an accepted
+`remote/buy-credit` whose proposal or run is a test person's — with `code:
+"test_person"` (403 on the routes). Their earnings are still booked. A test
+past `until` adds no one, and its people stay never-paid until it is
+deleted.
+
+`GET /tests` → `{ tests: Test[] }` (no tokens).
+
+`DELETE /tests/:id` → `{ id, people, cleared: { <store>: count }, kept:
+[package…], failed?: [{ store?, package?, error }] }`, 404 for an unknown
+id. It
+removes everything strut keeps for the test's people (docs/security.md
+"Load tests" lists each store) and never anything of anyone else's. Each
+installed package whose manifest names a `cleanup` step is called with
+`{ people }` (it may answer `{ cleared: n }`); `kept` lists every
+installed package that names none (its data is kept), and
+`failed` any store or cleanup step that failed — a run of theirs still
+going is cancelled and counts as one: then the answer is 502 and the test
+is kept, so the same DELETE runs again (every clearing may run twice). A session a test person started before the
+delete is refused from then on (401); signing in again starts a new one.
+
 ## 9. Agent sessions
 
 An `agent` step with `session` set continues a thread instead of starting

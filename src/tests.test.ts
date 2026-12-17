@@ -1,0 +1,154 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { createTests, testsPath } from "./tests.js";
+import { clearTestPeople } from "./test-cleanup.js";
+import { openLedger } from "./payments/ledger.js";
+import { MemoryLedgerStore } from "./payments/ledger-memory.js";
+
+const DAY = 86_400_000;
+const unknown = async () => false;
+
+describe("tests (load tests, plans/scale-tests.md item 4)", () => {
+  it("a new person with a live token joins its test; a known one, an expired or unknown token adds no one", async () => {
+    let now = 1_800_000_000_000;
+    const tests = createTests(undefined, { now: () => now });
+    const { test, token } = await tests.create({ by: "admin", minutes: 10 });
+    assert.match(token, /^strut-test\./);
+    assert.equal(test.until, new Date(now + 600_000).toISOString());
+
+    assert.deepEqual(await tests.signUp(token, "p256:new", unknown), { test: { ...test, people: ["p256:new"] } });
+    assert.equal(tests.isTestPerson("p256:new"), true);
+    assert.deepEqual(await tests.signUp(token, "p256:new", unknown), { skipped: "already" });
+    assert.deepEqual(await tests.signUp(token, "p256:real", async (a) => a === "p256:real"), { skipped: "known" });
+    assert.deepEqual(await tests.signUp("strut-test.nope", "p256:other", unknown), { skipped: "not-live" });
+    assert.deepEqual(await tests.signUp(undefined, "p256:other", unknown), { skipped: "no-token" });
+    assert.equal(tests.isTestPerson("p256:real"), false);
+
+    now += 600_001;
+    assert.deepEqual(await tests.signUp(token, "p256:late", unknown), { skipped: "not-live" });
+    assert.equal(await tests.live(token), undefined);
+    // Past `until`, its people stay never-paid until it is deleted.
+    assert.equal(tests.isTestPerson("p256:new"), true);
+  });
+
+  it("keeps only the token's hash on disk, and reads the records back", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-tests-"));
+    try {
+      const file = testsPath(dir);
+      const a = createTests(file);
+      const { test, token } = await a.create({ by: "key", minutes: 5, address: "203.0.113.7" });
+      await a.signUp(token, "p256:x", unknown);
+      const raw = await readFile(file, "utf8");
+      assert.ok(!raw.includes(token), "the token itself is never written");
+      const b = createTests(file);
+      assert.deepEqual((await b.get(test.id))?.people, ["p256:x"]);
+      assert.equal((await b.get(test.id))?.address, "203.0.113.7");
+      assert.equal(b.isTestPerson("p256:x"), true);
+      assert.equal((await b.live(token))?.id, test.id);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a deleted test's people are no longer test people, and their older sessions are refused", async () => {
+    let now = 1_800_000_000_000;
+    const tests = createTests(undefined, { now: () => now });
+    const { test, token } = await tests.create({ by: "admin", minutes: 10 });
+    await tests.signUp(token, "p256:t", unknown);
+    const oldExp = now + 30 * DAY;
+    now += 1000;
+    await tests.remove(test.id, 30 * DAY);
+    assert.equal(tests.isTestPerson("p256:t"), false);
+    assert.equal(await tests.get(test.id), undefined);
+    assert.equal(tests.clearedSession("p256:t", oldExp, 30 * DAY), true);
+    assert.equal(tests.clearedSession("p256:t", now + 1 + 30 * DAY, 30 * DAY), false, "a session started after the clearing holds");
+    assert.equal(tests.clearedSession("p256:someone", oldExp, 30 * DAY), false);
+  });
+
+  it("two sign-ups of one person at once join once", async () => {
+    const tests = createTests();
+    const { test, token } = await tests.create({ by: "admin", minutes: 10 });
+    await Promise.all([tests.signUp(token, "p256:a", unknown), tests.signUp(token, "p256:a", unknown)]);
+    assert.deepEqual((await tests.get(test.id))?.people, ["p256:a"]);
+  });
+});
+
+describe("clearTestPeople", () => {
+  it("clears every store, calls each package's cleanup step with the people, and lists the packages that name none", async () => {
+    const calls: Array<[string, string, unknown]> = [];
+    const got = await clearTestPeople(["p256:a", "p256:b"], {
+      stores: { sessions: async (p) => p.length, runs: async () => 3 },
+      packages: async () => [{ package: "acme", cleanup: "acme/clear-test" }, { package: "zeta" }, { package: "beta" }],
+      runPackageStep: async (type, pkg, config) => {
+        calls.push([type, pkg, config]);
+        return { cleared: 7 };
+      },
+    });
+    assert.deepEqual(calls, [["acme/clear-test", "acme", { people: ["p256:a", "p256:b"] }]]);
+    assert.deepEqual(got, { cleared: { sessions: 2, runs: 3, "package:acme": 7 }, kept: ["beta", "zeta"] });
+  });
+
+  it("names what failed, and goes on with the rest", async () => {
+    const got = await clearTestPeople(["p256:a"], {
+      stores: {
+        runs: async () => {
+          throw new Error("disk");
+        },
+        ledger: async () => 1,
+      },
+      packages: async () => [{ package: "acme", cleanup: "acme/clear" }],
+      runPackageStep: async () => {
+        throw new Error("no");
+      },
+    });
+    assert.deepEqual(got.cleared, { ledger: 1 });
+    assert.deepEqual(got.failed, [
+      { store: "runs", error: "disk" },
+      { package: "acme", error: "no" },
+    ]);
+  });
+});
+
+describe("the ledger forgets a test's workers (forgetWorkers)", () => {
+  for (const kind of ["sqlite", "memory"] as const) {
+    it(`removes their pay, take-backs and adjustments, takes them out of the day's totals, and keeps the books' guards (${kind})`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "strut-forget-workers-"));
+      const ledger = kind === "sqlite" ? await openLedger({ dataDir: dir }) : new MemoryLedgerStore();
+      try {
+        const at = Date.parse("2026-12-17T10:00:00Z");
+        const pay = (lease: string, worker: string, msat: number) => ledger.pay({ lease, task: `t-${lease}`, worker, type: "scan", msat, at, releases: at + DAY });
+        await pay("a1", "p256:t", 1_000);
+        await pay("a2", "p256:t", 2_000);
+        await pay("b1", "p256:o", 4_000);
+        await ledger.takeBack({ lease: "a2", why: "wrong", at: at + 1 });
+        await ledger.restore({ lease: "a2", at: at + 2 });
+        await ledger.takeBack({ lease: "a2", why: "wrong again", at: at + 3 });
+        await ledger.adjust({ key: "bonus-t", worker: "p256:t", kind: "bonus", type: "scan", msat: 500, at });
+        await ledger.adjust({ key: "bonus-o", worker: "p256:o", kind: "bonus", type: "scan", msat: 300, at });
+
+        const n = await ledger.forgetWorkers(["p256:t"]);
+        assert.equal(n, 5, "two pay rows, one restore, one adjustment, one payee");
+        assert.equal(await ledger.payeeEarned("p256:t"), 0);
+        assert.equal(await ledger.payOf("a1"), undefined);
+        assert.equal(await ledger.payeeEarned("p256:o"), 4_300);
+        assert.deepEqual(
+          (await ledger.payDaily()).map((d) => [d.day, d.type, d.answers, d.msat, d.takenBackAnswers, d.takenBackMsat]),
+          [["2026-12-17", "scan", 1, 4_300, 0, 0]],
+        );
+        if (kind === "sqlite") {
+          // The guards are back: no other pay row may go.
+          const db = (ledger as unknown as { live(): { db: { prepare(s: string): { run(...a: unknown[]): unknown } } } }).live().db;
+          assert.throws(() => db.prepare("delete from pay where worker = ?").run("p256:o"), /pay rows are kept/);
+          assert.throws(() => db.prepare("delete from adjustments where worker = ?").run("p256:o"), /an adjustment is kept/);
+        }
+      } finally {
+        await ledger.close();
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
