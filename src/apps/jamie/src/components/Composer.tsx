@@ -6,12 +6,13 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Check, ChevronDown, FileText, Loader2, Lock, Paperclip, Square, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
-import { EFFORTS, agentPick, detectSlash, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type SlashTrigger } from "../lib/chat";
+import { EFFORTS, agentPick, detectSlash, effortLockedTooltip, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type SlashTrigger } from "../lib/chat";
 import { isImageMediaType } from "../lib/attachments";
 import { ConceptNodeIcon } from "strut/views";
-import { useAgentModels, useAgents, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
+import { useAgentModels, useAgents, useClock, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
 import type { AgentModelList } from "../lib/types";
 import { ImageThumbnail } from "./Attachments";
 import { IconButton } from "./bits";
@@ -54,7 +55,7 @@ export interface ComposerProps {
   disabled?: boolean;
   sending?: boolean;
   /** The conversation's effort; no `onChange` while it is held. */
-  effort?: { value: string; onChange?: (v: string) => void };
+  effort?: { value: string; onChange?: (v: string) => void; cacheExpiresAt?: string };
   /** The conversation has started: its coding agent, when it has one. */
   started?: { agent?: string } | null;
 }
@@ -318,7 +319,9 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
         </IconButton>
         <ModelPicker value={model} onChange={setModel} started={started} agentModels={agentModels} onOpen={setPicking} />
         {/* A coding agent thinks as it is set to: strut's effort never reaches it. */}
-        {effort && !started?.agent && !pickedAgent(model) && <EffortPicker value={effort.value} onChange={effort.onChange} />}
+        {effort && !started?.agent && !pickedAgent(model) && (
+          <EffortPicker value={effort.value} onChange={effort.onChange} {...(effort.cacheExpiresAt ? { cacheExpiresAt: effort.cacheExpiresAt } : {})} />
+        )}
         {fileError && <span className="truncate text-xs text-amber-700 dark:text-amber-300">{fileError}</span>}
         <div className="ml-auto shrink-0">
           {running ? (
@@ -451,16 +454,25 @@ function ModelPicker({
  *  (`useAppState`) for new conversations, held per conversation while its
  *  prompt cache is warm, and open again once that ran out. Without `onChange`
  *  the conversation holds one: shown, locked. */
-function EffortPicker({ value, onChange }: { value: string; onChange?: (v: string) => void }) {
+function EffortPicker({ value, onChange, cacheExpiresAt }: { value: string; onChange?: (v: string) => void; cacheExpiresAt?: string }) {
   const [open, setOpen] = useState(false);
+  const now = useClock(!onChange ? cacheExpiresAt : undefined);
   const name = EFFORTS.find((e) => e.value === value)?.name ?? value;
   const chip = "flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground";
   if (!onChange) {
+    const tooltip = effortLockedTooltip(cacheExpiresAt, now);
     return (
-      <span data-testid="effort-chip" data-locked="" title="Effort is held while the conversation's prompt cache is warm" className={chip}>
-        <Lock className="size-3 shrink-0" />
-        <span>{name}</span>
-      </span>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span data-testid="effort-chip" data-locked="" tabIndex={0} aria-label={tooltip} className={chip}>
+            <Lock className="size-3 shrink-0" />
+            <span>{name}</span>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="top" sideOffset={6} className="tabular-nums">
+          {tooltip}
+        </TooltipContent>
+      </Tooltip>
     );
   }
   return (
