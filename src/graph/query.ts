@@ -30,6 +30,7 @@
 import type { GraphBackend } from "./backend.js";
 import { rowOf, type Params, type Row } from "./bolt.js";
 import { assertRawQuery } from "./scope.js";
+import { graphQueried } from "../pulse.js";
 
 export interface ReadQueryOptions {
   params?: Params;
@@ -171,6 +172,8 @@ export async function readQuery(
     }
   }
   const session = backend.bolt.session("READ");
+  const bolt = backend.bolt;
+  const t0 = performance.now();
   try {
     return await session.executeRead(
       async (tx) => {
@@ -194,6 +197,7 @@ export async function readQuery(
       { timeout },
     );
   } finally {
+    graphQueried(cypher, performance.now() - t0, () => bolt.explain(cypher, opts.params ?? {}));
     await session.close();
   }
 }

@@ -1,6 +1,6 @@
 # Scale tests: Jamie hammers a box and fixes what breaks
 
-Status: **plan, 2026-12-16.** Nothing built. Written against strut `main` @
+Status: **plan, 2026-12-16; item 1 built 2026-12-17** (see Progress). Written against strut `main` @
 c8692ec0. Companion to `app-journeys.md` and `journey-claims.md` (the journey
 file, its runner, its claims), which this reuses.
 
@@ -245,6 +245,41 @@ recipe.
   numbers: "p95 4.2 s → 180 ms at 380 people; next wall at 900".
 
 Where: `src/concepts/`; docs/knowledge.md.
+
+## Progress
+
+- **Item 1, the pulse: built (2026-12-17).** `src/pulse.ts`, `GET
+  /health/pulse?since=<ms>` (specs/API.md §8.3), docs/server.md and
+  docs/graph.md; tests in `src/pulse.test.ts`. As planned, with these
+  differences:
+  - Graph timing sits one layer below `GraphEngine.query`/`tx`: in
+    `Bolt.run` and `txRows` (Neo4j) and every LadybugDB connection's
+    statements, plus the model's own Cypher (`graph/query.ts`). Many
+    statements never pass `GraphEngine.query` (the node and edge engines,
+    the raw Neo4j modules), so the engine alone would miss them.
+  - On a LadybugDB file only reads are EXPLAINed: a write's EXPLAIN on the
+    read connection takes a write transaction and fails beside an open
+    one. Ladybug's whole-table scan is `SCAN_NODE_TABLE` (every node is
+    one table), flagged like Neo4j's `NodeByLabelScan`/`AllNodesScan`.
+  - `runs` has no "waiting for a slot": a public run past
+    `STRUT_PUBLIC_RUNS_MAX` is refused, not queued. It shows `public`
+    against `publicMax`, and each refusal is `refused["public-runs.full"]`.
+  - Waits named: `package-writes`, `projector`, `public-runs`,
+    `public-tools` (the tools' admission, the same pattern as the runs'),
+    `wake`, `ladybug-writes`. Refusals: `address.requests`,
+    `address.launches`, `address.calls`, `file-link.requests`,
+    `person.day`, `public-runs.full`, `public-tools.full`,
+    `public-tools.address`, `item.day`.
+  - Open question 3 (who reads the pulse) took its default: anyone the
+    one gate lets through (the key, a person's session, a peer's
+    credential), as item 1 says. Members and visitors are refused there.
+  - First reading, on a stakwork pod's strut (LadybugDB): 40 clients on six
+    admin read routes for 8 s gave about 105 requests a second, http p95
+    about 900 ms, event loop p99 under 25 ms, CPU about 120 %, and about
+    240 graph statements a second. The top fingerprint each second was the
+    workflow-versions join (`VERSION_OF`), up to 390 ms each and flagged
+    `readsEvery` (`SCAN_NODE_TABLE`): the first wall on that box is graph
+    reads that scan every node.
 
 ## Not in v1
 

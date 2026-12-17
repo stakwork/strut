@@ -32,6 +32,7 @@ import { bech32Encode } from "./payments/bolt11.js";
 import { GRAPH_WRITES } from "./apps/tools.js";
 import { visitorRefusal, VISITOR_METHOD_NAMES, VISITOR_RUN_READS, runnableWorkflow, type PublicSurface } from "./public-surface.js";
 import type { VisitorKeyMode } from "./auth.js";
+import { refused } from "./pulse.js";
 
 // ── Verifiers ────────────────────────────────────────────────────────────
 
@@ -335,7 +336,10 @@ export function createVisitorBudget(now: () => number = Date.now): VisitorBudget
     check(kind, actor, limits) {
       today();
       const mine = counts.get(`${kind}|${actor}`) ?? 0;
-      if (mine >= limits[field(kind)]) return `visitor_limit: ${limits[field(kind)]} ${words(kind)} a day for one visitor — this one has used them; try again tomorrow (UTC)`;
+      if (mine >= limits[field(kind)]) {
+        refused("person.day");
+        return `visitor_limit: ${limits[field(kind)]} ${words(kind)} a day for one visitor — this one has used them; try again tomorrow (UTC)`;
+      }
       return null;
     },
     spend(kind, actor) {
