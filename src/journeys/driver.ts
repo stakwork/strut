@@ -62,6 +62,7 @@ export function journeyDriver(o: DriverOptions): JourneyDriver & { close(): Prom
     async open(arg) {
       const { app, input } = openOf(arg);
       const s = session();
+      o.calls?.start();
       const r = await o.browser.hostApp(
         key(),
         { strut: o.calls ? o.calls.wrap(o.strut, current!, s.actor) : o.strut, init: o.init, network: () => s.network },

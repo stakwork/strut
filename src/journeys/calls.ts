@@ -7,7 +7,14 @@
  * Evidence, about the same app version; the scale run (item 3) replays it
  * as new people.
  *
- * - A value in a later call's config that first appeared in an earlier
+ * - Each call keeps the app it was made for, by NAME (`step_run`'s `app`
+ *   is this box's signed identity, `app:<name>@<vN>.<token>`, which no other
+ *   box takes): the replay builds the target's own identity from it, and a
+ *   journey across two apps says which app made which call. `public` marks
+ *   a call made on `/public/mcp`, whose identity is the public view's.
+ * - A call's `config` and its `input` (what `{{ input.* }}` in the config
+ *   is filled from) are both kept, and traced the same way.
+ * - A value in a later call's config or input that first appeared in an earlier
  *   answer is written `{ from, path }` (the earlier call's index and a dot
  *   path into its answer); the calling person's own id `{ person: "actor" }`.
  *   Only values of `TRACE_MIN` characters or more are matched.
@@ -17,7 +24,9 @@
  * - A value over `BLOB_MIN` characters (a photo's base64) is kept as a file
  *   of its own beside `calls.json`, `{ blob: "<file>" }`, so the file stays
  *   readable; the replay sends it as it was.
- * - Polling is kept, with its timing: it is load too.
+ * - Polling is kept, with its timing: it is load too. `t` counts from when
+ *   the first page opened (`start`), not from when the copy was made.
+ * - `bytes` is the call's own answer: in a batch, its message alone.
  */
 import { createHash } from "node:crypto";
 import type { StrutFetch } from "../browser/service.js";
@@ -33,14 +42,19 @@ const MCP_PATH = /^\/(?:public\/)?mcp\/?$/;
 
 /** One call as the page made it, before values are traced. */
 export interface RawCall {
-  /** ms from the start of the play to the request. */
+  /** ms from when the first page opened to the request. */
   t: number;
   /** The persona that made it. */
   as: string;
   /** Their actor id on the strut that answered. */
   actor: string;
+  /** The app it was made for, by name. */
+  app: string;
+  /** Made on `/public/mcp`, as a visitor. */
+  public?: true;
   type: string;
   config: unknown;
+  input?: unknown;
   ms: number;
   ok: boolean;
   /** The answer's size on the wire. */
@@ -53,12 +67,16 @@ export interface RawCall {
 export interface JourneyCall {
   t: number;
   as: string;
+  /** The app it was made for, by name: the replay sends the target's own identity for it. */
+  app: string;
+  public?: true;
   type: string;
   config: unknown;
+  input?: unknown;
   ms: number;
   ok: boolean;
   bytes: number;
-  /** Dot paths into `config` of values nothing traces. */
+  /** Dot paths of values nothing traces: `config.<path>` or `input.<path>`. */
   untraced?: string[];
 }
 
@@ -85,11 +103,14 @@ export interface CallsSummary {
 /** A play's call log: `wrap` the fetch a persona's page is answered by. */
 export class CallRecorder {
   readonly calls: RawCall[] = [];
-  private readonly started: number;
+  private started: number | undefined;
   private readonly pending = new Set<Promise<unknown>>();
 
-  constructor(private readonly now: () => number = Date.now) {
-    this.started = now();
+  constructor(private readonly now: () => number = Date.now) {}
+
+  /** The clock's 0: when the first page opens (the driver's `open`). Once. */
+  start(): void {
+    this.started ??= this.now();
   }
 
   /** `fetch` as `as` (whose id is `actor`), logging each `step_run` it answers. */
@@ -98,17 +119,35 @@ export class CallRecorder {
       if (req.method !== "POST" || !MCP_PATH.test(new URL(req.url).pathname)) return fetch(req, who);
       const asked = stepRuns(await req.clone().text().catch(() => ""));
       if (!asked.size) return fetch(req, who);
-      const t = this.now() - this.started;
+      this.start();
+      const started = this.started!;
+      const t = this.now() - started;
+      const isPublic = new URL(req.url).pathname.startsWith("/public/");
       const res = await fetch(req, who);
       const read = res
         .clone()
         .text()
         .then((body) => {
-          const ms = this.now() - this.started - t;
+          const ms = this.now() - started - t;
           const answers = rpcAnswers(body, res.headers.get("content-type") ?? "");
           for (const [id, call] of asked) {
             const a = answers.get(id);
-            this.calls.push({ t, as, actor, type: call.type, config: call.config, ms, ok: res.ok && !!a && a.ok, bytes: Buffer.byteLength(body), ...(a && a.answer !== undefined ? { answer: a.answer } : {}) });
+            // One call alone in its request is answered by the whole body.
+            const bytes = asked.size === 1 ? Buffer.byteLength(body) : a?.bytes ?? 0;
+            this.calls.push({
+              t,
+              as,
+              actor,
+              app: call.app,
+              ...(isPublic ? { public: true as const } : {}),
+              type: call.type,
+              config: call.config,
+              ...(call.input !== undefined ? { input: call.input } : {}),
+              ms,
+              ok: res.ok && !!a && a.ok,
+              bytes,
+              ...(a && a.answer !== undefined ? { answer: a.answer } : {}),
+            });
           }
         })
         .catch(() => undefined)
@@ -138,9 +177,16 @@ export interface TraceMeta {
   known: readonly string[];
 }
 
+interface AskedCall {
+  app: string;
+  type: string;
+  config: unknown;
+  input?: unknown;
+}
+
 /** The `step_run` calls in a JSON-RPC body (one, or a batch), by id. */
-function stepRuns(body: string): Map<string | number, { type: string; config: unknown }> {
-  const out = new Map<string | number, { type: string; config: unknown }>();
+function stepRuns(body: string): Map<string | number, AskedCall> {
+  const out = new Map<string | number, AskedCall>();
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);
@@ -148,22 +194,32 @@ function stepRuns(body: string): Map<string | number, { type: string; config: un
     return out;
   }
   for (const m of Array.isArray(parsed) ? parsed : [parsed]) {
-    const msg = m as { id?: string | number; method?: string; params?: { name?: string; arguments?: { type?: unknown; config?: unknown } } };
+    const msg = m as { id?: string | number; method?: string; params?: { name?: string; arguments?: { type?: unknown; config?: unknown; input?: unknown; app?: unknown } } };
     if (msg?.method !== "tools/call" || msg.params?.name !== "step_run" || msg.id === undefined) continue;
     const args = msg.params.arguments;
     if (typeof args?.type !== "string") continue;
-    out.set(msg.id, { type: args.type, config: args.config ?? {} });
+    out.set(msg.id, { app: appName(args.app), type: args.type, config: args.config ?? {}, ...(args.input !== undefined ? { input: args.input } : {}) });
   }
   return out;
 }
 
+/** The app's name in `step_run`'s `app`: a page's identity
+ *  (`app:<name>@<vN>.<token>`, auth.ts `appIdentity`), or a host's name as it is. */
+export function appName(app: unknown): string {
+  if (typeof app !== "string") return "";
+  const m = /^app:(.+)@(?:v\d+|preview-[0-9a-f]{12})\.[^.]*$/.exec(app);
+  return m ? m[1]! : app;
+}
+
 /** The answers in a JSON-RPC response — JSON, or an event stream of them. */
-function rpcAnswers(body: string, contentType: string): Map<string | number, { ok: boolean; answer?: unknown }> {
-  const messages: unknown[] = [];
+function rpcAnswers(body: string, contentType: string): Map<string | number, { ok: boolean; answer?: unknown; bytes: number }> {
+  /** Each message with its own size: an event's data, or its part of a batch. */
+  const messages: Array<{ m: unknown; bytes: number }> = [];
   const take = (text: string) => {
     try {
       const v = JSON.parse(text);
-      messages.push(...(Array.isArray(v) ? v : [v]));
+      if (Array.isArray(v)) for (const m of v) messages.push({ m, bytes: Buffer.byteLength(JSON.stringify(m)) });
+      else messages.push({ m: v, bytes: Buffer.byteLength(text) });
     } catch {
       /* not one */
     }
@@ -171,12 +227,12 @@ function rpcAnswers(body: string, contentType: string): Map<string | number, { o
   if (contentType.includes("text/event-stream")) {
     for (const line of body.split(/\r?\n/)) if (line.startsWith("data:")) take(line.slice(5).trim());
   } else take(body);
-  const out = new Map<string | number, { ok: boolean; answer?: unknown }>();
-  for (const m of messages) {
+  const out = new Map<string | number, { ok: boolean; answer?: unknown; bytes: number }>();
+  for (const { m, bytes } of messages) {
     const msg = m as { id?: string | number; error?: unknown; result?: { isError?: boolean; structuredContent?: unknown; content?: Array<{ type: string; text?: string }> } };
     if (msg?.id === undefined || (!msg.result && !msg.error)) continue;
     if (msg.error || !msg.result) {
-      out.set(msg.id, { ok: false });
+      out.set(msg.id, { ok: false, bytes });
       continue;
     }
     const r = msg.result;
@@ -189,13 +245,13 @@ function rpcAnswers(body: string, contentType: string): Map<string | number, { o
         answer = text;
       }
     }
-    out.set(msg.id, { ok: !r.isError, ...(r.isError ? {} : { answer }) });
+    out.set(msg.id, { ok: !r.isError, bytes, ...(r.isError ? {} : { answer }) });
   }
   return out;
 }
 
 /**
- * The raw log, traced: each call's config with values carried forward from
+ * The raw log, traced: each call's config and input with values carried forward from
  * earlier answers (`{ from, path }`), the caller's own id (`{ person:
  * "actor" }`), long values as blobs, and what nothing traces marked. An
  * answer counts as earlier when it came back before the call was made.
@@ -225,9 +281,22 @@ export function traceCalls(raw: readonly RawCall[], meta: TraceMeta): { calls: J
       if (!meta.known.some((text) => inText(text, v))) untraced.push(path);
       return v;
     };
-    const config = trace(c.config, "");
+    const config = trace(c.config, "config");
+    const input = c.input !== undefined ? trace(c.input, "input") : undefined;
     untracedTotal += untraced.length;
-    return { t: c.t, as: c.as, type: c.type, config, ms: c.ms, ok: c.ok, bytes: c.bytes, ...(untraced.length ? { untraced } : {}) };
+    return {
+      t: c.t,
+      as: c.as,
+      app: c.app,
+      ...(c.public ? { public: true as const } : {}),
+      type: c.type,
+      config,
+      ...(input !== undefined ? { input } : {}),
+      ms: c.ms,
+      ok: c.ok,
+      bytes: c.bytes,
+      ...(untraced.length ? { untraced } : {}),
+    };
   });
   return { calls: { app: meta.app, ...(meta.version ? { version: meta.version } : {}), journey: meta.journey, calls, untraced: untracedTotal }, blobs };
 }

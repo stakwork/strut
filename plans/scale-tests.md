@@ -119,15 +119,22 @@ throwaway copy and on a real box. Kept as `calls.json` beside the
 walkthrough, on the same Evidence, so it belongs to that app version.
 
 ```json
-{ "app": "book-scanner", "version": "v8", "journey": "scan-a-book",
+{ "app": "book-scanner", "version": "v8", "journey": "scan-a-book", "untraced": 0,
   "calls": [
-    { "t": 0,    "as": "new-worker", "type": "run/launch",
-      "config": { "workflow": "book-isbn-lookup", "input": { "photo": "fixtures/cover.jpg" } },
+    { "t": 0,    "as": "new-worker", "app": "book-scanner", "type": "run/launch",
+      "config": { "workflow": "book-isbn-lookup", "input": { "photo": { "blob": "calls-3f2a….txt" } } },
       "ms": 140, "ok": true, "bytes": 64 },
-    { "t": 1200, "as": "new-worker", "type": "run/get",
+    { "t": 1200, "as": "new-worker", "app": "book-scanner", "type": "run/get",
       "config": { "workflow": "book-isbn-lookup", "runId": { "from": 0, "path": "runId" }, "wait": 5000 },
       "ms": 2900, "ok": true, "bytes": 1204 } ] }
 ```
+
+Each call keeps `step_run`'s other arguments too: `app` by NAME (the page
+sends this box's signed identity, which no other box takes), `public: true`
+for a call on `/public/mcp`, and `input` when the page sent one (what
+`{{ input.* }}` in the config is filled from), traced as `config` is.
+`t` counts from when the first page opened; `bytes` is the call's own
+answer, its message alone in a batch.
 
 - **Values carried forward:** a value in a later call's config that first
   appeared in an earlier answer (a task id) is written as `{ from, path }`;
@@ -152,6 +159,10 @@ the test's token, item 4), then the recorded calls at the recorded pace,
 values carried forward. Each call is timed and its end sorted: ok, refused
 (and by which budget), step error, 5xx, timeout.
 
+- Each call is sent with the TARGET's own identity for its `app` (a
+  recording names the app; the identity the page carries on the target, its
+  public view's for a `public` call), its `config` and its `input`, both
+  with values carried forward.
 - Up to 40 copies a journey, started across the ramp.
 - Runs in the local strut's process through `ctx.services.http`.
 
@@ -298,6 +309,13 @@ Where: `src/concepts/`; docs/knowledge.md.
     treat those.
   - The claims card shows what a play cost the box as a line on its
     evidence ("The page made 42 calls, 1.2 MB.").
+  - After review: each call keeps its `app` (by name: the replay builds the
+    target's own identity from it, and a two-app journey says which app
+    made which call), `public` for a call on `/public/mcp`, and its
+    `input`, traced like `config`; `untraced` paths say which
+    (`config.<path>`, `input.<path>`). `t` counts from when the first page
+    opened, not from the copy's boot. A batch's calls each count their own
+    answer's bytes.
 
 ## Not in v1
 

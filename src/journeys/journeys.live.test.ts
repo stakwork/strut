@@ -178,7 +178,9 @@ test("a journey across two apps passes in free mode: the fake camera's photos, a
   assert.ok(r.calls && r.calls.count > 0, JSON.stringify(r.calls));
   const calls = JSON.parse(await readFile(join(dirname(join(root, "data", "artifacts", r.walkthrough!.replace(/^\/artifacts\//, ""))), "calls.json"), "utf8")) as JourneyCalls;
   assert.equal(calls.journey, "scan-and-back");
-  assert.ok(calls.calls.some((c) => c.type === "run/launch"), JSON.stringify(calls.calls.map((c) => c.type)));
+  const launch = calls.calls.find((c) => c.type === "run/launch");
+  assert.ok(launch, JSON.stringify(calls.calls.map((c) => c.type)));
+  assert.equal(launch.app, "journey-camera", "the app that made the call, by name");
   // Nothing reached this server: the run, its pay and its data were the copy's.
   assert.deepEqual(await strut.store.listRuns("count-photos"), []);
 });
