@@ -33,6 +33,9 @@ const receive = defineStep({
   run: async (_cfg, ctx) => ({ host: ctx.host ?? null, app: ctx.app?.name ?? null, actor: ctx.actor ?? null }),
 });
 const other = defineStep({ type: "test/other", input: z.object({}), output: z.any(), run: async () => ({ ok: true }) });
+/** A robot driving: a step that holds its run live until the test lets go. */
+const holds: Array<() => void> = [];
+const hold = defineStep({ type: "test/hold", input: z.object({}), output: z.any(), run: () => new Promise((resolve) => holds.push(() => resolve({ ok: true }))) });
 
 /** A tool result's body: the step's output, or `{ error }`. */
 const toolResult = (text: string): { result?: any; error?: string } => {
@@ -104,6 +107,15 @@ describe("a device pairs with an app (src/devices.ts)", () => {
     return (await res.json()) as { token: string; device: string; app: string; name?: string };
   };
 
+  /** A member's session, as a host signs one in: the headers its page sends. */
+  const memberHeaders = async (actor: string) => {
+    const ticket = (await (
+      await strut.app.request("/auth/ticket", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` }, body: JSON.stringify({ actor, role: "member" }) })
+    ).json()) as { ticket: string };
+    const session = await strut.app.request("/auth/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ticket: ticket.ticket }) });
+    return { cookie: (session.headers.get("set-cookie") ?? "").split(";")[0]!, "x-strut-ui": "1" };
+  };
+
   before(async () => {
     process.env["STRUT_API_KEY"] = KEY;
     delete process.env["STRUT_HOST_KEYS"];
@@ -111,7 +123,7 @@ describe("a device pairs with an app (src/devices.ts)", () => {
     strut = await createStrut({
       workspace: new FileWorkspaceStore(join(root, "ws")),
       store: new MemoryRunStore(),
-      registry: await createRegistry([receive, other]),
+      registry: await createRegistry([receive, other, hold]),
       kit: await kitForTests(),
       scheduler: false,
       serveUi: false,
@@ -127,13 +139,15 @@ describe("a device pairs with an app (src/devices.ts)", () => {
     });
     // A robot's session: a workflow the rover's devices launch and read.
     await strut.workspace.publishWorkflow("session", "v1", "name: session\nsteps:\n  - id: s\n    type: test/other\n");
+    await strut.workspace.publishWorkflow("drive", "v1", "name: drive\nsteps:\n  - id: d\n    type: test/hold\n");
     const grants = "grants:\n  steps: [device/pair, device/list, device/remove, test/receive, run/launch, run/get, run/list, run/cancel]\n";
-    await publish("rover", `title: Rover\nhosts:\n  device:\n    steps: [test/receive, run/launch, run/get, run/list, run/cancel]\n${grants}  workflows: [session]\n`);
+    await publish("rover", `title: Rover\nhosts:\n  device:\n    steps: [test/receive, run/launch, run/get, run/list, run/cancel]\n${grants}  workflows: [session, drive]\n`);
     await publish("garden", `title: Garden\nhosts:\n  device:\n    steps: [test/receive]\n${grants}`);
     await publish("closed", `title: Closed\n${grants}`);
   });
 
   after(async () => {
+    for (const let_go of holds.splice(0)) let_go();
     await strut.close?.();
     await rm(root, { recursive: true, force: true });
     if (saved.api === undefined) delete process.env["STRUT_API_KEY"];
@@ -235,6 +249,39 @@ describe("a device pairs with an app (src/devices.ts)", () => {
     assert.equal((await page("rover", "run/get", { workflow: "session", runId })).error, undefined);
   });
 
+  it("is stopped by itself or an admin, never by a member who reads its run", async () => {
+    const robot = await pairNew("rover", "Rover D");
+    const drive = async () => {
+      const launched = await device(robot.token, { app: "rover", type: "run/launch", config: { workflow: "drive", input: {} } });
+      assert.equal(launched.status, 200, launched.text);
+      return launched.result.runId as string;
+    };
+    const stop = { workflow: "drive", force: true };
+    const member = await memberHeaders("mia-2");
+
+    // A member's page reads the robot's run, and cannot end it.
+    const runId = await drive();
+    assert.equal((await page("rover", "run/get", { workflow: "drive", runId }, member)).error, undefined);
+    assert.match((await page("rover", "run/cancel", { ...stop, runId }, member)).error ?? "", /a robot's: only that robot, an admin or this server's key/);
+    assert.equal((await page("rover", "run/get", { workflow: "drive", runId })).result.status, "running");
+
+    // An admin's page ends it (removing a robot ends its session).
+    const byAdmin = await page("rover", "run/cancel", { ...stop, runId });
+    assert.equal(byAdmin.error, undefined, byAdmin.error);
+    assert.equal(byAdmin.result.ok, true);
+
+    // The robot ends its own.
+    const own = await drive();
+    const bySelf = await device(robot.token, { app: "rover", type: "run/cancel", config: { ...stop, runId: own } });
+    assert.equal(bySelf.error, undefined, bySelf.error);
+    assert.equal(bySelf.result.ok, true);
+
+    // A member still ends a run they launched.
+    const mine = await page("rover", "run/launch", { workflow: "drive", input: {} }, member);
+    assert.equal(mine.error, undefined, mine.error);
+    assert.equal((await page("rover", "run/cancel", { ...stop, runId: mine.result.runId }, member)).error, undefined);
+  });
+
   it("refuses a code nobody shows, an app that takes no device, and anyone but an admin's page", async () => {
     assert.match((await page("rover", "device/pair", { code: "ABCD-EFGH", name: "Typo" })).error ?? "", /no device is showing "ABCD-EFGH"/);
 
@@ -242,12 +289,7 @@ describe("a device pairs with an app (src/devices.ts)", () => {
     assert.match((await page("closed", "device/pair", { code: started.code, name: "Nope" })).error ?? "", /lets no device call it/);
 
     // A member's page.
-    const ticket = (await (
-      await strut.app.request("/auth/ticket", { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${KEY}` }, body: JSON.stringify({ actor: "mia-1", role: "member" }) })
-    ).json()) as { ticket: string };
-    const session = await strut.app.request("/auth/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ticket: ticket.ticket }) });
-    const cookie = (session.headers.get("set-cookie") ?? "").split(";")[0]!;
-    const member = await page("rover", "device/pair", { code: started.code, name: "Mine" }, { cookie, "x-strut-ui": "1" });
+    const member = await page("rover", "device/pair", { code: started.code, name: "Mine" }, await memberHeaders("mia-1"));
     assert.match(member.error ?? "", /only an admin/);
 
     // The code still waits for an admin.

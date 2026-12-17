@@ -97,6 +97,10 @@ export interface RunCaller {
    *  (`device`, src/devices.ts) reaches only the runs it launched, sealed
    *  or not: one robot never reads or cancels another's. */
   host?: string;
+  /** An admin of this server asks (`isAdmin`, src/proposals.ts). Read by
+   *  `cancel` alone: a run a paired device launched is cancelled by that
+   *  device, an admin, or a caller with no actor (the key, an automation). */
+  admin?: boolean;
 }
 
 export interface RunLaunchBy extends RunCaller {

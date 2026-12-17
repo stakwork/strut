@@ -11262,6 +11262,19 @@ export async function createStrut<TServices = unknown>(
     const rec = await conversations.record(session).catch(() => null);
     return !!rec && (!!rec.shared || rec.viewers.includes(by.actor) || by.app?.admin === true) && rec.turns.some((t) => t.runId === runId);
   };
+  /** A ROBOT's run (launched by a paired device, src/devices.ts) is
+   *  cancelled by that robot, an admin, or this server itself (a caller
+   *  with no actor, app or host: the key, an automation) — never by a
+   *  member who reads it or drives the robot. Null when the caller may. */
+  const robotRunRefusal = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<string | null> => {
+    const live = controllers.get(`${workflow}/${runId}`);
+    const stamp: { actor?: string } | null =
+      (await store.getRunSummary(workflow, runId)) ?? (await store.getRunStart(workflow, runId)) ?? (live ? launchedAs.get(live) : undefined) ?? null;
+    const launcher = stamp?.actor;
+    if (!launcher?.startsWith(`${DEVICE_HOST}:`)) return null;
+    if (by?.actor === launcher || by?.admin === true || (!by?.actor && !by?.app && !by?.host)) return null;
+    return `run "${runId}" is a robot's: only that robot, an admin or this server's key cancels it`;
+  };
   /** `openFlow` for one run: a scoped caller's own runs only — any other is
    *  not there, as a run that does not exist is not. */
   const openRun = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<{ flow: Flow; visible: boolean }> => {
@@ -11434,6 +11447,8 @@ export async function createStrut<TServices = unknown>(
     },
     async cancel(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) return { ok: false, error: `Run "${q.runId}" not found for workflow "${q.workflow}"` };
+      const refused = await robotRunRefusal(q.workflow, q.runId, by);
+      if (refused) return { ok: false, error: refused };
       const r = await controlLiveRun(q.workflow, q.runId, "cancel", false, q.force === true);
       return r.ok ? { ok: true, runId: r.runId, state: r.state } : { ok: false, error: r.error };
     },
