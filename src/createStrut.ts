@@ -3761,6 +3761,62 @@ export async function createStrut<TServices = unknown>(
     if (actor instanceof Response) return actor;
     return c.json({ links: await requestAccounts(c).links(actor) });
   });
+  app.get("/people/accounts/lookup", async (c) => {
+    if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: account lookup is a host's read with the key, or an admin's own" }, 403);
+    const raw = c.req.query("account");
+    const account = parseAccount(raw);
+    if (!account) return c.json({ error: `"${raw ?? ""}" is not an account: <kind>:<key>, such as sphinx:<66 hex>` }, 400);
+    const link = await people.linkOf(account);
+    if (!link) return c.json({ linked: false });
+    return c.json({
+      linked: true,
+      actor: link.actor,
+      ...(link.role ? { role: link.role } : {}),
+      ...(link.name ? { name: link.name } : {}),
+      ...(link.address ? { address: link.address } : {}),
+      at: link.at,
+    });
+  });
+  app.post("/people/accounts", async (c) => {
+    const actor = await accountsActor(c);
+    if (actor instanceof Response) return actor;
+    const raw = (await c.req.json().catch(() => null)) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return c.json({ error: "the body is JSON: { account, role?, name?, address? }" }, 400);
+    }
+    const body = raw as Record<string, unknown>;
+    const account = parseAccount(body["account"]);
+    if (!account) return c.json({ error: `"${typeof body["account"] === "string" ? body["account"] : ""}" is not an account: <kind>:<key>, such as sphinx:<66 hex>` }, 400);
+    const role = body["role"] ?? "member";
+    if (role !== "admin" && role !== "member") {
+      return c.json({ error: 'role must be "admin" or "member": an admin runs this strut server, a member uses its apps' }, 400);
+    }
+    if (body["name"] != null && typeof body["name"] !== "string") {
+      return c.json({ error: "name must be a string: the account's own name, as its holder wrote it" }, 400);
+    }
+    if (body["address"] != null && !accountAddress(account, body["address"])) {
+      return c.json(
+        {
+          error:
+            account.kind === "sphinx"
+              ? "address must be where this account is reached: <its key>_<the LSP's key>_<scid>"
+              : "address must be 1 to 300 printable characters with no space",
+        },
+        400,
+      );
+    }
+    const was = await people.linkOf(account);
+    if (was && was.actor !== actor) {
+      return c.json({ error: `linked_elsewhere: ${accountText(account)} is linked to another person here — they remove it from their settings first (Jamie's Connect on a strut with no host settings)` }, 409);
+    }
+    const link = await people.link(account, actor, {
+      name: body["name"] !== undefined ? body["name"] : was?.name,
+      address: body["address"] !== undefined ? body["address"] : was?.address,
+      ...(was?.host ? { host: was.host } : {}),
+      ...(role === "admin" ? { role: "admin" } : {}),
+    });
+    return c.json({ link });
+  });
   app.post("/people/accounts/challenge", async (c) => {
     const actor = await accountsActor(c);
     if (actor instanceof Response) return actor;

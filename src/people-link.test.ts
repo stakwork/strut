@@ -354,6 +354,121 @@ describe("A host's /people/accounts routes (plans/people-and-hosts.md §2.1)", (
     assert.equal((strut.services as { accounts: { jamieConnect: boolean } }).accounts.jamieConnect, false);
   });
 
+  it("GET /people/accounts/lookup resolves a linked account to its actor and metadata, or { linked: false }", async () => {
+    const unknown = peel();
+    const miss = await req(`/people/accounts/lookup?account=${encodeURIComponent(`sphinx:${unknown.key}`)}`, { headers: as() });
+    assert.equal(miss.status, 200, await miss.clone().text());
+    assert.deepEqual(await miss.json(), { linked: false });
+
+    const ivy = peel();
+    const address = `${ivy.key}_03${"2".repeat(64)}_9`;
+    const offer = await req("/people/accounts/challenge", { method: "POST", headers: { ...as("ivy"), ...json }, body: JSON.stringify({ role: "admin" }) });
+    assert.equal(offer.status, 200);
+    const { link: offerLink } = (await offer.json()) as { link: string };
+    await peelLinks(ivy, offerLink, { name: "Ivy on Sphinx", address });
+
+    // No x-strut-actor needed; uppercase hex is normalized by parseAccount.
+    const hit = await req(`/people/accounts/lookup?account=${encodeURIComponent(`sphinx:${ivy.key.toUpperCase()}`)}`, { headers: as() });
+    assert.equal(hit.status, 200, await hit.clone().text());
+    const body = (await hit.json()) as { linked: boolean; actor: string; role?: string; name?: string; address?: string; at: number };
+    assert.equal(body.linked, true);
+    assert.equal(body.actor, "ivy");
+    assert.equal(body.role, "admin");
+    assert.equal(body.name, "Ivy on Sphinx");
+    assert.equal(body.address, address);
+    assert.equal(typeof body.at, "number");
+
+    // Invalid or missing account is 400.
+    assert.equal((await req("/people/accounts/lookup", { headers: as() })).status, 400);
+    assert.equal((await req("/people/accounts/lookup?account=not-an-account", { headers: as() })).status, 400);
+    assert.equal((await req("/people/accounts/lookup?account=sphinx:02badhex", { headers: as() })).status, 400);
+
+    // Full scope alone: unauthenticated is 401; Peel's token and a member's session are 403; admin's session is 200.
+    const { token } = await peelLinks(ivy, (await challenge("ivy")).link);
+    const member = { cookie: await sessionCookie("ivy-member", "member"), [UI_HEADER]: "1" };
+    const admin = { cookie: await sessionCookie("ivy-admin", "admin"), [UI_HEADER]: "1" };
+    const lookupPath = `/people/accounts/lookup?account=${encodeURIComponent(`sphinx:${ivy.key}`)}`;
+    assert.equal((await req(lookupPath)).status, 401);
+    assert.equal((await req(lookupPath, { headers: { authorization: `Bearer ${token}` } })).status, 403);
+    assert.equal((await req(lookupPath, { headers: member })).status, 403);
+    const asAdmin = await req(lookupPath, { headers: admin });
+    assert.equal(asAdmin.status, 200);
+    assert.equal(((await asAdmin.json()) as { linked: boolean; actor: string }).actor, "ivy");
+  });
+
+  it("POST /people/accounts idempotently links and updates role in place, and refuses 409 linked_elsewhere", async () => {
+    const jay = peel();
+    const account = `sphinx:${jay.key}`;
+    const address = `${jay.key}_03${"3".repeat(64)}_11`;
+    const postLink = (actor: string | undefined, body: unknown) =>
+      req("/people/accounts", { method: "POST", headers: { ...as(actor), ...json }, body: JSON.stringify(body) });
+
+    // Initial auto-link as member.
+    const created = await postLink("jay", { account, role: "member", name: "Jay", address });
+    assert.equal(created.status, 200, await created.clone().text());
+    const createdBody = (await created.json()) as { link: Record<string, unknown> };
+    assert.deepEqual(
+      [createdBody.link["account"], createdBody.link["kind"], createdBody.link["key"], createdBody.link["actor"], createdBody.link["role"], createdBody.link["name"], createdBody.link["address"]],
+      [account, "sphinx", jay.key, "jay", undefined, "Jay", address],
+    );
+    assert.equal(typeof createdBody.link["at"], "number");
+
+    // Lookup immediately finds the auto-linked account.
+    const looked = await req(`/people/accounts/lookup?account=${encodeURIComponent(account)}`, { headers: as() });
+    assert.equal(looked.status, 200);
+    const lookedBody = (await looked.json()) as { linked: boolean; actor: string; role?: string; name?: string; address?: string };
+    assert.deepEqual([lookedBody.linked, lookedBody.actor, lookedBody.role, lookedBody.name, lookedBody.address], [true, "jay", undefined, "Jay", address]);
+
+    // Peel can renew a token directly for the auto-linked account, and role updates take effect live.
+    const { challenge: renewal } = (await (await strut.app.request(`${PUBLIC}/people/challenge`)).json()) as { challenge: string };
+    const renewed = await strut.app.request(`${PUBLIC}/people/token`, { method: "POST", headers: json, body: JSON.stringify(jay.signed(renewal)) });
+    assert.equal(renewed.status, 200, await renewed.clone().text());
+    const { token } = (await renewed.json()) as { token: string };
+    const viewer = async () => {
+      const res = await req("/proposals", { headers: { authorization: `Bearer ${token}` } });
+      assert.equal(res.status, 200, await res.clone().text());
+      return ((await res.json()) as { viewer: { admin: boolean } }).viewer;
+    };
+    assert.deepEqual(await viewer(), { admin: false });
+
+    // Promote member -> admin in place; omitted name/address are preserved.
+    const promoted = await postLink("jay", { account, role: "admin" });
+    assert.equal(promoted.status, 200, await promoted.clone().text());
+    const promotedBody = (await promoted.json()) as { link: Record<string, unknown> };
+    assert.deepEqual([promotedBody.link["actor"], promotedBody.link["role"], promotedBody.link["name"], promotedBody.link["address"]], ["jay", "admin", "Jay", address]);
+    assert.deepEqual(await viewer(), { admin: true });
+
+    // Demote admin -> member in place; existing metadata still preserved.
+    const demoted = await postLink("jay", { account, role: "member" });
+    assert.equal(demoted.status, 200, await demoted.clone().text());
+    const demotedBody = (await demoted.json()) as { link: Record<string, unknown> };
+    assert.deepEqual([demotedBody.link["actor"], demotedBody.link["role"], demotedBody.link["name"], demotedBody.link["address"]], ["jay", undefined, "Jay", address]);
+    assert.deepEqual(await viewer(), { admin: false });
+
+    // Linked to a different actor: 409 linked_elsewhere, original link untouched.
+    const conflict = await postLink("kim", { account, role: "admin" });
+    assert.equal(conflict.status, 409);
+    assert.match(((await conflict.json()) as { error: string }).error, /^linked_elsewhere: /);
+    assert.equal((await strut.people.linkOf({ kind: "sphinx", key: jay.key }))?.actor, "jay");
+
+    // Validation: invalid body, account, role, name, address -> 400.
+    assert.equal((await postLink("jay", "not-an-object")).status, 400);
+    assert.equal((await postLink("jay", { account: "not-an-account" })).status, 400);
+    assert.equal((await postLink("jay", { account: "sphinx:02short" })).status, 400);
+    assert.equal((await postLink("jay", { account, role: "visitor" })).status, 400);
+    assert.equal((await postLink("jay", { account, name: 42 })).status, 400);
+    assert.equal((await postLink("jay", { account, address: "not-an-address" })).status, 400);
+
+    // Auth & scope: 401 unauthenticated, 403 without full scope, 400 without actor.
+    const member = { cookie: await sessionCookie("jay-member", "member"), [UI_HEADER]: "1" };
+    assert.equal((await req("/people/accounts", { method: "POST", headers: json, body: JSON.stringify({ account }) })).status, 401);
+    assert.equal((await req("/people/accounts", { method: "POST", headers: { authorization: `Bearer ${token}`, "x-strut-actor": "jay", ...json }, body: JSON.stringify({ account }) })).status, 403);
+    assert.equal((await req("/people/accounts", { method: "POST", headers: { ...member, ...json }, body: JSON.stringify({ account }) })).status, 403);
+    const noActor = await postLink(undefined, { account });
+    assert.equal(noActor.status, 400);
+    assert.match(((await noActor.json()) as { error: string }).error, /x-strut-actor/);
+  });
+
   /** A browser's session cookie for `actor` as `role`, from a host's ticket. */
   async function sessionCookie(actor: string, role: "admin" | "member"): Promise<string> {
     const minted = await req("/auth/ticket", { method: "POST", headers: { ...json, ...as() }, body: JSON.stringify({ actor, role }) });
