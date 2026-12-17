@@ -241,7 +241,9 @@ index. A change in this area updates this file, not AGENTS.md.
   `hosts.device` pairs none. Its `run/*` reach only the runs it launched
   itself, on every workflow, sealed or not (`openFlow`, runs.ts `RunCaller.host`),
   while the app's pages still read the device's runs of an unsealed one.
-  Tested in src/devices.test.ts.
+  Its runs are cancelled by itself, an admin's page or the key alone: a
+  member's page that reads one cannot end it (`run/cancel`,
+  `robotRunRefusal`). Tested in src/devices.test.ts.
 
 - **An app's own SQLite** (plans/apps.md §4.4, work item 3;
   plans/people-and-hosts.md item 4; specs/API.md §14.17; `src/apps/data.ts`,

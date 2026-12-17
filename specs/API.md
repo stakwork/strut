@@ -2538,7 +2538,10 @@ and the device's poll gets its token. Nothing is copied onto the device.
    It runs as the device's actor, `device:<id>`; `ctx.host` is `{ name:
    "device", account: "device:<id>", unlinked: false }`. Its `run/*` reach
    only the runs it launched, sealed workflow or not: another device's run
-   and a person's run are "not found" to it. The answer is
+   and a person's run are "not found" to it. A run it launched is
+   cancelled (`run/cancel`) only by it, an admin, or a caller with no
+   actor (the key, an automation): a member's page gets `run "<id>" is a
+   robot's: only that robot, an admin or this server's key cancels it`. The answer is
    synchronous JSON, as §13.5's. Every other route is `403`; a removed
    device's token is `401` (`unauthorized: this device is no longer paired
    with <app> here — pair it again`), and its sockets in the app's channels
@@ -2675,7 +2678,7 @@ as `agentTools: ["run/*"]`, and the §3 … §7 routes' layers one more way
 | `run/events` | `{ workflow, runId, skip? }` | the log as `GET …/events` serves it (transcripts as links, long fields replaced by their size), cut at 5 000 keeping the head and the last event |
 | `run/transcript` | `{ workflow, runId, path, full? }` | `{ path, messages, full?, truncated? }` — one agent's session by step path, the bare array `GET …/transcripts/<path>` serves (a page cannot follow that link); `full` = `?full=1`, a session turn's thread (`full: true` when stitched). Cut at 2 MB of JSON: long strings to head + tail (64k, 16k, then 4k chars), then messages left out after the system prompt and the task; `truncated: { chars, strings, stringMax, messages?: { at, count } }` says what went. No transcript at the path, or a session gone, is an error with the route's 404 message |
 | `run/launch` | `{ workflow, input?, params?, job?, title?, key?, attachments?, conversation? }` | `{ runId }` at once (detached, like `POST …/run`; `params` may narrow a grant, never widen it, and may add to an `approve` list, never take from it); with `key`, the run of this workflow still in flight under the same key: `{ runId, existing: true }`. `attachments`: `POST …/run`'s (§3: `[{ name, mediaType?, data }]`, at most 10, 200 MB each and together, 5 MB an image; one over 10 MB is `{ name, mediaType?, upload }`, sent in parts first with `app/upload`; 15 MB together on a stranger's launch), saved under the run's artifacts as `attachments/<name>` and on each agent's prompt, never in `input`. `conversation`: `POST …/run`'s (§3), the conversation a JOB turn (`job`, `builder`) belongs to, so strut wakes it when the turn ends — strut's own app only, and only a conversation its viewer may continue (their own `<actor>/…`, one they took a turn in, a shared one: §9.1; else `conversation_not_yours:`) |
-| `run/cancel` | `{ workflow, runId, force? }` | `{ ok: true, runId, state }`; a run that is not live is an error. `force: true` is `POST …/cancel { force: true }` (§6.1): it abandons a step that never returns |
+| `run/cancel` | `{ workflow, runId, force? }` | `{ ok: true, runId, state }`; a run that is not live is an error. `force: true` is `POST …/cancel { force: true }` (§6.1): it abandons a step that never returns. A paired device's run is cancelled only by that device, an admin or a caller with no actor (§13.7) |
 | `run/workflow` | `{ workflow }` | `{ name, description?, category?, activeVersion?, input? (the \`input:\` block), params?, peer? }` |
 | `run/files` | `{ workflow, runId, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }`, cut at 2 MB (`truncated: true`) — the job's directory for a job run, else the run's artifacts |
 

@@ -536,8 +536,14 @@ container in the compose (strut and any service that registers steps).
   `run/*` reach only the runs it launched (`openFlow` scopes a caller whose
   `RunCaller.host` (runs.ts) is `device` on every workflow, sealed or not; `ownRun`):
   another device's run, or a person's, is "not found" to it, so one
-  robot's stolen token never reads or cancels another robot's session. It
-  reaches that app's device steps until an admin removes it. `device/list` lists an
+  robot's stolen token never reads or cancels another robot's session.
+  And a robot's run, one whose launcher is a `device:` actor, is cancelled
+  only by that robot, an admin (`run/cancel` passes `isAdmin` as
+  `RunCaller.admin`) or the server itself (a caller with no actor, app or
+  host: the key, an automation), `robotRunRefusal` in the runs capability:
+  the app's members read it and drive the robot, and never end its
+  session. The REST control routes were already the key's, or a peer's
+  for a peer's run. It reaches that app's device steps until an admin removes it. `device/list` lists an
   app's devices. The door (`ctx.services.devices`) is on the shared bag for
   those steps; a package's step never holds it (the fence takes it off, as
   it takes the admin doors), so no package's code pairs or removes a device.
