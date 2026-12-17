@@ -81,10 +81,10 @@ function ReadableSection({
       <SectionHeading>{title}</SectionHeading>
       <div
         className={cn(
-          "flex flex-col gap-2 rounded-lg border p-2.5 text-xs",
+          "flex flex-col gap-2 rounded-lg border p-3 text-xs",
           isError
             ? "border-destructive/30 bg-destructive/5"
-            : "border-border/70 bg-muted/35",
+            : "border-border/60 bg-muted/25",
         )}
       >
         {entries.map((entry) => (

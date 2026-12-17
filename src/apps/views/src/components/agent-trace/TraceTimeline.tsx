@@ -119,7 +119,7 @@ function TimingBar({ durationMs, maxMs, tone, error }: { durationMs?: number | n
   const pct = timingPercent(durationMs, maxMs);
   if (pct <= 0) return null;
   return (
-    <span className="relative h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-muted" aria-hidden>
+    <span className="relative h-[5px] w-14 shrink-0 overflow-hidden rounded-full bg-muted/80" aria-hidden>
       <span
         className={cn(
           "absolute inset-y-0 left-0 rounded-full",
@@ -407,14 +407,14 @@ export function TraceTimeline({
 
     return (
       <div
-        className="my-1 shrink-0 rounded-lg border border-border/80 bg-background"
+        className="my-1 shrink-0 rounded-lg border border-border/60 bg-background"
         data-testid="trace-setup"
       >
         <button
           type="button"
           onClick={(e) => toggleOpen(setupId, e)}
           aria-expanded={setupOpen}
-          className="flex w-full min-w-0 cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-left transition-colors hover:bg-muted/50"
+          className="flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-muted/40"
         >
           <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", setupOpen && "rotate-90")} />
           <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-semibold text-foreground/80">

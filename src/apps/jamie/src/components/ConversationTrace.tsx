@@ -382,8 +382,8 @@ export function ConversationTrace({
         data-run-id={node.run.runId}
         data-workflow={node.run.workflow}
         className={cn(
-          "shrink-0 rounded-xl border border-border/80 bg-background transition-colors",
-          depth > 0 && "my-1.5 border-l-[3px] border-l-indigo-500",
+          "shrink-0 rounded-xl border border-border/60 bg-background transition-colors",
+          depth > 0 && "my-1.5 border-l-[3px] border-l-indigo-500/80",
         )}
       >
         <div
@@ -397,17 +397,17 @@ export function ConversationTrace({
               toggleRun(node.run.runId);
             }
           }}
-          className="flex w-full min-w-0 cursor-pointer flex-col gap-1 px-2.5 py-2 text-left transition-colors hover:bg-muted/40"
+          className="flex w-full min-w-0 cursor-pointer flex-col gap-1.5 rounded-xl px-3 py-2.5 text-left transition-colors hover:bg-muted/35"
         >
-          <div className="flex w-full min-w-0 items-center gap-1.5">
-            <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", isOpen && "rotate-90")} />
-            <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold", badgeClass)}>
+          <div className="flex w-full min-w-0 items-center gap-2">
+            <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground/75 transition-transform", isOpen && "rotate-90")} />
+            <span className={cn("shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold tracking-[-0.01em]", badgeClass)}>
               {badgeLabel}
             </span>
             <span
               aria-label={status}
               className={cn(
-                "size-1.5 shrink-0 rounded-full",
+                "size-[7px] shrink-0 rounded-full",
                 status === "error"
                   ? "bg-destructive"
                   : running
@@ -415,10 +415,10 @@ export function ConversationTrace({
                     : "bg-emerald-500",
               )}
             />
-            <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-foreground">{title}</span>
-            <div className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate text-[13px] font-semibold tracking-[-0.01em] text-foreground">{title}</span>
+            <div className="flex shrink-0 items-center gap-2 text-[11px] tabular-nums text-muted-foreground/80">
               {barPct > 0 && (
-                <span className="hidden h-1.5 w-12 overflow-hidden rounded-full bg-muted sm:inline-block" aria-hidden>
+                <span className="hidden h-[5px] w-14 overflow-hidden rounded-full bg-muted/80 sm:inline-block" aria-hidden>
                   <span
                     className={cn(
                       "block h-full rounded-full",
@@ -428,18 +428,18 @@ export function ConversationTrace({
                   />
                 </span>
               )}
-              {durMs > 0 && <span>{fmtDuration(durMs)}</span>}
+              {durMs > 0 && <span className="font-mono">{fmtDuration(durMs)}</span>}
               {details?.tokens ? <span>{fmtTokens(details.tokens)}</span> : null}
               {details?.cost ? <span>{fmtCost(details.cost)}</span> : null}
             </div>
           </div>
 
           {preview && (
-            <p className="truncate pl-5 text-xs text-muted-foreground">{preview}</p>
+            <p className="truncate pl-[22px] text-[12.5px] text-muted-foreground/90">{preview}</p>
           )}
 
           {(modelName || node.children.length > 0 || concepts.length > 0 || peer || showErrChip || node.deliverables.length > 0) && (
-            <div className="flex flex-wrap items-center gap-1.5 pl-5 pt-0.5">
+            <div className="flex flex-wrap items-center gap-1.5 pl-[22px] pt-0.5">
               {modelName && (
                 <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10.5px] text-muted-foreground">
                   {modelName}{effort ? ` · ${effort}` : ""}
@@ -515,52 +515,98 @@ export function ConversationTrace({
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="panel-trace">
-      {/* Summary strip */}
+      {/* Top summary strip + top-right actions (Expand/Collapse all & global Export) */}
       <div
-        className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+        className="flex shrink-0 items-center gap-2 border-b border-border/60 bg-muted/30 px-3.5 py-2 text-xs text-muted-foreground"
         data-testid="trace-summary-strip"
       >
-        <span className="inline-flex items-baseline gap-1">
-          <strong className="font-semibold tabular-nums text-foreground">{summary.turns}</strong>
-          <span>{summary.turns === 1 ? "turn" : "turns"}</span>
-        </span>
-        {summary.jobs > 0 && (
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
           <span className="inline-flex items-baseline gap-1">
-            <strong className="font-semibold tabular-nums text-foreground">{summary.jobs}</strong>
-            <span>{summary.jobs === 1 ? "job" : "jobs"}</span>
+            <strong className="font-semibold tabular-nums text-foreground">{summary.turns}</strong>
+            <span>{summary.turns === 1 ? "turn" : "turns"}</span>
           </span>
-        )}
-        {summary.durationMs > 0 && (
-          <span className="inline-flex items-baseline gap-1">
-            <strong className="font-semibold tabular-nums text-foreground">{fmtDuration(summary.durationMs)}</strong>
-          </span>
-        )}
-        {summary.tokens > 0 && (
-          <span className="inline-flex items-baseline gap-1">
-            <strong className="font-semibold tabular-nums text-foreground">{fmtTokens(summary.tokens)}</strong>
-            <span>tokens</span>
-          </span>
-        )}
-        {summary.cost > 0 && (
-          <span className="inline-flex items-baseline gap-1">
-            <strong className="font-semibold tabular-nums text-foreground">{fmtCost(summary.cost)}</strong>
-          </span>
-        )}
-        {(totalLoadedErrors.errors > 0 || totalLoadedErrors.retries > 0) && (
-          <span className="inline-flex items-center rounded-full bg-destructive/12 px-2 py-0.5 text-[11px] font-semibold text-destructive">
-            {totalLoadedErrors.errors > 0 ? `${totalLoadedErrors.errors} ${totalLoadedErrors.errors === 1 ? "error" : "errors"}` : ""}
-            {totalLoadedErrors.errors > 0 && totalLoadedErrors.retries > 0 ? " · " : ""}
-            {totalLoadedErrors.retries > 0 ? `${totalLoadedErrors.retries} ${totalLoadedErrors.retries === 1 ? "retry" : "retries"}` : ""}
-          </span>
-        )}
+          {summary.jobs > 0 && (
+            <>
+              <span aria-hidden className="h-3 w-px bg-border/80" />
+              <span className="inline-flex items-baseline gap-1">
+                <strong className="font-semibold tabular-nums text-foreground">{summary.jobs}</strong>
+                <span>{summary.jobs === 1 ? "job" : "jobs"}</span>
+              </span>
+            </>
+          )}
+          {summary.durationMs > 0 && (
+            <>
+              <span aria-hidden className="h-3 w-px bg-border/80" />
+              <span className="inline-flex items-baseline gap-1 font-mono text-[11.5px]">
+                <strong className="font-semibold tabular-nums text-foreground">{fmtDuration(summary.durationMs)}</strong>
+              </span>
+            </>
+          )}
+          {summary.tokens > 0 && (
+            <>
+              <span aria-hidden className="h-3 w-px bg-border/80" />
+              <span className="inline-flex items-baseline gap-1">
+                <strong className="font-semibold tabular-nums text-foreground">{fmtTokens(summary.tokens)}</strong>
+                <span>tokens</span>
+              </span>
+            </>
+          )}
+          {summary.cost > 0 && (
+            <>
+              <span aria-hidden className="h-3 w-px bg-border/80" />
+              <span className="inline-flex items-baseline gap-1">
+                <strong className="font-semibold tabular-nums text-foreground">{fmtCost(summary.cost)}</strong>
+              </span>
+            </>
+          )}
+          {(totalLoadedErrors.errors > 0 || totalLoadedErrors.retries > 0) && (
+            <span className="inline-flex items-center rounded-full bg-destructive/12 px-2 py-0.5 text-[11px] font-semibold text-destructive">
+              {totalLoadedErrors.errors > 0 ? `${totalLoadedErrors.errors} ${totalLoadedErrors.errors === 1 ? "error" : "errors"}` : ""}
+              {totalLoadedErrors.errors > 0 && totalLoadedErrors.retries > 0 ? " · " : ""}
+              {totalLoadedErrors.retries > 0 ? `${totalLoadedErrors.retries} ${totalLoadedErrors.retries === 1 ? "retry" : "retries"}` : ""}
+            </span>
+          )}
+        </div>
+
+        <div data-snapshot="omit" className="ml-auto flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={toggleAll}
+            data-testid="trace-toggle-all"
+            className="h-7 shrink-0 cursor-pointer rounded-md border border-border/70 bg-background/80 px-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
+          >
+            {allOpen ? "Collapse all" : "Expand all"}
+          </button>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                data-testid="trace-export-menu"
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-border/70 bg-background/80 px-2.5 text-[11.5px] font-medium text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground"
+              >
+                <Download className="size-3.5" />
+                <span>Export</span>
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={exportHtml} data-testid="trace-export-html">
+                Export HTML
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={exportJson} data-testid="trace-export-json">
+                Export JSON
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
       </div>
 
-      {/* Filter pills, search, expand/collapse all, and single global Export dropdown */}
+      {/* Filter pills + Search cleanly below */}
       <div
         data-snapshot="omit"
-        className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-3 py-2"
+        className="flex shrink-0 flex-col gap-2 border-b border-border/60 bg-background px-3.5 py-2.5"
       >
-        <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filter trace">
+        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter trace">
           {(
             [
               ["all", "All"],
@@ -576,14 +622,14 @@ export function ConversationTrace({
               aria-pressed={filter === id}
               onClick={() => setFilter(id)}
               className={cn(
-                "cursor-pointer rounded-full px-2.5 py-0.5 text-[11.5px] font-medium transition-colors",
+                "cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-medium leading-none transition-colors",
                 filter === id
                   ? id === "errors"
                     ? "bg-destructive text-destructive-foreground"
                     : "bg-foreground text-background"
                   : id === "errors" && totalLoadedErrors.errors > 0
                     ? "bg-destructive/10 text-destructive hover:bg-destructive/15"
-                    : "bg-muted text-muted-foreground hover:text-foreground",
+                    : "bg-muted/75 text-muted-foreground hover:bg-muted hover:text-foreground",
               )}
             >
               {label}
@@ -591,8 +637,8 @@ export function ConversationTrace({
           ))}
         </div>
 
-        <div className="relative ml-auto min-w-[120px] max-w-[200px] flex-1">
-          <Search aria-hidden className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <div className="relative w-full">
+          <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground/75" />
           <input
             type="search"
             value={search}
@@ -600,39 +646,9 @@ export function ConversationTrace({
             placeholder="Search trace…"
             aria-label="Search trace"
             data-testid="trace-search"
-            className="h-7 w-full rounded-md border border-border bg-background pl-7 pr-2 text-xs outline-none focus:border-sky-500"
+            className="h-8 w-full rounded-lg border border-border/60 bg-muted/25 pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground/75 outline-none transition-colors focus:border-sky-500/70 focus:bg-background"
           />
         </div>
-
-        <button
-          type="button"
-          onClick={toggleAll}
-          data-testid="trace-toggle-all"
-          className="h-7 shrink-0 cursor-pointer rounded-md border border-border bg-background px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        >
-          {allOpen ? "Collapse all" : "Expand all"}
-        </button>
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              data-testid="trace-export-menu"
-              className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-border bg-background px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            >
-              <Download className="size-3.5" />
-              <span>Export</span>
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem onSelect={exportHtml} data-testid="trace-export-html">
-              Export HTML
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={exportJson} data-testid="trace-export-json">
-              Export JSON
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
       </div>
 
       {/* Timeline + Span Inspector / Graph Replay (Expanded View has right-pane toggle; narrow sidebar is sheet-only) */}
@@ -644,7 +660,7 @@ export function ConversationTrace({
       >
         <div
           ref={scrollRef}
-          className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-3 py-2.5 pb-8"
+          className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain px-3.5 py-3 pb-10"
           data-testid="trace-scroll"
         >
           {visibleTree.length === 0 ? (
@@ -655,11 +671,11 @@ export function ConversationTrace({
         </div>
 
         {expanded ? (
-          <div className="flex min-h-0 flex-col border-l border-border/80 bg-background" data-testid="trace-right-pane">
+          <div className="flex min-h-0 flex-col border-l border-border/60 bg-background" data-testid="trace-right-pane">
             <div
               data-snapshot="omit"
               data-testid="trace-side-mode-bar"
-              className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-muted/30 px-2.5 py-1.5"
+              className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-3 py-1.5"
             >
               <div
                 className="inline-flex rounded-full bg-muted p-0.5"
