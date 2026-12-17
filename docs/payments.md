@@ -5,6 +5,27 @@ L402 credit tokens, the ledger, the wallet and the rate, earnings and withdrawal
 This file is the reference for one area of strut; [AGENTS.md](../AGENTS.md) is the
 index. A change in this area updates this file, not AGENTS.md.
 
+## Test people are never paid
+
+A load test's people (plans/scale-tests.md ruling 6; src/tests.ts,
+docs/security.md "Load tests") earn as anyone does — a worker step's pay is
+booked, the payee's balance and the day's totals count it, `<package>/me`
+shows it — so a journey's pay steps work and the test can say what would
+have been paid. Nothing is ever sent to one. The payer
+(`src/payments/payer.ts`) is called from these places, and each is covered:
+
+| Caller of the payer | Covered how |
+|---|---|
+| `POST /earnings/withdraw` → `withdrawals.withdraw` | refuses `actor` a test person, 403 `test_person`, before the payer (an admin's door: a test person, a visitor, never reaches it) |
+| A worker's `<package>/withdraw` → `payouts.of(actor).withdraw` → `payouts.pay` | `payouts.pay` refuses a test person first, before the reserve or the payer (`PayoutError` `test_person`) |
+| `POST /visitors/withdraw` → `payouts.pay` | refused at the route before a Lightning address is asked for an invoice (403), and again in `payouts.pay` |
+| `withdrawals.keysend` / `withdrawals.payout` (a payout's send) | refuse a test person's `actor` too, giving the reserve back — reached only through `payouts.pay`, which already refused |
+| An accepted `remote/buy-credit` → `remote.buyCredit` → `withdrawals.withdraw` (`purpose: purchase`) | refused when the proposal's `by.actor` or the run's actor is a test person (`RemoteError` `test_person`), before anything is sent; `withdraw` refuses its `actor` too. A proposal is an admin's to accept; a visitor's run proposes only where an admin made such a workflow runnable |
+| `withdrawals.read` / `resolve` / `pending` and the minute's check, `payer.status` / `keysendStatus` | read a payment already out: none is a test person's, since none was sent |
+| Sphinx invites (`src/payments/invites.ts`: `invite`; `invites` and `cancelInvite` only read or take sats back) | an invite is made by staff (`/tasks/invites`), or through a package's invite door by an admin or a customer (a member with an account) from its own app (`src/payments/package-invites.ts`); a test person is a visitor, never either |
+
+When the test is deleted, their pay rows go too (`LedgerStore.forgetWorkers`).
+
 ## Files
 
 What each file and folder in this area is, in the order of the tree.

@@ -54,6 +54,11 @@
  * (`HAS_ARTIFACT`), and gets a `DELIVERED` edge to each artifact its own
  * output declares. An artifact's `from` (plans/work-products.md §2) is a
  * `DERIVED_FROM` edge to each of those nodes the graph holds.
+ * A job's live links (plans/work-about-a-node.md) are `ABOUT` edges from
+ * its `StrutJob` to the nodes it is about (`writeJobAbout`).
+ * A job whose `plan.md` has an items block also gets its `Plan` and one
+ * `PlanStep` per item (plans/plan-nodes.md, `plans.ts`), written at the end
+ * of each of its top-level runs the way the file says them then.
  *
  * Proposals (plans/proposals.md §2): a run's gated tool calls are one
  * `StrutProposal` each, `IN_RUN` the run, with an `ACCESSED` edge to each
@@ -94,11 +99,12 @@ import type { ConversationRecord, Conversations } from "../conversations.js";
 import type { Proposal, ProposalsCapability } from "../proposals.js";
 import type { PeopleReader } from "../people.js";
 import type { GraphBackend } from "./backend.js";
-import type { NodeInput } from "./node-writer.js";
+import { composeNodeKey, type NodeInput } from "./node-writer.js";
 import type { EdgeInput } from "./edge-writer.js";
 import { PREVIEW_MAX_CHARS, TEXT_MAX_CHARS, WORKFLOW_USAGE_FIELDS, getStrutSchema } from "./strut-schemas.js";
 import { PERSON_TYPE } from "./seed-types.js";
 import { waited } from "../pulse.js";
+import { PLAN_FILE, holdsPlans, readPlanFile, writePlan } from "./plans.js";
 
 /** Does this backend's ontology hold nodes of `type`? Every type where
  *  Strut's own types come from code (Neo4j: jarvis's meta-graph is open, and
@@ -119,9 +125,10 @@ async function fit(backend: GraphBackend, nodes: NodeInput[]): Promise<NodeInput
 }
 
 /** What the projector needs of the job index (plans/job-index.md §6): a
- *  job read back, to upsert its `StrutJob`. `createStrut` hands its
- *  `services.jobs`; a bare caller hands nothing and no job node is written. */
-export type JobReader = Pick<Partial<JobIndex>, "get">;
+ *  job read back, to upsert its `StrutJob`, and its `plan.md`, to write its
+ *  `Plan` (plans/plan-nodes.md). `createStrut` hands its `services.jobs`; a
+ *  bare caller hands nothing and no job node is written. */
+export type JobReader = Pick<Partial<JobIndex>, "get" | "read">;
 
 /** What the projector needs of the conversation index (plans/jamie-app.md
  *  §2): a session's record, to project its conversation as a `StrutChat`.
@@ -170,6 +177,8 @@ export interface ProjectReport {
   skipped: number;
   /** `StrutJob` nodes upserted (one per run of a job, from the index). */
   jobs: number;
+  /** `Plan` nodes written from a job's `plan.md` (plans/plan-nodes.md). */
+  plans: number;
   /** `StrutProposal` nodes upserted. */
   proposals: number;
   /** `StrutWorkflow` nodes whose run counts were recounted
@@ -177,7 +186,7 @@ export interface ProjectReport {
   workflowUsage: number;
 }
 
-const emptyReport = (): ProjectReport => ({ runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, proposals: 0, workflowUsage: 0 });
+const emptyReport = (): ProjectReport => ({ runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, plans: 0, proposals: 0, workflowUsage: 0 });
 
 /** A bounded text preview of any value — the shape of payload that reaches
  *  the graph, but for a conversation turn's words (`wholeText`). */
@@ -587,6 +596,11 @@ interface JobUpsert {
   createdBy?: string;
   /** The job's runs, as the index reads them. */
   runs: JobView["runs"];
+  /** The job's title and the files in its directory. */
+  title?: string;
+  files: string[];
+  /** The nodes its live links name (plans/work-about-a-node.md). */
+  about: string[];
   /** Artifact ref_ids by artifact id. */
   artifacts: Map<string, string>;
 }
@@ -603,7 +617,7 @@ async function upsertJob(backend: GraphBackend, jobs: JobReader | undefined, job
   if (!view) return null;
   const [node] = await backend.nodes.writeMany(await fit(backend, [jobNode(view)]), "upsert");
   const jobRef = node!.ref_id;
-  const out: JobUpsert = { jobRef, runs: view.runs, artifacts: new Map(), ...(view.createdBy ? { createdBy: view.createdBy } : {}) };
+  const out: JobUpsert = { jobRef, runs: view.runs, files: view.files ?? [], about: [...new Set((view.about ?? []).map((l) => l.node))], artifacts: new Map(), ...(view.title ? { title: view.title } : {}), ...(view.createdBy ? { createdBy: view.createdBy } : {}) };
   const local = view.artifacts.filter((a) => !a.peer && !a.error);
   if (local.length && (await holds(backend, "StrutArtifact"))) {
     try {
@@ -620,6 +634,60 @@ async function upsertJob(backend: GraphBackend, jobs: JobReader | undefined, job
     }
   }
   return out;
+}
+
+/**
+ * A job's live links (plans/work-about-a-node.md) as `ABOUT` edges from its
+ * `StrutJob`, exactly: one to each linked node the graph holds, and an edge
+ * to a node no longer linked deleted. A node the graph does not hold gets
+ * none, and a write the graph refuses (another namespace's node, a
+ * package's private domain) is skipped with a warning.
+ */
+export async function writeJobAbout(backend: GraphBackend, jobRef: string, nodes: readonly string[]): Promise<{ written: number; removed: number }> {
+  const want = new Set(nodes);
+  const have = await backend.reader.neighbors(jobRef, { edge_types: ["ABOUT"], direction: "forward", limit: 1000 });
+  const present = new Set<string>();
+  let removed = 0;
+  for (const e of have.edges) {
+    if (e.source !== jobRef || e.edge_type !== "ABOUT") continue;
+    if (want.has(e.target)) present.add(e.target);
+    else if (await backend.edges.delete(e.ref_id)) removed++;
+  }
+  let written = 0;
+  for (const node of want) {
+    if (present.has(node) || !(await backend.reader.getNode(node).catch(() => null))) continue;
+    try {
+      await backend.edges.write({ edge: "ABOUT", source_ref_id: jobRef, target_ref_id: node });
+      written++;
+    } catch (e) {
+      console.warn(`[projector] ABOUT ${node} not written: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  return { written, removed };
+}
+
+/** `writeJobAbout` for a job by its id, from about/link and about/unlink:
+ *  null when the graph has no node for the job yet (its first run's end
+ *  writes the node, links and all). */
+export async function writeJobAboutOf(backend: GraphBackend, job: string, nodes: readonly string[]): Promise<{ written: number; removed: number } | null> {
+  const node = await backend.reader.getNodeByKey("StrutJob", composeNodeKey(getStrutSchema("StrutJob")!, { job_id: job })).catch(() => null);
+  return node ? writeJobAbout(backend, node.ref_id, nodes) : null;
+}
+
+/** The job's `plan.md`, when it has an items block, as its `Plan` and
+ *  `PlanStep`s (plans.ts). An item's job is found by its key, and written
+ *  from the index when the graph has none yet. False when nothing was
+ *  written: no file, no block, or a graph whose `Plan` is not strut's. */
+async function projectPlan(backend: GraphBackend, jobs: JobReader | undefined, job: string, up: JobUpsert): Promise<boolean> {
+  if (!jobs?.read) return false;
+  const file = await jobs.read(job, PLAN_FILE);
+  const plan = file?.text ? readPlanFile(file.text) : null;
+  if (!plan || !(await holdsPlans(backend))) return false;
+  const jobSchema = getStrutSchema("StrutJob")!;
+  const jobRefOf = async (id: string): Promise<string | null> =>
+    (await backend.reader.getNodeByKey("StrutJob", composeNodeKey(jobSchema, { job_id: id })).catch(() => null))?.ref_id ?? (await ensureJobNode(backend, jobs, id));
+  await writePlan(backend, plan, { job, jobRef: up.jobRef, ...(up.title ? { title: up.title } : {}), jobRefOf });
+  return true;
 }
 
 /** `DERIVED_FROM`: each artifact → every node its `from` names that this
@@ -989,6 +1057,27 @@ export async function projectRun(
         for (const id of declaredArtifactIds(summary.output)) {
           const ref = up.artifacts.get(id);
           if (ref) edges.push({ edge: "DELIVERED", source_ref_id: runRef, target_ref_id: ref });
+        }
+      }
+      // What the job is about: its live links as ABOUT edges, set again at
+      // the end of each of its turns (a link made or removed on a finished
+      // job is written by about/link and about/unlink themselves).
+      if (line && !line.parentRunId) {
+        try {
+          await writeJobAbout(backend, up.jobRef, up.about);
+        } catch (e) {
+          console.warn(`[projector] job ${p.job}: ABOUT edges not written: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+      // The job's plan (plans/plan-nodes.md): its `plan.md`'s items block as
+      // a `Plan` and its `PlanStep`s, read again at the end of each of the
+      // job's turns, whatever the turn's status. Best effort, like its
+      // artifacts: a failure never costs the run's projection.
+      if (line && !line.parentRunId && up.files.includes(PLAN_FILE)) {
+        try {
+          if (await projectPlan(backend, jobs, p.job, up)) report.plans++;
+        } catch (e) {
+          console.warn(`[projector] job ${p.job}: plan not written: ${e instanceof Error ? e.message : String(e)}`);
         }
       }
     }
@@ -1540,6 +1629,7 @@ export async function projectAll(
     unresolved: a.unresolved + b.unresolved,
     skipped: a.skipped + b.skipped,
     jobs: a.jobs + b.jobs,
+    plans: a.plans + b.plans,
     proposals: a.proposals + b.proposals,
     workflowUsage: a.workflowUsage + b.workflowUsage,
   };

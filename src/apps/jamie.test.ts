@@ -25,7 +25,7 @@ import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, effortLockedTooltip, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -34,7 +34,7 @@ import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
-import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, foldEarlier, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
+import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
 
 /**
@@ -86,21 +86,6 @@ describe("strut/jamie — the pure parts", () => {
       output: "3.1k",
       title: "Input: 12,340 · Cache: 184,700 (180,200 read, 4,500 write) · Output: 3,120",
     });
-  });
-
-  it("detailParts: a turn's time in the viewer's zone, model without its provider, effort, duration, tokens, cost", () => {
-    const d = { startedAt: "2026-11-04T14:02:00.000Z", finishedAt: "2026-11-04T14:02:09.000Z", durationMs: 8992, model: "anthropic/claude-opus-5-5", reasoning: "medium", modelCalls: 2, tokens: 32274, cost: 0.0309 };
-    assert.deepEqual(detailParts(d, "Europe/London"), ["14:02", "claude-opus-5-5", "medium", "9.0s", "32.3k tokens", "$0.03"]);
-    assert.deepEqual(detailParts({ ...d, durationMs: 187_000, tokens: 900, cost: 0.004 }, "Not/AZone"), ["14:02", "claude-opus-5-5", "medium", "3m 07s", "900 tokens", "<$0.01"]);
-    // A turn that called no model: its time and duration alone.
-    assert.deepEqual(detailParts({ startedAt: d.startedAt, finishedAt: d.finishedAt, durationMs: 120 }, "UTC"), ["14:02", "0.1s"]);
-  });
-
-  it("toolCalls: the count, and by tool, most first, for the hover", () => {
-    assert.deepEqual(toolCalls({ job_start: 1, graph_search: 3, bash: 0 }), { label: "4 tool calls", byTool: "graph_search ×3\njob_start ×1" });
-    assert.equal(toolCalls({ job_start: 1 })?.label, "1 tool call");
-    assert.equal(toolCalls(undefined), undefined);
-    assert.equal(toolCalls({}), undefined);
   });
 
   it("relativeTime & relativeTimeLong: full and compact labels across seconds, minutes, hours, calendar days, weeks, months, years", () => {
@@ -346,6 +331,189 @@ describe("strut/jamie — the pure parts", () => {
     );
     assert.equal(conversationRuns(turns as never, jobsById as never).find((r) => r.runId === "1010")?.jobTitle, "Fix login bug");
     assert.deepEqual(conversationRuns([]), []);
+  });
+
+  it("conversationTraceTree: nests spawned jobs under their Jamie turn, child runs under their job turn, and attaches deliverables, claims, proposals, and summary", () => {
+    const turn = (n: number, runId: string, at: string, extra: Record<string, unknown> = {}) => ({
+      turn: n,
+      runId,
+      workflow: "orchestrator",
+      at,
+      status: "success",
+      proposals: [],
+      jobs: [],
+      ...extra,
+    });
+    const prArt = { id: "pr", kind: "pull_request", title: "Fix login", url: "https://github.com/stakwork/strut/pull/99", runId: "1010" };
+    const ownArt = { id: "note", kind: "markdown", title: "Summary note" };
+    const claim = { id: "cl-1", text: "Login works", status: "supported", assertedOnly: false, unverified: 0, checks: [] };
+    const proposal = { id: "p-1", step: "knowledge/edit-page", title: "Edit Concept", status: "pending", url: "/p/1", createdAt: "2026-12-07T10:00:02Z" };
+    // Passed newest-first (as conversation/get returns them) to verify chronological sorting.
+    const turns = [
+      turn(2, "4000", "2026-12-07T10:40:00Z", {
+        prompt: "Also signup",
+        jobs: [
+          { job: "j1", runId: "4010", workflow: "job" },
+          { job: "j2", runId: "4020", workflow: "builder" },
+        ],
+        details: { startedAt: "2026-12-07T10:40:00Z", finishedAt: "2026-12-07T10:40:04Z", durationMs: 4000, tokens: 500, cost: 0.01, modelCalls: 1 },
+      }),
+      turn(1, "3000", "2026-12-07T10:30:00Z", {
+        wake: { job: "j1", runId: "1010" },
+        delivered: [{ job: "j1", runId: "1010", workflow: "job", artifacts: [prArt] }],
+        details: { startedAt: "2026-12-07T10:30:00Z", finishedAt: "2026-12-07T10:30:02Z", durationMs: 2000, tokens: 300, cost: 0.005, modelCalls: 1 },
+      }),
+      turn(0, "1000", "2026-12-07T10:00:00Z", {
+        prompt: "Fix login",
+        jobs: [{ job: "j1", runId: "1010", workflow: "job" }],
+        artifacts: [ownArt],
+        proposals: [proposal],
+        details: { startedAt: "2026-12-07T10:00:00Z", finishedAt: "2026-12-07T10:00:03Z", durationMs: 3000, tokens: 400, cost: 0.008, modelCalls: 1 },
+      }),
+    ];
+    const jobsById = new Map([
+      [
+        "j1",
+        {
+          job: "j1",
+          title: "Fix login bug",
+          runs: [
+            { workflow: "job", runId: "4010", status: "running", at: "2026-12-07T10:40:05Z" },
+            { workflow: "browser-explore", runId: "1020", status: "error", at: "2026-12-07T10:05:00Z", parentRunId: "1010", durationMs: 5000 },
+            {
+              workflow: "job",
+              runId: "1010",
+              status: "success",
+              at: "2026-12-07T10:00:05Z",
+              details: { startedAt: "2026-12-07T10:00:05Z", finishedAt: "2026-12-07T10:00:25Z", durationMs: 20000, tokens: 2000, cost: 0.05, modelCalls: 4 },
+            },
+          ],
+          artifacts: [prArt],
+          claims: [claim],
+        },
+      ],
+    ]);
+
+    const tree = conversationTraceTree(turns as never, jobsById as never);
+    // 3 top-level Jamie turns, chronologically ordered.
+    assert.deepEqual(
+      tree.map((n) => [n.run.runId, n.run.turn, n.children.map((c) => c.run.runId)]),
+      [
+        ["1000", 1, ["1010"]],
+        ["3000", 2, []],
+        ["4000", 3, ["4020", "4010"]],
+      ],
+    );
+    // Turn 1 carries its own deliverables, proposals, and turnData.
+    assert.equal(tree[0]!.turnData?.runId, "1000");
+    assert.deepEqual(tree[0]!.deliverables.map((a) => a.id), ["note"]);
+    assert.deepEqual(tree[0]!.proposals.map((p) => p.id), ["p-1"]);
+
+    // Job j1 turn 1 (1010) is nested under Jamie turn 1, with browser-explore (1020) nested under it.
+    const j1t1 = tree[0]!.children[0]!;
+    assert.equal(j1t1.run.jobTitle, "Fix login bug");
+    assert.equal(j1t1.jobView?.job, "j1");
+    assert.deepEqual(j1t1.deliverables.map((a) => a.id), ["pr"]);
+    assert.deepEqual(j1t1.claims, []); // Claims attach to the newest own run of the job (4010).
+    assert.deepEqual(j1t1.children.map((c) => [c.run.runId, c.run.workflow, !!c.run.child]), [["1020", "browser-explore", true]]);
+
+    // Job j1 turn 2 (4010) carries the job's current claims; j2 (4020) is nested under Jamie turn 3 even before job/get loads.
+    const j1t2 = tree[2]!.children.find((c) => c.run.runId === "4010")!;
+    assert.deepEqual(j1t2.claims.map((c) => c.id), ["cl-1"]);
+    const j2t1 = tree[2]!.children.find((c) => c.run.runId === "4020")!;
+    assert.equal(j2t1.run.job, "j2");
+    assert.equal(j2t1.jobView, undefined);
+
+    // Summary totals roll up across the whole causal tree.
+    const sum = conversationTraceSummary(tree);
+    assert.deepEqual(sum, {
+      turns: 3,
+      jobs: 2,
+      runs: 7,
+      durationMs: 34000,
+      tokens: 3200,
+      cost: 0.073,
+      modelCalls: 7,
+      errors: 1,
+      retries: 0,
+      live: true,
+    });
+    assert.deepEqual(conversationTraceTree([]), []);
+
+    // Filter pills & search matching across the causal tree.
+    assert.equal(matchesTraceNode(tree[0]!, "all", ""), true);
+    assert.equal(matchesTraceNode(tree[0]!, "jobs", ""), true, "parent matches Jobs filter via nested job child");
+    assert.equal(matchesTraceNode(tree[1]!, "jobs", ""), false, "turn with no nested job excluded by Jobs filter");
+    assert.equal(matchesTraceNode(tree[0]!, "errors", ""), true, "matches error via nested child browser-explore");
+    assert.equal(matchesTraceNode(tree[1]!, "errors", ""), false, "turn with no errors excluded by Errors filter");
+    assert.equal(matchesTraceNode(tree[0]!, "all", "login bug"), true, "search matches nested job title");
+    assert.equal(matchesTraceNode(tree[1]!, "all", "login bug"), false);
+  });
+
+  it("conversationTraceTree preserves turn details.compactions and merges earlier paged turns in chronological order", () => {
+    const makeTurn = (turn: number, runId: string, compactions?: number): ConversationTurn => ({
+      turn,
+      workflow: "orchestrator",
+      runId,
+      at: new Date(Date.UTC(2026, 11, 17, 10, turn)).toISOString(),
+      status: "success",
+      prompt: `Prompt ${turn + 1}`,
+      proposals: [],
+      jobs: [],
+      details: {
+        startedAt: new Date(Date.UTC(2026, 11, 17, 10, turn)).toISOString(),
+        finishedAt: new Date(Date.UTC(2026, 11, 17, 10, turn, 5)).toISOString(),
+        durationMs: 5000,
+        tokens: 1000,
+        cost: 0.01,
+        ...(compactions ? { compactions } : {}),
+      },
+    });
+    const latestWindow = [makeTurn(30, "r31", 1), makeTurn(31, "r32")];
+    const initialTree = conversationTraceTree(latestWindow);
+    assert.equal(conversationTraceSummary(initialTree).turns, 2);
+    assert.equal(initialTree[0]!.turnData?.details?.compactions, 1);
+    assert.equal(initialTree[1]!.turnData?.details?.compactions, undefined);
+
+    // Prepending an earlier page keeps chronological turn ordering and updates summary totals.
+    const withOlder = conversationTraceTree([makeTurn(28, "r29"), makeTurn(29, "r30", 2), ...latestWindow]);
+    assert.deepEqual(withOlder.map((n) => n.run.turn), [29, 30, 31, 32]);
+    assert.equal(conversationTraceSummary(withOlder).turns, 4);
+    assert.equal(withOlder[1]!.turnData?.details?.compactions, 2);
+  });
+
+  it("runErrors: a settled run's failed steps and retries count before its card is opened", () => {
+    const at = "2026-12-07T10:00:00Z";
+    const details = (extra: Record<string, unknown> = {}) => ({ startedAt: at, finishedAt: at, durationMs: 1000, ...extra });
+    const turn = (n: number, runId: string, extra: Record<string, unknown>) =>
+      ({ turn: n, runId, workflow: "orchestrator", at, status: "success", proposals: [], jobs: [], ...extra });
+    const tree = conversationTraceTree([
+      // Succeeded, but a tool call failed and a step retried: nothing opened.
+      turn(0, "1000", { details: details({ errors: 2, retries: 1 }) }),
+      // Succeeded cleanly.
+      turn(1, "2000", { details: details() }),
+      // Failed with no counted step (cut off): still one error.
+      turn(2, "3000", { status: "error", error: "stopped", details: details() }),
+      // Still going: no details yet.
+      turn(3, "4000", { status: "running" }),
+    ] as never);
+    const [failedTools, clean, failedRun, running] = tree;
+
+    assert.deepEqual(runErrors(failedTools!), { errors: 2, retries: 1 });
+    assert.deepEqual(runErrors(clean!), { errors: 0, retries: 0 });
+    assert.deepEqual(runErrors(failedRun!), { errors: 1, retries: 0 });
+    assert.equal(matchesTraceNode(failedTools!, "errors", ""), true, "in the Errors filter unopened");
+    assert.equal(matchesTraceNode(clean!, "errors", ""), false);
+
+    // A settled run keeps its details' counts once opened; a running one takes its loaded timeline's.
+    const meta = { "1000": { errors: 5, retries: 0 }, "4000": { errors: 1, retries: 2 } };
+    assert.deepEqual(runErrors(failedTools!, meta["1000"]), { errors: 2, retries: 1 });
+    assert.deepEqual(runErrors(running!), { errors: 0, retries: 0 });
+    assert.deepEqual(runErrors(running!, meta["4000"]), { errors: 1, retries: 2 });
+
+    const sum = conversationTraceSummary(tree, meta);
+    assert.equal(sum.errors, 4);
+    assert.equal(sum.retries, 3);
   });
 
   it("groupDeliverables: the artifacts index, a section per job under its title and one for Jamie's own, ordered by their newest", () => {
@@ -668,17 +836,21 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low", override: "high" }), "high", "cache-expired conversation takes an explicit pick");
   });
 
-  it("the prompt cache: expired once its time came, and a countdown to it", () => {
+  it("the prompt cache: expired once its time came, countdown, and locked effort tooltip", () => {
     const at = Date.parse("2026-12-06T14:00:00.000Z");
     const expires = new Date(at).toISOString();
     assert.equal(cacheExpired(undefined, at), false, "a conversation that keeps none never expires");
     assert.equal(cacheExpired(expires, at - 1), false);
     assert.equal(cacheExpired(expires, at), true);
-    assert.equal(cacheCountdown(expires, at - 3_600_000), "Cache 1:00:00");
-    assert.equal(cacheCountdown(expires, at - 2_527_000), "Cache 42:07");
-    assert.equal(cacheCountdown(expires, at - 9_400), "Cache 0:10", "a part second counts as left");
-    assert.equal(cacheCountdown(expires, at), "Cache expired");
-    assert.equal(cacheCountdown(expires, at + 60_000), "Cache expired");
+    assert.equal(cacheCountdown(undefined, at), undefined);
+    assert.equal(cacheCountdown(expires, at - 3_600_000), "1:00:00");
+    assert.equal(cacheCountdown(expires, at - 2_527_000), "42:07");
+    assert.equal(cacheCountdown(expires, at - 9_400), "0:10", "a part second counts as left");
+    assert.equal(cacheCountdown(expires, at), undefined);
+    assert.equal(cacheCountdown(expires, at + 60_000), undefined);
+    assert.equal(effortLockedTooltip(expires, at - 2_527_000), "Effort is held while the prompt cache is warm (expires in 42:07)");
+    assert.equal(effortLockedTooltip(expires, at), "Effort is held while the conversation's prompt cache is warm");
+    assert.equal(effortLockedTooltip(undefined, at), "Effort is held while the conversation's prompt cache is warm");
   });
 
   it("where a deliverable shows: what draws better in the thread in place, the rest handed to the host on the first click", () => {
@@ -1807,5 +1979,80 @@ describe("strut/jamie — its steps, as its viewer", () => {
     const alice = page(JAMIE_APP, "alice");
     assert.match((await alice.call("job/verify", { job: "alice-jobs", detach: true })).error!, /Claims need a graph/);
     assert.match((await page(JAMIE_APP, "bob").call("job/verify", { job: "alice-jobs" })).error!, /not one you started/);
+  });
+
+  it("collectReplayRuns, pickDefaultReplayRun, and ancestorsOfRun select and expand the right run for Graph Replay", () => {
+    const tree = conversationTraceTree(
+      [
+        {
+          turn: 0,
+          workflow: "orchestrator",
+          runId: "r-turn-1",
+          at: "2026-12-17T10:00:00Z",
+          status: "success",
+          prompt: "Ship trace redesign",
+          jobs: [{ job: "job-1", workflow: "job", runId: "r-job-1" }],
+          artifacts: [],
+          proposals: [],
+        },
+        {
+          turn: 1,
+          workflow: "orchestrator",
+          runId: "r-turn-2",
+          at: "2026-12-17T10:05:00Z",
+          status: "success",
+          prompt: "Check status",
+          jobs: [],
+          artifacts: [],
+          proposals: [],
+          concepts: [{ ref_id: "c-1", name: "Job", uses: ["read"] }],
+        },
+      ],
+      new Map([
+        [
+          "job-1",
+          {
+            job: "job-1",
+            title: "Build Graph Replay",
+            runs: [
+              {
+                workflow: "job",
+                runId: "r-job-1",
+                at: "2026-12-17T10:00:05Z",
+                status: "success",
+                concepts: [{ ref_id: "c-2", name: "Code Change", uses: ["read"] }],
+              },
+            ],
+            artifacts: [],
+            claims: [],
+            holds: [],
+            urls: {},
+            files: [],
+            repos: [],
+            sessions: [],
+          },
+        ],
+      ]),
+    );
+
+    const runs = collectReplayRuns(tree);
+    assert.deepEqual(
+      runs.map((r) => ({ runId: r.runId, label: r.label, hasGraphActivity: r.hasGraphActivity })),
+      [
+        { runId: "r-turn-1", label: "Jamie · Turn 1", hasGraphActivity: false },
+        { runId: "r-job-1", label: "Build Graph Replay", hasGraphActivity: true },
+        { runId: "r-turn-2", label: "Jamie · Turn 2", hasGraphActivity: true },
+      ],
+    );
+
+    // Default picks the first run with graph activity when nothing is selected
+    assert.equal(pickDefaultReplayRun(runs)?.runId, "r-job-1");
+    // Selected span's run wins over default
+    assert.equal(pickDefaultReplayRun(runs, "r-turn-1")?.runId, "r-turn-1");
+    // Manual selector wins over selected span
+    assert.equal(pickDefaultReplayRun(runs, "r-turn-1", "r-turn-2")?.runId, "r-turn-2");
+    // Ancestors for nested job run include its parent Jamie turn
+    assert.deepEqual(ancestorsOfRun(tree, "r-job-1"), ["r-turn-1"]);
+    assert.deepEqual(ancestorsOfRun(tree, "r-turn-1"), []);
   });
 });

@@ -2331,6 +2331,7 @@ const agentStep = defineStep({
         const turn = [{ role: "system", content: system }, ...lead, task, ...messages];
         if (compactions) out = { ...out, compactions };
         if (stoppedBy) out = { ...out, stopped: { tool: stoppedBy } };
+        if (contextUsed) out = { ...out, context: { used: contextUsed, limit: resolved.contextLimit } };
         if (session) {
           const from = replayFrom();
           const line = await session.commit({

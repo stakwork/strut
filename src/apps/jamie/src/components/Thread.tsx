@@ -20,23 +20,22 @@
 // newest turn Try again (./SignInCard).
 import { Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Eye, Hash, Info, Layers, Loader2, MessageCircle, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Square, Zap } from "lucide-react";
+import { Eye, Hash, Layers, Loader2, MessageCircle, PanelLeftOpen, PanelRightClose, PanelRightOpen, Pencil, Square, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useAppState, useHost } from "@strut/kit";
+import { useHost } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, turnEffort, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
-import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns } from "../lib/trace";
+import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree } from "../lib/trace";
 import type { ConversationTurn, WakeMark } from "../lib/types";
 import { useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
-import { DetailsLine } from "./DetailsLine";
 import { NodePill } from "./NodePill";
 import { nodesOnce } from "../lib/about";
 import { ThreadCards } from "./PullRequestCard";
@@ -98,10 +97,9 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   const [refusal, setRefusal] = useState<SendRefusal | null>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const [pinned, setPinned] = useState(true);
-  // Each turn's details (time, model, spend, tool calls): the viewer's, in every thread.
-  const [details, setDetails] = useAppState<boolean>("turnDetails", false);
   /** The artifacts panel beside the thread, and what it shows. */
   const [panel, setPanel] = useState<PanelView | null>(null);
+  const [panelExpanded, setPanelExpanded] = useState(false);
   const [panelNarrow, setPanelNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < 1024);
   useEffect(() => {
     const onResize = () => setPanelNarrow(window.innerWidth < 1024);
@@ -116,6 +114,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
     stoppedByUser.current = null;
     stop.reset();
     rename.reset();
+    setPanelExpanded(false);
   }, [session]);
   // Its coding agent: chosen by its first message, then its own.
   const begun = effortLocked(draft, conv.view?.conversation.turns);
@@ -141,6 +140,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   );
   // Every run it made, its jobs' included: the panel's trace.
   const traceRuns = useMemo(() => conversationRuns(turns, convJobs.jobsById), [turns, convJobs.jobsById]);
+  const traceTree = useMemo(() => conversationTraceTree(turns, convJobs.jobsById), [turns, convJobs.jobsById]);
   // One card per pull request, and per Requirements card: the newest turn that names it shows it.
   const cards = useMemo(() => threadCards(turns), [turns]);
   // Each job's newest card in the thread (it follows the job's newer turns),
@@ -341,33 +341,28 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
         {hosted && <span className="shrink-0 text-xs text-muted-foreground">In {hostPlace(hosted)}</span>}
         {everyone && owner && owner !== viewer && <span className="shrink-0 text-xs text-muted-foreground">{owner}'s chat</span>}
         {turns.length > 0 && (
-          <>
-            <IconButton label={details ? "Hide details" : "Show details"} pressed={details} onClick={() => setDetails(!details)} className="size-6 [&_svg]:size-3.5">
-              <Info />
-            </IconButton>
-            {/* Hive's ArtifactsToggle: what this chat made, beside it. */}
-            <button
-              type="button"
-              onClick={() => setPanel((cur) => (cur ? null : "index"))}
-              aria-pressed={!!panel}
-              aria-label={panel ? "Hide artifacts and trace" : "Show artifacts and trace"}
-              title={panel ? "Hide artifacts and trace" : "Show artifacts and trace"}
-              data-testid="toggle-conversation-panel"
-              className={cn(
-                "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors",
-                panel ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
-              )}
-            >
-              <Layers className="size-3.5" />
-              <span className="tabular-nums">{allDeliverables.items.length + 1}</span>
-              {live && <span className="size-1.5 rounded-full bg-sky-500 motion-safe:animate-pulse" title="Live" />}
-              {panel ? <PanelRightClose className="size-3.5" /> : <PanelRightOpen className="size-3.5" />}
-            </button>
-          </>
+          /* Hive's ArtifactsToggle: what this chat made, beside it. */
+          <button
+            type="button"
+            onClick={() => setPanel((cur) => (cur ? null : "index"))}
+            aria-pressed={!!panel}
+            aria-label={panel ? "Hide artifacts and trace" : "Show artifacts and trace"}
+            title={panel ? "Hide artifacts and trace" : "Show artifacts and trace"}
+            data-testid="toggle-conversation-panel"
+            className={cn(
+              "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-1.5 text-xs transition-colors",
+              panel ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted hover:text-foreground",
+            )}
+          >
+            <Layers className="size-3.5" />
+            <span className="tabular-nums">{allDeliverables.items.length + 1}</span>
+            {live && <span className="size-1.5 rounded-full bg-sky-500 motion-safe:animate-pulse" title="Live" />}
+            {panel ? <PanelRightClose className="size-3.5" /> : <PanelRightOpen className="size-3.5" />}
+          </button>
         )}
       </header>
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className={cn("flex min-w-0 flex-1 flex-col", panelExpanded && panel === "trace" && !panelNarrow && "hidden")}>
       <div
         ref={scroller}
         onScroll={(e) => {
@@ -383,8 +378,13 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
           {unreadable && !asAdmin && <Notice tone={refused ? "warn" : "error"}>{refused ?? errorText(conv.error)}</Notice>}
           {session && !draft && !conv.view && !conv.error && <p className="text-sm text-muted-foreground">Loading…</p>}
           {conv.hasOlder && (
-            <button type="button" onClick={() => void conv.loadOlder()} className="self-center text-xs text-muted-foreground hover:text-foreground">
-              Earlier turns
+            <button
+              type="button"
+              disabled={conv.loadingOlder}
+              onClick={() => void conv.loadOlder()}
+              className="self-center text-xs text-muted-foreground hover:text-foreground disabled:opacity-60"
+            >
+              {conv.loadingOlder ? "Loading earlier turns…" : "Earlier turns"}
             </button>
           )}
           <ReadOnlyContext.Provider value={reading}>
@@ -401,10 +401,8 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
                       carded={carded}
                       jobCards={jobCards}
                       newest={t.runId === newest?.runId}
-                      details={details}
                       now={now}
                       timeZone={host.timeZone}
-                      cacheExpiresAt={t.runId === newest?.runId ? cacheExpiresAt : undefined}
                       stopping={stopping && t.runId === running?.runId}
                       onSecretStored={reading || hosted ? undefined : onSecretStored}
                       onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
@@ -454,7 +452,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
               disabled={!session}
               sending={send.isPending}
               onSend={onSend}
-              effort={{ value: effort, onChange: effortFixed ? undefined : onEffortChange }}
+              effort={{ value: effort, onChange: effortFixed ? undefined : onEffortChange, ...(cacheExpiresAt && !running ? { cacheExpiresAt } : {}) }}
               started={started}
               running={running ? { stopping, onStop } : null}
               restore={restore}
@@ -467,13 +465,22 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
           <ConversationPanel
             view={panel}
             onViewChange={setPanel}
-            onClose={() => setPanel(null)}
+            onClose={() => {
+              setPanel(null);
+              setPanelExpanded(false);
+            }}
             narrow={panelNarrow}
             conversation={session}
             live={live}
             deliverables={allDeliverables.items}
             runs={allDeliverables.runs}
             trace={traceRuns}
+            traceTree={traceTree}
+            hasOlder={conv.hasOlder}
+            loadingOlder={conv.loadingOlder}
+            loadOlder={conv.loadOlder}
+            expanded={panelExpanded}
+            onExpandedChange={setPanelExpanded}
           />
         )}
       </div>
@@ -513,10 +520,8 @@ function Turn({
   carded,
   jobCards,
   newest,
-  details,
   now,
   timeZone,
-  cacheExpiresAt,
   stopping,
   onSecretStored,
   onEditPrompt,
@@ -528,14 +533,9 @@ function Turn({
   /** Each job's newest card's run (`newestJobCards`). */
   jobCards: ReadonlyMap<string, string>;
   newest: boolean;
-  /** Show the turn's details line. */
-  details?: boolean;
   /** Current clock epoch ms for relative timestamps. */
   now: number;
   timeZone?: string;
-  /** When the conversation's prompt cache runs out: its countdown, on the
-   *  newest turn's details line. */
-  cacheExpiresAt?: string;
   stopping?: boolean;
   onSecretStored?: (prompt: string, model: string) => Promise<void>;
   onEditPrompt?: (prompt: string) => void;
@@ -591,19 +591,21 @@ function Turn({
       ) : hasUserMessage(turn) ? (
         <div className="flex flex-col items-end gap-1">
           {turn.prompt && (
-            <div data-chat-bubble="you" className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-primary px-3 py-2 text-sm text-primary-foreground shadow-sm">
+            <div data-chat-bubble="you" className="group/you relative max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-primary py-2 pl-3 pr-8 text-sm text-primary-foreground shadow-sm">
               {turn.prompt}
+              <CopyButton
+                text={turn.prompt}
+                label="Copy message"
+                className="absolute right-1 top-1 text-primary-foreground/70 opacity-0 transition-opacity hover:bg-primary-foreground/15 hover:text-primary-foreground focus-visible:opacity-100 group-hover/you:opacity-100"
+              />
             </div>
           )}
           {turn.attachments?.length ? <TurnAttachments files={turn.attachments} workflow={turn.workflow} runId={turn.runId} /> : null}
-          {(userRel && userExact) || (details && turn.prompt) ? (
-            <div className="flex items-center gap-1.5 px-1">
-              {details && turn.prompt && <CopyButton text={turn.prompt} label="Copy message" className="-my-1 size-5 [&_svg]:size-3" />}
-              {userRel && userExact && (
-                <Timestamp at={turn.at} label={userRel} exact={userExact} {...(userSub ? { sub: userSub } : {})} testId="message-time" />
-              )}
+          {userRel && userExact && (
+            <div className="flex items-center px-1">
+              <Timestamp at={turn.at} label={userRel} exact={userExact} {...(userSub ? { sub: userSub } : {})} testId="message-time" />
             </div>
-          ) : null}
+          )}
         </div>
       ) : null}
       {working && (
@@ -676,7 +678,6 @@ function Turn({
           runId={j.runId}
           {...(j.workflow ? { workflow: j.workflow } : {})}
           conversation={conversation}
-          showDetails={!!details}
           follows={jobCards.get(j.job) === j.runId}
           at={turn.at}
           now={now}
@@ -689,9 +690,6 @@ function Turn({
           <ProposalCard key={p.id} brief={p} />
         ))}
       <Deliverables items={own.filter(shownHere)} runs={runs} card={card} />
-      {details && turn.details && (
-        <DetailsLine details={turn.details} cacheExpiresAt={working ? undefined : cacheExpiresAt} {...(showReply ? { text: turn.text } : {})} />
-      )}
     </div>
   );
 }

@@ -17,6 +17,8 @@ import { JOB_WORKFLOW } from "./job-seed.js";
 import { ORCHESTRATOR_PAGE, ORCHESTRATOR_WORKFLOW, orchestratorRules, orchestratorWorkflowYaml, personalOrchestratorSystem, seedOrchestratorWorkflow } from "./orchestrator-seed.js";
 import { resolveArtifactRefs } from "./artifact-refs.js";
 import { resolveTemplate } from "./expr.js";
+import { readFile } from "node:fs/promises";
+import { STRUT_CONCEPTS, parseConceptFile } from "./concept-seed.js";
 
 type Params = { tools: string[]; system: string; rules: string; rulesText?: string };
 const paramsOf = (text: string) => (yaml.load(text) as { params: Params }).params;
@@ -26,6 +28,9 @@ const RULES = await orchestratorRules();
 /** Strut's own words in the system prompt: the rules (the `Orchestrator`
  *  page's text), then the mechanics. */
 const promptOf = (text: string) => `${RULES}\n\n${paramsOf(text).system}`;
+/** A page under `Orchestrator` as strut ships it: a rule the turn opens when
+ *  its description says, listed (name + description) after the rules. */
+const ruleUnder = async (name: string) => parseConceptFile(`${name}.md`, await readFile(join(STRUT_CONCEPTS.dir, `${name}.md`), "utf-8"), STRUT_CONCEPTS.prefix);
 
 const quiet = () => ({ serveUi: false, enableChat: false, scheduler: false as const, stt: false as const, store: new MemoryRunStore() });
 
@@ -66,9 +71,11 @@ describe("the orchestrator workflow strut ships", () => {
     // Generic orchestrator prompts never assume a host renders items "under your reply" (Peel, tribes, voice do not).
     assert.doesNotMatch(promptOf(text), /under your reply|shown under `text`/);
     assert.match(promptOf(text), /Never refer to deliverables, cards, or links as "below"/);
-    assert.match(promptOf(text), /open its Concept in the second list \(`Worker Tasks`, where\s+this server has one\)/, "work by people: the page the person's decisions are on, before the build");
+    const people = (await ruleUnder("Work for People")).docs!;
+    assert.match(people, /open its Concept in the second list \(`Worker Tasks`, where\s+this server has one\)/, "work by people: the page the person's decisions are on, before the build");
     // Where a package keeps that work, "the work" asked about is that work, read by the steps its page names, in the turn (plans/admin-asks-assistant.md).
-    assert.match(promptOf(text), /is about THAT work, never your jobs, unless it names one: open\s+that package's Concept in the second list before you answer, and read\s+with the steps it names, in the turn\./);
+    assert.match(people, /is about THAT work, never your jobs, unless it names one: open\s+that package's Concept in the second list before you answer, and read\s+with the steps it names, in the turn\./);
+    assert.match(promptOf(text), /the\s+`Work for People` Concept under these rules/, "the rules point to it");
     assert.match(promptOf(text), /run the step by name\s+\(meta\/run-step; meta\/get-step reads a step's fields, meta\/search-steps\s+finds one\), in the turn\./);
     // A host that grants it too (stakgraph's lab, Peel) does not list it twice.
     const hosted = paramsOf(await orchestratorWorkflowYaml({ tools: ["graph/graph-get", "graph/graph-search"] })).tools;
@@ -110,7 +117,7 @@ describe("the orchestrator workflow strut ships", () => {
     assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "scripted"]);
     assert.deepEqual(turn["tags"], { recent: "{{ recent.hash }}" });
     assert.equal((yaml.load(text) as { params: { recentConcept: string } }).params.recentConcept, "Recent Work");
-    assert.match(promptOf(text), /approves it there — the person themself, when the line before their\s+message says they are an admin\./);
+    assert.match((await ruleUnder("Public View")).docs!, /approves it there — the person themself, when the line before their\s+message says they are an admin\./);
     assert.equal(turn["systemAtCompaction"], undefined, "a session keeps its first turn's prompt");
     assert.deepEqual(turn["toolFilter"], ["none"]);
     assert.equal(
@@ -203,7 +210,7 @@ describe("the orchestrator workflow strut ships", () => {
       assert.ok(tools.includes(t), `the assistant holds ${t}`);
       assert.ok((yaml.load(text) as { params: { approve: string[] } }).params.approve.includes(t), `and asks before ${t}`);
     }
-    assert.ok(system.includes("a change to a peer's code is still a job here, with its repositories"), system);
+    assert.ok((await ruleUnder("Peers and Lookups")).docs!.replace(/\s+/g, " ").includes("a change to a peer's code is still a job here, with its repositories"));
     assert.doesNotMatch(system, /builder job/i, "no internal noun for the person to repeat");
     assert.ok(system.includes("under `Workflow Builder`, the kinds of workflow built here, and the apps over them"), "the second list says what it is");
     assert.ok(system.includes("Talk to the person in their words, not this prompt's"), "a posture for every reply, not a renaming table");

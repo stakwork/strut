@@ -204,13 +204,31 @@ describe("endsWith (a model call's stream)", () => {
 
 const ladybugSkip = testBackends().find((b) => b.kind === "ladybug")!.skip;
 
+/** Every sample since `since` closes, merged: the pulse's own timer ticks
+ *  each second while anyone watches, so a test slower than a second (a
+ *  graph opened on a busy CI runner) spreads over several samples. */
+function since(at: number): { queries: Array<{ query: string; count: number }>; waits: Record<string, { count: number; max: number }> } {
+  pulse.tick();
+  const queries = new Map<string, number>();
+  const waits: Record<string, { count: number; max: number }> = {};
+  for (const s of pulse.samples(at)) {
+    for (const q of s.graph.queries) queries.set(q.query, (queries.get(q.query) ?? 0) + q.count);
+    for (const [k, w] of Object.entries(s.waits)) {
+      const m = (waits[k] ??= { count: 0, max: 0 });
+      m.count += w.count;
+      m.max = Math.max(m.max, w.max);
+    }
+  }
+  return { queries: [...queries].map(([query, count]) => ({ query, count })), waits };
+}
+
 describe("the graph's statements in the pulse (LadybugDB)", { skip: ladybugSkip }, () => {
   it("times every statement, says how long writes waited on each other, and reads a full scan in a plan", async () => {
     const dir = await mkdtemp(join(tmpdir(), "strut-pulse-lbug-"));
     const unwatch = pulse.watch(source(dir));
     const h = await openLadybug(join(dir, "graph.lbug"));
     try {
-      pulse.tick();
+      const at = pulse.tick().at;
       await h.query("MATCH (n:Node {key: $k}) RETURN n.title", { k: "x" });
       const first = h.withWrite(async (tx) => {
         await tx.run("MATCH (n:Node {ref_id: $r}) SET n.title = 'a'", { r: "nobody" });
@@ -218,10 +236,10 @@ describe("the graph's statements in the pulse (LadybugDB)", { skip: ladybugSkip 
       });
       const second = h.withWrite((tx) => tx.run("MATCH (n:Node {ref_id: $r}) SET n.title = 'b'", { r: "nobody" }));
       await Promise.all([first, second]);
-      const s = pulse.tick();
-      const q = s.graph.queries.find((x) => x.query === "MATCH (n:Node {key: $k}) RETURN n.title");
-      assert.ok(q && q.count === 1, JSON.stringify(s.graph.queries));
-      assert.ok(s.graph.queries.some((x) => x.query === "MATCH (n:Node {ref_id: $r}) SET n.title = ?"));
+      const s = since(at);
+      const q = s.queries.find((x) => x.query === "MATCH (n:Node {key: $k}) RETURN n.title");
+      assert.ok(q && q.count === 1, JSON.stringify(s.queries));
+      assert.ok(s.queries.some((x) => x.query === "MATCH (n:Node {ref_id: $r}) SET n.title = ?"));
       assert.ok((s.waits["ladybug-writes"]?.count ?? 0) >= 1, JSON.stringify(s.waits));
       assert.ok((s.waits["ladybug-writes"]?.max ?? 0) >= 20);
 
@@ -245,11 +263,10 @@ describe("the graph's statements in the pulse (Neo4j)", { skip: neo4j.skip }, ()
     const unwatch = pulse.watch(source(tmpdir()));
     try {
       if (b.kind !== "neo4j") throw new Error("not neo4j");
-      pulse.tick();
+      const at = pulse.tick().at;
       await b.bolt.run("MATCH (n:PulseProbe {name: $n}) RETURN n", { n: "x" });
       await b.tx((tx) => tx.run("MATCH (n:PulseProbe {name: $n}) RETURN count(n) AS c", { n: "y" }));
-      const s = pulse.tick();
-      const fps = s.graph.queries.map((q) => q.query);
+      const fps = since(at).queries.map((q) => q.query);
       assert.ok(fps.includes("MATCH (n:PulseProbe {name: $n}) RETURN n"), JSON.stringify(fps));
       assert.ok(fps.includes("MATCH (n:PulseProbe {name: $n}) RETURN count(n) AS c"), JSON.stringify(fps));
 

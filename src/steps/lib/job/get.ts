@@ -3,7 +3,8 @@ import { join } from "node:path";
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { jobRoot, type JobsCapability } from "../../../jobs.js";
+import { errorText } from "../../../run-archive.js";
+import { jobRoot, openJobFiles, type JobsCapability } from "../../../jobs.js";
 import { readAbout } from "../about/_shared.js";
 import { requireJobIndex } from "./_shared.js";
 
@@ -21,7 +22,7 @@ export default defineStep({
   description:
     `One job, read back: its runs ({ workflow, runId, status, at, parentRunId?, durationMs?, error? }, newest first — a run with a parentRunId is one a turn launched, not a turn), ` +
     `its threads (sessions: [{ id, turns, updatedAt, busy? }] — a thread's id is what an agent step's \`session\` takes to CONTINUE it; busy = mid-turn now), ` +
-    `its holds (each with a \`url\` when what it holds has an address) and \`urls\` — the first hold of each kind that has one, then each hold's named links, { pod: "https://…", admin: "https://…" } — its repos and files, \`dir\` (its directory on this host; files and artifact paths are relative to it), ` +
+    `its holds (each with a \`url\` when what it holds has an address) and \`urls\` — the first hold of each kind that has one, then each hold's named links, { pod: "https://…", admin: "https://…" } — its repos and files, \`dir\` (its directory on this host; files and artifact paths are relative to it; \`filesError\` when its files could not be brought back from the archive), ` +
     `\`artifacts\`: the job's CURRENT deliverables, the latest version of each — { id, kind, title, summary?, url, path?, runId } (\`path\` is what job/read takes; one tagged \`peer\` is on that server, in its \`job\` there — job/read cannot open it) — and \`text\`, the job's latest reply. ` +
     `\`claims\` (where claims are kept here): what the job must deliver, each claim with its status — supported | refuted | stale (verified on an earlier turn) | unknown (never verified) — its latest evidence (content, \`about\` = the turn, \`locator\` = a screenshot's url) and its checks; refuted or unknown means the work is not done. ` +
     `A run of a sealed workflow shows its status and nothing more. ` +
@@ -38,12 +39,20 @@ export default defineStep({
     const view = await requireJobIndex(ctx.services).get(cfg.job, { threads: cfg.threads, concepts: cfg.concepts });
     if (!view) throw new Error(`No job "${cfg.job}"`);
     const dataDir = (ctx.services as Partial<StrutCapabilities> | undefined)?.dataDir ?? join(tmpdir(), "strut");
+    const dir = jobRoot(dataDir, cfg.job);
+    // `dir` is handed out to be read: files the archive bucket took are
+    // brought back first (src/jobs.ts). One that cannot come back leaves the
+    // rest of the view, and says why the folder is empty.
+    const filesError = await openJobFiles(dir).then(
+      () => undefined,
+      (err: unknown) => errorText(err),
+    );
     // The job's claims (plans/job-claims.md §6): the agent reads its contract
     // in a tool result at the start of a turn — the forcing function.
     const ledger = (ctx.services as { jobs?: JobsCapability } | undefined)?.jobs?.claims;
     const claims = ledger ? await ledger(cfg.job) : null;
     const about = await readAbout(ctx, view.about);
     const { about: _links, ...rest } = view;
-    return { ...rest, ...(about.length ? { about } : {}), dir: jobRoot(dataDir, cfg.job), ...(claims ? { claims } : {}) };
+    return { ...rest, ...(about.length ? { about } : {}), dir, ...(filesError ? { filesError } : {}), ...(claims ? { claims } : {}) };
   },
 });

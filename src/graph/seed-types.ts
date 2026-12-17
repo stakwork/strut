@@ -8,7 +8,8 @@
  * They keep jarvis's names and key specs, so a fresh graph's ids and keys
  * match a swarm's, but declare exactly the attributes strut writes and
  * reads (`claims.ts`'s field lists, `concept-seed.ts`), and `Person`, whom
- * the projector links to the runs they launch. Beside them, dictation's
+ * the projector links to the runs they launch, and `Plan` / `PlanStep`, a
+ * job's plan and its items (plans/plan-nodes.md). Beside them, dictation's
  * vocabulary (`VOCABULARY_TYPES`: `Lingo`, `Mishearing`), strut's own names.
  * Every other type is created at runtime (`graph/create-schema`, an app's
  * `data.graph`, a package).
@@ -32,6 +33,10 @@ import type { AttrType } from "./strut-schemas.js";
 export const CONCEPT_TYPE = "Concept";
 /** A person; the user is the one Person marked `is_owner` (no `Self` type). */
 export const PERSON_TYPE = "Person";
+/** A plan a job keeps in its `plan.md` (plans/plan-nodes.md), and one of its
+ *  items. Written by the projector from the file's items block (plans.ts). */
+export const PLAN_TYPE = "Plan";
+export const PLAN_STEP_TYPE = "PlanStep";
 
 /** A seed type under `Thing`, as the resolver reports one. */
 export const seedType = (
@@ -57,7 +62,7 @@ export const seedType = (
   ...rules,
 });
 
-/** Claim, Check, Evidence, TestCase, Concept, Person. */
+/** Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep. */
 export const SEED_TYPES: readonly NodeSchema[] = [
   seedType(CLAIM_TYPE, "claim-id", ["name", "claim_text", "speaker_name"], "name", "claim_text", {
     id: "string",
@@ -134,6 +139,30 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     is_owner: "?boolean",
     alt_names: "?list",
   }, { role: "entity", identifiers: ["email", "actor"] }),
+  // A plan: one per job whose `plan.md` has an items block (plans.ts). Keyed
+  // by the job id as hex (`plan_key`), so two job ids never share one. Its
+  // summary is the file's text below the block, capped: what search reads.
+  seedType(PLAN_TYPE, "plan-plan_key", ["title", "summary"], "title", "summary", {
+    plan_key: "string",
+    job_id: "string",
+    title: "string",
+    summary: "?string",
+    /** The file, relative to the job's directory: `/jobs/<job_id>/files/<path>`. */
+    path: "?string",
+  }),
+  // One item of a plan, keyed within it by the item's id. Its state is
+  // planned, later (what the plan leaves out), done or dropped, as the plan
+  // says; "started" is an item with an `IN_JOB` edge.
+  seedType(PLAN_STEP_TYPE, "planstep-plan_key-item_id", ["title", "summary"], "title", "summary", {
+    plan_key: "string",
+    item_id: "string",
+    /** The plan's job. */
+    job_id: "string",
+    title: "string",
+    summary: "?string",
+    state: "string",
+    position: "?int",
+  }),
 ];
 
 /** A word or phrase dictation learns (src/audio's fixer reads the type). */
@@ -194,6 +223,8 @@ export const SEED_DOMAINS: Readonly<Record<string, string>> = {
   [TESTCASE_TYPE]: "Epistemic",
   [CONCEPT_TYPE]: "General",
   [PERSON_TYPE]: "Entity",
+  [PLAN_TYPE]: "General",
+  [PLAN_STEP_TYPE]: "General",
 };
 
 export interface SeedEdgeDef {
@@ -248,4 +279,10 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "LAUNCHED", source: PERSON_TYPE, target: "StrutRun" },
   // Who started a job: the actor of its first run, wherever it started.
   { edge: "STARTED", source: PERSON_TYPE, target: "StrutJob" },
+  // A plan (plans/plan-nodes.md): the job that keeps it, its items, the item
+  // each comes after, and the job each item was done in.
+  { edge: "IN_JOB", source: PLAN_TYPE, target: "StrutJob" },
+  { edge: "HAS_STEP", source: PLAN_TYPE, target: PLAN_STEP_TYPE },
+  { edge: "AFTER", source: PLAN_STEP_TYPE, target: PLAN_STEP_TYPE },
+  { edge: "IN_JOB", source: PLAN_STEP_TYPE, target: "StrutJob" },
 ];
