@@ -69,7 +69,11 @@ export interface TraceCompaction {
   where: string;
   messages: number;
   tokens: number;
+  /** The tool calls its session had made when it started: it sits after call `afterCalls`. */
+  afterCalls?: number;
   durationMs?: number;
+  /** What the model wrote in place of the earlier messages, once it ended. */
+  summary?: string;
   error?: string;
 }
 
