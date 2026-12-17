@@ -46,6 +46,7 @@ import type { PublicSurfaceService } from "./public-surface.js";
 import type { ListedRunnable, PublicSales } from "./public-runnable.js";
 import { appOfDomain, declaredPaths, outputOnlySummary as outputOnly, publicEvent, publicSummary, relativeFile, stepHelpers } from "./public-surface.js";
 import { runsPage } from "./runs.js";
+import { blankSecrets, runSecrets } from "./run-secrets.js";
 import { searchWorkflows } from "./search.js";
 import { resolveStep } from "./steps/registry.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
@@ -721,7 +722,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const page = runsPage(await store.listRuns(got.name), { limit: c.req.query("limit"), before: c.req.query("before") });
     const runs = await Promise.all(page.map(async (runId) => {
       const summary = await store.getRunSummary(got.name, runId);
-      return summary ? publicSummary(summary) : { runId, workflow: got.name, status: deps.liveStatus(got.name, runId) };
+      if (!summary) return { runId, workflow: got.name, status: deps.liveStatus(got.name, runId) };
+      return blankSecrets(publicSummary(summary), runSecrets(await store.getRunEvents(got.name, runId), deps.registry()));
     }));
     return c.json(runs);
   });
@@ -730,10 +732,12 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const got = await publicRun(c);
     if (got instanceof Response) return got;
     if (got.launcher) return launcherView(c, got);
+    // Anyone but its launcher reads a secret a step made blanked (src/run-secrets.ts).
+    const secrets = runSecrets(got.events, deps.registry());
     const summary = await store.getRunSummary(got.name, got.runId);
-    if (summary) return c.json(publicSummary(summary));
+    if (summary) return c.json(blankSecrets(publicSummary(summary), secrets));
     const partial = summarizeFromEvents(got.name, got.runId, got.events, deps.liveStatus(got.name, got.runId));
-    return partial ? c.json(publicSummary(partial as unknown as Record<string, unknown>)) : c.json({ error: `no run "${got.runId}"` }, 404);
+    return partial ? c.json(blankSecrets(publicSummary(partial as unknown as Record<string, unknown>), secrets)) : c.json({ error: `no run "${got.runId}"` }, 404);
   });
 
   /** The launcher's view (plans/paid-runs.md §3): the run's status, input,
@@ -794,7 +798,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   app.get("/public/workflows/:name/runs/:runId/events", async (c) => {
     const got = await wholeRun(c);
     if (got instanceof Response) return got;
-    return c.json(got.events.map((e: RunEvent) => publicEvent(e, (path) => publicTranscriptUrl(got.name, got.runId, path))));
+    const events = got.events.map((e: RunEvent) => publicEvent(e, (path) => publicTranscriptUrl(got.name, got.runId, path)));
+    return c.json(got.launcher ? events : blankSecrets(events, runSecrets(got.events, deps.registry())));
   });
 
   // One agent session by step path. Never `?full=1`: a thread's earlier
@@ -804,7 +809,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     if (got instanceof Response) return got;
     const path = c.req.param("path");
     const end = got.events.filter((e) => e.type === "step.end" && e.path === path && e.messages).pop();
-    return end ? c.json(end.messages) : c.json({ error: `No transcript at "${path}" in run "${got.runId}"` }, 404);
+    if (!end) return c.json({ error: `No transcript at "${path}" in run "${got.runId}"` }, 404);
+    return c.json(got.launcher ? end.messages : blankSecrets(end.messages, runSecrets(got.events, deps.registry())));
   });
 
   // The run's own files (its artifacts directory). A job run's files live in

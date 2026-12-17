@@ -25,6 +25,8 @@ export default defineStep({
   }),
   output: z.object({ token: z.string(), path: z.string(), channel: z.string(), device: z.string(), expiresAt: z.number() }),
   effect: "write",
+  // The device's: only whoever started the run reads it in the run's log.
+  secretOutput: ["token"],
   async run(cfg, ctx: StepContext<unknown>) {
     const app = channelApp("channel/device-token", ctx);
     const problem = channelNameProblem(cfg.channel);

@@ -810,6 +810,21 @@ instead of baked into env at deploy time.
   Uninstalling the package leaves the values. Not isolation — a step has
   `shell` — but the door it is given says what it may do.
 
+- **A token a step makes for whoever started the run** (`StepDef.secretOutput`,
+  src/run-secrets.ts). A robot reads the tokens it joins its
+  channel and its camera room with off the run it started, so the log keeps
+  them; but an app's pages read every run of a workflow that is not sealed,
+  so any member could have read a robot's tokens and posed as it. A step's
+  type names the fields that are such a secret (`channel/device-token`'s
+  `token`), and only the run's launcher (its `run.start` actor, from the
+  same app) and the deployment key read them: anyone else — another
+  person's page, a peer, a person token, a visitor on the public view, and
+  whoever reads the graph's projection of the run — reads `"[secret]"`
+  wherever one appears, where a later step copied it too (a bundle, an
+  environment, a task's payload). The runner names the fields on the
+  step's `step.end`, never their values, so every reader of a log can
+  blank them. `src/run-secrets.test.ts`.
+
 - **Work nobody launched runs as a person** (stadeum plans/software.md §5,
   item 15; the owner's rule of 2026-11-20: there is no box token, every
   token is a person's). `runsAs` (src/workspace.ts) names that person for

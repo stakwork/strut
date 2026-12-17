@@ -341,6 +341,16 @@ es.addEventListener("done", (m) => { console.log(JSON.parse(m.data)); es.close()
 
 ## 5. Read a run
 
+A step can make a secret for whoever started its run (`StepDef.secretOutput`:
+`channel/device-token`'s `token`). The deployment key, and the run's launcher
+(its `run.start` actor, from the same app), read it in every route below and
+in the `run/*` steps. Anyone else (a peer, a person token, another person's
+page) reads `"[secret]"` wherever it appears: in the summary, the events, the
+stream, a transcript and the list, where a later step copied it too. So does
+a visitor reading a public workflow's runs (§ the public view), and the
+graph's `StrutRun` holds it blanked. A `step.end` names such fields in
+`secretOutput` (the names, never the values).
+
 | Method | Path                                                   | Response |
 | ------ | ------------------------------------------------------ | -------- |
 | GET    | `/runs/active`                                         | every run executing in this server process, any workflow: `[{ workflow, runId, state, parentRunId?, job?, jobTitle? }]` — `state` a §5.2 live state, `parentRunId` on a nested run, `job` + `jobTitle` the job it was launched under and the launch's `title`. A `stale` run is not listed |
