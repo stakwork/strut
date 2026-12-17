@@ -10,6 +10,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { AccessedNode, TraceRow, TraceTurn } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { fmtTokens, toolLabel } from "../../lib/format";
+import { turnTooltip } from "./tooltip";
 
 export const ROW_H = 34;
 export const TOP_PAD = 10;
@@ -254,9 +255,9 @@ export function TraceRowItem(p: RowProps) {
   );
 }
 
-function TextButton({ x, geo, title, text, className, onRead, onClick, children }: { x: number; geo: TraceGeometry; title: string; text: string; className?: string; onRead: RowProps["onRead"]; onClick?: () => void; children: ReactNode }) {
+function TextButton({ x, geo, title, text, tooltip, className, onRead, onClick, children }: { x: number; geo: TraceGeometry; title: string; text: string; tooltip?: string; className?: string; onRead: RowProps["onRead"]; onClick?: () => void; children: ReactNode }) {
   return (
-    <button type="button" className={cn(LABEL, "text-left hover:underline", className)} style={{ left: x, right: textRight(geo) }} title={`${title}\n${cut(text, 600)}`} onClick={onClick ?? (() => onRead(title, text))}>
+    <button type="button" className={cn(LABEL, "text-left hover:underline", className)} style={{ left: x, right: textRight(geo) }} title={tooltip ?? `${title}\n${cut(text, 600)}`} onClick={onClick ?? (() => onRead(title, text))}>
       {children}
     </button>
   );
@@ -284,8 +285,9 @@ function RowContent({ vr, lane, geo, open, onToggle, onRead, onCall, onPeek, pee
     }
     // A call or its result opens the call whole: its input, its output, the nodes it named.
     const call = t.kind === "call" || t.kind === "result" ? () => onCall(vr.pill.session, t.kind === "result" ? t.order - 1 : t.order) : undefined;
+    const header = `${callTitle(t) || t.kind} · ${t.error ? "error" : t.kind}`;
     return (
-      <TextButton x={x + geo.turnIndent} geo={geo} title={`${callTitle(t) || t.kind} · ${t.kind}`} text={t.text} className={cn("font-mono text-[11.5px] text-muted-foreground", t.error && "text-warning")} onRead={onRead} {...(call ? { onClick: call } : {})}>
+      <TextButton x={x + geo.turnIndent} geo={geo} title={header} text={t.text} tooltip={turnTooltip(t, header)} className={cn("font-mono text-[11.5px] text-muted-foreground", t.error && "text-warning")} onRead={onRead} {...(call ? { onClick: call } : {})}>
         <span className={cn("font-semibold", laneText)}>{t.kind === "result" ? "→ " : ""}{callName(t)}</span> {oneLine(cut(t.text, 240))}
       </TextButton>
     );
