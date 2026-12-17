@@ -68,13 +68,19 @@ export function useConversation(session: string | null, everyone = false) {
   const [view, setView] = useState<ConversationView | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [older, setOlder] = useState<{ turns: ConversationTurn[]; next?: number } | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [nudge, setNudge] = useState(0);
   const rev = useRef<number | undefined>(undefined);
+  const activeKey = useRef("");
+  activeKey.current = `${session ?? ""}:${everyone ? 1 : 0}`;
+  const loadingOlderRef = useRef(false);
 
   useEffect(() => {
     setView(null);
     setError(null);
     setOlder(null);
+    setLoadingOlder(false);
+    loadingOlderRef.current = false;
     rev.current = undefined;
   }, [session, everyone]);
 
@@ -116,9 +122,20 @@ export function useConversation(session: string | null, everyone = false) {
 
   const loadOlder = useCallback(async () => {
     const before = older ? older.next : view?.next;
-    if (!session || before === undefined) return;
-    const v = await client.run<ConversationView>("conversation/get", { session, limit: PAGE, before, ...(everyone ? { everyone: true } : {}) });
-    setOlder((o) => ({ turns: [...(o?.turns ?? []), ...v.turns], ...(v.next !== undefined ? { next: v.next } : {}) }));
+    if (!session || before === undefined || loadingOlderRef.current) return;
+    const key = activeKey.current;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    try {
+      const v = await client.run<ConversationView>("conversation/get", { session, limit: PAGE, before, ...(everyone ? { everyone: true } : {}) });
+      if (activeKey.current !== key) return;
+      setOlder((o) => ({ turns: [...(o?.turns ?? []), ...v.turns], ...(v.next !== undefined ? { next: v.next } : {}) }));
+    } finally {
+      if (activeKey.current === key) {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }
+    }
   }, [client, session, everyone, older, view?.next]);
 
   return {
@@ -127,6 +144,7 @@ export function useConversation(session: string | null, everyone = false) {
     /** Newest first: the followed page, then what was paged in. */
     turns: [...(view?.turns ?? []), ...(older?.turns ?? [])],
     hasOlder: older ? older.next !== undefined : view?.next !== undefined,
+    loadingOlder,
     loadOlder,
     /** Read again now (after a send). */
     refresh: () => setNudge((n) => n + 1),

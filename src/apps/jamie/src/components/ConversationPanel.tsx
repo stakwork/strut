@@ -35,6 +35,12 @@ export interface ConversationPanelProps {
   trace: readonly TraceRun[];
   /** Causal conversation trace tree (`conversationTraceTree`): the redesigned Trace timeline. */
   traceTree?: readonly ConversationTraceNode[];
+  /** Whether older turns exist before the currently loaded conversation window. */
+  hasOlder?: boolean;
+  /** True while an older page of conversation turns is loading. */
+  loadingOlder?: boolean;
+  /** Load the next older page of conversation turns. */
+  loadOlder?: () => void | Promise<void>;
   /** Controlled Expanded View state (hides chat pane in Trace view). */
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
@@ -69,6 +75,9 @@ export function ConversationPanel({
   runs,
   trace,
   traceTree,
+  hasOlder,
+  loadingOlder,
+  loadOlder,
   expanded,
   onExpandedChange,
 }: ConversationPanelProps) {
@@ -207,7 +216,15 @@ export function ConversationPanel({
       </div>
     );
     body = view === "trace" ? (
-      <ConversationTrace tree={traceTree ?? []} live={live} conversation={conversation} expanded={wide && !narrow} />
+      <ConversationTrace
+        tree={traceTree ?? []}
+        live={live}
+        conversation={conversation}
+        hasOlder={hasOlder}
+        loadingOlder={loadingOlder}
+        loadOlder={loadOlder}
+        expanded={wide && !narrow}
+      />
     ) : (
       <div className="h-full overflow-y-auto px-2 pb-4" data-testid="panel-index">
         {entries.length === 0 && (

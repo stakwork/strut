@@ -38,6 +38,7 @@ import {
   runsThatRead,
   spawnedRunIds,
   wholeText,
+  writeJobAboutOf,
 } from "./projector.js";
 import { TEXT_MAX_CHARS, WORKFLOW_USAGE_FIELDS } from "./strut-schemas.js";
 import type { JobView } from "../job-index.js";
@@ -1235,6 +1236,29 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
     assert.equal(await edges("DERIVED_FROM"), 1);
     await projectRun(backend, store, WF, RUN, undefined, jobs);
     assert.equal(await edges("DERIVED_FROM"), 1);
+  });
+
+  it("a job's links: an ABOUT edge to each linked node the graph holds, set again at each turn's end; about/link's path writes them at once", async () => {
+    await seedConceptSchema(backend);
+    const [passkey, billing] = await backend.nodes.writeMany([{ type: "Concept", data: { name: "Passkey login" } }, { type: "Concept", data: { name: "Billing" } }], "create");
+    const gone = "00000000-0000-4000-8000-00000000dead";
+    const link = (node: string) => ({ node, by: "ann", at: ts(0) });
+    const [view] = await twoTurns();
+    let current: JobView = { ...view!, about: [link(passkey!.ref_id), link(gone)] };
+    const jobs = { get: async () => current };
+    const about = async () =>
+      (await backend.query(`MATCH ${d().node("j", "StrutJob")}-[r:ABOUT]->${d().node("c", "Concept")} WHERE ${d().edgeLive("r")} RETURN c.name AS name ORDER BY name`)).map((r) => r["name"]);
+    await projectRun(backend, store, WF, RUN, undefined, jobs);
+    assert.deepEqual(await about(), ["Passkey login"], "a node the graph does not hold gets no edge");
+    await projectRun(backend, store, WF, RUN, undefined, jobs);
+    assert.deepEqual(await about(), ["Passkey login"], "a re-projection adds none");
+    current = { ...view!, about: [link(billing!.ref_id)] };
+    await projectRun(backend, store, WF, RUN, undefined, jobs);
+    assert.deepEqual(await about(), ["Billing"], "a link removed loses its edge");
+    // about/link and about/unlink: by the job's id, at once.
+    assert.deepEqual(await writeJobAboutOf(backend, "j-a", [passkey!.ref_id, billing!.ref_id]), { written: 1, removed: 0 });
+    assert.deepEqual(await about(), ["Billing", "Passkey login"]);
+    assert.equal(await writeJobAboutOf(backend, "no-such-job", [passkey!.ref_id]), null, "no node for the job yet: its first run's end writes it");
   });
 
   it("a job's plan: the end of a top-level run writes its plan.md's items as a Plan and PlanSteps; an item's job is linked, written from the index when the graph has none", async () => {

@@ -146,16 +146,34 @@ async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: strin
   }
 }
 
+/** How long a play waits for answers still coming when it ends; a call
+ *  answered later is left out of `calls.json`. */
+export const CALLS_SETTLE_MS = 5_000;
+
 /** The play's calls as `calls.json` beside its walkthrough (./calls.ts),
- *  each long value a file beside it; nothing when the page made none. */
-async function keepCalls(rec: Recording, calls: CallRecorder, o: { app: string; version?: string; journey: Journey; dir: string }): Promise<CallsSummary | undefined> {
-  await calls.settle();
-  if (!calls.calls.length) return undefined;
-  const known = [JSON.stringify(o.journey), ...(await appTexts(o.dir))];
-  const { calls: file, blobs } = calls.file({ app: o.app, ...(o.version ? { version: o.version } : {}), journey: o.journey.name, known });
-  for (const [name, text] of Object.entries(blobs)) await rec.addFile(name, text);
-  const url = await rec.addFile(CALLS_FILE, `${JSON.stringify(file, null, 2)}\n`);
-  return { url, count: file.calls.length, bytes: file.calls.reduce((n, c) => n + c.bytes, 0), untraced: file.untraced };
+ *  each long value a file beside it; nothing when the page made none.
+ *  Best-effort: it never changes the play's verdict. A call still being
+ *  answered after `settleMs` is left out, and a file that cannot be
+ *  written leaves the play with no calls, said in the log. */
+export async function keepCalls(
+  rec: Pick<Recording, "addFile">,
+  calls: CallRecorder,
+  o: { app: string; version?: string; journey: Journey; dir: string },
+  settleMs = CALLS_SETTLE_MS,
+): Promise<CallsSummary | undefined> {
+  try {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([calls.settle(), new Promise<void>((r) => (timer = setTimeout(r, settleMs)))]).finally(() => clearTimeout(timer));
+    if (!calls.calls.length) return undefined;
+    const known = [JSON.stringify(o.journey), ...(await appTexts(o.dir))];
+    const { calls: file, blobs } = calls.file({ app: o.app, ...(o.version ? { version: o.version } : {}), journey: o.journey.name, known });
+    for (const [name, text] of Object.entries(blobs)) await rec.addFile(name, text);
+    const url = await rec.addFile(CALLS_FILE, `${JSON.stringify(file, null, 2)}\n`);
+    return { url, count: file.calls.length, bytes: file.calls.reduce((n, c) => n + c.bytes, 0), untraced: file.untraced };
+  } catch (err) {
+    console.warn(`[journeys] ${o.app}/${o.journey.name}: its calls were not kept:`, err instanceof Error ? err.message : err);
+    return undefined;
+  }
 }
 
 /** An app directory's own text files (its code, its manifest), where a

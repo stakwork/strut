@@ -25,6 +25,8 @@ export interface TurnDetails {
   cost?: number;
   /** Context window occupancy at the end of the agent's last model call. */
   context?: { used: number; limit: number };
+  /** Number of context compactions performed during the run. */
+  compactions?: number;
   /** Calls per tool its agents made (`tool:<type>` steps), by tool. */
   tools?: Record<string, number>;
   /** Steps that failed (`step.error`, once per step after its retries),
@@ -66,6 +68,7 @@ export function turnDetails(summary: RunSummary, events: readonly RunEvent[]): T
     rawCtx && typeof rawCtx["used"] === "number" && typeof rawCtx["limit"] === "number" && rawCtx["limit"] > 0
       ? { used: rawCtx["used"], limit: rawCtx["limit"] }
       : undefined;
+  const compactions = events.filter((e) => e.type === "step.start" && e.stepType === "compaction").length;
   const tools: Record<string, number> = {};
   for (const [type, n] of Object.entries(summary.stepCounts ?? {})) {
     if (type.startsWith("tool:")) tools[type.slice(5)] = n.success + n.error;
@@ -85,6 +88,7 @@ export function turnDetails(summary: RunSummary, events: readonly RunEvent[]): T
     ...(reasoning ? { reasoning } : {}),
     ...(spent ? { modelCalls: spent.modelCalls, tokens: spent.usage.totalTokens, usage: spent.usage, cost: spent.cost } : {}),
     ...(context ? { context } : {}),
+    ...(compactions ? { compactions } : {}),
     ...(Object.keys(tools).length ? { tools } : {}),
     ...(errors ? { errors } : {}),
     ...(retries ? { retries } : {}),

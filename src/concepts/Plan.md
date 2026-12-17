@@ -25,17 +25,17 @@ plan and sees how it is going:
 
 ```
 ---
-title: Custom cake orders
+title: Borrowing board games
 items:
-  - id: orders
-    title: Order page on your website
+  - id: shelf
+    title: Members see which games are free
     state: done
     job: <the job it was done in>
-  - id: texts
-    title: A text for each order
-    after: [orders]
-  - id: delivery
-    title: Delivery
+  - id: reserve
+    title: Members reserve a game
+    after: [shelf]
+  - id: late-fees
+    title: Late fees
     state: later
 ---
 ```

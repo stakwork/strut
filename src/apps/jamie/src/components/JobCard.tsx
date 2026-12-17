@@ -7,8 +7,6 @@
 // job's question (with a password box when it asks for a secret), why it
 // failed, a captcha. So does what the job holds at an address (a pod's
 // app, `urls` in `job/get`): a row that opens it beside the chat, or in a tab.
-// With details on, its run's own details line once it settled: the job's
-// model, time, spend and tool calls, which the turn that started it never counts.
 // A job that keeps a plan (`plan.md`) shows its items as a chart under its
 // title (PlanItems), collapsed or open.
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -30,7 +28,6 @@ import type { ArtifactRef, JobView } from "../lib/types";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ClaimsPanel } from "./ClaimsPanel";
 import { Deliverables } from "./Deliverables";
-import { DetailsLine } from "./DetailsLine";
 import { NodePill } from "./NodePill";
 import { ThreadCards } from "./PullRequestCard";
 import { prKey, prOf } from "../lib/pr";
@@ -65,8 +62,6 @@ interface JobCardProps {
   /** The workflow the run is, as the turn recorded it. */
   workflow?: string;
   conversation?: string;
-  /** Show the run's details line (the thread's details toggle). */
-  showDetails?: boolean;
   /** The job's newest card in the thread: it follows the job's newer turns
    *  (`cardTurn`), so a job continued from elsewhere shows as it is now. */
   follows?: boolean;
@@ -84,7 +79,7 @@ export function JobCard(props: JobCardProps) {
   return <JobRunCard {...props} {...(workflow ? { workflow } : {})} />;
 }
 
-function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversation, showDetails, follows = false, at: fallbackAt, now: nowProp }: JobCardProps) {
+function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversation, follows = false, at: fallbackAt, now: nowProp }: JobCardProps) {
   const { timeZone } = useHost();
   const now = nowProp ?? Date.now();
   // Read again every few seconds while the turn runs or waits on an answer,
@@ -183,7 +178,6 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
   const actors = view.data?.actors;
   const nodes = view.data?.about ?? [];
   const runRecord = view.data?.runs.find((r) => r.runId === runId);
-  const details = showDetails ? runRecord?.details : undefined;
   const usage = jobUsage({
     runTotals: (run.data?.["totals"] as { usage?: unknown } | undefined)?.usage,
     ...(runRecord?.details?.usage ? { detailsUsage: runRecord.details.usage } : {}),
@@ -317,7 +311,6 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
           </span>
         </div>
       )}
-      {details && <DetailsLine details={details} className="border-t px-3 py-1.5" />}
     </div>
   );
 }

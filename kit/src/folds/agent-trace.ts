@@ -124,6 +124,8 @@ export interface TraceSession {
   endedAt: number | null;
   model?: string;
   system?: string;
+  /** True when the agent resumed an existing session and kept Turn 1's saved system prompt instead of injecting a new one. */
+  keptSystem?: boolean;
   reasoning?: string;
   prompt: string;
   response?: string;
@@ -196,6 +198,7 @@ export interface TraceSummary {
   cost: number;
   errors: number;
   retries: number;
+  compactions: number;
   running: boolean;
   startedAt: number | null;
 }
@@ -307,6 +310,23 @@ function contextOf(output: unknown): TraceContext | undefined {
   const used = Number(m[1]);
   const limit = Number(m[2]);
   return Number.isFinite(used) && Number.isFinite(limit) && limit > 0 ? { used, limit } : undefined;
+}
+
+function keptSystemOf(output: unknown): boolean {
+  if (isRecord(output)) {
+    const s = output.session;
+    if (isRecord(s)) {
+      if (s.keptSystem === true) return true;
+      if (typeof s.turn === "number" && Number.isFinite(s.turn) && s.turn > 0) return true;
+    }
+    return false;
+  }
+  if (typeof output !== "string") return false;
+  const parsed = safeParse(output);
+  if (parsed !== undefined) return keptSystemOf(parsed);
+  if (/"keptSystem"\s*:\s*true\b/.test(output)) return true;
+  const m = /"session"\s*:\s*\{[^}]*"turn"\s*:\s*(\d+)/.exec(output);
+  return !!m && Number(m[1]) > 0;
 }
 
 function usageOf(u: Partial<TokenUsage> | undefined): TokenUsage | undefined {
@@ -446,6 +466,7 @@ function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<
   const status: TraceStatus = end ? (end.type === "step.error" ? "error" : "success") : finished ? "aborted" : "running";
   const usage = usageOf(end?.usage);
   const context = end && end.type !== "step.error" ? contextOf(end.output) : undefined;
+  const keptSystem = end && end.type !== "step.error" ? keptSystemOf(end.output) : false;
   const label = b.path.startsWith(`${root}/`) ? b.path.slice(root.length + 1) : b.path;
   return {
     path: b.path,
@@ -456,6 +477,7 @@ function sessionOf(b: Building, root: string, finished: boolean, reasoning: Map<
     endedAt: end ? ms(end.ts) : null,
     ...(b.model ? { model: b.model } : {}),
     ...(b.system ? { system: b.system } : {}),
+    ...(keptSystem ? { keptSystem: true as const } : {}),
     ...(b.reasoning ? { reasoning: b.reasoning } : {}),
     prompt: b.prompt,
     ...(end && end.type !== "step.error" ? { response: responseText(end.output) } : {}),
@@ -655,6 +677,7 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
             where: field(e.input, "at") ?? "step",
             messages: numberField(e.input, "messages") ?? 0,
             tokens: numberField(e.input, "tokens") ?? 0,
+            afterCalls: owner.calls.length,
           };
           owner.compactions.push(entry);
           compactionsByPath.set(e.path, entry);
@@ -664,7 +687,12 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
             const endAt = ms(e.ts);
             const dur = typeof e.durationMs === "number" ? e.durationMs : endAt !== null && entry.at !== null ? Math.max(0, endAt - entry.at) : undefined;
             if (dur !== undefined) entry.durationMs = dur;
-            if (e.type === "step.error") entry.error = errorText(e.error);
+            if (e.type === "step.end") {
+              const summary = asText(e.output).trim();
+              if (summary) entry.summary = summary;
+            } else {
+              entry.error = errorText(e.error);
+            }
           }
         }
         continue;
@@ -748,6 +776,7 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
   let toolCalls = 0;
   let errors = 0;
   let retries = 0;
+  let compactions = 0;
   let startedAt: number | null = null;
   for (const s of sessions) {
     for (const k of Object.keys(usage) as (keyof TokenUsage)[]) usage[k] += s.usage?.[k] ?? 0;
@@ -755,6 +784,7 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
     modelCalls += s.modelCalls;
     toolCalls += s.toolCalls;
     errors += s.errors;
+    compactions += s.compactions?.length ?? 0;
     if (s.startedAt !== null) startedAt = startedAt === null ? s.startedAt : Math.min(startedAt, s.startedAt);
   }
   for (const h of harnessSteps) {
@@ -778,6 +808,7 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
       cost,
       errors,
       retries,
+      compactions,
       running: agents.some((a) => a.live),
       startedAt,
     },

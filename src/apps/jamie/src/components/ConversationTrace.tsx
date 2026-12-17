@@ -4,7 +4,7 @@
 // filter pills + search, Expand/Collapse all, and one global Export (HTML/JSON).
 // Zero Feedback UI; emits `InspectorTarget` selection for the Span Inspector.
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { ChevronRight, Download, Search } from "lucide-react";
+import { ChevronRight, Download, Loader2, Search } from "lucide-react";
 import {
   createReplayClock, downloadHtml, fileName, inspectorTargetKey, RunGraph, snapshotHtml, TraceInspector, TraceTimeline,
   type InspectorTarget, type RunGraphSelection, type TimelineFilter,
@@ -22,6 +22,12 @@ export interface ConversationTraceProps {
   tree: readonly ConversationTraceNode[];
   live: boolean;
   conversation?: string;
+  /** Whether older turns exist before the currently loaded conversation window. */
+  hasOlder?: boolean;
+  /** True while an older page of conversation turns is loading. */
+  loadingOlder?: boolean;
+  /** Load the next older page of conversation turns. */
+  loadOlder?: () => void | Promise<void>;
   /** Expanded View (wide split layout with docked Inspector / Graph Replay on the right). */
   expanded?: boolean;
   selectedTarget?: InspectorTarget | null;
@@ -111,6 +117,9 @@ export function ConversationTrace({
   tree,
   live,
   conversation,
+  hasOlder = false,
+  loadingOlder = false,
+  loadOlder,
   expanded = false,
   selectedTarget: controlledTarget,
   onSelectTarget,
@@ -232,6 +241,7 @@ export function ConversationTrace({
   const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
   const [expandAllState, setExpandAllState] = useState<{ version: number; open: boolean }>({ version: 0, open: false });
   const [jumpSignals, setJumpSignals] = useState<Record<string, number>>({});
+  const [jumpCompactionSignals, setJumpCompactionSignals] = useState<Record<string, number>>({});
   const [metaByRun, setMetaByRun] = useState<Record<string, LoadedRunMeta>>({});
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -258,6 +268,7 @@ export function ConversationTrace({
     const next: LoadedRunMeta = {
       errors: model.summary.errors,
       retries: model.summary.retries,
+      compactions: model.summary.compactions,
       ...(first?.model ? { model: first.model } : {}),
       ...(first?.reasoning ? { reasoning: first.reasoning } : {}),
     };
@@ -267,6 +278,7 @@ export function ConversationTrace({
         cur &&
         cur.errors === next.errors &&
         cur.retries === next.retries &&
+        cur.compactions === next.compactions &&
         cur.model === next.model &&
         cur.reasoning === next.reasoning
       ) {
@@ -325,6 +337,17 @@ export function ConversationTrace({
     setJumpSignals((prev) => ({ ...prev, [runId]: (prev[runId] ?? 0) + 1 }));
   }, []);
 
+  const jumpToCompaction = useCallback((runId: string, ancestorIds: readonly string[], e: MouseEvent) => {
+    e.stopPropagation();
+    setOpenRuns((prev) => {
+      const next = new Set(prev);
+      for (const id of ancestorIds) next.add(id);
+      next.add(runId);
+      return next;
+    });
+    setJumpCompactionSignals((prev) => ({ ...prev, [runId]: (prev[runId] ?? 0) + 1 }));
+  }, []);
+
   if (tree.length === 0) {
     return (
       <div className="h-full overflow-y-auto overscroll-contain px-3 pb-6" data-testid="panel-trace">
@@ -348,6 +371,7 @@ export function ConversationTrace({
     const peer = nodePeer(node);
     const concepts = nodeConcepts(node);
     const { errors: errCount, retries: retryCount } = runErrors(node, meta);
+    const compactionCount = Math.max(details?.compactions ?? 0, meta?.compactions ?? 0);
     const showErrChip = errCount > 0 || retryCount > 0;
     const barPct = maxTurnMs > 0 && durMs > 0 ? Math.max(4, Math.min(100, Math.round((durMs / maxTurnMs) * 100))) : 0;
 
@@ -428,7 +452,7 @@ export function ConversationTrace({
             <p className="truncate pl-[22px] text-[12.5px] text-muted-foreground/90">{preview}</p>
           )}
 
-          {(modelName || node.children.length > 0 || concepts.length > 0 || peer || showErrChip || node.deliverables.length > 0) && (
+          {(modelName || node.children.length > 0 || concepts.length > 0 || peer || compactionCount > 0 || showErrChip || node.deliverables.length > 0) && (
             <div className="flex flex-wrap items-center gap-1.5 pl-[22px] pt-0.5">
               {modelName && (
                 <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10.5px] text-muted-foreground">
@@ -454,6 +478,16 @@ export function ConversationTrace({
                 <span className="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10.5px] font-medium text-foreground/80">
                   @{peer}
                 </span>
+              )}
+              {compactionCount > 0 && (
+                <button
+                  type="button"
+                  data-testid="trace-compaction-chip"
+                  onClick={(e) => jumpToCompaction(node.run.runId, ancestors, e)}
+                  className="inline-flex cursor-pointer items-center rounded-full bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-medium text-amber-700 transition-colors hover:bg-amber-500/20 dark:text-amber-300"
+                >
+                  {compactionCount === 1 ? "Compacted" : `Compacted ×${compactionCount}`}
+                </button>
               )}
               {showErrChip && (
                 <button
@@ -486,6 +520,7 @@ export function ConversationTrace({
               selectedTarget={selectedTarget}
               onSelect={handleSelect}
               jumpToErrorSignal={jumpSignals[node.run.runId] ?? 0}
+              jumpToCompactionSignal={jumpCompactionSignals[node.run.runId] ?? 0}
               onModelLoaded={(m) => onModelLoaded(node.run.runId, m)}
               cursor={expanded && sideMode === "replay" && activeReplayRun?.runId === node.run.runId ? replayCursor : null}
               {...(expanded && sideMode === "replay" && activeReplayRun?.runId === node.run.runId ? { clock: replayClock } : {})}
@@ -511,7 +546,8 @@ export function ConversationTrace({
         data-testid="trace-summary-strip"
       >
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-1">
-          <span className="inline-flex items-baseline gap-1">
+          <span className="inline-flex items-baseline gap-1" data-testid="trace-summary-turns">
+            {hasOlder && <span>Latest</span>}
             <strong className="font-semibold tabular-nums text-foreground">{summary.turns}</strong>
             <span>{summary.turns === 1 ? "turn" : "turns"}</span>
           </span>
@@ -653,6 +689,19 @@ export function ConversationTrace({
           className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain px-3.5 py-3 pb-10"
           data-testid="trace-scroll"
         >
+          {hasOlder && loadOlder && (
+            <button
+              type="button"
+              data-snapshot="omit"
+              data-testid="trace-load-older"
+              disabled={loadingOlder}
+              onClick={() => void loadOlder()}
+              className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 self-center rounded-full border border-border/70 bg-background/80 px-3 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground disabled:cursor-default disabled:opacity-60"
+            >
+              {loadingOlder && <Loader2 className="size-3 animate-spin" />}
+              <span>{loadingOlder ? "Loading earlier turns…" : "Earlier turns"}</span>
+            </button>
+          )}
           {visibleTree.length === 0 ? (
             <p className="py-10 text-center text-xs text-muted-foreground">No trace items match the current filter.</p>
           ) : (
