@@ -24,7 +24,6 @@ import { WALLET_ENV } from "./payments/settings.js";
 import { createRemote } from "./remote.js";
 import { MemorySecretStore } from "./secret-store.js";
 import { p256Key, p256Sign, setEnv } from "./test-util/public-door.js";
-import { TEST_HEADER } from "./tests.js";
 import { appStateOf, graphOf } from "./test-cleanup.js";
 import { actorSegment } from "./session-store.js";
 import { appStateFile, updateAppState } from "./apps/state.js";
@@ -32,6 +31,9 @@ import { createAppMonitor } from "./apps/monitor.js";
 import { createVisitorBudget, DEFAULT_VISITOR_LIMITS } from "./visitors.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { seedConceptSchema, testBackends } from "./graph/test-util.js";
+import { seedStrutDomain } from "./graph/schema-seed.js";
+import { createNodeSchema } from "./graph/schema-crud.js";
+import { createTests, TEST_HEADER } from "./tests.js";
 
 const KEY = "test-people-key";
 const json = { "content-type": "application/json" };
@@ -152,6 +154,15 @@ describe("test people on a server (plans/scale-tests.md item 4)", () => {
     const late = await signUp(short.token);
     assert.deepEqual((await testOf(short.id))?.people, []);
     assert.deepEqual((await testOf(t.id))?.people, [fresh.actor], late.actor);
+  });
+
+  it("200 people signing up at once with the token all land in the test, none twice", async () => {
+    const t = await startTest();
+    const people = await Promise.all(Array.from({ length: 200 }, () => signUp(t.token)));
+    const listed = (await testOf(t.id))!.people;
+    assert.equal(listed.length, 200);
+    assert.equal(new Set(listed).size, 200);
+    assert.deepEqual([...listed].sort(), people.map((p) => p.actor).sort());
   });
 
   it("each door that sends sats refuses a test person before the payer, while their earnings still count", async () => {
@@ -321,25 +332,74 @@ describe("the stores a test person leaves, cleared alone", () => {
 });
 
 for (const tb of testBackends()) {
-  describe(`a test person's graph nodes (${tb.name})`, { skip: tb.skip }, () => {
+  describe(`a test person's graph writes (${tb.name})`, { skip: tb.skip }, () => {
     let graph: GraphBackend;
     before(async () => {
       graph = await tb.open();
       await tb.wipe(graph);
+      if (graph.kind === "neo4j") await seedStrutDomain(graph);
       await seedConceptSchema(graph);
+      await createNodeSchema(graph, graph.schemas, { type: "Book", attributes: { name: "string" } });
+      await graph.schemas.createEdgeSchema("Book", "CITES", "Book", {});
       graph.schemas.invalidate();
     });
     after(() => tb.close(graph));
 
-    it("erases the nodes they wrote and leaves everyone else's", async () => {
-      const theirs = await graph.nodes.write({ type: "Concept", data: { name: "Test note" }, created_by: "p256:t" });
-      const mine = await graph.nodes.write({ type: "Concept", data: { name: "Admin note" }, created_by: "admin" });
-      const erased: string[] = [];
-      const n = await graphOf(graph, { erased: async (ref) => erased.push(ref) })(["p256:t"]);
-      assert.equal(n, 1);
-      assert.deepEqual(erased, [theirs.ref_id]);
-      assert.equal(await graph.reader.getNode(theirs.ref_id), null);
-      assert.ok(await graph.reader.getNode(mine.ref_id));
+    it("erases the nodes and edges they created, as recorded when written, whatever the type — never anyone else's", async () => {
+      const tests = createTests();
+      const { token } = await tests.create({ by: "admin", minutes: 10 });
+      await tests.signUp(token, "p256:t", async () => false);
+      const stop = [graph.nodes.created.on((w) => tests.wrote(w.by, w)), graph.edges.created.on((w) => tests.wrote(w.by, w))];
+      try {
+        // An admin's two books, then what the test person's calls make.
+        const a = await graph.nodes.write({ type: "Book", data: { name: "Admin A" }, created_by: "admin" });
+        const b = await graph.nodes.write({ type: "Book", data: { name: "Admin B" }, created_by: "admin" });
+        const theirs = await graph.nodes.write({ type: "Book", data: { name: "Test book" }, created_by: "p256:t" });
+        const concept = await graph.nodes.write({ type: "Concept", data: { name: "Test concept" }, created_by: "p256:t" });
+        // An edge they draw between two books that stay.
+        const drawn = await graph.edges.write({ edge: "CITES", source_ref_id: a.ref_id, target_ref_id: b.ref_id, created_by: "p256:t" });
+        const kept = await graph.edges.write({ edge: "CITES", source_ref_id: b.ref_id, target_ref_id: a.ref_id, created_by: "admin" });
+        // Their upsert onto the admin's book finds it: not theirs to erase.
+        const again = await graph.nodes.write({ type: "Book", data: { name: "Admin A" }, created_by: "p256:t" }, "upsert");
+        assert.equal(again.ref_id, a.ref_id);
+        assert.notEqual(again.outcome, "created");
+
+        assert.deepEqual(
+          tests.wroteBy(["p256:t"]).map((w) => [w.kind, w.ref_id]).sort(),
+          [["edge", drawn.ref_id], ["node", concept.ref_id], ["node", theirs.ref_id]].sort(),
+        );
+        if (graph.kind === "neo4j") {
+          // Why it is recorded: Neo4j keeps no created_by on a Book.
+          const rows = await graph.query("MATCH (n:Data_Bank) WHERE n.created_by = 'p256:t' RETURN n.ref_id AS id", {});
+          assert.deepEqual(rows.map((r) => r["id"]), [concept.ref_id]);
+        }
+
+        const erased: string[] = [];
+        const n = await graphOf(graph, { erased: async (ref) => erased.push(ref), recorded: (who) => tests.wroteBy(who) })(["p256:t"]);
+        assert.equal(n, 3);
+        assert.deepEqual(erased.sort(), [theirs.ref_id, concept.ref_id].sort());
+        assert.equal(await graph.reader.getNode(theirs.ref_id), null);
+        assert.equal(await graph.reader.getNode(concept.ref_id), null);
+        assert.ok(await graph.reader.getNode(a.ref_id));
+        assert.ok(await graph.reader.getNode(b.ref_id));
+        const cites = await graph.query(`MATCH ${graph.dialect.node("x", "Book")}-[r:CITES]->${graph.dialect.node("y", "Book")} RETURN r.ref_id AS id`, {});
+        assert.deepEqual(cites.map((r) => r["id"]), [kept.ref_id]);
+        // A second run (the DELETE sent again) finds nothing left.
+        assert.equal(await graphOf(graph, { recorded: (who) => tests.wroteBy(who) })(["p256:t"]), 0);
+      } finally {
+        for (const s of stop) s();
+      }
+    });
+
+    it("someone who is not a test person's writes are not recorded", async () => {
+      const tests = createTests();
+      const stop = graph.nodes.created.on((w) => tests.wrote(w.by, w));
+      try {
+        await graph.nodes.write({ type: "Book", data: { name: "Ordinary" }, created_by: "p256:o" });
+        assert.deepEqual(tests.wroteBy(["p256:o"]), []);
+      } finally {
+        stop();
+      }
     });
   });
 }

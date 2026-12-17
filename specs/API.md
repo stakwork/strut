@@ -1230,10 +1230,16 @@ removes everything strut keeps for the test's people (docs/security.md
 installed package whose manifest names a `cleanup` step is called with
 `{ people }` (it may answer `{ cleared: n }`); `kept` lists every
 installed package that names none (its data is kept), and
-`failed` any store or cleanup step that failed — a run of theirs still
-going is cancelled and counts as one: then the answer is 502 and the test
-is kept, so the same DELETE runs again (every clearing may run twice). A session a test person started before the
-delete is refused from then on (401); signing in again starts a new one.
+`failed` any store or cleanup step that failed: then the answer is 502
+and the test is kept, so the same DELETE runs again (every clearing may
+run twice). A run of theirs still going is cancelled, marked `running:
+true` in `failed`, and when that is all that is left the answer is 409:
+send the DELETE again once the runs ended. A session a test person
+started before the delete is refused from then on (401); signing in
+again starts a new one.
+
+A sign-up never waits on the test: no queue, no graph read, and the
+record's write happens behind the answer (docs/security.md "Load tests").
 
 ## 9. Agent sessions
 

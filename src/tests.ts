@@ -54,9 +54,19 @@ export interface ClearedPerson {
   until: number;
 }
 
+/** A node or an edge a test person's call created (src/graph/written.ts). */
+export interface WroteRecord {
+  kind: "node" | "edge";
+  ref_id: string;
+  namespace?: string;
+}
+
 interface TestsFile {
   tests: Array<TestRecord & { tokenHash: string }>;
   cleared: ClearedPerson[];
+  /** What each test person created in the graph, as it was written: what
+   *  DELETE erases (on Neo4j most types keep no `created_by`). */
+  wrote?: Record<string, WroteRecord[]>;
 }
 
 export interface Tests {
@@ -78,6 +88,13 @@ export interface Tests {
   /** Was this session of `actor` (ending at `exp`, lasting `sessionMs`)
    *  started before they were cleared? */
   clearedSession(actor: string | undefined, exp: number, sessionMs: number): boolean;
+  /** Note a graph write `by` made, when `by` is a test person. */
+  wrote(by: string, w: WroteRecord): void;
+  /** What these people created in the graph. */
+  wroteBy(people: readonly string[]): WroteRecord[];
+  /** When the records as they are now are on disk (a sign-up never waits
+   *  on its write). */
+  saved(): Promise<void>;
   /** Is anyone cleared now (so a request's session is worth reading)? */
   anyCleared(): boolean;
 }
@@ -95,7 +112,7 @@ export function createTests(file?: string, o: { now?: () => number } = {}): Test
   if (file && existsSync(file)) {
     try {
       const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<TestsFile>;
-      state = { tests: Array.isArray(raw.tests) ? raw.tests : [], cleared: Array.isArray(raw.cleared) ? raw.cleared : [] };
+      state = { tests: Array.isArray(raw.tests) ? raw.tests : [], cleared: Array.isArray(raw.cleared) ? raw.cleared : [], ...(raw.wrote && typeof raw.wrote === "object" ? { wrote: raw.wrote } : {}) };
     } catch (err) {
       console.error(`[tests] ${file} could not be read; starting empty:`, err);
     }
@@ -106,25 +123,33 @@ export function createTests(file?: string, o: { now?: () => number } = {}): Test
     people = new Set(state.tests.flatMap((t) => t.people));
   };
   index();
-  // One write at a time, in order.
-  let writing: Promise<void> = Promise.resolve();
-  const save = () => {
-    state.cleared = state.cleared.filter((c) => c.until > now());
-    index();
-    if (!file) return Promise.resolve();
+  // tests.json is written whole, at most one write in flight and one more
+  // behind it with the latest state: a burst of sign-ups is one or two
+  // rewrites, never one each. `save` answers when the state as it is now is
+  // on disk; a sign-up never waits on it.
+  let running: Promise<void> | null = null;
+  let next: Promise<void> | null = null;
+  const writeNow = async () => {
     const body = JSON.stringify(state, null, 2);
-    writing = writing.then(async () => {
-      mkdirSync(dirname(file), { recursive: true });
-      const tmp = `${file}.${process.pid}.tmp`;
-      await writeFile(tmp, body, { mode: 0o600 });
-      await rename(tmp, file);
+    mkdirSync(dirname(file!), { recursive: true });
+    const tmp = `${file}.${process.pid}.tmp`;
+    await writeFile(tmp, body, { mode: 0o600 });
+    await rename(tmp, file!);
+  };
+  const start = () => (running = writeNow().finally(() => (running = null)));
+  const save = (): Promise<void> => {
+    state.cleared = state.cleared.filter((c) => c.until > now());
+    if (!file) return Promise.resolve();
+    if (next) return next;
+    if (!running) return start();
+    next = running.catch(() => undefined).then(() => {
+      next = null;
+      return start();
     });
-    return writing;
+    return next;
   };
   const view = ({ tokenHash: _, ...t }: TestRecord & { tokenHash: string }): TestRecord => ({ ...t, people: [...t.people] });
   const isLive = (t: TestRecord) => Date.parse(t.until) > now();
-  // A person joins one test once, even when two sign-ups race.
-  let joining: Promise<unknown> = Promise.resolve();
 
   return {
     async create({ by, minutes, address }) {
@@ -148,21 +173,22 @@ export function createTests(file?: string, o: { now?: () => number } = {}): Test
       const t = state.tests.find((x) => x.tokenHash === h);
       return t && isLive(t) ? view(t) : undefined;
     },
-    signUp(token, actor, known) {
-      const go = async (): Promise<{ test: TestRecord } | { skipped: "no-token" | "not-live" | "known" | "already" }> => {
-        if (!token) return { skipped: "no-token" };
-        const h = hashOf(token.trim());
-        const t = state.tests.find((x) => x.tokenHash === h);
-        if (!t || !isLive(t)) return { skipped: "not-live" };
-        if (people.has(actor)) return { skipped: "already" };
-        if (await known(actor)) return { skipped: "known" };
-        t.people.push(actor);
-        await save();
-        return { test: view(t) };
-      };
-      const p = joining.then(go, go);
-      joining = p.catch(() => undefined);
-      return p;
+    async signUp(token, actor, known) {
+      if (!token) return { skipped: "no-token" };
+      const h = hashOf(token.trim());
+      const live = () => state.tests.find((x) => x.tokenHash === h && isLive(x));
+      if (!live()) return { skipped: "not-live" };
+      if (people.has(actor)) return { skipped: "already" };
+      if (await known(actor)) return { skipped: "known" };
+      // One synchronous step from here: two sign-ups of one person, or of
+      // many, never interleave, so no one is added twice. No queue.
+      const t = live();
+      if (!t) return { skipped: "not-live" };
+      if (people.has(actor)) return { skipped: "already" };
+      t.people.push(actor);
+      people.add(actor);
+      void save().catch((err) => console.error(`[tests] ${file} was not written:`, err));
+      return { test: view(t) };
     },
     isTestPerson(actor) {
       return !!actor && people.has(actor);
@@ -172,9 +198,25 @@ export function createTests(file?: string, o: { now?: () => number } = {}): Test
       if (i < 0) return undefined;
       const [t] = state.tests.splice(i, 1);
       const at = now();
-      for (const actor of t!.people) state.cleared.push({ actor, at, until: at + sessionMs });
+      for (const actor of t!.people) {
+        state.cleared.push({ actor, at, until: at + sessionMs });
+        if (state.wrote) delete state.wrote[actor];
+      }
+      index();
       await save();
       return view(t!);
+    },
+    wrote(by, w) {
+      if (!people.has(by)) return;
+      const mine = ((state.wrote ??= {})[by] ??= []);
+      mine.push({ kind: w.kind, ref_id: w.ref_id, ...(w.namespace ? { namespace: w.namespace } : {}) });
+      void save().catch((err) => console.error(`[tests] ${file} was not written:`, err));
+    },
+    wroteBy(who) {
+      return who.flatMap((p) => state.wrote?.[p] ?? []);
+    },
+    saved() {
+      return (next ?? running ?? Promise.resolve()).catch(() => undefined);
     },
     anyCleared() {
       return state.cleared.some((c) => c.until > now());

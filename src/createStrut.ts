@@ -46,7 +46,7 @@ import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunSta
 import { principalRequired } from "./auth.js";
 import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, DEVICE_HOST, pairedOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
 import { createTests, testsPath, TEST_HEADER, TEST_MINUTES_MAX } from "./tests.js";
-import { appStateOf, clearTestPeople, graphKnows, graphOf, runsOf, sessionOfPeople, type CleanupDeps } from "./test-cleanup.js";
+import { appStateOf, clearTestPeople, graphOf, runsOf, sessionOfPeople, type CleanupDeps } from "./test-cleanup.js";
 import { VISITOR_SESSION_DAYS } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
@@ -2245,6 +2245,11 @@ export async function createStrut<TServices = unknown>(
   // did is cleared when the test is deleted (`DELETE /tests/:id`).
   const tests = createTests(store instanceof MemoryRunStore ? undefined : testsPath(dataDir), opts.payments?.now ? { now: opts.payments.now } : {});
   const testPerson = (actor: string) => tests.isTestPerson(actor);
+  // What a test person's calls create in the graph is noted as it is written
+  // (src/graph/written.ts), so DELETE /tests/:id erases it on Neo4j too.
+  const stopWatching = graph
+    ? [graph.nodes.created.on((w) => tests.wrote(w.by, w)), graph.edges.created.on((w) => tests.wrote(w.by, w))]
+    : [];
   // Withdraw (§8, src/payments/withdrawals.ts): pays through the payer —
   // `payments.payer()`, never on the services bag — and keeps a payment the
   // wallet answered `pending` on file beside the ledger until it settles
@@ -6300,10 +6305,12 @@ export async function createStrut<TServices = unknown>(
     return c.json({ tests: await tests.list() });
   });
   /** Has this box ever seen `actor`: a sign-in, a name or a link
-   *  (people.db), earnings on the books, or a node or a run of theirs in the
-   *  graph. Only someone it has not may become a test person. */
+   *  (people.db), or earnings on the books? Only someone it has not may
+   *  become a test person. Indexed lookups alone, never the graph: a
+   *  sign-up under load must not scan (a test token only signs up fresh
+   *  keys). */
   const knownPerson = async (actor: string): Promise<boolean> =>
-    (await people.knows(actor)) || ((await (await ledgerIfAny())?.payeeEarned(actor)) ?? 0) > 0 || (graph ? await graphKnows(graph, actor) : false);
+    (await people.knows(actor)) || ((await (await ledgerIfAny())?.payeeEarned(actor)) ?? 0) > 0;
   /** A sign-up carrying a test's token (`x-strut-test`): a person this box
    *  never saw joins the test. Never fails the sign-in. Then they are seen. */
   const joinTest = async (c: Context, actor: string): Promise<void> => {
@@ -6339,7 +6346,7 @@ export async function createStrut<TServices = unknown>(
         }
         return n;
       },
-      ...(graph ? { graph: graphOf(graph, { erased: (ref) => nodeFiles.remove(ref) }) } : {}),
+      ...(graph ? { graph: graphOf(graph, { erased: (ref) => nodeFiles.remove(ref), recorded: (who) => tests.wroteBy(who) }) } : {}),
       ledger: async (who) => (await (await ledgerIfAny())?.forgetWorkers(who)) ?? 0,
       appState: appStateOf({ dataDir, apps: async () => (await apps.list()).map((a) => a.name) }),
       appCalls: async (who) => appMonitor.forgetViewers(who),
@@ -6360,7 +6367,14 @@ export async function createStrut<TServices = unknown>(
     if (!test) return c.json({ error: `no test ${c.req.param("id")} here` }, 404);
     const cleared = await clearTestPeople(test.people, testCleanup);
     // Something not cleared: the test stays, so the same DELETE runs again.
-    if (cleared.failed) return c.json({ id: test.id, people: test.people.length, ...cleared, error: "some of the test's people were not cleared: send the DELETE again" }, 502);
+    // Runs still finishing (cancelled now) are a 409: try again once they ended.
+    if (cleared.failed) {
+      const running = cleared.failed.every((f) => f.running);
+      return c.json(
+        { id: test.id, people: test.people.length, ...cleared, error: running ? "the test's people still have runs finishing (cancelled now): send the DELETE again once they end" : "some of the test's people were not cleared: send the DELETE again" },
+        running ? 409 : 502,
+      );
+    }
     await tests.remove(test.id, VISITOR_SESSION_DAYS * 86_400_000);
     return c.json({ id: test.id, people: test.people.length, ...cleared });
   });
@@ -14084,6 +14098,8 @@ export async function createStrut<TServices = unknown>(
   }
 
   async function close(): Promise<void> {
+    for (const stop of stopWatching) stop();
+    await tests.saved();
     // The verify passes in flight finish while every store is still open, and
     // none starts after: no Evidence is written once close returns. So do
     // the apps' journeys being recorded as their claims.

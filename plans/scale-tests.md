@@ -362,9 +362,13 @@ Where: `src/concepts/`; docs/knowledge.md.
   - Only a person this box has NEVER SEEN becomes a test person (the plan
     said anyone who signs in with the token). "Seen" is a new `seen` table
     in people.db, written at every visitor sign-in from this release on,
-    plus a name, a linked account, earnings, or a node or Person of theirs
-    in the graph. A visitor who signed in before this release and left
-    nothing in those is not known.
+    plus a name, a linked account or earnings: indexed lookups, never the
+    graph (a test token only signs up fresh keys). A visitor who signed in
+    before this release and left nothing in those is not known.
+  - A sign-up never queues (review, 2026-12-17): `known` first, then one
+    synchronous check-and-add, so 200 at once all land, none twice.
+    `tests.json` is written at most one write in flight and one behind it
+    with the latest state, and the sign-in does not wait on it.
   - The payer has more callers than the plan's three doors: `/visitors/
     withdraw` (a browser key's payout, into `payouts.pay`), the payout's
     own sends (`withdrawals.keysend` / `payout`) and the staff's Sphinx
@@ -380,13 +384,20 @@ Where: `src/concepts/`; docs/knowledge.md.
   - A package's cleanup step is `provides.cleanup: <step>` in `strut.yaml`,
     called with `{ people }`; it may answer `{ cleared: n }`. DELETE answers
     `kept`: every installed package that names none. A cleanup step that
-    fails (or a run still going, which is cancelled) answers 502 and keeps
-    the test, so the same DELETE runs again.
+    fails answers 502 and keeps the test, so the same DELETE runs again; a
+    run still going is cancelled and the DELETE answers 409 until it ended.
+  - What a test person creates in the graph is RECORDED AS IT IS WRITTEN
+    (review, 2026-12-17): the node and edge writers tell a listener of each
+    node or edge a write creates for a caller (`src/graph/written.ts`), and
+    the test keeps its people's (`wrote` in `tests.json`). DELETE erases
+    those nodes with their edges and deletes those edges, on Neo4j as on
+    LadybugDB, whatever the type: Neo4j keeps `created_by` only on
+    `OWN_CREATED_BY` types. No schema change. An upsert onto someone
+    else's node finds it and is never recorded.
   - Not cleared (docs/security.md lists why): a run's proposals and jobs, an
-    app made here's own SQLite (closed to visitors), edges a test person
-    wrote between others' nodes, and, on Neo4j, nodes of types that keep no
-    `created_by` there (`OWN_CREATED_BY`). A LadybugDB box keeps it on
-    every node.
+    app made here's own SQLite (closed to visitors), and a node an AGENT in
+    a test person's run wrote (an agent's tool call stamps its workflow's
+    name, not the person).
   - Item 3's open point stands: test people are visitors (ruled for v1), so
     a recording of a member's journey still cannot be replayed.
 

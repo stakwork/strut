@@ -1192,12 +1192,20 @@ told once and kept only as a hash.
 visitor's ticket at `POST /auth/session`) carrying a live token in
 `x-strut-test` adds that person only when this box has NEVER SEEN them:
 no sign-in recorded (people.db's `seen`, written at every visitor sign-in
-from this release on), no name, no linked account, no earnings on the
-books, and no node or Person in the graph. Cleanup deletes what a test
-person did, so a real person's data must never be in its reach: someone
-already known who signs in with the token is not added. An expired token
-adds no one, and the sign-in itself never fails over a test. Test people
-are visitors and are never made members.
+from this release on), no name, no linked account, and no earnings on the
+books. Indexed lookups alone, never the graph: a test token only signs up
+fresh keys, and a sign-up under load must not scan. Cleanup deletes what a
+test person did, so a real person's data must never be in its reach:
+someone already known who signs in with the token is not added. An
+expired token adds no one, and the sign-in itself never fails over a test.
+Test people are visitors and are never made members.
+
+**No queue at the sign-up.** `known` is asked first; then the test's
+people are checked and the person added in one synchronous step, so many
+sign-ups at once never add anyone twice and none waits on another.
+`tests.json` is written whole, at most one write in flight and one more
+behind it with the latest state, and a sign-up never waits on it: a burst
+of sign-ups is a write or two, never one each.
 
 **Never paid** (docs/payments.md "Test people"). Every door that sends sats
 refuses a test person before the payer is called. A test past `until`
@@ -1210,9 +1218,9 @@ in `cleared`):
 | Store | Where | How |
 |---|---|---|
 | Sessions | signed tokens, kept nowhere | each person is `cleared` in `tests.json` for 30 days (a visitor session's life); the gate refuses a session of theirs started before the delete (401), on every route but the sign-in |
-| Runs they launched, and their files | the run store (every workflow, `__run_step__`, each `step:<type>`): `RunSummary.actor` / `run.start.actor`; `artifacts/<runId>/`, `artifacts-index/<runId>.jsonl`, `worktrees/<runId>/`, `works/<runId>.jsonl`, the parking index | `RunStore.deleteRun`; a run still going is cancelled and the DELETE answers 502 until it ended |
+| Runs they launched, and their files | the run store (every workflow, `__run_step__`, each `step:<type>`): `RunSummary.actor` / `run.start.actor`; `artifacts/<runId>/`, `artifacts-index/<runId>.jsonl`, `worktrees/<runId>/`, `works/<runId>.jsonl`, the parking index | `RunStore.deleteRun`; a run still going is cancelled and the DELETE answers 409 until it ended |
 | Agent sessions | `sessions/`: `<actor>`, `<actor>/…`, `app/<app>/<actor>/…`, or `createdBy` them | `SessionStore.delete` |
-| Graph nodes they wrote | `created_by`; their `Person` node; `StrutRun.actor` | erased with their edges (`NodeEngine.erase`), and the files kept on each (`nodes/<ref_id>/`) |
+| Graph nodes and edges they created | recorded AS THEY ARE WRITTEN: the node and edge writers tell a listener of each node or edge a write creates for a caller (`src/graph/written.ts`), and the test keeps a test person's (`wrote` in `tests.json`), on both engines whatever the type — Neo4j keeps `created_by` only on `OWN_CREATED_BY` types; also any node with `created_by` them, their `Person` node, `StrutRun.actor` | nodes erased with their edges (`NodeEngine.erase`) and the files kept on each (`nodes/<ref_id>/`); recorded edges deleted, and on LadybugDB (whose delete hides) erased with their search row. A node they only found or updated (an upsert onto someone else's) is never recorded |
 | Ledger and earnings | `payments/ledger.db`: `pay`, `pay_restores`, `adjustments`, `payees`, and their part of `pay_daily` | `LedgerStore.forgetWorkers`: the one delete the books take — the `*_kept` triggers stand down inside its transaction and are put back before it commits |
 | App state keyed by them | `apps/<app>/.state/<sha256(actor)>.json`, every app | removed |
 | The app monitor's call log | in memory, per app per viewer | `AppMonitor.forgetViewers` |
@@ -1232,12 +1240,13 @@ withdrawals and payouts (refused before anything is on file); deposits
 call `sqlite/*`). The admin's own apps, workflows and pages are never
 touched: every store above is cleared by person.
 
-**Limits.** On Neo4j only a few types keep `created_by`
-(strut-schemas.ts `OWN_CREATED_BY`), so a test person's node of any other
-type is found by nothing there; a LadybugDB box stores it on every node.
-Edges a test person wrote between other people's nodes stay. The burst
-and volume counters in the app monitor (a minute's, an hour's) are left
-to expire.
+**Limits.** The writers record what a write names as its `created_by`:
+the graph steps stamp the caller's actor, but an agent's tool call stamps
+its workflow's name (agent-tools.ts `writerOf`), so a node an agent in a
+test person's run wrote is not theirs to erase. A write the box made before
+this release is found only by `created_by` (Neo4j: `OWN_CREATED_BY` types).
+The burst and volume counters in the app monitor (a minute's, an hour's)
+are left to expire.
 
 ## Links
 
@@ -1351,8 +1360,8 @@ secret/add { name, value } (plans/member-rights.md "Adding a secret"): a secret 
 
 ### `src/tests.ts`
 
-LOAD TESTS (plans/scale-tests.md item 4; "Load tests" above): the record `{ id, by, address?, until, createdAt, people }` in `<dataDir>/tests.json` (memory where the run store is), its token's hash alone; `signUp` (a live token adds a person `known` says this box never saw, once, serialised), `isTestPerson` (what every sats door asks), `remove` (the test forgotten after its cleanup, its people `cleared`), `clearedSession` (a session started before the clearing). `TEST_HEADER` is `x-strut-test`.
+LOAD TESTS (plans/scale-tests.md item 4; "Load tests" above): the record `{ id, by, address?, until, createdAt, people }` in `<dataDir>/tests.json` (memory where the run store is), its token's hash alone; `signUp` (a live token adds a person `known` says this box never saw, once: `known` first, then one synchronous check-and-add, no queue), the file written at most one in flight and one behind (`saved` answers when the state is on disk), `wrote` / `wroteBy` (what a test person created in the graph, from the writers' listeners), `isTestPerson` (what every sats door asks), `remove` (the test forgotten after its cleanup, its people `cleared`), `clearedSession` (a session started before the clearing). `TEST_HEADER` is `x-strut-test`.
 
 ### `src/test-cleanup.ts`
 
-`clearTestPeople(people, deps)`: every store strut keeps by person, one after another, then each installed package's `provides.cleanup` step with `{ people }`; answers `cleared` (counts by store), `kept` (packages that name none) and `failed`. And the stores' clearers createStrut hands it: `runsOf`, `sessionOfPeople`, `appStateOf`, `graphOf`, and `graphKnows` for the sign-up's "never seen".
+`clearTestPeople(people, deps)`: every store strut keeps by person, one after another, then each installed package's `provides.cleanup` step with `{ people }`; answers `cleared` (counts by store), `kept` (packages that name none) and `failed`. And the stores' clearers createStrut hands it: `runsOf` (a run still going is `StillRunning`, the DELETE's 409), `sessionOfPeople`, `appStateOf`, `graphOf` (what was recorded as written, and `created_by`).

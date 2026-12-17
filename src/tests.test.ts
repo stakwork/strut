@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createTests, testsPath } from "./tests.js";
-import { clearTestPeople } from "./test-cleanup.js";
+import { clearTestPeople, runsOf } from "./test-cleanup.js";
+import { MemoryRunStore } from "./store.js";
 import { openLedger } from "./payments/ledger.js";
 import { MemoryLedgerStore } from "./payments/ledger-memory.js";
 
@@ -42,6 +43,7 @@ describe("tests (load tests, plans/scale-tests.md item 4)", () => {
       const a = createTests(file);
       const { test, token } = await a.create({ by: "key", minutes: 5, address: "203.0.113.7" });
       await a.signUp(token, "p256:x", unknown);
+      await a.saved();
       const raw = await readFile(file, "utf8");
       assert.ok(!raw.includes(token), "the token itself is never written");
       const b = createTests(file);
@@ -75,6 +77,53 @@ describe("tests (load tests, plans/scale-tests.md item 4)", () => {
     await Promise.all([tests.signUp(token, "p256:a", unknown), tests.signUp(token, "p256:a", unknown)]);
     assert.deepEqual((await tests.get(test.id))?.people, ["p256:a"]);
   });
+
+  it("200 sign-ups at once all land, none twice, without a rewrite each", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-tests-burst-"));
+    try {
+      const file = testsPath(dir);
+      const tests = createTests(file);
+      const { test, token } = await tests.create({ by: "admin", minutes: 10 });
+      const actors = Array.from({ length: 200 }, (_, i) => `p256:${i}`);
+      // Each signs up twice at once; `known` answers after a turn, as a lookup does.
+      const known = async () => {
+        await new Promise((r) => setImmediate(r));
+        return false;
+      };
+      const got = await Promise.all([...actors, ...actors].map((a) => tests.signUp(token, a, known)));
+      assert.equal(got.filter((g) => "test" in g).length, 200);
+      assert.equal(got.filter((g) => "skipped" in g && g.skipped === "already").length, 200);
+      const people = (await tests.get(test.id))!.people;
+      assert.equal(people.length, 200);
+      assert.equal(new Set(people).size, 200);
+      // The writes coalesced: one in flight and one behind it hold the latest state.
+      await tests.saved();
+      assert.deepEqual([...((await createTests(file).get(test.id))?.people ?? [])].sort(), [...actors].sort());
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("a burst of sign-ups is a few file writes, never one each", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-tests-writes-"));
+    try {
+      const file = testsPath(dir);
+      const tests = createTests(file);
+      const { token } = await tests.create({ by: "admin", minutes: 10 });
+      const { watch } = await import("node:fs");
+      let renames = 0;
+      const w = watch(dir, (event, name) => {
+        if (event === "rename" && name === "tests.json") renames++;
+      });
+      await Promise.all(Array.from({ length: 100 }, (_, i) => tests.signUp(token, `p256:w${i}`, unknown)));
+      await tests.saved();
+      await new Promise((r) => setTimeout(r, 50));
+      w.close();
+      assert.ok(renames <= 6, `tests.json was replaced ${renames} times for 100 sign-ups`);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("clearTestPeople", () => {
@@ -90,6 +139,22 @@ describe("clearTestPeople", () => {
     });
     assert.deepEqual(calls, [["acme/clear-test", "acme", { people: ["p256:a", "p256:b"] }]]);
     assert.deepEqual(got, { cleared: { sessions: 2, runs: 3, "package:acme": 7 }, kept: ["beta", "zeta"] });
+  });
+
+  it("a run of theirs still going is cancelled and marked running (the DELETE's 409), not a failure", async () => {
+    const store = new MemoryRunStore();
+    const at = new Date().toISOString();
+    await store.append("w", "r1", { type: "run.start", ts: at, runId: "r1", workflow: "w", actor: "p256:a" } as never);
+    let cancelled = 0;
+    const got = await clearTestPeople(["p256:a"], {
+      stores: { runs: runsOf({ store, dataDir: tmpdir(), keys: async () => ["w"], live: () => ({ cancel: () => void cancelled++ }), unpark: async () => {} }) },
+      packages: async () => [],
+      runPackageStep: async () => ({}),
+    });
+    assert.equal(cancelled, 1);
+    assert.equal(got.failed?.length, 1);
+    assert.equal(got.failed?.[0]?.running, true);
+    assert.match(got.failed![0]!.error, /still going and are cancelled/);
   });
 
   it("names what failed, and goes on with the rest", async () => {

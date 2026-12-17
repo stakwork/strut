@@ -40,7 +40,16 @@ export interface Cleared {
   kept: string[];
   /** Stores and packages whose clearing failed: the test is kept, so the
    *  DELETE may be sent again. */
-  failed?: Array<{ store?: string; package?: string; error: string }>;
+  failed?: Array<{ store?: string; package?: string; error: string; running?: true }>;
+}
+
+/** A store's runs still going: cancelled, and not cleared this time. The
+ *  DELETE answers 409 (try again once they ended), not a failure. */
+export class StillRunning extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "StillRunning";
+  }
 }
 
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -57,7 +66,7 @@ export async function clearTestPeople(people: readonly string[], deps: CleanupDe
     try {
       cleared[store] = await clear(people);
     } catch (err) {
-      failed.push({ store, error: message(err) });
+      failed.push({ store, error: message(err), ...(err instanceof StillRunning ? { running: true as const } : {}) });
     }
   }
   let packages: Array<{ package: string; cleanup?: string }> = [];
@@ -88,8 +97,8 @@ export async function clearTestPeople(people: readonly string[], deps: CleanupDe
 /** The runs `people` launched, under every run-store key (`keys`): each
  *  one's record, and its files beside it — artifacts, their index, its git
  *  worktree, its causes and its parked state. A run still going is
- *  cancelled and refused this time (`stillRunning`): the DELETE is sent
- *  again once it ended. */
+ *  cancelled and refused this time (`StillRunning`, a 409): the DELETE is
+ *  sent again once it ended. */
 export function runsOf(deps: {
   store: RunStore;
   dataDir: string;
@@ -121,7 +130,7 @@ export function runsOf(deps: {
         n++;
       }
     }
-    if (going.length) throw new Error(`${going.length} run(s) were still going and are cancelled: ${going.slice(0, 5).join(", ")} — send the DELETE again once they end`);
+    if (going.length) throw new StillRunning(`${going.length} run(s) were still going and are cancelled: ${going.slice(0, 5).join(", ")} — send the DELETE again once they end`);
     return n;
   };
 }
@@ -155,16 +164,21 @@ export function appStateOf(deps: { dataDir: string; apps: () => Promise<string[]
   };
 }
 
-/** Graph nodes `people` wrote (`created_by`), their Person nodes and the
- *  runs projected for them (`StrutRun.actor`), erased with their edges.
- *  On Neo4j only a few types keep `created_by` (strut-schemas.ts
- *  `OWN_CREATED_BY`): a node of any other type they wrote there is not
- *  found here. */
-export function graphOf(graph: GraphBackend, o: { erased?: (ref_id: string) => Promise<unknown> } = {}): StoreClear {
+/** Graph nodes and edges `people` created: what was recorded as it was
+ *  written (`recorded`, src/graph/written.ts — on both engines, whatever the
+ *  type), the nodes that carry `created_by` them (where it is kept), their
+ *  Person nodes and the runs projected for them (`StrutRun.actor`). Nodes
+ *  are erased with their edges; recorded edges are deleted. */
+export function graphOf(graph: GraphBackend, o: { erased?: (ref_id: string) => Promise<unknown>; recorded?: (people: readonly string[]) => Array<{ kind: "node" | "edge"; ref_id: string; namespace?: string }> } = {}): StoreClear {
   return async (people) => {
     const d = graph.dialect;
     const any = `(n:${graph.kind === "ladybug" ? "Node" : "Data_Bank"})`;
     const found = new Map<string, string>();
+    const edges = new Set<string>();
+    for (const w of o.recorded?.(people) ?? []) {
+      if (w.kind === "node") found.set(w.ref_id, w.namespace ?? "");
+      else edges.add(w.ref_id);
+    }
     const add = (rows: Array<Record<string, unknown>>) => {
       for (const r of rows) if (typeof r["id"] === "string") found.set(r["id"], String(r["ns"] ?? ""));
     };
@@ -173,8 +187,22 @@ export function graphOf(graph: GraphBackend, o: { erased?: (ref_id: string) => P
     add(await graph.query(`MATCH ${d.node("n", PERSON_TYPE)} WHERE n.actor IN $people RETURN n.ref_id AS id, n.namespace AS ns`, { people: list }).catch(() => []));
     add(await graph.query(`MATCH ${d.node("n", "StrutRun")} WHERE n.actor IN $people RETURN n.ref_id AS id, n.namespace AS ns`, { people: list }).catch(() => []));
     let n = 0;
+    // The edges first: one between two nodes that stay goes only this way.
+    for (const ref of edges) {
+      const gone = await graph.edges.delete(ref).catch(() => null);
+      if (!gone) continue;
+      n++;
+      // A Ladybug delete hides the edge; a test person's is erased, as their
+      // nodes are: the edge row and its search row.
+      if (graph.kind === "ladybug") {
+        await graph.tx(async (tx) => {
+          await tx.run(`MATCH ()-[r:\`${gone.edge.replace(/`/g, "")}\` {ref_id: $ref}]->() DELETE r`, { ref });
+          await tx.run(`MATCH (n:Node {node_type: 'EdgeText', edge_ref_id: $ref}) DELETE n`, { ref }).catch(() => undefined);
+        });
+      }
+    }
     for (const [ref, ns] of found) {
-      const gone = await graph.tx((tx) => graph.nodeEngine.erase(tx, ref, ns || graph.namespace));
+      const gone = await graph.tx(async (tx) => ((await graph.nodeEngine.readRaw(tx, ref)) ? graph.nodeEngine.erase(tx, ref, ns || graph.namespace) : null));
       if (!gone) continue;
       n++;
       // The files kept on it (src/node-files.ts) go with it.
@@ -182,12 +210,4 @@ export function graphOf(graph: GraphBackend, o: { erased?: (ref_id: string) => P
     }
     return n;
   };
-}
-
-/** Has this box seen `actor` in the graph: a node they wrote, or a run of
- *  theirs (a load test adds only people it has never seen). */
-export async function graphKnows(graph: GraphBackend, actor: string): Promise<boolean> {
-  const any = `(n:${graph.kind === "ladybug" ? "Node" : "Data_Bank"})`;
-  const one = (q: string) => graph.query(q, { actor }).then((rows) => rows.length > 0, () => false);
-  return (await one(`MATCH ${any} WHERE n.created_by = $actor RETURN n.ref_id AS id LIMIT 1`)) || (await one(`MATCH ${graph.dialect.node("n", PERSON_TYPE)} WHERE n.actor = $actor RETURN n.ref_id AS id LIMIT 1`));
 }
