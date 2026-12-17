@@ -27,6 +27,10 @@
  * - Polling is kept, with its timing: it is load too. `t` counts from when
  *   the first page opened (`start`), not from when the copy was made.
  * - `bytes` is the call's own answer: in a batch, its message alone.
+ * - `recordedOn` says where the play ran: `copy` (a throwaway strut) or a
+ *   box's origin. The replay (src/scale/replay.ts) refuses a copy's
+ *   recording with untraced values, and gives each person a fresh value of
+ *   the same shape for those a target's own recording carries.
  */
 import { createHash } from "node:crypto";
 import type { StrutFetch } from "../browser/service.js";
@@ -80,11 +84,16 @@ export interface JourneyCall {
   untraced?: string[];
 }
 
+/** Where a play ran: a throwaway copy, or a box by its origin (`https://dev.stadeum.ai`). */
+export type RecordedOn = "copy" | string;
+
 /** `calls.json`. */
 export interface JourneyCalls {
   app: string;
   version?: string;
   journey: string;
+  /** Where it was recorded; a file without it was recorded on a copy. */
+  recordedOn?: RecordedOn;
   calls: JourneyCall[];
   /** How many values nothing traces, over every call: 0 replays as it is. */
   untraced: number;
@@ -175,6 +184,8 @@ export interface TraceMeta {
   version?: string;
   journey: string;
   known: readonly string[];
+  /** Where the play ran: `copy` unless a box's origin is given. */
+  recordedOn?: RecordedOn;
 }
 
 interface AskedCall {
@@ -298,7 +309,7 @@ export function traceCalls(raw: readonly RawCall[], meta: TraceMeta): { calls: J
       ...(untraced.length ? { untraced } : {}),
     };
   });
-  return { calls: { app: meta.app, ...(meta.version ? { version: meta.version } : {}), journey: meta.journey, calls, untraced: untracedTotal }, blobs };
+  return { calls: { app: meta.app, ...(meta.version ? { version: meta.version } : {}), journey: meta.journey, recordedOn: meta.recordedOn ?? "copy", calls, untraced: untracedTotal }, blobs };
 }
 
 /** The dot path of `want` in `v`, first found. */

@@ -140,7 +140,7 @@ import { llmSummarizer } from "./apps/summary.js";
 import { appErrors, appManifests, createApps, watchAppWrites, type AppsCapability, type AppPublishOptions, type AppPublishResult } from "./apps/apps.js";
 import { fileAppGrants } from "./apps/grants.js";
 import { createAppMonitor, type AppCallStatus, type AppMonitor } from "./apps/monitor.js";
-import { pulse, waited } from "./pulse.js";
+import { pulse, refused as pulseRefused, waited } from "./pulse.js";
 import { seedViewsApp } from "./apps/views-seed.js";
 import { createAppDatabases } from "./apps/data.js";
 import { RETIRED_APP, seedJamieApp } from "./apps/jamie-seed.js";
@@ -514,6 +514,10 @@ export interface StrutOptions<TServices = unknown> {
    *  src/public-runs.ts): a launch past it is a 429. `STRUT_HOST_CONFIG`'s
    *  `publicRuns` sets `principal`. */
   publicRuns?: { principal?: string; maxInFlight?: number };
+  /** Requests one visitor address may make to `/public` and the sign-in in
+   *  a minute (src/public-routes.ts `PUBLIC_REQUESTS_PER_MINUTE`, 1200): a
+   *  test sets a small one to meet the budget. */
+  publicRequestsPerMinute?: number;
   /** How strut reaches the Sphinx daemon on its MESSAGE token (a test's
    *  `fetch`): the `sphinx` capability (plans/people-and-hosts.md §4) and
    *  the account a link code is sent to. */
@@ -5327,6 +5331,7 @@ export async function createStrut<TServices = unknown>(
   // The invites service (made below), for a short link's redirect.
   let inviteService: ReturnType<typeof createInvites> | undefined;
   const publicDoors = publicRoutes(app, {
+    ...(opts.publicRequestsPerMinute !== undefined ? { ratePerMinute: opts.publicRequestsPerMinute } : {}),
     inviteLink: async (short, base) => inviteService?.resolveShort(short, base),
     surface: publicSurface,
     baseOf: (c) => baseOfRequest(c),
@@ -6043,8 +6048,11 @@ export async function createStrut<TServices = unknown>(
 
   /** The `/public` budget per address (1200 a minute): the sign-in routes
    *  are open to anyone, and an LNURL login keeps state. */
-  const overVisitorBudget = (c: Context) =>
-    publicDoors.overBudget(visitorAddress(c)) ? c.json({ error: "too many requests from this address: try again in a minute" }, 429, { "retry-after": "60" }) : null;
+  const overVisitorBudget = (c: Context) => {
+    if (!publicDoors.overBudget(visitorAddress(c))) return null;
+    pulseRefused("address.requests");
+    return c.json({ error: "too many requests from this address: try again in a minute" }, 429, { "retry-after": "60" });
+  };
 
   app.get("/visitors/challenge", async (c) => {
     const over = overVisitorBudget(c);
