@@ -204,6 +204,6 @@ describe("the checklist in a turn", () => {
       const before = withoutCache(bodies[i - 1].messages);
       assert.deepEqual(withoutCache(bodies[i].messages).slice(0, before.length), before, `request ${i + 1}`);
     }
-    assert.deepEqual(notes.map((n) => n.detail?.items), [plan]);
+    assert.deepEqual(notes.filter((n) => n.kind === "status").map((n) => n.detail?.items), [plan]);
   });
 });

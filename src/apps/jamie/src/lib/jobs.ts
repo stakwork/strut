@@ -6,7 +6,7 @@
 
 import { parseWalkthrough, type WalkthroughFrame } from "@strut/kit/folds";
 import { servedFile } from "./artifacts";
-import type { JobHold, JobView, LastVerify, LedgerClaim } from "./types";
+import type { JobHold, JobView, LastVerify, LedgerClaim, TokenUsage } from "./types";
 
 export type Tone = "running" | "ok" | "attention" | "failed" | "muted" | "merged";
 
@@ -162,7 +162,7 @@ export function liveStrip(
       break;
     }
   }
-  const things = mine.filter((u) => u.kind !== "status" && u.kind !== "graph" && u.kind !== "verify" && u.kind !== "proposal");
+  const things = mine.filter((u) => u.kind !== "status" && u.kind !== "graph" && u.kind !== "verify" && u.kind !== "proposal" && u.kind !== "usage");
   const tally: string[] = [];
   const recordings = things.filter((u) => u.kind === "walkthrough");
   if (recordings.length) {
@@ -377,6 +377,88 @@ export function secretAlreadySet(message: string): boolean {
  *  are millisecond timestamps. */
 export function answeredSince(runs: Array<{ runId: string; parentRunId?: string }> | undefined, runId: string): boolean {
   return !!runs?.some((r) => !r.parentRunId && r.runId !== runId && Number(r.runId) > Number(runId));
+}
+
+// ── Token counts on a job card ───────────────────────────────────────────
+
+const nonNeg = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+/** Extract a `TokenUsage` from a run summary's `totals.usage`, a settled
+ *  turn's `details.usage`, or a live `usage` update's `detail`. Undefined
+ *  when nothing was spent. */
+export function parseUsage(raw: unknown): TokenUsage | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const u = raw as Record<string, unknown>;
+  const inputTokens = nonNeg(u["inputTokens"]);
+  const cacheReadTokens = nonNeg(u["cacheReadTokens"]);
+  const cacheWriteTokens = nonNeg(u["cacheWriteTokens"]);
+  const outputTokens = nonNeg(u["outputTokens"]);
+  const sum = inputTokens + cacheReadTokens + cacheWriteTokens + outputTokens;
+  const totalTokens = nonNeg(u["totalTokens"]) || sum;
+  return sum > 0 || totalTokens > 0 ? { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, totalTokens } : undefined;
+}
+
+/** Live token usage for a turn while it runs: sums the latest `usage` update
+ *  per agent step id for `runId` (and child runs launched by it before
+ *  `until`). Undefined until at least one model step finishes. */
+export function liveUsage(updates: readonly LiveUpdate[], runId?: string, until?: string): TokenUsage | undefined {
+  const mine = runId ? updates.filter((u) => u.kind === "usage" && (!u.runId || u.runId === runId || launchedBy(u, runId, until))) : updates.filter((u) => u.kind === "usage");
+  if (!mine.length) return undefined;
+  const latest = new Map<string, TokenUsage>();
+  for (const u of mine) {
+    const parsed = parseUsage(u.detail);
+    if (parsed) latest.set(u.id ?? u.runId ?? "", parsed);
+  }
+  if (!latest.size) return undefined;
+  let inputTokens = 0;
+  let cacheReadTokens = 0;
+  let cacheWriteTokens = 0;
+  let outputTokens = 0;
+  let totalTokens = 0;
+  for (const u of latest.values()) {
+    inputTokens += u.inputTokens;
+    cacheReadTokens += u.cacheReadTokens;
+    cacheWriteTokens += u.cacheWriteTokens;
+    outputTokens += u.outputTokens;
+    totalTokens += u.totalTokens;
+  }
+  return totalTokens > 0 ? { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens, totalTokens } : undefined;
+}
+
+/** The token usage to display on a job card: settled run totals first, then
+ *  settled `details.usage`, falling back to live `usage` updates while
+ *  in flight. */
+export function jobUsage(opts: {
+  runTotals?: unknown;
+  detailsUsage?: TokenUsage;
+  updates?: readonly LiveUpdate[];
+  runId?: string;
+  until?: string;
+}): TokenUsage | undefined {
+  return parseUsage(opts.runTotals) ?? parseUsage(opts.detailsUsage) ?? (opts.updates ? liveUsage(opts.updates, opts.runId, opts.until) : undefined);
+}
+
+/** Compact human-readable token count: "450", "12.3k", "1.4M". */
+export function formatTokenCount(n: number): string {
+  const v = Math.max(0, Math.round(n));
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(1)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}k`;
+  return String(v);
+}
+
+/** Input, cache (read + write), and output strings for a job card, plus an
+ *  exact comma-formatted hover title. */
+export function tokenBreakdown(u: TokenUsage): { input: string; cache: string; output: string; title: string } {
+  const cacheTotal = u.cacheReadTokens + u.cacheWriteTokens;
+  const exact = (n: number) => Math.round(n).toLocaleString("en-US");
+  const cacheDetail =
+    cacheTotal > 0 ? `${exact(cacheTotal)} (${exact(u.cacheReadTokens)} read, ${exact(u.cacheWriteTokens)} write)` : "0";
+  return {
+    input: formatTokenCount(u.inputTokens),
+    cache: formatTokenCount(cacheTotal),
+    output: formatTokenCount(u.outputTokens),
+    title: `Input: ${exact(u.inputTokens)} · Cache: ${cacheDetail} · Output: ${exact(u.outputTokens)}`,
+  };
 }
 
 /** The turn a job's card shows: its own run, or, on the job's newest card

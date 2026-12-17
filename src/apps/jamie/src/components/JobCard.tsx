@@ -17,7 +17,7 @@ import { friendlyError } from "@strut/kit/folds";
 import { WalkthroughStep } from "strut/views";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, nextTurn, runPeer, settledChecklist, sinceWords, type HoldView, type LiveUpdate } from "../lib/jobs";
+import { answeredSince, askedSecret, askMarkdown, canStopJob, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, nextTurn, runPeer, settledChecklist, sinceWords, tokenBreakdown, type HoldView, type LiveUpdate } from "../lib/jobs";
 import { formatClockTime, formatDuration, formatExactDateTime, relativeTime, relativeTimeLong } from "../lib/time";
 import { planConcepts } from "../lib/trace";
 import { jobViewQuery, useConceptPage, useStop } from "../hooks";
@@ -103,7 +103,8 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
   // the Concepts it read under the step under way then: watched appearing
   // while it runs, kept on the card once it ended.
   const { updates } = useJobUpdates(job, { live: running });
-  const strip = liveStrip(updates, runId, view.data?.holds, nextTurn(view.data?.runs, runId));
+  const until = nextTurn(view.data?.runs, runId);
+  const strip = liveStrip(updates, runId, view.data?.holds, until);
   const plan = planConcepts(settledChecklist(strip.items, status), view.data?.runs.find((r) => r.runId === runId)?.concepts);
   const planned = (
     <>
@@ -175,6 +176,14 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
   const nodes = view.data?.about ?? [];
   const runRecord = view.data?.runs.find((r) => r.runId === runId);
   const details = showDetails ? runRecord?.details : undefined;
+  const usage = jobUsage({
+    runTotals: (run.data?.["totals"] as { usage?: unknown } | undefined)?.usage,
+    ...(runRecord?.details?.usage ? { detailsUsage: runRecord.details.usage } : {}),
+    updates,
+    runId,
+    ...(until ? { until } : {}),
+  });
+  const tokens = usage ? tokenBreakdown(usage) : null;
   const startedAt = runRecord?.details?.startedAt ?? runRecord?.at ?? fallbackAt;
   const finishedAt = runRecord?.details?.finishedAt;
   const durationMs = runRecord?.details?.durationMs ?? runRecord?.durationMs ?? run.data?.durationMs;
@@ -277,6 +286,26 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
             card={({ artifact }, opened) => <ArtifactCard key={artifact.id} artifact={artifact} runs={runs} job={job} defaultOpen={!!opened} {...(conversation ? { conversation } : {})} />}
           />
           {view.data?.claims && view.data.claims.length > 0 && <ClaimsPanel job={job} claims={view.data.claims} run={claimsRun(view.data.runs, runId, workflow)} />}
+        </div>
+      )}
+      {tokens && (
+        <div
+          className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-t px-3 py-1.5 text-[11px] tabular-nums text-muted-foreground"
+          data-testid="job-tokens"
+          title={tokens.title}
+        >
+          <span className="font-medium text-foreground/70">Tokens</span>
+          <span>
+            <span className="text-foreground/80">{tokens.input}</span> in
+          </span>
+          <span aria-hidden>·</span>
+          <span>
+            <span className="text-foreground/80">{tokens.cache}</span> cache
+          </span>
+          <span aria-hidden>·</span>
+          <span>
+            <span className="text-foreground/80">{tokens.output}</span> out
+          </span>
         </div>
       )}
       {details && <DetailsLine details={details} className="border-t px-3 py-1.5" />}

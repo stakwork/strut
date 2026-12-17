@@ -3,6 +3,7 @@
 // (`conversation/get`, src/conversations.ts) and inside a job run's card
 // (`job/get`, src/job-index.ts). Pure.
 import type { RunEvent, RunSummary } from "./core.js";
+import type { TokenUsage } from "./pricing.js";
 
 /** What a settled run took, read off its summary and log: what a person
  *  sees behind a turn, or a job's run, when they ask for its details. */
@@ -19,6 +20,7 @@ export interface TurnDetails {
   reasoning?: string;
   modelCalls?: number;
   tokens?: number;
+  usage?: TokenUsage;
   /** Dollars. */
   cost?: number;
   /** Calls per tool its agents made (`tool:<type>` steps), by tool. */
@@ -61,7 +63,7 @@ export function turnDetails(summary: RunSummary, events: readonly RunEvent[]): T
     durationMs: summary.durationMs,
     ...(model ? { model } : {}),
     ...(reasoning ? { reasoning } : {}),
-    ...(spent ? { modelCalls: spent.modelCalls, tokens: spent.usage.totalTokens, cost: spent.cost } : {}),
+    ...(spent ? { modelCalls: spent.modelCalls, tokens: spent.usage.totalTokens, usage: spent.usage, cost: spent.cost } : {}),
     ...(Object.keys(tools).length ? { tools } : {}),
   };
 }
