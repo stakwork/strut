@@ -62,6 +62,7 @@ import { defaultVisitorAddress } from "./visitor-address.js";
 import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, joinClaimedPage, joinExpiredPage, joinLang, joinPage, joinQrScript } from "./public-join.js";
 import type { ShortInviteResolution } from "./payments/invites.js";
 import { renamedApp } from "./apps/renamed.js";
+import { refused } from "./pulse.js";
 
 export interface PublicRouteDeps {
   surface: PublicSurfaceService;
@@ -413,6 +414,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const linked = fileLinkOf(c);
     const own = linked ? { key: `files:${linked.runId}`, limit: FILE_LINK_READS_PER_MINUTE } : undefined;
     if (own ? overRequestBudget(`\0${own.key}`, own.limit) : overRequestBudget(visitorAddress(c))) {
+      refused(own ? "file-link.requests" : "address.requests");
       return c.json({ error: `too many requests: ${own?.limit ?? limit} a minute` }, 429, { "access-control-allow-origin": "*", "retry-after": "60" });
     }
     c.header("access-control-allow-origin", "*");
@@ -902,7 +904,10 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const launches = deps.launches;
     const { name, who } = r;
     const refuse = (status: PublicLaunchOutcome["status"], error: string, headers?: Record<string, string>): PublicLaunchOutcome => ({ status, body: { error }, ...(headers ? { headers } : {}) });
-    if (overLaunchBudget(who)) return refuse(429, `too many launches: ${launchLimit} a minute`, { "retry-after": "60" });
+    if (overLaunchBudget(who)) {
+      refused("address.launches");
+      return refuse(429, `too many launches: ${launchLimit} a minute`, { "retry-after": "60" });
+    }
     const item = launches ? await surface.runnable("workflow", name) : undefined;
     const flow = item ? await workspace.getWorkflow(name).catch(() => null) : null;
     if (!launches || !item || !flow || flow.sealed) return refuse(404, `workflow "${name}" is not open to anyone to run on this strut server`);
@@ -1128,7 +1133,10 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   const callTool: PublicDoors["call"] = async (r) => {
     const tools = deps.tools;
     const { type, who } = r;
-    if (overCallBudget(who)) return { status: 429, body: { error: `too many calls: ${callLimit} a minute` }, headers: { "retry-after": "60" } };
+    if (overCallBudget(who)) {
+      refused("address.calls");
+      return { status: 429, body: { error: `too many calls: ${callLimit} a minute` }, headers: { "retry-after": "60" } };
+    }
     if (!tools) return { status: 404, body: { error: `step "${type}" is not open to anyone to call on this strut server` } };
     const draining = tools.draining();
     if (draining) return { status: 503, body: { error: draining }, headers: { "retry-after": "60" } };

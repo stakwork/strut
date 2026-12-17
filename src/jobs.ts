@@ -29,7 +29,8 @@
  * A job can tell its host what changed AS it changes (plans/live-artifacts.md):
  * a host that launched it with `jobCallback` gets a `job.update` POST when a
  * hold is taken or let go, when a check writes evidence, and when a step
- * calls `ctx.services.jobs.notify` (a screenshot, a walkthrough's frame).
+ * calls `ctx.services.jobs.notify` (a screenshot, a walkthrough's frame) —
+ * all but an agent's token counts, which only the job's feed keeps.
  * The URL is kept apart from the record (`setJobCallback`), so nothing that
  * serves the record can serve it.
  *
@@ -746,6 +747,14 @@ const outboxes = new Map<string, { pending: Map<string, { url: string; update: J
  *  newer state (the outbox's coalescing, and the feed's). */
 const updateKey = (u: Pick<JobUpdate, "kind" | "url" | "id">): string => `${u.kind}\0${u.url ?? ""}\0${u.id ?? ""}`;
 
+/** Kinds a job keeps for its feed's readers alone, never posted to its
+ *  host: `usage`, what an agent has spent so far, sent after every model
+ *  call (src/steps/core/agent.ts) for Jamie's job card. A host hearing one
+ *  per call would show it as progress (the sphinx runner's DM line read
+ *  "<job>: usage" every minute) and take a POST, or a room message, per
+ *  call. */
+const FEED_ONLY_KINDS = new Set(["usage"]);
+
 /** What a job's feed keeps: the newest state of this many things. */
 export const JOB_FEED_MAX = 200;
 /** A job's feed nobody touched for this long is let go… */
@@ -806,7 +815,8 @@ export async function readJobUpdates(
  * Tell the job's host that something changed (plans/live-artifacts.md §2),
  * and keep it for a reader (plans/live-feeds.md §1). Fire and forget: never
  * throws, never waits. Kept whether or not a callback is on file; POSTed
- * only when one is. The URL is read here, at the call, so a sweep that
+ * only when one is, and never for a kind the feed keeps alone
+ * (`FEED_ONLY_KINDS`). The URL is read here, at the call, so a sweep that
  * removes the job right after still delivers what it reported on the way
  * out.
  */
@@ -817,6 +827,7 @@ export function notifyJob(root: string, job: string, input: JobUpdateInput): voi
     else checklists.delete(input.runId);
   }
   jobFeed(root).push(update);
+  if (FEED_ONLY_KINDS.has(input.kind)) return;
   const url = jobCallbackUrl(root);
   if (!url) return;
   let box = outboxes.get(root);

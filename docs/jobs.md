@@ -322,7 +322,14 @@ index. A change in this area updates this file, not AGENTS.md.
   canvas re-read the cards a brainstorm just wrote, not when the job ends),
   and the deployment's `graphChanges` feed keeps ids, types and time for
   `graph/changes` / `GET /graph/changes` / kit `useGraphChanges`, whoever
-  wrote. A run says what it is doing with `job/status { title, items? }`
+  wrote. An agent's token counts are in the feed ALONE: `kind: "usage"`,
+  `id` `<runId>:<step path>`, `detail` the step's cumulative `TokenUsage`,
+  after each model call and compaction (src/steps/core/agent.ts), which
+  Jamie's job card sums live; `notifyJob` never posts one to a
+  `jobCallback` or a room (`FEED_ONLY_KINDS`, jobs.ts), since a host hearing
+  one per call showed it as progress (the sphinx runner's DM line read
+  "<job>: usage", 2026-12-17). A run says what it is doing with
+  `job/status { title, items? }`
   (`kind: "status"`, one per run, the newest replacing the last): the line,
   and with `items` the turn's checklist (1–8 steps, each `todo`, `doing` or
   `done`, sent whole every time, in `detail.items`). The job and builder

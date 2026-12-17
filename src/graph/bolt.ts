@@ -20,6 +20,7 @@ import neo4j, {
   type Record as Neo4jRecord,
   type Session,
 } from "neo4j-driver";
+import { graphQueried, neo4jPlan } from "../pulse.js";
 
 export interface Neo4jConfig {
   /** Absent means Neo4j (the first backend); `backend.ts` discriminates
@@ -124,9 +125,23 @@ export class Bolt {
    *  (CREATE CONSTRAINT/INDEX) must go through here, not a managed tx. */
   async run(cypher: string, params: Params = {}): Promise<Row[]> {
     const session = this.session("WRITE");
+    const t0 = performance.now();
     try {
       const res = await session.run(cypher, params);
       return res.records.map(rowOf);
+    } finally {
+      graphQueried(cypher, performance.now() - t0, () => this.explain(cypher, params));
+      await session.close();
+    }
+  }
+
+  /** The statement's plan, its operators top down (`EXPLAIN`: nothing
+   *  runs) — what the pulse (src/pulse.ts) asks of a slow one. */
+  async explain(cypher: string, params: Params = {}): Promise<string[]> {
+    const session = this.session("WRITE");
+    try {
+      const res = await session.run(`EXPLAIN ${cypher}`, params);
+      return neo4jPlan(res.summary.plan);
     } finally {
       await session.close();
     }
@@ -157,12 +172,19 @@ export class Bolt {
   }
 }
 
-/** Rows of a statement run inside a managed transaction. */
+/** Rows of a statement run inside a managed transaction, timed for the
+ *  pulse (src/pulse.ts); `bolt`, when given, EXPLAINs a slow one. */
 export async function txRows(
   tx: ManagedTransaction,
   cypher: string,
   params: Params = {},
+  bolt?: Bolt,
 ): Promise<Row[]> {
-  const res = await tx.run(cypher, params);
-  return res.records.map(rowOf);
+  const t0 = performance.now();
+  try {
+    const res = await tx.run(cypher, params);
+    return res.records.map(rowOf);
+  } finally {
+    graphQueried(cypher, performance.now() - t0, bolt ? () => bolt.explain(cypher, params) : undefined);
+  }
 }

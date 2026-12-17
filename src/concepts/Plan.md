@@ -57,7 +57,12 @@ suggestion, or a value with its default, and what the plan leaves out.
 List it as `{ id: "prd", kind: "prd", title, path: "prd.json", label:
 "Requirements" }`, the same id every turn. Its Go comes back as one
 `[prd] Go on …` message holding every answer: those are the person's, so
-move them to **Decided** and write the card's next version.
+move them to **Decided** and write the card's next version with every
+answer in it (each kept requirement `accepted`, each decision's `chosen`,
+each value's `answer`), so it asks nothing and shows no Go. A change the
+person asks for in words goes in the same way, as theirs. Leave something
+open (a requirement `proposed`, a decision with no `chosen`, a value with
+no `answer`) only when you are asking them it now, with the `ask`.
 The detail is in `plan.md` for whoever wants it.
 "Go" takes every default, once the person has seen the questions: a go
 sent before them started the plan, not the work.

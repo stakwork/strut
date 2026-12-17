@@ -309,8 +309,8 @@ plans/work-products.md.
 `AgentTrace` draws every agent the run started as a nested cascade: the
 agents that ran together side by side, their tool calls in pills that open
 into each call and the reasoning before it, the nodes a call read or wrote
-(a click opens one, with `graph/graph-get-batched` granted), sub-agents on
-lanes of their own, and a "Download HTML" of what is on screen. Nodes
+(a click opens one, with `graph/graph-get-batched` granted), and sub-agents on
+lanes of their own. Nodes
 other than Concepts, two or more in a row, fold into one row a click opens
 ("collapse all" folds them again). Use it rather than folding a run's
 events into agents yourself.
