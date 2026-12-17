@@ -852,10 +852,11 @@ export function layoutHoverPreview(
     focusNodeId: string;
     previewNodes: Iterable<LayoutNodeInput>;
     previewLinks: Iterable<GraphLink>;
+    manualPositions?: ReadonlyMap<string, { x: number; y: number }>;
     defaultLimit?: number;
   },
 ): SwimlaneLayout {
-  const { focusNodeId, previewNodes, previewLinks, defaultLimit = DEFAULT_GROUP_LIMIT } = opts;
+  const { focusNodeId, previewNodes, previewLinks, manualPositions, defaultLimit = DEFAULT_GROUP_LIMIT } = opts;
   const focusPos = base.nodePositions.get(focusNodeId);
   if (!focusPos) return base;
 
@@ -870,14 +871,23 @@ export function layoutHoverPreview(
     const cur = colBottomY.get(col);
     if (cur === undefined || bottom > cur) colBottomY.set(col, bottom);
   };
+  const committedRects: Array<{ x: number; y: number; width: number; height: number }> = [];
   const baseFlowBounds = new Map<string, { y: number; height: number }>();
   if (base.center) {
-    recordColBottom(0, base.center.y + base.center.height);
-    baseFlowBounds.set(base.center.ref_id, { y: base.center.y, height: base.center.height });
+    const pos = manualPositions?.get(base.center.ref_id);
+    const cx = pos ? pos.x : base.center.x;
+    const cy = pos ? pos.y : base.center.y;
+    recordColBottom(0, cy + base.center.height);
+    committedRects.push({ x: cx, y: cy, width: base.center.width, height: base.center.height });
+    baseFlowBounds.set(base.center.ref_id, { y: cy, height: base.center.height });
   }
   for (const lane of base.lanes) {
-    baseFlowBounds.set(lane.id, { y: lane.y, height: lane.height });
-    recordColBottom(lane.col, lane.y + lane.height);
+    const pos = manualPositions?.get(lane.id);
+    const lx = pos ? pos.x : lane.x;
+    const ly = pos ? pos.y : lane.y;
+    baseFlowBounds.set(lane.id, { y: ly, height: lane.height });
+    recordColBottom(lane.col, ly + lane.height);
+    committedRects.push({ x: lx, y: ly, width: lane.width, height: lane.height });
     for (const n of lane.nodes) baseNodeLane.set(n.ref_id, lane.id);
   }
 
@@ -935,7 +945,13 @@ export function layoutHoverPreview(
     const totalHeight =
       specs.reduce((sum, s) => sum + s.height, 0) + Math.max(0, specs.length - 1) * LANE_GAP;
     const x = columnX(col);
-    const existingBottom = colBottomY.get(col);
+    let existingBottom = colBottomY.get(col);
+    for (const r of committedRects) {
+      if (r.x < x + LANE_WIDTH && r.x + r.width > x) {
+        const bottom = r.y + r.height;
+        if (existingBottom === undefined || bottom > existingBottom) existingBottom = bottom;
+      }
+    }
     let y = existingBottom !== undefined ? existingBottom + LANE_GAP : focusCenterY - totalHeight / 2;
 
     for (const spec of specs) {
@@ -1099,4 +1115,138 @@ export function computeFocusHighlight(
   }
 
   return { focusId, linkedNodeIds, linkedLaneIds, linkedEdgeIds };
+}
+
+/**
+ * Count incident edges per node strictly from committed `(placed, links)` state
+ * so temporary hover previews never change a committed card's `↕ N` count.
+ */
+export function countCommittedDrawnEdges(
+  placed: ReadonlyMap<string, LayoutNodeInput>,
+  links: ReadonlyMap<string, GraphLink>,
+): Map<string, number> {
+  const drawn = new Map<string, number>();
+  for (const e of links.values()) {
+    if (!placed.has(e.source) || !placed.has(e.target)) continue;
+    drawn.set(e.source, (drawn.get(e.source) ?? 0) + 1);
+    drawn.set(e.target, (drawn.get(e.target) ?? 0) + 1);
+  }
+  return drawn;
+}
+
+/**
+ * Compute a card's expand/fold toggle state strictly from committed graph state
+ * (`placed`, `expanded`, and `drawnCounts`), keeping the toggle button DOM
+ * invariant while a hover preview is active.
+ */
+export function computeCardToggleState(opts: {
+  refId: string;
+  degree: number;
+  isProposed: boolean;
+  isPreview: boolean;
+  expanded: ReadonlySet<string>;
+  placed: ReadonlyMap<string, LayoutNodeInput>;
+  drawnCounts: ReadonlyMap<string, number>;
+}): { more: number; canFold: boolean; showToggle: boolean } {
+  const { refId, degree, isProposed, isPreview, expanded, placed, drawnCounts } = opts;
+  const open = expanded.has(refId);
+  const more = isProposed ? 0 : degree - (drawnCounts.get(refId) ?? 0);
+  let hasCommittedChildren = false;
+  if (!isProposed && !isPreview && open) {
+    for (const q of placed.values()) {
+      if (q.from === refId) {
+        hasCommittedChildren = true;
+        break;
+      }
+    }
+  }
+  const canFold = !isProposed && !isPreview && open && hasCommittedChildren;
+  const showToggle = !isProposed && !isPreview && (canFold || (!open && more > 0));
+  return { more, canFold, showToggle };
+}
+
+export interface HoverController {
+  current(): string | null;
+  start(nodeId: string): void;
+  end(nodeId: string): void;
+  reset(): void;
+}
+
+/**
+ * Idempotent, pointer-verified hover state machine for `NodeGraph`.
+ * - Re-entering the already-hovered node is a no-op (never cancels or restarts
+ *   the preview timer).
+ * - Leaving waits `leaveDelayMs` and checks `isPointerOver(nodeId)` before
+ *   clearing hover or cancelling a pending preview fetch, ignoring synthetic
+ *   `mouseleave` events fired while the pointer is still over the card.
+ */
+export function createHoverController(opts: {
+  fetchDelayMs: number;
+  leaveDelayMs: number;
+  shouldPreview: (nodeId: string) => boolean;
+  isPreviewActive: (nodeId: string) => boolean;
+  isPointerOver: (nodeId: string) => boolean;
+  onHoverChange: (nodeId: string | null) => void;
+  onRequestPreview: (nodeId: string) => void;
+  onClearPreview: (nodeId?: string) => void;
+}): HoverController {
+  let hovered: string | null = null;
+  let fetchTimer: ReturnType<typeof setTimeout> | null = null;
+  let leaveTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearFetchTimer = () => {
+    if (fetchTimer !== null) {
+      clearTimeout(fetchTimer);
+      fetchTimer = null;
+    }
+  };
+  const clearLeaveTimer = () => {
+    if (leaveTimer !== null) {
+      clearTimeout(leaveTimer);
+      leaveTimer = null;
+    }
+  };
+
+  return {
+    current: () => hovered,
+    start(nodeId: string) {
+      clearLeaveTimer();
+      const canPreview = opts.shouldPreview(nodeId);
+      if (hovered === nodeId) {
+        if (!canPreview || fetchTimer !== null || opts.isPreviewActive(nodeId)) {
+          return;
+        }
+      }
+      clearFetchTimer();
+      hovered = nodeId;
+      opts.onHoverChange(nodeId);
+      if (!canPreview) {
+        opts.onClearPreview();
+        return;
+      }
+      fetchTimer = setTimeout(() => {
+        fetchTimer = null;
+        if (hovered !== nodeId || !opts.shouldPreview(nodeId)) return;
+        opts.onRequestPreview(nodeId);
+      }, opts.fetchDelayMs);
+    },
+    end(nodeId: string) {
+      if (hovered !== nodeId) return;
+      clearLeaveTimer();
+      leaveTimer = setTimeout(() => {
+        leaveTimer = null;
+        if (hovered !== nodeId) return;
+        if (opts.isPointerOver(nodeId)) return;
+        clearFetchTimer();
+        hovered = null;
+        opts.onHoverChange(null);
+        opts.onClearPreview(nodeId);
+      }, opts.leaveDelayMs);
+    },
+    reset() {
+      clearFetchTimer();
+      clearLeaveTimer();
+      hovered = null;
+    },
+  };
 }

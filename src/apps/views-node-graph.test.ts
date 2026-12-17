@@ -11,7 +11,10 @@ import {
 } from "./views/src/lib/node-graph-filter.js";
 import {
   columnForNeighbor,
+  computeCardToggleState,
   computeFocusHighlight,
+  countCommittedDrawnEdges,
+  createHoverController,
   DEFAULT_GROUP_LIMIT,
   DEFAULT_MAX_NODES,
   DEFAULT_MIN_LAYERS,
@@ -902,6 +905,195 @@ describe("NodeGraph hover preview and focus highlighting", () => {
     assert.ok(hl.linkedLaneIds.has(previewColNeg1[0]!.id));
     assert.ok(hl.linkedNodeIds.has("call-2"));
     assert.ok(hl.linkedNodeIds.has("child-1"));
+  });
+
+  it("keeps card toggle counts strictly committed-only during hover preview", () => {
+    const basePlaced = new Map<string, LayoutNodeInput>([
+      ["job", { ref_id: "job", node_type: "Concept", name: "Job", degree: 1, col: 0 }],
+      ["step", { ref_id: "step", node_type: "StrutWorkflowStep", name: "job", degree: 3, from: "job", col: 1, edgeType: "FIRST_STEP" }],
+    ]);
+    const baseLinks = new Map<string, GraphLink>([
+      ["job|FIRST_STEP|step", { source: "job", target: "step", type: "FIRST_STEP" }],
+    ]);
+    const expanded = new Set<string>(["job"]);
+
+    // Before hover preview: step has degree 3, 1 committed edge -> more = 2, showToggle = true.
+    const committedDrawn = countCommittedDrawnEdges(basePlaced, baseLinks);
+    const before = computeCardToggleState({
+      refId: "step",
+      degree: 3,
+      isProposed: false,
+      isPreview: false,
+      expanded,
+      placed: basePlaced,
+      drawnCounts: committedDrawn,
+    });
+    assert.deepEqual(before, { more: 2, canFold: false, showToggle: true });
+
+    // During hover preview: mergeNeighborExpansion adds 2 temporary links for step.
+    const around: NeighborRecord[] = [
+      { ref_id: "next-1", node_type: "StrutWorkflowStep", name: "next-1", edge_type: "NEXT_STEP", direction: "forward", edges: { NEXT_STEP: 1 } },
+      { ref_id: "next-2", node_type: "StrutWorkflowStep", name: "next-2", edge_type: "NEXT_STEP", direction: "forward", edges: { NEXT_STEP: 1 } },
+    ];
+    const effective = mergeNeighborExpansion({
+      nodeId: "step",
+      around,
+      placed: basePlaced,
+      links: baseLinks,
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+    });
+    assert.equal(effective.links.size, 3);
+
+    // Computing toggle state from committed `(basePlaced, baseLinks)` keeps the toggle button stable.
+    const duringPreview = computeCardToggleState({
+      refId: "step",
+      degree: 3,
+      isProposed: false,
+      isPreview: false,
+      expanded,
+      placed: basePlaced,
+      drawnCounts: countCommittedDrawnEdges(basePlaced, baseLinks),
+    });
+    assert.deepEqual(duringPreview, { more: 2, canFold: false, showToggle: true });
+
+    // Preview cards themselves never render a toggle button.
+    const previewCard = computeCardToggleState({
+      refId: "next-1",
+      degree: 1,
+      isProposed: false,
+      isPreview: true,
+      expanded,
+      placed: basePlaced,
+      drawnCounts: committedDrawn,
+    });
+    assert.equal(previewCard.showToggle, false);
+  });
+
+  it("places hover preview lanes clear of manually dragged lanes", () => {
+    const basePlaced = new Map<string, LayoutNodeInput>([
+      ["root", { ref_id: "root", node_type: "Concept", name: "Root", degree: 2, col: 0 }],
+      ["parent", { ref_id: "parent", node_type: "Concept", name: "Parent", degree: 2, from: "root", col: -1, edgeType: "PARENT_OF" }],
+      ["child", { ref_id: "child", node_type: "Concept", name: "Child", degree: 3, from: "root", col: 1, edgeType: "PARENT_OF" }],
+    ]);
+    const baseLinks = new Map<string, GraphLink>([
+      ["parent|PARENT_OF|root", { source: "parent", target: "root", type: "PARENT_OF" }],
+      ["root|PARENT_OF|child", { source: "root", target: "child", type: "PARENT_OF" }],
+    ]);
+    const baseLayout = layoutSwimlanes({
+      rootId: "root",
+      nodes: basePlaced.values(),
+      links: baseLinks.values(),
+    });
+
+    const parentLane = baseLayout.lanes.find((l) => l.col === -1)!;
+    const childLane = baseLayout.lanes.find((l) => l.col === 1)!;
+
+    // Previewing "child" (col 1) adds an incoming preview in col 0 and an outgoing preview in col 2.
+    const around: NeighborRecord[] = [
+      { ref_id: "inc-1", node_type: "Claim", name: "Claim 1", edge_type: "ABOUT", direction: "reverse", edges: { ABOUT: 1 } },
+      { ref_id: "out-1", node_type: "Concept", name: "Grandchild", edge_type: "PARENT_OF", direction: "forward", edges: { PARENT_OF: 1 } },
+    ];
+    const merged = mergeNeighborExpansion({
+      nodeId: "child",
+      around,
+      placed: basePlaced,
+      links: baseLinks,
+      degreeOf: (e) => Object.values(e ?? {}).reduce((a, b) => a + b, 0),
+    });
+    const previewNodes = [...merged.addedNodeIds].map((id) => merged.placed.get(id)!);
+    const previewLinks = [...merged.addedLinkKeys].map((k) => merged.links.get(k)!);
+
+    // Drag root far down (col 0) and drag parentLane horizontally into col 2 where out-1 wants to spawn.
+    const col2Preview = layoutHoverPreview(baseLayout, { focusNodeId: "child", previewNodes, previewLinks });
+    const defaultCol2Lane = col2Preview.lanes.find((l) => l.groupKey.startsWith("preview:") && l.col === 2)!;
+
+    const manualPositions = new Map<string, { x: number; y: number }>([
+      ["root", { x: baseLayout.center!.x, y: 500 }],
+      [parentLane.id, { x: defaultCol2Lane.x, y: 400 }],
+      [childLane.id, { x: childLane.x, y: 120 }],
+    ]);
+
+    const overlay = layoutHoverPreview(baseLayout, {
+      focusNodeId: "child",
+      previewNodes,
+      previewLinks,
+      manualPositions,
+    });
+
+    const previewCol0 = overlay.lanes.find((l) => l.groupKey.startsWith("preview:") && l.col === 0)!;
+    const previewCol2 = overlay.lanes.find((l) => l.groupKey.startsWith("preview:") && l.col === 2)!;
+
+    assert.ok(
+      previewCol0.y >= 500 + baseLayout.center!.height + LANE_GAP,
+      `col 0 preview lane (y=${previewCol0.y}) must sit below dragged root (bottom=${500 + baseLayout.center!.height})`,
+    );
+    assert.ok(
+      previewCol2.y >= 400 + parentLane.height + LANE_GAP,
+      `col 2 preview lane (y=${previewCol2.y}) must sit below lane dragged into col 2 (bottom=${400 + parentLane.height})`,
+    );
+  });
+
+  it("hover controller is idempotent on re-entry and verifies pointer leave before clearing", async () => {
+    const hoverChanges: Array<string | null> = [];
+    const previewRequests: string[] = [];
+    const previewClears: Array<string | undefined> = [];
+    let pointerOver: string | null = "node-a";
+    let activePreview: string | null = null;
+    const expanded = new Set<string>(["node-b"]);
+
+    const ctrl = createHoverController({
+      fetchDelayMs: 20,
+      leaveDelayMs: 15,
+      shouldPreview: (id) => !expanded.has(id),
+      isPreviewActive: (id) => activePreview === id,
+      isPointerOver: (id) => pointerOver === id,
+      onHoverChange: (id) => hoverChanges.push(id),
+      onRequestPreview: (id) => {
+        previewRequests.push(id);
+        activePreview = id;
+      },
+      onClearPreview: (id) => {
+        previewClears.push(id);
+        if (!id || activePreview === id) activePreview = null;
+      },
+    });
+
+    // Entering node-a twice while timer is pending is idempotent.
+    ctrl.start("node-a");
+    ctrl.start("node-a");
+    assert.deepEqual(hoverChanges, ["node-a"]);
+
+    // A synthetic mouseleave while pointer is still over node-a does not cancel the pending preview or clear hover.
+    ctrl.end("node-a");
+    await new Promise((r) => setTimeout(r, 35));
+    assert.equal(ctrl.current(), "node-a");
+    assert.deepEqual(previewRequests, ["node-a"]);
+    assert.deepEqual(previewClears, []);
+
+    // Re-entering node-a once preview is active is also a no-op.
+    ctrl.start("node-a");
+    await new Promise((r) => setTimeout(r, 30));
+    assert.deepEqual(previewRequests, ["node-a"]);
+
+    // Moving directly to already-expanded node-b clears node-a's preview and switches hover to node-b.
+    pointerOver = "node-b";
+    ctrl.start("node-b");
+    assert.equal(ctrl.current(), "node-b");
+    assert.equal(activePreview, null);
+
+    // A stale end("node-a") does not disturb node-b.
+    ctrl.end("node-a");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(ctrl.current(), "node-b");
+
+    // Actually leaving node-b (pointerOver = null) clears hover after leaveDelayMs.
+    pointerOver = null;
+    ctrl.end("node-b");
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(ctrl.current(), null);
+    assert.equal(hoverChanges.at(-1), null);
+
+    ctrl.reset();
   });
 });
 

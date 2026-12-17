@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { BaseEdge, EdgeLabelRenderer, getStraightPath, useInternalNode, type Edge, type EdgeProps, type InternalNode } from "@xyflow/react";
 import { edgeArrowBadgeOnLine, type EdgeArrowBadge } from "../lib/node-graph-layout";
 
@@ -6,7 +7,7 @@ interface FloatingEdgeData extends Record<string, unknown> {
 }
 
 /** Circular directional chevron badge placed along an edge line and rotated to its tangent. */
-export function EdgeDirectionCircle({
+export const EdgeDirectionCircle = memo(function EdgeDirectionCircle({
   badge,
   color,
   edgeType,
@@ -42,7 +43,7 @@ export function EdgeDirectionCircle({
       />
     </g>
   );
-}
+});
 
 /** Where the line from `a`'s centre towards `b`'s centre leaves `a`'s box. */
 function border(a: InternalNode, b: InternalNode): { x: number; y: number } {
@@ -65,7 +66,7 @@ function border(a: InternalNode, b: InternalNode): { x: number; y: number } {
  * other — nodes placed round a ring never meet top-to-bottom, so a
  * handle-to-handle edge loops round them.
  */
-export function FloatingEdge({ id, source, target, style, label, data }: EdgeProps<Edge<FloatingEdgeData>>) {
+export const FloatingEdge = memo(function FloatingEdge({ id, source, target, style, label, data }: EdgeProps<Edge<FloatingEdgeData>>) {
   const s = useInternalNode(source);
   const t = useInternalNode(target);
   if (!s || !t) return null;
@@ -91,12 +92,12 @@ export function FloatingEdge({ id, source, target, style, label, data }: EdgePro
   const edgeOpacity = typeof style?.opacity === "number" ? style.opacity : undefined;
   return (
     <>
-      <BaseEdge id={id} path={path} {...(style ? { style } : {})} />
+      <BaseEdge id={id} path={path} interactionWidth={0} {...(style ? { style } : {})} />
       <EdgeDirectionCircle badge={badge} color={color} edgeType={text} radius={8} opacity={edgeOpacity} />
       {text ? (
         <EdgeLabelRenderer>
           <span
-            className="nodrag nopan absolute rounded bg-background px-1 text-[10px] text-muted-foreground"
+            className="nodrag nopan pointer-events-none absolute rounded bg-background px-1 text-[10px] text-muted-foreground"
             style={{
               transform: `translate(-50%, -50%) translate(${lx}px, ${ly}px)`,
               opacity: edgeOpacity,
@@ -108,4 +109,4 @@ export function FloatingEdge({ id, source, target, style, label, data }: EdgePro
       ) : null}
     </>
   );
-}
+});
