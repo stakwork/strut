@@ -39,6 +39,10 @@
  * is their live version again. The package that answers `human` here reads
  * one peer's pages with it (`list`, bound by its fence as
  * `ctx.services.peerPages`), so the customer whose page it is can be told.
+ *
+ * That package also puts a page of theirs in the public view (`show`), when
+ * the customer's app declares its work: their box cannot edit ours, so
+ * without it a person had to add each page here by hand.
  */
 import { mkdir, mkdtemp, open, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -100,16 +104,31 @@ export interface PeerPageListed {
   failed?: CopyFailure;
 }
 
+/** A linked box's page put in the public view (`show`): its name here, and
+ *  whether this call added it (false: it was there already). */
+export interface PeerPageShown {
+  name: string;
+  added: boolean;
+}
+
 /** On the server's bag: one peer's pages here, for the package `pkg` if it
  *  answers `human` here (refused otherwise). The fence hands that package
- *  `PeerPagesRead`, bound to it, and takes this off every step's bag. */
-export interface PeerPagesReads {
+ *  `PeerPagesCapability`, bound to it, and takes this off every step's bag. */
+export interface PeerPagesDoor {
   list(pkg: string, peer: string): Promise<PeerPageListed[]>;
+  /** Puts `<peer>/<app>`, the page `app` on the linked box `peer`, in the
+   *  public view, so this box serves its workers a copy: what the customer's
+   *  own declaration of its work does (a linked box cannot edit this box's
+   *  view). Refused for a peer with no record here, and for a name that is
+   *  an app of this box no copy made. Copies nothing: the first worker who
+   *  opens it does. */
+  show(pkg: string, peer: string, app: string): Promise<PeerPageShown>;
 }
 
 /** `ctx.services.peerPages`, as the package that answers `human` holds it. */
-export interface PeerPagesRead {
+export interface PeerPagesCapability {
   list(peer: string): Promise<PeerPageListed[]>;
+  show(peer: string, app: string): Promise<PeerPageShown>;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

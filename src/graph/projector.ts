@@ -97,6 +97,7 @@ import type { NodeInput } from "./node-writer.js";
 import type { EdgeInput } from "./edge-writer.js";
 import { PREVIEW_MAX_CHARS, TEXT_MAX_CHARS, WORKFLOW_USAGE_FIELDS, getStrutSchema } from "./strut-schemas.js";
 import { PERSON_TYPE } from "./seed-types.js";
+import { waited } from "../pulse.js";
 
 /** Does this backend's ontology hold nodes of `type`? Every type where
  *  Strut's own types come from code (Neo4j: jarvis's meta-graph is open, and
@@ -698,10 +699,13 @@ function oneAtATime<T>(all: WeakMap<GraphBackend, Slots<T>>, backend: GraphBacke
   const inFlight = slots;
   const slot = inFlight.get(key);
   if (slot?.queued) return slot.queued;
+  const queued = performance.now();
   const next: Promise<T> = (slot?.tail ?? Promise.resolve())
     .catch(() => undefined)
     .then(() => {
       if (entry.queued === next) delete entry.queued;
+      // How long it waited behind the one before it (src/pulse.ts).
+      waited("projector", performance.now() - queued);
       return fn();
     });
   const entry: { tail: Promise<T>; queued?: Promise<T> } = { tail: next, queued: next };

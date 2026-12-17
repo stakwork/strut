@@ -72,6 +72,7 @@ import { guardedHttp as sharedGuardedHttp, type HostLookup } from "./guarded-htt
 import { assertRawQuery, carryScope } from "./graph/scope.js";
 import type { GraphBackend } from "./graph/backend.js";
 import type { Params, Row } from "./graph/engine.js";
+import { refused as budgetRefused, waited } from "./pulse.js";
 
 /** Public tool calls in flight on this server at once, by default. */
 export const PUBLIC_TOOL_CALLS_MAX_IN_FLIGHT = 20;
@@ -194,7 +195,12 @@ export function createPublicTools(o: PublicToolsOptions): PublicTools {
   // call are one step, so twenty calls in one second stay inside the cap.
   let serial: Promise<unknown> = Promise.resolve();
   const oneAtATime = <T>(fn: () => Promise<T>): Promise<T> => {
-    const p = serial.then(fn, fn);
+    const queued = performance.now();
+    const go = () => {
+      waited("public-tools", performance.now() - queued);
+      return fn();
+    };
+    const p = serial.then(go, go);
     serial = p.catch(() => undefined);
     return p;
   };
@@ -206,9 +212,11 @@ export function createPublicTools(o: PublicToolsOptions): PublicTools {
       let mine = 0;
       for (const f of flights.values()) if (f.address === address) mine++;
       if (mine >= perAddress) {
+        budgetRefused("public-tools.address");
         return { ok: false, answer: { status: 429, body: { error: `too many public tool calls in flight from this address (${perAddress}) — try again when one answers` }, headers: { "retry-after": "5" } } };
       }
       if (flights.size >= max) {
+        budgetRefused("public-tools.full");
         return { ok: false, answer: { status: 429, body: { error: `too many public tool calls in flight on this server (${max}) — try again shortly` }, headers: { "retry-after": "5" } } };
       }
       // The call's cap, as a run's (§7): its `capUsd` and what is left of
@@ -225,6 +233,7 @@ export function createPublicTools(o: PublicToolsOptions): PublicTools {
           return { ok: false, answer: { status: 503, body: { error: "the ledger cannot be read just now — try again shortly" }, headers: { "retry-after": "30" } } };
         }
         if (today >= daily) {
+          budgetRefused("item.day");
           return {
             ok: false,
             answer: {
@@ -518,7 +527,7 @@ async function readOnlyRows(g: GraphBackend, cypher: string, params: Params = {}
     }
   }
   const { txRows } = await import("./graph/bolt.js");
-  return g.bolt.read((tx) => txRows(tx, cypher, params));
+  return g.bolt.read((tx) => txRows(tx, cypher, params, g.bolt));
 }
 
 /**

@@ -53,7 +53,7 @@ the LadybugDB engine (plans/ladybug-backend.md, ruling 6 as amended 2026-10-28: 
 
 ### `src/graph/bolt.ts`
 
-neo4j-driver wrapper (`Neo4jConfig`); int() for Integer writes (plain JS numbers write as FLOAT)
+neo4j-driver wrapper (`Neo4jConfig`); int() for Integer writes (plain JS numbers write as FLOAT). `run` and `txRows` time every statement for the pulse (src/pulse.ts, docs/server.md); `explain` answers a statement's plan operators (`EXPLAIN`, nothing runs), which the pulse asks of a slow one — `txRows` takes the `Bolt` to explain through (the Neo4j engine's transactions and the search reader pass theirs). On a LadybugDB file the same timing wraps every connection's statements (`timed` in ladybug/db.ts; a slow READ is EXPLAINed on the read connection, never a write) and the write queue reports its waits as `ladybug-writes`
 
 ### `src/graph/deletion.ts`
 

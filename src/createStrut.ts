@@ -138,6 +138,7 @@ import { llmSummarizer } from "./apps/summary.js";
 import { appErrors, appManifests, createApps, watchAppWrites, type AppsCapability, type AppPublishOptions, type AppPublishResult } from "./apps/apps.js";
 import { fileAppGrants } from "./apps/grants.js";
 import { createAppMonitor, type AppCallStatus, type AppMonitor } from "./apps/monitor.js";
+import { pulse, waited } from "./pulse.js";
 import { seedViewsApp } from "./apps/views-seed.js";
 import { createAppDatabases } from "./apps/data.js";
 import { RETIRED_APP, seedJamieApp } from "./apps/jamie-seed.js";
@@ -151,7 +152,7 @@ import { boxWorkerPage, TASKS_APP } from "./apps/tasks-link.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
-import { createPeerPages, type PeerPagesReads } from "./apps/peer-pages.js";
+import { createPeerPages, type PeerPagesDoor } from "./apps/peer-pages.js";
 import { DOCUMENT_FILE, readBuildInfo, withFileLinks, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
 import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, readCapped, unpackZip } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
@@ -2635,16 +2636,36 @@ export async function createStrut<TServices = unknown>(
     apps,
     worker: () => humanProvider?.package,
   });
-  // What the package that answers `human` reads of one peer's pages here:
-  // each one's last failed copy, so the customer whose page it is is told.
-  // On the server's bag; the fence hands that package `peerPages`, bound to
-  // it, and takes this off every package's bag (src/packages/fence.ts).
-  (services as Record<string, unknown>)["peerPageReads"] = {
+  // What the package that answers `human` reads of one peer's pages here
+  // (each one's last failed copy, so the customer whose page it is is told),
+  // and its door to put a page of theirs in the public view when their app
+  // declares its work. On the server's bag; the fence hands that package
+  // `peerPages`, bound to it, and takes this off every package's bag
+  // (src/packages/fence.ts).
+  const humanOnly = (pkg: string, what: string) => {
+    if (humanProvider?.package !== pkg) throw new Error(`peer_pages_fenced: ${pkg} does not answer the human step here, so it ${what}`);
+  };
+  (services as Record<string, unknown>)["peerPagesDoor"] = {
     async list(pkg, peer) {
-      if (humanProvider?.package !== pkg) throw new Error(`peer_pages_fenced: ${pkg} does not answer the human step here, so it reads no linked box's pages`);
+      humanOnly(pkg, "reads no linked box's pages");
       return peerPages.list(peer);
     },
-  } satisfies PeerPagesReads;
+    async show(pkg, peer, app) {
+      humanOnly(pkg, "puts no linked box's page in the public view");
+      if (!(await peersCap.list()).some((p) => p.id === peer)) throw new Error(`peer_unknown: this box has no link to "${peer}", so it serves no page of theirs`);
+      const name = `${peer}/${app}`;
+      const view = await publicSurface.get();
+      const listed = view.apps.find((a) => a.name === name);
+      if (listed?.peer === peer) return { name, added: false };
+      // A name that is an app of ours is ours: a page of theirs never takes
+      // it, as a copy never replaces it.
+      const here = await apps.manifestOf(name).catch(() => null);
+      if (listed || (here && !(await peerPages.of(name, here.version)))) throw new Error(`peer_page_taken: "${name}" is an app of this box, so ${peer}'s ${app} is not served under that name`);
+      const out = await savePublicView({ ...view, apps: [...view.apps, { name, peer }] }, {});
+      if (out.status !== 200) throw new Error(out.body.error ?? `the public view was not saved (${out.status})`);
+      return { name, added: true };
+    },
+  } satisfies PeerPagesDoor;
   // Journeys (plans/app-journeys.md, src/journeys/): `app/journey` plays an
   // app's journeys on a throwaway copy of this server, in its browser. On a
   // graph they are the app's claims (plans/journey-claims.md): the claims
@@ -3297,6 +3318,16 @@ export async function createStrut<TServices = unknown>(
   }
 
   const app = new Hono();
+  // Every request in the pulse (src/pulse.ts): in flight, its status class
+  // and its time — first, so the time is the whole of strut's.
+  app.use("*", async (c, next) => {
+    const end = pulse.httpStarted();
+    try {
+      await next();
+    } finally {
+      end(c.res.status);
+    }
+  });
   // `?key=` (below), a channel socket's `?ticket=` and a device's `?token=` never reach the log.
   app.use(logger((line, ...rest) => console.log(line.replace(/([?&](?:key|ticket|token)=)[^&\s]*/g, "$1…"), ...rest)));
   // gzip/br for a client that accepts it. A chat transcript is megabytes of
@@ -6416,7 +6447,10 @@ export async function createStrut<TServices = unknown>(
   // and makes the packages' schedules what they now ship (`syncSchedules`,
   // below, where the automations are made), and their `on:` (`syncOn`).
   const oneAtATime = <T>(fn: () => Promise<T>): Promise<T> => {
+    const queued = performance.now();
     const next = packageWrites.then(async () => {
+      // How long it waited behind the package writes before it (src/pulse.ts).
+      waited("package-writes", performance.now() - queued);
       try {
         return await fn();
       } finally {
@@ -13515,6 +13549,27 @@ export async function createStrut<TServices = unknown>(
     });
   });
 
+  // The pulse (src/pulse.ts, plans/scale-tests.md item 1): the box's health
+  // every second, the last ten minutes, from memory. Behind the gate like
+  // every route but `/health` itself: the key, a person's session or a
+  // peer's credential (a scale run on another strut polls it each second
+  // over its peer link). `since` (epoch ms): only the samples after it.
+  const unwatchPulse = pulse.watch({
+    dataDir,
+    runs: () => ({
+      inFlight: [...controllers.values()].filter((ctl) => ctl.state !== "paused").length,
+      public: publicRuns.inFlight(),
+      publicMax: publicRunsMax,
+      wakesPending: wakes.waiting(),
+    }),
+  });
+  app.get("/health/pulse", (c) => {
+    const raw = c.req.query("since");
+    const since = raw === undefined || raw === "" ? undefined : Number(raw);
+    if (since !== undefined && !Number.isFinite(since)) return c.json({ error: "since: epoch milliseconds, a number" }, 400);
+    return c.json({ samples: pulse.samples(since) });
+  });
+
   // ── Drain (src/drain.ts) ─────────────────────────────────────────────────
 
   // What an updater or a backup turns on before it restarts this process:
@@ -13803,6 +13858,7 @@ export async function createStrut<TServices = unknown>(
     bootTimer = undefined;
     if (ledgerSweepTimer) clearInterval(ledgerSweepTimer);
     ledgerSweepTimer = undefined;
+    unwatchPulse();
     if (nodeFilesSweepTimer) clearInterval(nodeFilesSweepTimer);
     nodeFilesSweepTimer = undefined;
     await nodeFilesSwept;

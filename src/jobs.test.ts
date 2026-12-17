@@ -11,7 +11,7 @@ import { runWorkflow } from "./runner.js";
 import { MemoryRunStore } from "./store.js";
 import { fileArtifactsCapability, shellCapability, standardServices, type StrutCapabilities } from "./capabilities.js";
 import { readRunStart } from "./journal.js";
-import { deleteJobUpload, holdJob, jobHolder, jobRoot, jobsCapability, listJobFiles, notifyJob, readJobRecord, releaseWith, saveJobUpload, setJobCallback, sweepJobs, touchJob, turnOf, JOB_WORKFLOWS } from "./jobs.js";
+import { deleteJobUpload, holdJob, jobHolder, jobRoot, jobsCapability, listJobFiles, notifyJob, readJobRecord, readJobUpdates, releaseWith, saveJobUpload, setJobCallback, sweepJobs, touchJob, turnOf, JOB_WORKFLOWS } from "./jobs.js";
 import { RunController } from "./run-control.js";
 import { artifactIdOf, artifactKind, jobFileUrl, liftedArtifacts, resolveArtifactRefs } from "./artifact-refs.js";
 import { productKind } from "@strut/kit/folds";
@@ -969,6 +969,33 @@ describe("jobs — over HTTP", () => {
         [["walkthrough", 1], ["evidence", "supported"], ["walkthrough", 3]],
         "frame 2 was replaced by frame 3, which moved behind the evidence",
       );
+    } finally {
+      server.close();
+    }
+  });
+
+  it("an agent's usage is the feed's alone: kept for a reader, never posted to the job's host", async () => {
+    const posts: any[] = [];
+    const server = createServer((req, res) => {
+      let body = "";
+      req.on("data", (d) => (body += d));
+      req.on("end", () => {
+        posts.push(JSON.parse(body));
+        res.writeHead(204).end();
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    try {
+      const root = jobRoot(tempDir, "j-usage");
+      await setJobCallback(root, `http://127.0.0.1:${(server.address() as { port: number }).port}/hook`);
+      const usage = { inputTokens: 5, cacheReadTokens: 900, cacheWriteTokens: 0, outputTokens: 40, totalTokens: 945 };
+      notifyJob(root, "j-usage", { kind: "usage", runId: "1000", id: "1000:job/agent", detail: usage });
+      notifyJob(root, "j-usage", { kind: "pod", id: "pod-1", state: "held" });
+      await until(() => posts.length === 1);
+      await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(posts.map((p) => p.kind), ["pod"], "the host hears the hold, never the token count");
+      const read = await readJobUpdates(root, "j-usage");
+      assert.deepEqual(read.updates.map((u) => [u.kind, u.detail]), [["usage", usage], ["pod", undefined]], "the feed keeps both");
     } finally {
       server.close();
     }

@@ -49,6 +49,12 @@ The name starts with the peer's id and a `/`. An admin adds it, as for any
 public app; a script does for now. Later a customer's `declare` (step 3 in
 stakwork/stakwork `customers.md`) can add it.
 
+Built 2026-12-17: the package that answers `human` adds it
+(`ctx.services.peerPages.show(peer, app)`), and stakwork/stakwork's
+`declare-work` calls it, so a page a customer's Jamie publishes reaches our
+workers with no hand edit here. An end-to-end test found the gap: a
+customer's page declared its work, and our box never served the page.
+
 ### 2. The copy
 
 When a worker opens the page (its public read or its document, or the
@@ -174,7 +180,6 @@ in its public view.
 
 ## Not in this slice
 
-- A package's own door to add a peer's page to the public view.
 - A page whose code imports another app of theirs (`import … from
   "<app>/…"`, plans/apps.md §3.4): the build here finds no such app, and
   the copy is refused, naming it. Its code needs that app, so it can't be

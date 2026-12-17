@@ -331,7 +331,9 @@ const OURS: Record<string, string> = {
   "steps/ask.ts": step("stak/work/ask", "", `return { status: "none" };`),
   "steps/settled.ts": step("stak/work/settled", "", `return { settled: false };`),
   // What it reads of a linked box's pages here.
-  "steps/pages.ts": step("stak/work/pages", 'effect: "read",', `return { pages: await ctx.services.peerPages?.list(cfg.peer) ?? null, reads: "peerPageReads" in ctx.services };`),
+  "steps/pages.ts": step("stak/work/pages", 'effect: "read",', `return { pages: await ctx.services.peerPages?.list(cfg.peer) ?? null, reads: "peerPagesDoor" in ctx.services };`),
+  // What a customer's declaration of its work does: their page, in the public view.
+  "steps/show.ts": step("stak/work/show", 'effect: "write",', `return await ctx.services.peerPages.show(cfg.peer, cfg.app);`),
   ...Object.fromEntries(
     ["next", "me", "history"].map((job) => [`steps/${job}.ts`, step(`stak/work/${job}`, "worker: true,", `return { job: ${JSON.stringify(job)}, actor: ctx.actor ?? null, app: ctx.app ?? null };`)]),
   ),
@@ -340,7 +342,7 @@ const OURS: Record<string, string> = {
 /** Another package of ours, which does not answer `human`. */
 const OTHER: Record<string, string> = {
   "strut.yaml": "package: else/look\nversion: 0.1.0\n",
-  "steps/pages.ts": step("else/look/pages", 'effect: "read",', `return { peerPages: "peerPages" in ctx.services, reads: "peerPageReads" in ctx.services };`),
+  "steps/pages.ts": step("else/look/pages", 'effect: "read",', `return { peerPages: "peerPages" in ctx.services, reads: "peerPagesDoor" in ctx.services };`),
 };
 
 /** Their page: a work page on their worker package, with a step and a workflow of its own. */
@@ -599,6 +601,37 @@ describe("a linked box's work page, served to a worker here", () => {
       { name: "bco/ledger", app: "ledger" },
       { name: "bco/scan", app: "scan" },
     ]);
+  });
+
+  it("the package that answers human puts a linked box's page in the public view, once, for a linked box alone, and never under a name of ours", async () => {
+    const theirReq = (path: string, init: RequestInit = {}) => there.app.request(`http://theirs.test${path}`, init);
+    const published = await theirReq("/apps", { method: "POST", headers: auth, body: JSON.stringify({ name: "intake", files: { "app.yaml": "title: Intake\n", "src/App.tsx": "export default function App() { return <p>intake</p>; }\n" } }) });
+    assert.equal(published.status, 201, await published.clone().text());
+    const show = async (config: Record<string, unknown>) => {
+      const res = await req("/steps/stak/work/show/run", { method: "POST", headers: auth, body: JSON.stringify({ config }) });
+      return (await res.json()) as { status: string; output?: any; error?: { message?: string } };
+    };
+    const view = async () => ((await (await req("/public-view", { headers: auth })).json()) as { surface: { apps: Array<{ name: string; peer?: string }> } }).surface.apps;
+    const before = await view();
+
+    const shown = await show({ peer: "bco", app: "intake" });
+    assert.equal(shown.status, "success", JSON.stringify(shown.error));
+    assert.deepEqual(shown.output, { name: "bco/intake", added: true });
+    assert.deepEqual(await view(), [...before, { name: "bco/intake", peer: "bco" }]);
+    // Declared again: nothing changes.
+    assert.deepEqual((await show({ peer: "bco", app: "intake" })).output, { name: "bco/intake", added: false });
+    assert.deepEqual(await view(), [...before, { name: "bco/intake", peer: "bco" }]);
+    // The first worker who opens it gets the copy.
+    const info = await req("/public/apps/bco/intake");
+    assert.equal(info.status, 200, await info.clone().text());
+
+    // A box this one has no link to: refused.
+    assert.match((await show({ peer: "nobody", app: "intake" })).error?.message ?? "", /^peer_unknown:/);
+    // A name that is an app of ours no copy made: refused, and the view is as it was.
+    const ours = await req("/apps", { method: "POST", headers: auth, body: JSON.stringify({ name: "bco/mine", files: { "app.yaml": "title: Mine\n", "src/App.tsx": "export default function App() { return <p>mine</p>; }\n" } }) });
+    assert.equal(ours.status, 201, await ours.clone().text());
+    assert.match((await show({ peer: "bco", app: "mine" })).error?.message ?? "", /^peer_page_taken: "bco\/mine" is an app of this box/);
+    assert.deepEqual(await view(), [...before, { name: "bco/intake", peer: "bco" }]);
   });
 
   it("their box down: the page and its worker calls still work here, and only the relayed calls fail", async () => {
