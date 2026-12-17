@@ -43,6 +43,9 @@ Afterwards everything the test people did is cleared, and nobody was paid.
    protect and no copy box is needed (a copy would also carry the treasury's
    seed and every outside token). First target: dev.stadeum.ai.
 6. **Test people are never paid, and what they did is cleared after.**
+7. **A package clears its own data** (2026-12-17). It names a cleanup step
+   in its manifest, and strut calls it with the test's people when the test
+   is deleted.
 
 ## What is there today
 
@@ -172,7 +175,8 @@ are ordinary (`p256:…`); the test lists them.
   apps, workflows and pages are untouched.
 - **A package's own data** (its SQLite under the data root) is the package's
   to clear: a package names a step in its manifest that strut calls with the
-  test's people when the test is deleted (open question 1).
+  test's people when the test is deleted (ruling 7). A package that names
+  none keeps its data, and the test's result says which packages those were.
 
 Where: `src/tests.ts` (the record, the check), the payer's doors, the
 cleanup; docs/security.md and docs/payments.md.
@@ -253,11 +257,9 @@ Where: `src/concepts/`; docs/knowledge.md.
 
 ## Open questions
 
-1. **A package's own data at cleanup.** The package names a step strut calls
-   with the test's people (proposed), or something else?
-2. **The apps' real model calls.** 960 people means 960 times each journey's
+1. **The apps' real model calls.** 960 people means 960 times each journey's
    model cost, on the target's keys. Jamie states the estimate (journeys
    already count a play's cost); is that enough, or should test people's
    model calls be answered from the recordings?
-3. **Who may read the pulse.** Any credential that passes the gate, or
+2. **Who may read the pulse.** Any credential that passes the gate, or
    admins and peers only?
