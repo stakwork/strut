@@ -1,7 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { StrutFetch } from "../browser/service.js";
-import { BLOB_MIN, CallRecorder, appName, callsLine, traceCalls, type RawCall } from "./calls.js";
+import { BLOB_MIN, CALLS_FILE, CallRecorder, appName, callsLine, traceCalls, type JourneyCalls, type RawCall } from "./calls.js";
+import type { Journey } from "./journey.js";
+import { keepCalls } from "./runner.js";
 
 const ACTOR = "p256:new-worker-0123456789";
 
@@ -109,5 +113,52 @@ describe("a journey play's calls", () => {
   it("says what a play cost the box in a line", () => {
     assert.equal(callsLine({ count: 42, bytes: 1_200_000 }), "42 calls, 1.2 MB");
     assert.equal(callsLine({ count: 1, bytes: 300 }), "1 call, 1 kB");
+  });
+});
+
+describe("keeping a play's calls never changes its verdict", () => {
+  const journey = { name: "scan-a-book" } as Journey;
+  const o = { app: "book-scanner", journey, dir: join(tmpdir(), "no-such-app-dir") };
+  /** A recorder that logged one answered launch. */
+  const launched = async (rec = new CallRecorder()) => {
+    const strut = fakeStrut({ "run/launch": { runId: "run-abcdef123456" } });
+    await rec.wrap(strut.fetch, "new-worker", ACTOR)(call("/mcp", 1, "run/launch", { workflow: "book-isbn-lookup" }), ACTOR);
+    return rec;
+  };
+
+  it("a file it cannot write leaves the play with no calls, said in the log, and no throw", async (t) => {
+    const warn = t.mock.method(console, "warn", () => undefined);
+    const kept = await keepCalls(
+      {
+        addFile: async () => {
+          throw new Error("no space left on device");
+        },
+      },
+      await launched(),
+      o,
+    );
+    assert.equal(kept, undefined);
+    assert.match(warn.mock.calls.map((c) => c.arguments.join(" ")).join("\n"), /book-scanner\/scan-a-book: its calls were not kept: no space left on device/);
+  });
+
+  it("waits for an answer still coming only so long, and keeps the calls that were answered", async () => {
+    const rec = await launched();
+    // An answer that never ends: a step still running when the play is over.
+    const stuck: StrutFetch = async () => new Response(new ReadableStream({ start: (c) => c.enqueue(new TextEncoder().encode("event: message\n")) }), { headers: { "content-type": "text/event-stream" } });
+    await rec.wrap(stuck, "new-worker", ACTOR)(call("/mcp", 2, "run/get", { runId: "run-abcdef123456", wait: 5000 }), ACTOR);
+    const files: Record<string, string> = {};
+    const kept = await keepCalls(
+      {
+        addFile: async (name, text) => {
+          files[name] = text;
+          return `/artifacts/run-1/walkthrough/${name}`;
+        },
+      },
+      rec,
+      o,
+      50,
+    );
+    assert.equal(kept?.count, 1);
+    assert.deepEqual((JSON.parse(files[CALLS_FILE]!) as JourneyCalls).calls.map((c) => c.type), ["run/launch"]);
   });
 });
