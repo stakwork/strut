@@ -279,6 +279,8 @@ export interface TurnDetails {
   cost?: number;
   /** Context window occupancy at the end of the agent's last model call. */
   context?: { used: number; limit: number };
+  /** Number of context compactions performed during the run. */
+  compactions?: number;
   /** Calls per tool. */
   tools?: Record<string, number>;
 }

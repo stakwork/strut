@@ -386,8 +386,13 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
           {unreadable && !asAdmin && <Notice tone={refused ? "warn" : "error"}>{refused ?? errorText(conv.error)}</Notice>}
           {session && !draft && !conv.view && !conv.error && <p className="text-sm text-muted-foreground">Loading…</p>}
           {conv.hasOlder && (
-            <button type="button" onClick={() => void conv.loadOlder()} className="self-center text-xs text-muted-foreground hover:text-foreground">
-              Earlier turns
+            <button
+              type="button"
+              disabled={conv.loadingOlder}
+              onClick={() => void conv.loadOlder()}
+              className="self-center text-xs text-muted-foreground hover:text-foreground disabled:opacity-60"
+            >
+              {conv.loadingOlder ? "Loading earlier turns…" : "Earlier turns"}
             </button>
           )}
           <ReadOnlyContext.Provider value={reading}>
@@ -481,6 +486,9 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
             runs={allDeliverables.runs}
             trace={traceRuns}
             traceTree={traceTree}
+            hasOlder={conv.hasOlder}
+            loadingOlder={conv.loadingOlder}
+            loadOlder={conv.loadOlder}
             expanded={panelExpanded}
             onExpandedChange={setPanelExpanded}
           />

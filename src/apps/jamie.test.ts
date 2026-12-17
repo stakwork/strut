@@ -464,6 +464,38 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(matchesTraceNode(tree[1]!, "all", "login bug"), false);
   });
 
+  it("conversationTraceTree preserves turn details.compactions and merges earlier paged turns in chronological order", () => {
+    const makeTurn = (turn: number, runId: string, compactions?: number): ConversationTurn => ({
+      turn,
+      workflow: "orchestrator",
+      runId,
+      at: new Date(Date.UTC(2026, 11, 17, 10, turn)).toISOString(),
+      status: "success",
+      prompt: `Prompt ${turn + 1}`,
+      proposals: [],
+      jobs: [],
+      details: {
+        startedAt: new Date(Date.UTC(2026, 11, 17, 10, turn)).toISOString(),
+        finishedAt: new Date(Date.UTC(2026, 11, 17, 10, turn, 5)).toISOString(),
+        durationMs: 5000,
+        tokens: 1000,
+        cost: 0.01,
+        ...(compactions ? { compactions } : {}),
+      },
+    });
+    const latestWindow = [makeTurn(30, "r31", 1), makeTurn(31, "r32")];
+    const initialTree = conversationTraceTree(latestWindow);
+    assert.equal(conversationTraceSummary(initialTree).turns, 2);
+    assert.equal(initialTree[0]!.turnData?.details?.compactions, 1);
+    assert.equal(initialTree[1]!.turnData?.details?.compactions, undefined);
+
+    // Prepending an earlier page keeps chronological turn ordering and updates summary totals.
+    const withOlder = conversationTraceTree([makeTurn(28, "r29"), makeTurn(29, "r30", 2), ...latestWindow]);
+    assert.deepEqual(withOlder.map((n) => n.run.turn), [29, 30, 31, 32]);
+    assert.equal(conversationTraceSummary(withOlder).turns, 4);
+    assert.equal(withOlder[1]!.turnData?.details?.compactions, 2);
+  });
+
   it("groupDeliverables: the artifacts index, a section per job under its title and one for Jamie's own, ordered by their newest", () => {
     const d = (title: string, job?: string, jobTitle?: string) => ({
       item: { artifact: { id: title, title }, ...(job ? { job } : {}) },

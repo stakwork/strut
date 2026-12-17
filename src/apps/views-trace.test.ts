@@ -7,7 +7,7 @@ import { createFixtureClient } from "./views/src/fixtures/client.js";
 import { WORKFLOW } from "./views/src/fixtures/runs.js";
 import { TRACE_EVENTS, TRACE_LIVE_RUN_ID, TRACE_RUN_ID } from "./views/src/fixtures/trace.js";
 import { conceptTooltip, harnessStepTooltip, parsePartialJson, turnSummaryLine, turnTooltip, unwrapReplyText } from "./views/src/components/agent-trace/tooltip.js";
-import { extractRunSetup, findActiveReplaySpan, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, timingPercent, type InspectorTarget } from "./views/src/components/agent-trace/timeline-model.js";
+import { extractRunSetup, findActiveReplaySpan, findFirstCompactionSpan, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, interleaveCompactions, timingPercent, type InspectorTarget } from "./views/src/components/agent-trace/timeline-model.js";
 import { deriveTelemetry, deriveWalkGraph, formatOverviewEntries, parsePayloadForOverview, popNavHistory, pushNavHistory } from "./views/src/components/agent-trace/inspector-model.js";
 
 describe("strut/views — AgentTrace", () => {
@@ -380,5 +380,46 @@ describe("strut/views — TraceTimeline model", () => {
     assert.ok(endSpan, "resolves an active span at run end");
     assert.ok(endSpan.id.startsWith(`${TRACE_RUN_ID}:`));
     assert.ok(endSpan.at <= (model.summary.endedAt ?? firstAt) + 1000);
+  });
+
+  it("interleaves compactions chronologically: open before prompt, step split between tool calls", () => {
+    const T = (sec: number) => new Date(Date.UTC(2026, 11, 17, 10, 0, sec)).toISOString();
+    const events: TraceEvent[] = [
+      { type: "run.start", path: "orchestrator", workflow: "orchestrator", ts: T(0) },
+      { type: "step.start", path: "orchestrator/turn", stepType: "agent", ts: T(1), input: { prompt: "Fix pagination" } },
+      { type: "step.start", path: "orchestrator/turn/001-compaction", stepType: "compaction", ts: T(2), input: { at: "open", messages: 32, tokens: 170_000 } },
+      { type: "step.end", path: "orchestrator/turn/001-compaction", stepType: "compaction", ts: T(3), output: "Open summary text", durationMs: 1000 },
+      { type: "step.start", path: "orchestrator/turn/002-bash", stepType: "tool:bash", ts: T(4), input: { command: "git status" } },
+      { type: "step.end", path: "orchestrator/turn/002-bash", stepType: "tool:bash", ts: T(5), output: "clean" },
+      { type: "step.start", path: "orchestrator/turn/003-bash", stepType: "tool:bash", ts: T(6), input: { command: "rg foo" } },
+      { type: "step.end", path: "orchestrator/turn/003-bash", stepType: "tool:bash", ts: T(7), output: "match" },
+      { type: "step.start", path: "orchestrator/turn/004-compaction", stepType: "compaction", ts: T(8), input: { at: "step", messages: 18, tokens: 181_000 } },
+      { type: "step.end", path: "orchestrator/turn/004-compaction", stepType: "compaction", ts: T(9), output: "Mid-turn summary text", durationMs: 950 },
+      { type: "step.start", path: "orchestrator/turn/005-bash", stepType: "tool:bash", ts: T(10), input: { command: "npm test" } },
+      { type: "step.end", path: "orchestrator/turn/005-bash", stepType: "tool:bash", ts: T(11), output: "ok" },
+      { type: "step.end", path: "orchestrator/turn", stepType: "agent", ts: T(12), output: { result: "Done" } },
+      { type: "run.end", path: "orchestrator", ts: T(13) },
+    ];
+    const model = foldAgentTrace(events);
+    const agent = model.agents[0]!;
+    const items = groupAgentRows(agent.rows, "r-comp", 0, agent.session.compactions, agent.session.path);
+
+    assert.deepEqual(
+      items.map((it) => (it.kind === "compaction" ? `compaction:${it.compaction.where}:${it.index}` : it.kind === "pill" ? `pill:${it.row.calls}` : it.kind)),
+      ["compaction:open:0", "prompt", "pill:2", "compaction:step:1", "pill:1", "response"],
+    );
+
+    // Fallback when afterCalls is absent: timestamp interleaving still splits the pill cleanly.
+    const withoutAfterCalls = agent.session.compactions!.map(({ afterCalls: _drop, ...rest }) => rest);
+    const byTime = interleaveCompactions(groupAgentRows(agent.rows, "r-comp"), withoutAfterCalls, agent.session.path, "r-comp");
+    assert.deepEqual(
+      byTime.map((it) => (it.kind === "compaction" ? `compaction:${it.compaction.where}:${it.index}` : it.kind === "pill" ? `pill:${it.row.calls}` : it.kind)),
+      ["compaction:open:0", "prompt", "pill:2", "compaction:step:1", "pill:1", "response"],
+    );
+
+    const hit = findFirstCompactionSpan(model, "r-comp");
+    assert.ok(hit);
+    assert.equal(hit.id, "r-comp:compaction:orchestrator/turn:0");
+    assert.equal(hit.compaction.summary, "Open summary text");
   });
 });

@@ -253,7 +253,7 @@ describe("foldAgentTrace — rows", () => {
     const { summary } = foldAgentTrace(ingest);
     assert.deepEqual(
       { ...summary, usage: summary.usage.totalTokens },
-      { agents: 2, subAgents: 1, nodes: 2, toolCalls: 5, modelCalls: 6, usage: 12 * 15, cost: 0.45, errors: 1, retries: 0, running: true, startedAt: Date.parse(T(1)) },
+      { agents: 2, subAgents: 1, nodes: 2, toolCalls: 5, modelCalls: 6, usage: 12 * 15, cost: 0.45, errors: 1, retries: 0, compactions: 0, running: true, startedAt: Date.parse(T(1)) },
     );
   });
 });
@@ -391,8 +391,8 @@ describe("foldAgentTrace — telemetry, compactions, harness steps, retries", ()
     assert.equal(s.reasoning, "high");
     assert.deepEqual(s.context, { used: 120000, limit: 200000 });
     assert.deepEqual(s.compactions, [
-      { at: Date.parse(T(3)), where: "step", messages: 42, tokens: 185000, durationMs: 1850 },
-      { at: Date.parse(T(6)), where: "step", messages: 50, tokens: 195000, durationMs: 1000, error: "rate limited" },
+      { at: Date.parse(T(3)), where: "step", messages: 42, tokens: 185000, afterCalls: 0, durationMs: 1850, summary: "summary" },
+      { at: Date.parse(T(6)), where: "step", messages: 50, tokens: 195000, afterCalls: 0, durationMs: 1000, error: "rate limited" },
     ]);
     // Compaction events are attached to the session, not duplicated in harnessSteps.
     assert.equal(m.harnessSteps.length, 0);
@@ -460,5 +460,36 @@ describe("foldAgentTrace — telemetry, compactions, harness steps, retries", ()
     assert.equal(m.sessions[0]!.errors, 0);
     assert.equal(m.summary.retries, 2);
     assert.equal(m.summary.errors, 0);
+  });
+
+  it("preserves compaction summary text, call position (afterCalls), and summary.compactions count", () => {
+    const events: TraceEvent[] = [
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { prompt: "Continue work" } },
+      { type: "step.start", path: `${WF}/a/001-compaction`, stepType: "compaction", ts: T(2), input: { at: "open", messages: 38, tokens: 175000 } },
+      { type: "step.end", path: `${WF}/a/001-compaction`, stepType: "compaction", ts: T(4), output: "## Summary\n- Working in `/workspaces/strut`\n- Next: fix trace", durationMs: 1800 },
+      { type: "step.start", path: `${WF}/a/002-bash`, stepType: "tool:bash", ts: T(5), input: { command: "ls" } },
+      { type: "step.end", path: `${WF}/a/002-bash`, stepType: "tool:bash", ts: T(6), output: "ok" },
+      { type: "step.start", path: `${WF}/a/003-compaction`, stepType: "compaction", ts: T(7), input: { at: "step", messages: 14, tokens: 182000 } },
+      { type: "step.end", path: `${WF}/a/003-compaction`, stepType: "compaction", ts: T(9), output: "Mid-turn summary after bash." },
+      { type: "step.start", path: `${WF}/a/004-bash`, stepType: "tool:bash", ts: T(10), input: { command: "npm test" } },
+      { type: "step.end", path: `${WF}/a/004-bash`, stepType: "tool:bash", ts: T(11), output: "pass" },
+      { type: "step.start", path: `${WF}/a/005-compaction`, stepType: "compaction", ts: T(12), input: { at: "step", messages: 16, tokens: 185000 } },
+      { type: "step.error", path: `${WF}/a/005-compaction`, stepType: "compaction", ts: T(13), error: { message: "timeout" } },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(15), output: { result: "All done" } },
+      { type: "run.end", path: WF, ts: T(16) },
+    ];
+    const m = foldAgentTrace(events);
+    const comps = m.sessions[0]!.compactions!;
+    assert.equal(comps.length, 3);
+    assert.equal(m.summary.compactions, 3);
+    assert.deepEqual(
+      comps.map((c) => ({ where: c.where, afterCalls: c.afterCalls, summary: c.summary, error: c.error, durationMs: c.durationMs })),
+      [
+        { where: "open", afterCalls: 0, summary: "## Summary\n- Working in `/workspaces/strut`\n- Next: fix trace", error: undefined, durationMs: 1800 },
+        { where: "step", afterCalls: 1, summary: "Mid-turn summary after bash.", error: undefined, durationMs: 2000 },
+        { where: "step", afterCalls: 2, summary: undefined, error: "timeout", durationMs: 1000 },
+      ],
+    );
   });
 });

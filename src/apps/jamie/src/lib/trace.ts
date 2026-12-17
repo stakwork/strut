@@ -478,6 +478,7 @@ export type TraceFilter = "all" | "errors" | "concepts" | "jobs";
 export interface LoadedRunMeta {
   errors: number;
   retries: number;
+  compactions?: number;
   model?: string;
   reasoning?: string;
 }

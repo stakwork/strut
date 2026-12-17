@@ -1,6 +1,6 @@
 // Pure data structures and derivation helpers for TraceTimeline.
 // No React or DOM — tested directly under node:test.
-import type { AccessedNode, AgentTraceModel, TraceHarnessStep, TraceRow, TraceSession, TraceStatus, TraceTurn } from "@strut/kit";
+import type { AccessedNode, AgentTraceModel, TraceCompaction, TraceHarnessStep, TraceRow, TraceSession, TraceStatus, TraceTurn } from "@strut/kit";
 
 export type TimelineFilter = "all" | "errors" | "concepts" | "jobs";
 
@@ -51,6 +51,7 @@ export type InspectorTarget =
       session?: TraceSession;
       turn?: TraceTurn;
       harnessStep?: TraceHarnessStep;
+      compaction?: TraceCompaction;
       runId?: string;
       workflow?: string;
     }
@@ -203,9 +204,144 @@ export type TimelineDisplayItem =
   | { kind: "response"; row: Extract<TraceRow, { kind: "response" }>; id: string }
   | { kind: "pill"; row: Extract<TraceRow, { kind: "pill" }>; id: string }
   | { kind: "walk"; rows: Array<Extract<TraceRow, { kind: "node" }>>; id: string; at: number | null }
+  | { kind: "compaction"; compaction: TraceCompaction; index: number; id: string }
   | { kind: "subagent"; row: Extract<TraceRow, { kind: "agent" }>; children: TimelineDisplayItem[]; id: string };
 
-export function groupAgentRows(rows: readonly TraceRow[], runId: string, baseDepth = 0): TimelineDisplayItem[] {
+function buildSplitPill(
+  turns: TraceTurn[],
+  base: Extract<TraceRow, { kind: "pill" }>,
+  runId: string,
+  open: boolean,
+): Extract<TimelineDisplayItem, { kind: "pill" }> {
+  const tally = new Map<string, number>();
+  let calls = 0;
+  let reasoning = 0;
+  let errors = 0;
+  for (const t of turns) {
+    if (t.kind === "call") {
+      calls++;
+      tally.set(t.tool ?? "unknown", (tally.get(t.tool ?? "unknown") ?? 0) + 1);
+    } else if (t.kind === "reasoning") reasoning++;
+    else if (t.kind === "result" && t.error) errors++;
+  }
+  const stamps = turns.map((t) => t.at).filter((x): x is number => x !== null);
+  const row: Extract<TraceRow, { kind: "pill" }> = {
+    kind: "pill",
+    depth: base.depth,
+    session: base.session,
+    at: turns[0]!.at,
+    from: turns[0]!.order,
+    to: turns[turns.length - 1]!.order,
+    calls,
+    reasoning,
+    mix: [...tally].map(([tool, count]) => ({ tool, count })).sort((a, b) => b.count - a.count),
+    durationMs: stamps.length >= 2 ? Math.max(...stamps) - Math.min(...stamps) : null,
+    errors,
+    turns,
+    open,
+  };
+  return { kind: "pill", row, id: `${runId}:pill:${base.session}:${row.from}` };
+}
+
+function turnIsBeforeCompaction(t: TraceTurn, c: TraceCompaction): boolean {
+  if (c.afterCalls !== undefined) return t.order <= 3 * c.afterCalls;
+  if (c.at !== null && t.at !== null) return t.at <= c.at;
+  return true;
+}
+
+function itemIsBeforeCompaction(item: TimelineDisplayItem, c: TraceCompaction): boolean {
+  if (item.kind === "prompt" || item.kind === "compaction") return true;
+  if (item.kind === "response") return false;
+  if (item.kind === "walk") {
+    if (c.afterCalls !== undefined) {
+      const maxOrder = Math.max(...item.rows.map((r) => r.order));
+      return maxOrder <= 3 * c.afterCalls;
+    }
+    if (c.at !== null && item.at !== null) return item.at <= c.at;
+    return true;
+  }
+  if (item.kind === "subagent") {
+    if (c.at !== null && item.row.at !== null) return item.row.at <= c.at;
+    return true;
+  }
+  return true;
+}
+
+/**
+ * Interleave a session's compactions chronologically into its display items:
+ * - `where: "open"` compactions sit at the start of the turn before the prompt
+ * - `where: "step"` compactions sit at their exact chronological point (by call
+ *   order `afterCalls` or timestamp `at`), splitting any straddling tool pill.
+ */
+export function interleaveCompactions(
+  items: readonly TimelineDisplayItem[],
+  compactions: readonly TraceCompaction[] | undefined,
+  sessionPath: string,
+  runId: string,
+): TimelineDisplayItem[] {
+  if (!compactions?.length) return [...items];
+  const result: TimelineDisplayItem[] = [...items];
+  let openInserted = 0;
+
+  compactions.forEach((c, index) => {
+    const compItem: TimelineDisplayItem = {
+      kind: "compaction",
+      compaction: c,
+      index,
+      id: `${runId}:compaction:${sessionPath}:${index}`,
+    };
+
+    if (c.where === "open") {
+      result.splice(openInserted, 0, compItem);
+      openInserted++;
+      return;
+    }
+
+    let placed = false;
+    for (let i = 0; i < result.length; i++) {
+      const cur = result[i]!;
+      if (cur.kind === "pill") {
+        const before: TraceTurn[] = [];
+        const after: TraceTurn[] = [];
+        for (const t of cur.row.turns) {
+          if (turnIsBeforeCompaction(t, c)) before.push(t);
+          else after.push(t);
+        }
+        if (before.length === 0) {
+          result.splice(i, 0, compItem);
+          placed = true;
+          break;
+        }
+        if (after.length > 0) {
+          const beforePill = buildSplitPill(before, cur.row, runId, false);
+          const afterPill = buildSplitPill(after, cur.row, runId, cur.row.open);
+          result.splice(i, 1, beforePill, compItem, afterPill);
+          placed = true;
+          break;
+        }
+        continue;
+      }
+
+      if (!itemIsBeforeCompaction(cur, c)) {
+        result.splice(i, 0, compItem);
+        placed = true;
+        break;
+      }
+    }
+
+    if (!placed) result.push(compItem);
+  });
+
+  return result;
+}
+
+export function groupAgentRows(
+  rows: readonly TraceRow[],
+  runId: string,
+  baseDepth = 0,
+  compactions?: readonly TraceCompaction[],
+  sessionPath?: string,
+): TimelineDisplayItem[] {
   const items: TimelineDisplayItem[] = [];
   let i = 0;
 
@@ -260,7 +396,39 @@ export function groupAgentRows(rows: readonly TraceRow[], runId: string, baseDep
     i++;
   }
 
+  if (compactions?.length) {
+    const resolvedSession = sessionPath ?? rows[0]?.session ?? "";
+    return interleaveCompactions(items, compactions, resolvedSession, runId);
+  }
   return items;
+}
+
+/** Find the first compaction span in a folded model so a Compacted badge can jump straight to it. */
+export function findFirstCompactionSpan(
+  model: AgentTraceModel,
+  runId: string,
+): { id: string; compaction: TraceCompaction; session: TraceSession } | null {
+  for (const agent of model.agents) {
+    const comps = agent.session.compactions ?? [];
+    if (comps.length > 0) {
+      return {
+        id: `${runId}:compaction:${agent.session.path}:0`,
+        compaction: comps[0]!,
+        session: agent.session,
+      };
+    }
+  }
+  for (const session of model.sessions) {
+    const comps = session.compactions ?? [];
+    if (comps.length > 0) {
+      return {
+        id: `${runId}:compaction:${session.path}:0`,
+        compaction: comps[0]!,
+        session,
+      };
+    }
+  }
+  return null;
 }
 
 /** Find the first failing step/turn/harness id in a folded model so an error/retry pill can jump straight to it. */

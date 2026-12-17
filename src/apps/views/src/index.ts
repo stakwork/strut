@@ -81,6 +81,8 @@ export {
 } from "./components/agent-trace/inspector-model";
 export {
   findActiveReplaySpan,
+  findFirstCompactionSpan,
+  interleaveCompactions,
   inspectorTargetKey,
   type ActiveReplaySpan,
 } from "./components/agent-trace/timeline-model";

@@ -737,6 +737,46 @@ function SpanBody({
     );
   }
 
+  if (target.compaction) {
+    const c = target.compaction;
+    const triggerLabel =
+      c.where === "open"
+        ? "Start of turn (before first model call)"
+        : c.where === "step"
+          ? "Mid-turn (between tool steps)"
+          : c.where;
+    const detailEntries: OverviewEntry[] = [
+      { key: "trigger", label: "Trigger", kind: "text", text: triggerLabel },
+      { key: "messages", label: "Messages Summarized", kind: "text", text: String(c.messages) },
+      { key: "tokens", label: "Context Size Before Compaction", kind: "text", text: `${fmtTokens(c.tokens)} tokens` },
+      ...(c.durationMs !== undefined
+        ? [{ key: "duration", label: "Duration", kind: "text" as const, text: fmtDuration(c.durationMs) }]
+        : []),
+    ];
+    const errorEntries = c.error ? formatOverviewEntries(c.error, "error") : [];
+
+    return (
+      <div className="flex flex-col gap-4" data-testid="inspector-span-body">
+        {telemetry && <TelemetryCard telemetry={telemetry} />}
+
+        <ReadableSection title="Compaction Details" entries={detailEntries} />
+
+        {c.error && <ReadableSection title="Error Details" entries={errorEntries} isError />}
+
+        {c.summary ? (
+          <section className="min-w-0" data-testid="inspector-compaction-summary">
+            <SectionHeading>Compaction Summary</SectionHeading>
+            <div className="rounded-lg border border-border/60 bg-muted/25 p-3">
+              <SafeMarkdown text={c.summary} />
+            </div>
+          </section>
+        ) : !c.error ? (
+          <p className="text-xs italic text-muted-foreground">No compaction summary text was recorded for this event.</p>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-4" data-testid="inspector-span-body">
       {telemetry && <TelemetryCard telemetry={telemetry} />}

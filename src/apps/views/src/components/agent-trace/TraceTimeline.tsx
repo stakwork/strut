@@ -14,7 +14,7 @@ import type { ReplayClock } from "../../lib/replay-clock";
 import { ConceptNodeIcon } from "../ConceptNodeIcon";
 import { AGENT_TRACE_INTERVAL_MS } from "./AgentTrace";
 import {
-  extractRunSetup, findActiveReplaySpan, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, timingPercent,
+  extractRunSetup, findActiveReplaySpan, findFirstCompactionSpan, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, timingPercent,
   type ActiveReplaySpan, type InjectedConcept, type InspectorTarget, type TimelineDisplayItem, type TimelineFilter, type TraceClaim, type TraceDeliverable, type TraceProposal,
 } from "./timeline-model";
 import { conceptTooltip, harnessStepTooltip, parsePartialJson, turnSummaryLine, turnTooltip, unwrapReplyText } from "./tooltip";
@@ -52,6 +52,8 @@ export interface TraceTimelineProps {
   onSelect?: (target: InspectorTarget) => void;
   /** Incremented when the parent wants to jump to the first failing step in this run. */
   jumpToErrorSignal?: number;
+  /** Incremented when the parent wants to jump to the first compaction event in this run. */
+  jumpToCompactionSignal?: number;
   /** Reports the folded model back to the parent once loaded. */
   onModelLoaded?: (model: AgentTraceModel) => void;
   /** Replay cursor (epoch ms) from RunGraph: highlights the active timeline row and scrolls it into view. */
@@ -222,6 +224,7 @@ export function TraceTimeline({
   selectedTarget,
   onSelect,
   jumpToErrorSignal = 0,
+  jumpToCompactionSignal = 0,
   onModelLoaded,
   cursor = null,
   clock,
@@ -300,7 +303,7 @@ export function TraceTimeline({
       }
     };
     for (const a of model?.agents ?? []) {
-      visit(groupAgentRows(a.rows, runId));
+      visit(groupAgentRows(a.rows, runId, 0, a.session.compactions, a.session.path));
     }
     return ids;
   }, [model, runId, setup]);
@@ -312,9 +315,28 @@ export function TraceTimeline({
     setOpenIds(expandAllOpen ? new Set(expandableIds) : new Set());
   }, [expandAllVersion, expandAllOpen, expandableIds]);
 
+  const compactionTarget = useCallback(
+    (c: TraceCompaction, idx: number, session: TraceSession): InspectorTarget => ({
+      kind: "span",
+      id: `${runId}:compaction:${session.path}:${idx}`,
+      title: "Context Compaction",
+      badge: "Harness",
+      status: c.error ? "error" : "success",
+      startedAt: c.at,
+      ...(c.durationMs !== undefined ? { durationMs: c.durationMs } : {}),
+      output: c,
+      compaction: c,
+      ...(c.error ? { error: c.error } : {}),
+      session,
+      runId,
+      workflow,
+    }),
+    [runId, workflow],
+  );
+
   // Jump to first error when parent signals (e.g. clicking the error/retry chip).
   const rootRef = useRef<HTMLDivElement>(null);
-  const lastJumpSignal = useRef(jumpToErrorSignal);
+  const lastJumpSignal = useRef(0);
   useEffect(() => {
     if (!jumpToErrorSignal || jumpToErrorSignal === lastJumpSignal.current || !model) return;
     lastJumpSignal.current = jumpToErrorSignal;
@@ -332,6 +354,19 @@ export function TraceTimeline({
       rootRef.current?.querySelector(`[data-span-id="${CSS.escape(hit.id)}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
     }, 40);
   }, [jumpToErrorSignal, model, onSelect, runId, workflow]);
+
+  // Jump to first compaction when parent signals (e.g. clicking the Compacted badge).
+  const lastCompactionJumpSignal = useRef(0);
+  useEffect(() => {
+    if (!jumpToCompactionSignal || jumpToCompactionSignal === lastCompactionJumpSignal.current || !model) return;
+    lastCompactionJumpSignal.current = jumpToCompactionSignal;
+    const hit = findFirstCompactionSpan(model, runId);
+    if (!hit) return;
+    onSelect?.(compactionTarget(hit.compaction, 0, hit.session));
+    setTimeout(() => {
+      rootRef.current?.querySelector(`[data-span-id="${CSS.escape(hit.id)}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 40);
+  }, [jumpToCompactionSignal, model, onSelect, runId, compactionTarget]);
 
   const sessionByPath = useMemo(() => new Map((model?.sessions ?? []).map((s) => [s.path, s])), [model]);
 
@@ -624,7 +659,7 @@ export function TraceTimeline({
     const isErr = Boolean(c.error);
     if (filter === "errors" && !isErr) return null;
     if (filter === "concepts") return null;
-    if (query && !matchesSearch(`compaction ${c.where} ${c.error ?? ""}`)) return null;
+    if (query && !matchesSearch(`compaction ${c.where} ${c.summary ?? ""} ${c.error ?? ""}`)) return null;
 
     const id = `${runId}:compaction:${session.path}:${idx}`;
     const isReplayActive = replayActiveId === id;
@@ -633,23 +668,9 @@ export function TraceTimeline({
         <button
           type="button"
           data-span-id={id}
+          data-testid="trace-compaction-row"
           data-replay-active={isReplayActive ? "true" : undefined}
-          onClick={() =>
-            onSelect?.({
-              kind: "span",
-              id,
-              title: "Context Compaction",
-              badge: "Harness",
-              status: isErr ? "error" : "success",
-              startedAt: c.at,
-              ...(c.durationMs !== undefined ? { durationMs: c.durationMs } : {}),
-              output: c,
-              ...(c.error ? { error: c.error } : {}),
-              session,
-              runId,
-              workflow,
-            })
-          }
+          onClick={() => onSelect?.(compactionTarget(c, idx, session))}
           title={`Context compaction (${c.where})\n${c.messages} messages · ${fmtTokens(c.tokens)} tokens`}
           className={cn(
             "relative flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-1.5 py-1 text-left transition-colors hover:border-border/80 hover:bg-background",
@@ -679,6 +700,9 @@ export function TraceTimeline({
   };
 
   const renderDisplayItem = (item: TimelineDisplayItem, parentSession: TraceSession): ReactNode => {
+    if (item.kind === "compaction") {
+      return renderCompactionRow(item.compaction, item.index, parentSession);
+    }
     if (item.kind === "prompt") {
       if (filter === "errors" || filter === "concepts") return null;
       if (query && !matchesSearch(item.row.text)) return null;
@@ -1058,7 +1082,7 @@ export function TraceTimeline({
         {preHarness.map(renderHarnessRow)}
 
         {model.agents.map((agent) => {
-          const items = groupAgentRows(agent.rows, runId);
+          const items = groupAgentRows(agent.rows, runId, 0, agent.session.compactions, agent.session.path);
           // Separate final response so nested Jobs (children) appear causally before the turn's Reply.
           const last = items[items.length - 1];
           const hasTrailingReply = last?.kind === "response" && !last.row.merge;
@@ -1069,7 +1093,6 @@ export function TraceTimeline({
           return (
             <div key={agent.session.path} className="flex flex-col gap-0.5">
               {bodyItems.map((it) => renderDisplayItem(it, agent.session))}
-              {(agent.session.compactions ?? []).map((c, idx) => renderCompactionRow(c, idx, agent.session))}
               {isLastAgent && children}
               {replyItem && renderDisplayItem(replyItem, agent.session)}
             </div>
