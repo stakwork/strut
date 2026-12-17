@@ -1409,7 +1409,7 @@ describe("jobs — the index (plans/job-index.md)", () => {
     const summary = (await store.getRunSummary("turn", r1))!;
     summary.stepCounts = { ...summary.stepCounts, "tool:bash": { success: 40, error: 2, lastAt: summary.finishedAt }, "tool:read": { success: 5, error: 0, lastAt: summary.finishedAt } };
     summary.totals = { modelCalls: 12, usage: { inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 1_200_000 }, cost: 3.4 };
-    const want = { startedAt: summary.startedAt, finishedAt: summary.finishedAt, durationMs: summary.durationMs, model: "anthropic/claude-sonnet-5-5", reasoning: "medium", modelCalls: 12, tokens: 1_200_000, cost: 3.4, tools: { bash: 42, read: 5 } };
+    const want = { startedAt: summary.startedAt, finishedAt: summary.finishedAt, durationMs: summary.durationMs, model: "anthropic/claude-sonnet-5-5", reasoning: "medium", modelCalls: 12, tokens: 1_200_000, usage: summary.totals.usage, cost: 3.4, tools: { bash: 42, read: 5 } };
     assert.deepEqual((await api("/jobs/j-d")).json.runs[0].details, want);
     assert.equal("details" in (await api("/jobs/j-d?threads=0")).json.runs[0], false, "no log read, no details");
     // job/get { concepts }, what Jamie's job card reads.
