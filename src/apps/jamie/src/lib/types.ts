@@ -346,6 +346,8 @@ export interface JobView {
   /** What the job keeps alive beyond a run (a pod), as its tool wrote it. */
   holds?: JobHold[];
   urls?: Record<string, string>;
+  /** Every file in its directory, relative to it: `plan.md` when it keeps a plan. */
+  files?: string[];
 }
 
 /** One of a job's holds (src/jobs.ts `JobHold`), the fields the card reads. */

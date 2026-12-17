@@ -1,6 +1,7 @@
 # Plans in the graph: `Plan` and `PlanStep`
 
-Status (2026-12-17): first cut built on `feature/plan-nodes`.
+Status (2026-12-17): first cut built (#1386); the chart on the plan's card
+built on `feature/plan-chart`.
 
 ## The ask
 
@@ -20,7 +21,7 @@ backfill may, later).
 ## Humans first
 
 `plan.md` is where agents work: long and complete. What a person sees, the
-Requirements card and the items (the chart that comes next), is short and in
+Requirements card and the chart of its items, is short and in
 plain words, holding only what the person would want to change or check. An
 item's title is a few words about what the person gets ("Order page", "A
 text for each order"), technical only when the request shows the person
@@ -95,9 +96,33 @@ the person's copy of the same list, and stays as it is.
 | the items block and "short, for the person" | `src/concepts/Plan.md` |
 | tests, both engines | `src/graph/plans.test.ts` |
 
+## The chart on the plan's card (built 2026-12-17)
+
+A plan job's card in Jamie draws the plan's items as a small chart under
+its title, so a person sees how the plan is going without reading
+`plan.md`: each item its title and a mark (done, running, started, not
+started, dropped struck through), an arrow from each item to the ones that
+come after it, a fork as two rows; the `later` items are one muted line,
+"Not yet: a, b". It fits a phone by scrolling sideways, opened at the first
+item not done. A tap on an item that has a job opens that job's card under
+the chart.
+
+| Delivers | Where |
+|---|---|
+| `readPlan`: a job's plan back from the graph, items with `after` and job ids | `src/graph/plans.ts` |
+| `job/plan { job }` → `{ title, items }`, null with no plan | `src/steps/lib/job/plan.ts` |
+| the layout: columns by the longest path, rows kept straight, implied arrows dropped | `kit/src/folds/plan-chart.ts` |
+| the drawing, with a line and a fork in the gallery | `src/apps/views/src/components/PlanChart.tsx`, `fixtures/plan.ts` |
+| on the card of a job whose files hold `plan.md` | `src/apps/jamie/src/components/JobCard.tsx` (`PlanItems`) |
+
+Read from the graph, which holds the plan a moment after the turn ends (the
+projector runs then): the card reads it again every few seconds for half a
+minute once a turn ends. "Running" comes from what Jamie already reads of
+the item's job (its card in the thread, or opened from the chart); the
+chart fetches no job for it.
+
 ## Next, not in this cut
 
-- The chart on the plan's card in Jamie, read from the graph.
 - A way to write a plan outside a plan job's turn (Claude Code, the
   orchestrator's small inline plans), and a backfill of `plans/` folders.
 - One plan replacing another; an item waiting on another plan's item; what

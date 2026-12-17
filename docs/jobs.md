@@ -211,7 +211,10 @@ index. A change in this area updates this file, not AGENTS.md.
   directory has a `plan.md` with an items block also gets its `Plan` and a
   `PlanStep` per item, written at the end of each top-level run the way
   the file says them then (plans/plan-nodes.md, src/graph/plans.ts): what
-  anyone searches to find a plan, its items, and the jobs that did them. Not
+  anyone searches to find a plan, its items, and the jobs that did them.
+  `job/plan { job }` reads it back as `{ title, items: [{ id, title, state,
+  after, jobs }] }` (null with no graph, or no plan), what Jamie's job card
+  draws as a chart. Not
   yet: `job` on chats, a jobs sidebar, continuing ANOTHER job's thread from
   inside a turn (its files are in the other directory; `session_busy:`).
   **Neither a turn nor a listing reads every record** (2026-11-19). A
