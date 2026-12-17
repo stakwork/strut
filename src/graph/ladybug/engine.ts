@@ -779,10 +779,10 @@ export class LadybugSchemas implements SchemaSource {
   async typesNamed(names: string[], tx?: GraphTx): Promise<NamedSchema[]> {
     return ontology.typesNamed(this.reader(tx), names);
   }
-  /** Every live Schema and edge rule: the reader's ontology. */
-  async ontology(): Promise<{ schemas: SchemaRow[]; edges: Array<{ edge: string; source: string; target: string }> }> {
+  /** Every live Schema and edge rule: the reader's ontology (all schemas when `includeDeleted`). */
+  async ontology(includeDeleted = false): Promise<{ schemas: SchemaRow[]; edges: Array<{ edge: string; source: string; target: string }> }> {
     const run = this.reader();
-    return { schemas: await ontology.schemaRows(run), edges: await ontology.edgeSchemaRows(run) };
+    return { schemas: await ontology.schemaRows(run, includeDeleted), edges: await ontology.edgeSchemaRows(run) };
   }
   async createSchema(flat: Record<string, unknown>, tx?: GraphTx): Promise<void> {
     await this.write(tx, (run, c) => ontology.createSchemaRow(run, c, flat));
@@ -792,6 +792,18 @@ export class LadybugSchemas implements SchemaSource {
   }
   async deleteSchema(type: string, tx?: GraphTx): Promise<void> {
     await this.write(tx, (run) => ontology.deleteSchemaRow(run, type));
+  }
+  async childSchemas(type: string, tx?: GraphTx): Promise<string[]> {
+    return ontology.childSchemaRows(this.reader(tx), type);
+  }
+  async schemaStats(type: string, tx?: GraphTx): Promise<{ live_nodes: number; deleted_nodes: number; edges: number }> {
+    return ontology.schemaRowStats(this.reader(tx), type);
+  }
+  async softDeleteSchema(type: string, now: number, tx?: GraphTx): Promise<{ ref_id: string | null; deleted_at: number; deleted_nodes: number; deleted_edges: number }> {
+    return this.write(tx, (run) => ontology.softDeleteSchemaRow(run, type, now));
+  }
+  async purgeSchema(type: string, tx?: GraphTx): Promise<{ ref_id: string | null; deleted_nodes: number; deleted_edges: number }> {
+    return this.write(tx, (run) => ontology.purgeSchemaRow(run, type));
   }
   async ensureChildOf(child: string, parent: string, ref_id: string, tx?: GraphTx): Promise<boolean | null> {
     return this.write(tx, (run, c) => ontology.ensureChildOf(run, c, child, parent, ref_id));

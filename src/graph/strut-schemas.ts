@@ -219,6 +219,9 @@ export const SCHEMA_CORE_PROPERTIES = new Set([
   // `find_by`: the fields the type's nodes are looked up by, each with an
   // index on Neo4j (schema-crud.ts `ensureFindIndexes`).
   "find_by",
+  // Soft-delete tombstone markers on `:Schema` nodes (`schema-crud.ts`).
+  "is_deleted",
+  "deleted_at",
 ]);
 
 /** Attribute names a schema may not declare (jarvis reserved keys, plus the

@@ -62,13 +62,14 @@
  * name is already a column of another type.
  */
 import { randomUUID } from "node:crypto";
+import { nowMs } from "./deletion.js";
 import type { EngineLike, GraphEngine, GraphKind } from "./engine.js";
 import type { Bolt } from "./bolt.js";
 import { asEngine, storedName } from "./neo4j-engine.js";
 import { GraphValidationError, composeNodeKey, keyedByRef, refNodeKey } from "./node-writer.js";
 import { NODE_ROLES, isNodeRole, type NodeSchema, type SchemaResolver } from "./schema-resolver.js";
 import { SEARCH_TEXT_INDEX, domainSearchTextIndexDdl, schemaStatement } from "./schema-seed.js";
-import { RESERVED_ATTRIBUTE_NAMES, SCHEMA_CORE_PROPERTIES, THING_TYPE, TYPE_OWNABLE_CORE, isGenericProperty, isStrutType } from "./strut-schemas.js";
+import { RESERVED_ATTRIBUTE_NAMES, SCHEMA_CORE_PROPERTIES, STRUT_SCHEMAS, THING_TYPE, TYPE_OWNABLE_CORE, isGenericProperty, isStrutType } from "./strut-schemas.js";
 import { titleFields } from "./title.js";
 
 /**
@@ -508,4 +509,219 @@ function planRekey(engine: GraphEngine, schema: NodeSchema, nodes: Array<{ ref_i
     if (key !== n.props["key"]) out.push({ ref_id: n.ref_id, key });
   }
   return out;
+}
+
+// ── Schema impact, soft-delete, and permanent purge ─────────────────────────
+
+/** Internal graph-plumbing node types that must never be deleted via schema CRUD. */
+const INTERNAL_PLUMBING_TYPES = new Set(["schema", "edgetext", "merge"]);
+const STRUT_TYPES_LOWER = new Set(STRUT_SCHEMAS.map((s) => s.type.toLowerCase()));
+
+export interface SchemaProtection {
+  protected: boolean;
+  system: boolean;
+  reason: string | null;
+}
+
+/** Whether `type` is a protected / system schema that cannot be deleted. Pure. */
+export function schemaProtection(type: string): SchemaProtection {
+  const t = type.trim();
+  const lower = t.toLowerCase();
+  if (t === "*") return { protected: true, system: true, reason: "Wildcard schema cannot be deleted" };
+  if (lower === THING_TYPE.toLowerCase()) {
+    return { protected: true, system: true, reason: "Thing is the root ontology schema and cannot be deleted" };
+  }
+  if (isStrutType(t) || STRUT_TYPES_LOWER.has(lower)) {
+    return { protected: true, system: true, reason: "Strut system types are a closed in-code registry and cannot be deleted" };
+  }
+  if (INTERNAL_PLUMBING_TYPES.has(lower)) {
+    return { protected: true, system: true, reason: `${t} is an internal graph type and cannot be deleted` };
+  }
+  return { protected: false, system: false, reason: null };
+}
+
+export interface SchemaImpact {
+  type: string;
+  ref_id: string | null;
+  domain: string | null;
+  is_deleted: boolean;
+  deleted_at: number | null;
+  /** Live (non-deleted) instances of this type. */
+  node_count: number;
+  /** Soft-deleted instances of this type. */
+  deleted_node_count: number;
+  /** Total instances (live + soft-deleted) of this type. */
+  total_node_count: number;
+  /** Distinct incident edges touching instances of this type. */
+  edge_count: number;
+  /** Active (non-deleted) direct child schemas connected via CHILD_OF. */
+  child_schemas: string[];
+  protected: boolean;
+  system: boolean;
+  protected_reason: string | null;
+  can_soft_delete: boolean;
+  can_permanent_delete: boolean;
+}
+
+export interface SoftDeleteSchemaResult {
+  type: string;
+  ref_id: string | null;
+  mode: "soft";
+  deleted_at: number;
+  deleted_nodes: number;
+  deleted_edges: number;
+  already_deleted: boolean;
+}
+
+export interface PurgeSchemaOptions {
+  /** Explicit confirmation flag required for permanent purge. */
+  confirm_permanent: boolean;
+}
+
+export interface PurgeSchemaResult {
+  type: string;
+  ref_id: string | null;
+  mode: "permanent";
+  deleted_nodes: number;
+  deleted_edges: number;
+  purged_schema: true;
+}
+
+/**
+ * Inspect the deletion impact of a node type (live or already soft-deleted):
+ * instance counts, incident edge count, active CHILD_OF child schemas, and
+ * protected/system status.
+ */
+export async function schemaImpact(e: EngineLike, resolver: SchemaResolver, rawType: string): Promise<SchemaImpact> {
+  const type = String(rawType ?? "").trim();
+  if (!type) throw new GraphValidationError("UNKNOWN_TYPE", "?", "type is required");
+  const engine = asEngine(e);
+  const src = engine.schemaSource;
+  const row = await src.schemaRow(type, { live: false });
+  const initialProt = schemaProtection(row?.type ?? type);
+  if (!row && !initialProt.protected) {
+    throw new GraphValidationError("NOT_FOUND", type, `schema "${type}" does not exist`);
+  }
+  const canonicalType = row?.type ?? (isStrutType(type) ? (await resolver.resolveType(type)) ?? type : type);
+  const prot = schemaProtection(canonicalType);
+  const child_schemas = row ? await src.childSchemas(canonicalType) : [];
+  const stats = TYPE_LABEL.test(canonicalType) ? await src.schemaStats(canonicalType) : { live_nodes: 0, deleted_nodes: 0, edges: 0 };
+  const is_deleted = Boolean(row && (row.props["is_deleted"] === true || row.props["deleted_at"] != null));
+  const deleted_at = row && row.props["deleted_at"] != null ? Number(row.props["deleted_at"]) : null;
+  return {
+    type: canonicalType,
+    ref_id: row?.ref_id ?? null,
+    domain: typeof row?.props["domain"] === "string" ? String(row.props["domain"]) : null,
+    is_deleted,
+    deleted_at,
+    node_count: stats.live_nodes,
+    deleted_node_count: stats.deleted_nodes,
+    total_node_count: stats.live_nodes + stats.deleted_nodes,
+    edge_count: stats.edges,
+    child_schemas,
+    protected: prot.protected,
+    system: prot.system,
+    protected_reason: prot.reason,
+    can_soft_delete: !prot.protected && !is_deleted && child_schemas.length === 0,
+    can_permanent_delete: !prot.protected && child_schemas.length === 0,
+  };
+}
+
+/**
+ * Soft-delete a node type: tombstones the `:Schema` node (`deleted_at` and
+ * `is_deleted = true` on Neo4j; `deleted_at` on LadybugDB) and soft-deletes
+ * all live instances. Refuses protected/system types and types with active
+ * child schemas.
+ */
+export async function softDeleteNodeSchema(e: EngineLike, resolver: SchemaResolver, rawType: string): Promise<SoftDeleteSchemaResult> {
+  const type = String(rawType ?? "").trim();
+  if (!type) throw new GraphValidationError("UNKNOWN_TYPE", "?", "type is required");
+  const earlyProt = schemaProtection(type);
+  if (earlyProt.protected) throw new GraphValidationError("UNKNOWN_TYPE", type, earlyProt.reason!);
+
+  const engine = asEngine(e);
+  const src = engine.schemaSource;
+  const now = nowMs();
+
+  const result = await engine.tx(async (tx) => {
+    const row = await src.schemaRow(type, { live: false }, tx);
+    if (!row) throw new GraphValidationError("NOT_FOUND", type, `schema "${type}" does not exist`);
+    const canonicalType = row.type;
+    const prot = schemaProtection(canonicalType);
+    if (prot.protected) throw new GraphValidationError("UNKNOWN_TYPE", canonicalType, prot.reason!);
+    const children = await src.childSchemas(canonicalType, tx);
+    if (children.length > 0) {
+      throw new GraphValidationError(
+        "WRONG_TYPE",
+        canonicalType,
+        `cannot soft-delete schema "${canonicalType}": active child schemas depend on it (${children.join(", ")})`,
+      );
+    }
+    const already_deleted = row.props["is_deleted"] === true || row.props["deleted_at"] != null;
+    const res = await src.softDeleteSchema(canonicalType, now, tx);
+    return {
+      type: canonicalType,
+      ref_id: res.ref_id ?? row.ref_id ?? null,
+      mode: "soft" as const,
+      deleted_at: res.deleted_at,
+      deleted_nodes: res.deleted_nodes,
+      deleted_edges: res.deleted_edges,
+      already_deleted,
+    };
+  });
+
+  resolver.invalidate();
+  return result;
+}
+
+/**
+ * Permanently purge a node type: detach-deletes all instances (live and
+ * soft-deleted), their vectors / search rows, and the `:Schema` node itself.
+ * Requires `confirm_permanent: true` and refuses protected/system types and
+ * types with active child schemas.
+ */
+export async function purgeNodeSchema(
+  e: EngineLike,
+  resolver: SchemaResolver,
+  rawType: string,
+  opts: PurgeSchemaOptions,
+): Promise<PurgeSchemaResult> {
+  const type = String(rawType ?? "").trim();
+  if (!type) throw new GraphValidationError("UNKNOWN_TYPE", "?", "type is required");
+  if (opts?.confirm_permanent !== true) {
+    throw new GraphValidationError("MISSING_REQUIRED", type, "permanent purge requires confirm_permanent: true", "confirm_permanent");
+  }
+  const earlyProt = schemaProtection(type);
+  if (earlyProt.protected) throw new GraphValidationError("UNKNOWN_TYPE", type, earlyProt.reason!);
+
+  const engine = asEngine(e);
+  const src = engine.schemaSource;
+
+  const result = await engine.tx(async (tx) => {
+    const row = await src.schemaRow(type, { live: false }, tx);
+    if (!row) throw new GraphValidationError("NOT_FOUND", type, `schema "${type}" does not exist`);
+    const canonicalType = row.type;
+    const prot = schemaProtection(canonicalType);
+    if (prot.protected) throw new GraphValidationError("UNKNOWN_TYPE", canonicalType, prot.reason!);
+    const children = await src.childSchemas(canonicalType, tx);
+    if (children.length > 0) {
+      throw new GraphValidationError(
+        "WRONG_TYPE",
+        canonicalType,
+        `cannot permanently delete schema "${canonicalType}": active child schemas depend on it (${children.join(", ")})`,
+      );
+    }
+    const res = await src.purgeSchema(canonicalType, tx);
+    return {
+      type: canonicalType,
+      ref_id: res.ref_id ?? row.ref_id ?? null,
+      mode: "permanent" as const,
+      deleted_nodes: res.deleted_nodes,
+      deleted_edges: res.deleted_edges,
+      purged_schema: true as const,
+    };
+  });
+
+  resolver.invalidate();
+  return result;
 }
