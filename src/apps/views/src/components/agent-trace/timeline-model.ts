@@ -54,7 +54,7 @@ export type InspectorTarget =
       runId?: string;
       workflow?: string;
     }
-  | { kind: "concept"; refId: string; name: string; peer?: string; injected?: boolean; listed?: number }
+  | { kind: "concept"; refId: string; name: string; nodeType?: string; peer?: string; injected?: boolean; listed?: number }
   | { kind: "walk"; rootRefId: string; nodes: AccessedNode[] }
   | { kind: "deliverable"; artifact: TraceDeliverable; jobTitle?: string }
   | { kind: "claim"; claim: TraceClaim; jobTitle?: string };
@@ -141,12 +141,12 @@ export function extractRunSetup(model: AgentTraceModel): { setup: RunSetup; othe
       const nodes = step.nodes?.length ? step.nodes : [];
       if (nodes.length > 0) {
         for (const n of nodes) {
-          const key = n.ref_id || n.name;
+          const key = n.ref_id || n.name || "";
           if (seenRef.has(key)) continue;
           seenRef.add(key);
           injectedConcepts.push({
             refId: n.ref_id,
-            name: n.name,
+            name: n.name || n.ref_id,
             ...(n.peer ? { peer: n.peer } : {}),
             ...(listed !== undefined ? { listed } : {}),
             step,
@@ -296,4 +296,88 @@ export function modelHasConcepts(model: AgentTraceModel): boolean {
     if (agent.rows.some((r) => r.kind === "node" && r.node.node_type === "Concept")) return true;
   }
   return false;
+}
+
+export interface ActiveReplaySpan {
+  /** Primary span id matching `data-span-id` on the timeline row (or pill). */
+  id: string;
+  /** Enclosing tool-group pill id when the active item is a tool turn inside a pill. */
+  pillId?: string;
+  /** Specific tool-call row id when the active item is inside a pill (used if the pill is open). */
+  turnId?: string;
+  /** Timestamp (epoch ms) of the matched span. */
+  at: number;
+}
+
+/**
+ * Find the timeline span that a replay cursor (epoch ms) is currently on:
+ * the latest timestamped row (harness step, compaction, prompt, walk, tool
+ * call/pill, or response) whose time is `<= cursor`. Pure, no DOM.
+ */
+export function findActiveReplaySpan(
+  model: AgentTraceModel,
+  runId: string,
+  cursor: number | null | undefined,
+): ActiveReplaySpan | null {
+  if (cursor == null || !Number.isFinite(cursor)) return null;
+  let best: ActiveReplaySpan | null = null;
+  const consider = (candidate: ActiveReplaySpan) => {
+    if (candidate.at <= cursor && (best === null || candidate.at >= best.at)) {
+      best = candidate;
+    }
+  };
+
+  for (const step of model.harnessSteps ?? []) {
+    if (step.stepType === "context/concept") continue;
+    if (step.startedAt !== null) {
+      consider({ id: `${runId}:harness:${step.path}`, at: step.startedAt });
+    }
+  }
+
+  for (const agent of model.agents) {
+    const comps = agent.session.compactions ?? [];
+    for (let i = 0; i < comps.length; i++) {
+      const c = comps[i]!;
+      if (c.at !== null) {
+        consider({ id: `${runId}:compaction:${agent.session.path}:${i}`, at: c.at });
+      }
+    }
+
+    const visitItems = (items: readonly TimelineDisplayItem[]) => {
+      for (const item of items) {
+        if (item.kind === "prompt" || item.kind === "response") {
+          if (item.row.at !== null) consider({ id: item.id, at: item.row.at });
+        } else if (item.kind === "walk") {
+          let walkAt = item.at;
+          for (const r of item.rows) {
+            if (r.at !== null && r.at <= cursor && (walkAt === null || r.at > walkAt)) {
+              walkAt = r.at;
+            }
+          }
+          if (walkAt !== null) consider({ id: item.id, at: walkAt });
+        } else if (item.kind === "pill") {
+          if (item.row.at !== null) {
+            consider({ id: item.id, pillId: item.id, at: item.row.at });
+          }
+          for (const t of item.row.turns) {
+            if (t.kind !== "call" && t.kind !== "result") continue;
+            if (t.at !== null) {
+              consider({
+                id: item.id,
+                pillId: item.id,
+                turnId: `${runId}:turn:${item.row.session}:${t.order}`,
+                at: t.at,
+              });
+            }
+          }
+        } else if (item.kind === "subagent") {
+          visitItems(item.children);
+        }
+      }
+    };
+
+    visitItems(groupAgentRows(agent.rows, runId));
+  }
+
+  return best;
 }

@@ -521,3 +521,83 @@ export function matchesTraceNode(
   if (selfMatchesFilter && selfMatchesSearch) return true;
   return node.children.some((ch) => matchesTraceNode(ch, filter, query, metaByRun));
 }
+
+export interface ReplayRunOption {
+  runId: string;
+  workflow: string;
+  label: string;
+  hasGraphActivity: boolean;
+  live: boolean;
+}
+
+/** Flatten the conversation trace tree into ordered run options for Graph Replay. */
+export function collectReplayRuns(tree: readonly ConversationTraceNode[]): ReplayRunOption[] {
+  const out: ReplayRunOption[] = [];
+  const seen = new Set<string>();
+  const visit = (nodes: readonly ConversationTraceNode[]) => {
+    for (const node of nodes) {
+      if (!seen.has(node.run.runId)) {
+        seen.add(node.run.runId);
+        const isJob = Boolean(node.run.job);
+        const rawConcepts =
+          node.turnData?.concepts ?? node.jobView?.runs.find((r) => r.runId === node.run.runId)?.concepts;
+        const label = isJob
+          ? (node.run.child
+              ? `${node.run.workflow} · turn ${node.run.turn}`
+              : (node.run.jobTitle || `Job ${node.run.job!.slice(0, 8)}`))
+          : `Jamie · Turn ${node.run.turn}`;
+        const status = node.run.status;
+        out.push({
+          runId: node.run.runId,
+          workflow: node.run.workflow,
+          label,
+          hasGraphActivity: (rawConcepts?.length ?? 0) > 0,
+          live: status === "running" || status === "paused",
+        });
+      }
+      if (node.children.length) visit(node.children);
+    }
+  };
+  visit(tree);
+  return out;
+}
+
+/**
+ * Pick the active run for Graph Replay:
+ * 1. Explicit manual selection from the run selector (if still present)
+ * 2. The run of the currently selected span (if any)
+ * 3. First run with recorded graph/Concept activity
+ * 4. First run in the conversation
+ */
+export function pickDefaultReplayRun(
+  runs: readonly ReplayRunOption[],
+  selectedRunId?: string | null,
+  manualRunId?: string | null,
+): ReplayRunOption | null {
+  if (runs.length === 0) return null;
+  if (manualRunId) {
+    const manual = runs.find((r) => r.runId === manualRunId);
+    if (manual) return manual;
+  }
+  if (selectedRunId) {
+    const selected = runs.find((r) => r.runId === selectedRunId);
+    if (selected) return selected;
+  }
+  return runs.find((r) => r.hasGraphActivity) ?? runs[0] ?? null;
+}
+
+/** Ancestor runIds from root down to (not including) `targetRunId`, for auto-expanding during replay. */
+export function ancestorsOfRun(tree: readonly ConversationTraceNode[], targetRunId: string): string[] {
+  const path: string[] = [];
+  const walk = (nodes: readonly ConversationTraceNode[]): boolean => {
+    for (const node of nodes) {
+      if (node.run.runId === targetRunId) return true;
+      path.push(node.run.runId);
+      if (node.children.length && walk(node.children)) return true;
+      path.pop();
+    }
+    return false;
+  };
+  return walk(tree) ? path : [];
+}
+

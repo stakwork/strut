@@ -518,7 +518,7 @@ function WalkBody({
                 onNavigate?.({
                   kind: "concept",
                   refId: n.ref_id,
-                  name: n.name,
+                  name: n.name || n.ref_id,
                   ...(n.peer ? { peer: n.peer } : {}),
                 })
               }
@@ -702,7 +702,7 @@ function SpanBody({
     const out: AccessedNode[] = [];
     for (const n of raw) {
       if (n.node_type !== "Concept") continue;
-      const key = n.ref_id || n.name;
+      const key = n.ref_id || n.name || "";
       if (seen.has(key)) continue;
       seen.add(key);
       out.push(n);
@@ -753,7 +753,7 @@ function SpanBody({
                   onNavigate?.({
                     kind: "concept",
                     refId: n.ref_id,
-                    name: n.name,
+                    name: n.name || n.ref_id,
                     ...(n.peer ? { peer: n.peer } : {}),
                   })
                 }
@@ -823,7 +823,7 @@ export function TraceInspector({
   const metaParts: string[] = [];
 
   if (target.kind === "concept") {
-    badgeLabel = "Concept";
+    badgeLabel = target.nodeType || "Concept";
     badgeClass = "bg-amber-500/12 text-amber-800 dark:text-amber-200";
     title = target.name;
     if (target.peer) metaParts.push(`@${target.peer}`);

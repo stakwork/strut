@@ -10,13 +10,14 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { clipName, fmtDuration, fmtTokens, toolLabel } from "../../lib/format";
+import type { ReplayClock } from "../../lib/replay-clock";
 import { ConceptNodeIcon } from "../ConceptNodeIcon";
 import { AGENT_TRACE_INTERVAL_MS } from "./AgentTrace";
 import {
-  extractRunSetup, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, timingPercent,
-  type InjectedConcept, type InspectorTarget, type TimelineDisplayItem, type TimelineFilter, type TraceClaim, type TraceDeliverable, type TraceProposal,
+  extractRunSetup, findActiveReplaySpan, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, timingPercent,
+  type ActiveReplaySpan, type InjectedConcept, type InspectorTarget, type TimelineDisplayItem, type TimelineFilter, type TraceClaim, type TraceDeliverable, type TraceProposal,
 } from "./timeline-model";
-import { conceptTooltip, harnessStepTooltip, turnSummaryLine, turnTooltip } from "./tooltip";
+import { conceptTooltip, harnessStepTooltip, parsePartialJson, turnSummaryLine, turnTooltip, unwrapReplyText } from "./tooltip";
 
 export type {
   InjectedConcept, InspectorTarget, TimelineFilter, TraceClaim, TraceDeliverable, TraceProposal,
@@ -53,6 +54,10 @@ export interface TraceTimelineProps {
   jumpToErrorSignal?: number;
   /** Reports the folded model back to the parent once loaded. */
   onModelLoaded?: (model: AgentTraceModel) => void;
+  /** Replay cursor (epoch ms) from RunGraph: highlights the active timeline row and scrolls it into view. */
+  cursor?: number | null;
+  /** Frame-by-frame replay clock from RunGraph for smooth scroll/highlight sync. */
+  clock?: ReplayClock;
   /** Human approval proposals emitted on this turn/run. */
   proposals?: readonly TraceProposal[];
   /** Human stop question (`ask`) emitted on this turn/run. */
@@ -218,6 +223,8 @@ export function TraceTimeline({
   onSelect,
   jumpToErrorSignal = 0,
   onModelLoaded,
+  cursor = null,
+  clock,
   proposals,
   ask,
   claims,
@@ -257,8 +264,12 @@ export function TraceTimeline({
   const effectiveMaxMs = useMemo(() => {
     if (maxDurationMs && maxDurationMs > 0) return maxDurationMs;
     if (!model) return 1;
-    const total = model.summary.startedAt !== null && model.summary.endedAt !== null
-      ? Math.max(1, model.summary.endedAt - model.summary.startedAt)
+    let maxEnd: number | null = null;
+    for (const s of model.sessions) {
+      if (s.endedAt !== null && (maxEnd === null || s.endedAt > maxEnd)) maxEnd = s.endedAt;
+    }
+    const total = model.summary.startedAt !== null && maxEnd !== null
+      ? Math.max(1, maxEnd - model.summary.startedAt)
       : 1;
     return total;
   }, [maxDurationMs, model]);
@@ -323,6 +334,47 @@ export function TraceTimeline({
   }, [jumpToErrorSignal, model, onSelect, runId, workflow]);
 
   const sessionByPath = useMemo(() => new Map((model?.sessions ?? []).map((s) => [s.path, s])), [model]);
+
+  // Sync replay playback (`cursor` / `clock`) from RunGraph to highlight and scroll the active row.
+  const [clockReplay, setClockReplay] = useState<ActiveReplaySpan | null>(() =>
+    model ? findActiveReplaySpan(model, runId, cursor) : null,
+  );
+  useEffect(() => {
+    setClockReplay(model ? findActiveReplaySpan(model, runId, cursor) : null);
+  }, [model, runId, cursor]);
+  useEffect(() => {
+    if (!clock || !model) return;
+    const sync = (at: number | null) => {
+      const next = findActiveReplaySpan(model, runId, at);
+      setClockReplay((prev) => {
+        if (prev?.id === next?.id && prev?.turnId === next?.turnId) return prev;
+        return next;
+      });
+    };
+    const initial = clock.get();
+    if (initial !== null) sync(initial);
+    return clock.listen(sync);
+  }, [clock, model, runId]);
+
+  const replayActiveId = useMemo(() => {
+    if (!clockReplay) return null;
+    if (clockReplay.turnId && clockReplay.pillId && openIds.has(clockReplay.pillId)) {
+      return clockReplay.turnId;
+    }
+    return clockReplay.id;
+  }, [clockReplay, openIds]);
+
+  const lastScrolledReplayId = useRef<string | null>(null);
+  useEffect(() => {
+    if (!replayActiveId) {
+      lastScrolledReplayId.current = null;
+      return;
+    }
+    if (replayActiveId === lastScrolledReplayId.current) return;
+    lastScrolledReplayId.current = replayActiveId;
+    const el = rootRef.current?.querySelector(`[data-span-id="${CSS.escape(replayActiveId)}"]`);
+    el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }, [replayActiveId]);
 
   const selectedKey = inspectorTargetKey(selectedTarget);
   const query = search.trim().toLowerCase();
@@ -514,11 +566,13 @@ export function TraceTimeline({
     if (query && !matchesSearch(step.stepType) && !matchesSearch(step.error) && !matchesSearch(step.path)) return null;
 
     const id = `${runId}:harness:${step.path}`;
+    const isReplayActive = replayActiveId === id;
     return (
       <div key={id} className="relative flex shrink-0 flex-col">
         <button
           type="button"
           data-span-id={id}
+          data-replay-active={isReplayActive ? "true" : undefined}
           onClick={() =>
             onSelect?.({
               kind: "span",
@@ -541,6 +595,7 @@ export function TraceTimeline({
             "relative flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-1.5 py-1 text-left transition-colors hover:border-border/80 hover:bg-background",
             isErr && "border-destructive/30 bg-destructive/5",
             selectedKey === id && "border-sky-500/40 bg-sky-500/10",
+            isReplayActive && "border-amber-500/60 bg-amber-500/10 ring-1 ring-amber-500/40",
           )}
         >
           <SpineMarker kind={isErr ? "error" : "harness"} tone={tone} />
@@ -572,11 +627,13 @@ export function TraceTimeline({
     if (query && !matchesSearch(`compaction ${c.where} ${c.error ?? ""}`)) return null;
 
     const id = `${runId}:compaction:${session.path}:${idx}`;
+    const isReplayActive = replayActiveId === id;
     return (
       <div key={id} className="relative flex shrink-0 flex-col">
         <button
           type="button"
           data-span-id={id}
+          data-replay-active={isReplayActive ? "true" : undefined}
           onClick={() =>
             onSelect?.({
               kind: "span",
@@ -598,6 +655,7 @@ export function TraceTimeline({
             "relative flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-1.5 py-1 text-left transition-colors hover:border-border/80 hover:bg-background",
             isErr && "border-destructive/30 bg-destructive/5",
             selectedKey === id && "border-sky-500/40 bg-sky-500/10",
+            isReplayActive && "border-amber-500/60 bg-amber-500/10 ring-1 ring-amber-500/40",
           )}
         >
           <SpineMarker kind={isErr ? "error" : "harness"} tone={tone} />
@@ -624,11 +682,13 @@ export function TraceTimeline({
     if (item.kind === "prompt") {
       if (filter === "errors" || filter === "concepts") return null;
       if (query && !matchesSearch(item.row.text)) return null;
+      const isReplayActive = replayActiveId === item.id;
       return (
         <div key={item.id} className="relative flex shrink-0 flex-col">
           <button
             type="button"
             data-span-id={item.id}
+            data-replay-active={isReplayActive ? "true" : undefined}
             onClick={() =>
               onSelect?.({
                 kind: "span",
@@ -647,6 +707,7 @@ export function TraceTimeline({
             className={cn(
               "relative flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-1.5 py-1 text-left transition-colors hover:border-border/80 hover:bg-background",
               selectedKey === item.id && "border-sky-500/40 bg-sky-500/10",
+              isReplayActive && "border-amber-500/60 bg-amber-500/10 ring-1 ring-amber-500/40",
             )}
           >
             <SpineMarker kind="prompt" tone={tone} />
@@ -668,13 +729,17 @@ export function TraceTimeline({
       const isErr = item.row.error;
       if (filter === "errors" && !isErr) return null;
       if (filter === "concepts") return null;
-      if (query && !matchesSearch(item.row.text)) return null;
+      const displayText = isErr ? item.row.text : unwrapReplyText(item.row.text);
+      if (query && !matchesSearch(displayText) && !matchesSearch(item.row.text)) return null;
       const label = item.row.merge ? "Returned" : isErr ? "Error" : "Reply";
+      const parsedReply = !isErr ? parsePartialJson(item.row.text)?.value : undefined;
+      const isReplayActive = replayActiveId === item.id;
       return (
         <div key={item.id} className="relative flex shrink-0 flex-col">
           <button
             type="button"
             data-span-id={item.id}
+            data-replay-active={isReplayActive ? "true" : undefined}
             onClick={() =>
               onSelect?.({
                 kind: "span",
@@ -683,18 +748,19 @@ export function TraceTimeline({
                 badge: tone === "job" ? "Job" : "Jamie",
                 status: isErr ? "error" : "success",
                 startedAt: item.row.at,
-                output: isErr ? undefined : { reply: item.row.text },
+                output: isErr ? undefined : (parsedReply ?? { reply: displayText }),
                 ...(isErr ? { error: item.row.text } : {}),
                 session: parentSession,
                 runId,
                 workflow,
               })
             }
-            title={`${label}\n${cut(oneLine(item.row.text), 300)}`}
+            title={`${label}\n${cut(oneLine(displayText), 300)}`}
             className={cn(
               "relative flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-1.5 py-1 text-left transition-colors hover:border-border/80 hover:bg-background",
               isErr && "border-destructive/30 bg-destructive/5",
               selectedKey === item.id && "border-sky-500/40 bg-sky-500/10",
+              isReplayActive && "border-amber-500/60 bg-amber-500/10 ring-1 ring-amber-500/40",
             )}
           >
             <SpineMarker kind={isErr ? "error" : "reply"} tone={tone} />
@@ -707,7 +773,7 @@ export function TraceTimeline({
                 isErr ? "text-destructive" : tone === "job" ? "text-indigo-600 dark:text-indigo-300" : "text-sky-600 dark:text-sky-300",
               )}
             >
-              {label}: {cut(oneLine(item.row.text), 110)}
+              {label}: {cut(oneLine(displayText), 110)}
             </span>
           </button>
         </div>
@@ -719,7 +785,7 @@ export function TraceTimeline({
       const nodes: AccessedNode[] = [];
       const seen = new Set<string>();
       for (const r of item.rows) {
-        const key = r.node.ref_id || r.node.name;
+        const key = r.node.ref_id || r.node.name || "";
         if (seen.has(key)) continue;
         seen.add(key);
         nodes.push(r.node);
@@ -729,6 +795,7 @@ export function TraceTimeline({
       const rootRefId = nodes[0]?.ref_id ?? nodes[0]?.name ?? item.id;
       const walkKey = `walk:${rootRefId}`;
       const label = nodes.length > 1 ? "Walked" : "Concept";
+      const isReplayActive = replayActiveId === item.id;
 
       return (
         <div key={item.id} className="relative flex shrink-0 flex-col">
@@ -736,6 +803,7 @@ export function TraceTimeline({
             role="button"
             tabIndex={0}
             data-span-id={item.id}
+            data-replay-active={isReplayActive ? "true" : undefined}
             onClick={() => onSelect?.({ kind: "walk", rootRefId, nodes })}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
@@ -746,6 +814,7 @@ export function TraceTimeline({
             className={cn(
               "relative flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-1.5 py-1 text-left transition-colors hover:border-border/80 hover:bg-background",
               selectedKey === walkKey && "border-sky-500/40 bg-sky-500/10",
+              isReplayActive && "border-amber-500/60 bg-amber-500/10 ring-1 ring-amber-500/40",
             )}
           >
             <SpineMarker kind="concept" tone={tone} />
@@ -759,7 +828,7 @@ export function TraceTimeline({
               {nodes.map((n) => (
                 <ConceptPill
                   key={n.ref_id || n.name}
-                  name={n.name}
+                  name={n.name || n.ref_id}
                   {...(n.peer ? { peer: n.peer } : {})}
                   selected={selectedKey === `concept:${n.ref_id || n.name}`}
                   onClick={(e) => {
@@ -767,7 +836,7 @@ export function TraceTimeline({
                     onSelect?.({
                       kind: "concept",
                       refId: n.ref_id,
-                      name: n.name,
+                      name: n.name || n.ref_id,
                       ...(n.peer ? { peer: n.peer } : {}),
                     });
                   }}
@@ -794,6 +863,7 @@ export function TraceTimeline({
       }
 
       const open = openIds.has(item.id);
+      const isPillReplayActive = replayActiveId === item.id;
       const mixSummary = row.mix
         .slice(0, 3)
         .map((m) => `${toolLabel(m.tool)}${m.count > 1 ? ` ×${m.count}` : ""}`)
@@ -801,7 +871,14 @@ export function TraceTimeline({
 
       return (
         <div key={item.id} className="relative flex shrink-0 flex-col" data-testid="trace-tool-group">
-          <div className="relative flex min-h-7 items-center gap-1.5 rounded-md px-1.5 py-0.5">
+          <div
+            data-span-id={item.id}
+            data-replay-active={isPillReplayActive ? "true" : undefined}
+            className={cn(
+              "relative flex min-h-7 items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 transition-colors",
+              isPillReplayActive && "border-amber-500/60 bg-amber-500/10 ring-1 ring-amber-500/40",
+            )}
+          >
             <SpineMarker kind={hasErr ? "error" : "tool"} tone={tone} />
             <span className="w-10 shrink-0 text-right font-mono text-[10.5px] tabular-nums text-muted-foreground">
               {formatOffset(row.at, effectiveOrigin)}
@@ -853,12 +930,17 @@ export function TraceTimeline({
                 const tip = res ? `${turnTooltip(call, callHeader)}\n\n${turnTooltip(res, resHeader)}` : turnTooltip(call, callHeader);
                 const preview = turnSummaryLine(call) || (res ? turnSummaryLine(res) : "");
                 const spanId = `${runId}:turn:${row.session}:${(res?.error ? res.order : call.order)}`;
+                const isTurnReplayActive =
+                  replayActiveId === spanId ||
+                  (res !== undefined && replayActiveId === `${runId}:turn:${row.session}:${res.order}`) ||
+                  replayActiveId === `${runId}:turn:${row.session}:${call.order}`;
 
                 return (
                   <button
                     key={spanId}
                     type="button"
                     data-span-id={spanId}
+                    data-replay-active={isTurnReplayActive ? "true" : undefined}
                     data-testid="trace-tool-call-row"
                     title={tip}
                     onClick={() =>
@@ -883,6 +965,7 @@ export function TraceTimeline({
                       "flex min-h-6 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-left text-xs transition-colors hover:border-border/80 hover:bg-background",
                       isErr && "border-destructive/30 bg-destructive/5",
                       selectedKey === spanId && "border-sky-500/40 bg-sky-500/10",
+                      isTurnReplayActive && "border-amber-500/60 bg-amber-500/10 ring-1 ring-amber-500/40",
                     )}
                   >
                     <span className="w-10 shrink-0 text-right font-mono text-[10px] tabular-nums text-muted-foreground">

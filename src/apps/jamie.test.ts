@@ -34,7 +34,7 @@ import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
-import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, planConcepts } from "./jamie/src/lib/trace.js";
+import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
 
 /**
@@ -1923,5 +1923,80 @@ describe("strut/jamie — its steps, as its viewer", () => {
     const alice = page(JAMIE_APP, "alice");
     assert.match((await alice.call("job/verify", { job: "alice-jobs", detach: true })).error!, /Claims need a graph/);
     assert.match((await page(JAMIE_APP, "bob").call("job/verify", { job: "alice-jobs" })).error!, /not one you started/);
+  });
+
+  it("collectReplayRuns, pickDefaultReplayRun, and ancestorsOfRun select and expand the right run for Graph Replay", () => {
+    const tree = conversationTraceTree(
+      [
+        {
+          turn: 0,
+          workflow: "orchestrator",
+          runId: "r-turn-1",
+          at: "2026-12-17T10:00:00Z",
+          status: "success",
+          prompt: "Ship trace redesign",
+          jobs: [{ job: "job-1", workflow: "job", runId: "r-job-1" }],
+          artifacts: [],
+          proposals: [],
+        },
+        {
+          turn: 1,
+          workflow: "orchestrator",
+          runId: "r-turn-2",
+          at: "2026-12-17T10:05:00Z",
+          status: "success",
+          prompt: "Check status",
+          jobs: [],
+          artifacts: [],
+          proposals: [],
+          concepts: [{ ref_id: "c-1", name: "Job", uses: ["read"] }],
+        },
+      ],
+      new Map([
+        [
+          "job-1",
+          {
+            job: "job-1",
+            title: "Build Graph Replay",
+            runs: [
+              {
+                workflow: "job",
+                runId: "r-job-1",
+                at: "2026-12-17T10:00:05Z",
+                status: "success",
+                concepts: [{ ref_id: "c-2", name: "Code Change", uses: ["read"] }],
+              },
+            ],
+            artifacts: [],
+            claims: [],
+            holds: [],
+            urls: {},
+            files: [],
+            repos: [],
+            sessions: [],
+          },
+        ],
+      ]),
+    );
+
+    const runs = collectReplayRuns(tree);
+    assert.deepEqual(
+      runs.map((r) => ({ runId: r.runId, label: r.label, hasGraphActivity: r.hasGraphActivity })),
+      [
+        { runId: "r-turn-1", label: "Jamie · Turn 1", hasGraphActivity: false },
+        { runId: "r-job-1", label: "Build Graph Replay", hasGraphActivity: true },
+        { runId: "r-turn-2", label: "Jamie · Turn 2", hasGraphActivity: true },
+      ],
+    );
+
+    // Default picks the first run with graph activity when nothing is selected
+    assert.equal(pickDefaultReplayRun(runs)?.runId, "r-job-1");
+    // Selected span's run wins over default
+    assert.equal(pickDefaultReplayRun(runs, "r-turn-1")?.runId, "r-turn-1");
+    // Manual selector wins over selected span
+    assert.equal(pickDefaultReplayRun(runs, "r-turn-1", "r-turn-2")?.runId, "r-turn-2");
+    // Ancestors for nested job run include its parent Jamie turn
+    assert.deepEqual(ancestorsOfRun(tree, "r-job-1"), ["r-turn-1"]);
+    assert.deepEqual(ancestorsOfRun(tree, "r-turn-1"), []);
   });
 });

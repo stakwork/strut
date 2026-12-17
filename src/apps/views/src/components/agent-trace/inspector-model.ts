@@ -312,11 +312,12 @@ export function deriveWalkGraph(
   // Collect explicit edges between walked nodes.
   const explicitEdges: Array<{ from: string; to: string; label: string }> = [];
   const edgeSeen = new Set<string>();
+  const nodeKey = (n: AccessedNode): string => n.ref_id || n.name || "";
   const inDegree = new Map<string, number>();
   const adj = new Map<string, Array<{ to: string; label: string }>>();
 
   for (const n of unique) {
-    const id = n.ref_id || n.name;
+    const id = nodeKey(n);
     inDegree.set(id, 0);
     adj.set(id, []);
   }
@@ -332,10 +333,10 @@ export function deriveWalkGraph(
   }
 
   // Pick root: prefer a node with inDegree 0 that matches rootRefId, else any inDegree 0 node, else rootRefId/first.
-  let rootId = byId.has(rootRefId) ? rootRefId : (unique[0]!.ref_id || unique[0]!.name);
+  let rootId = byId.has(rootRefId) ? rootRefId : nodeKey(unique[0]!);
   if ((inDegree.get(rootId) ?? 0) > 0) {
-    const zeroIn = unique.find((n) => (inDegree.get(n.ref_id || n.name) ?? 0) === 0);
-    if (zeroIn) rootId = zeroIn.ref_id || zeroIn.name;
+    const zeroIn = unique.find((n) => (inDegree.get(nodeKey(n)) ?? 0) === 0);
+    if (zeroIn) rootId = nodeKey(zeroIn);
   }
 
   // BFS from root to assign depths.
@@ -355,7 +356,7 @@ export function deriveWalkGraph(
   // Any remaining walked nodes not connected by explicit edges attach at depth 1 with subtle fallback edges.
   const fallbackEdges: Array<{ from: string; to: string; label: string }> = [];
   for (const n of unique) {
-    const id = n.ref_id || n.name;
+    const id = nodeKey(n);
     if (!depthById.has(id)) {
       depthById.set(id, 1);
       fallbackEdges.push({ from: rootId, to: id, label: "WALKED" });
@@ -366,7 +367,7 @@ export function deriveWalkGraph(
   const tiers = new Map<number, AccessedNode[]>();
   let maxDepth = 0;
   for (const n of unique) {
-    const id = n.ref_id || n.name;
+    const id = nodeKey(n);
     const d = depthById.get(id) ?? 1;
     if (d > maxDepth) maxDepth = d;
     const list = tiers.get(d) ?? [];
@@ -386,7 +387,7 @@ export function deriveWalkGraph(
     const baseY = topY + d * tierGap;
     for (let i = 0; i < count; i++) {
       const n = tier[i]!;
-      const id = n.ref_id || n.name;
+      const id = nodeKey(n);
       const x =
         count === 1
           ? Math.round(width / 2)
@@ -404,8 +405,8 @@ export function deriveWalkGraph(
       posById.set(id, { x, y });
       layoutNodes.push({
         id,
-        refId: n.ref_id || n.name,
-        name: n.name,
+        refId: id,
+        name: n.name || n.ref_id,
         ...(n.peer ? { peer: n.peer } : {}),
         x,
         y,

@@ -79,7 +79,14 @@ export {
   type WalkGraphLayout,
   type WalkGraphNode,
 } from "./components/agent-trace/inspector-model";
-export { parsePartialJson, turnTooltip, turnSummaryLine, conceptTooltip, harnessStepTooltip } from "./components/agent-trace/tooltip";
+export {
+  findActiveReplaySpan,
+  inspectorTargetKey,
+  type ActiveReplaySpan,
+} from "./components/agent-trace/timeline-model";
+export {
+  parsePartialJson, turnTooltip, turnSummaryLine, conceptTooltip, harnessStepTooltip, unwrapReplyText,
+} from "./components/agent-trace/tooltip";
 export { snapshotHtml, downloadHtml, fileName } from "./components/agent-trace/snapshot";
 export { createReplayClock, type ReplayClock } from "./lib/replay-clock";
 export { WalkView, WALK_VIEW_INTERVAL_MS, type WalkViewProps, type WalkViewMode } from "./components/walk/WalkView";

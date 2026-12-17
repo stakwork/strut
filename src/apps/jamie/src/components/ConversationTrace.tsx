@@ -3,18 +3,18 @@
 // collapsed-by-default turns, nested Job/child containers, summary strip,
 // filter pills + search, Expand/Collapse all, and one global Export (HTML/JSON).
 // Zero Feedback UI; emits `InspectorTarget` selection for the Span Inspector.
-import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ChevronRight, Download, Search } from "lucide-react";
 import {
-  downloadHtml, fileName, popNavHistory, pushNavHistory, snapshotHtml, TraceInspector, TraceTimeline,
-  type InspectorTarget, type TimelineFilter,
+  createReplayClock, downloadHtml, fileName, inspectorTargetKey, RunGraph, snapshotHtml, TraceInspector, TraceTimeline,
+  type InspectorTarget, type RunGraphSelection, type TimelineFilter,
 } from "strut/views";
-import type { AgentTraceModel } from "@strut/kit";
+import { parseQualifiedRef, type AgentTraceModel } from "@strut/kit";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { inFlight } from "../lib/chat";
 import {
-  conceptsReadBy, conversationTraceSummary, matchesTraceNode,
+  ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationTraceSummary, matchesTraceNode, pickDefaultReplayRun,
   type ConversationTraceNode, type LoadedRunMeta,
 } from "../lib/trace";
 
@@ -22,17 +22,17 @@ export interface ConversationTraceProps {
   tree: readonly ConversationTraceNode[];
   live: boolean;
   conversation?: string;
-  /** Expanded View (wide split layout with docked Inspector on the right). */
+  /** Expanded View (wide split layout with docked Inspector / Graph Replay on the right). */
   expanded?: boolean;
   selectedTarget?: InspectorTarget | null;
   onSelectTarget?: (target: InspectorTarget | null) => void;
 }
 
-interface LoadedRunMeta {
-  errors: number;
-  retries: number;
-  model?: string;
-  reasoning?: string;
+type SideMode = "inspector" | "replay";
+
+interface NavEntry {
+  target: InspectorTarget | null;
+  sideMode: SideMode;
 }
 
 function fmtCost(usd: number): string {
@@ -116,8 +116,21 @@ export function ConversationTrace({
   onSelectTarget,
 }: ConversationTraceProps) {
   const [internalTarget, setInternalTarget] = useState<InspectorTarget | null>(null);
-  const [navHistory, setNavHistory] = useState<InspectorTarget[]>([]);
+  const [sideMode, setSideMode] = useState<SideMode>("inspector");
+  const [navHistory, setNavHistory] = useState<NavEntry[]>([]);
+  const [manualReplayRunId, setManualReplayRunId] = useState<string | null>(null);
+  const [replayCursor, setReplayCursor] = useState<number | null>(null);
+  const replayClock = useMemo(createReplayClock, []);
   const selectedTarget = controlledTarget !== undefined ? controlledTarget : internalTarget;
+
+  // Graph Replay is Expanded View ONLY — collapse back to Inspector when leaving Expanded View.
+  useEffect(() => {
+    if (!expanded) {
+      setSideMode("inspector");
+      setReplayCursor(null);
+      replayClock.set(null);
+    }
+  }, [expanded, replayClock]);
 
   const setTarget = useCallback(
     (next: InspectorTarget | null) => {
@@ -129,22 +142,89 @@ export function ConversationTrace({
 
   const handleSelect = useCallback(
     (next: InspectorTarget) => {
-      setNavHistory((prev) => pushNavHistory(prev, selectedTarget, next));
+      const sameTarget = sideMode === "inspector" && inspectorTargetKey(selectedTarget) === inspectorTargetKey(next);
+      if (!sameTarget && (selectedTarget || sideMode === "replay")) {
+        setNavHistory((prev) => [...prev, { target: selectedTarget, sideMode }]);
+      }
+      setSideMode("inspector");
+      setTarget(next);
+    },
+    [selectedTarget, sideMode, setTarget],
+  );
+
+  const handleReplaySelectNode = useCallback(
+    (node: RunGraphSelection) => {
+      const { peer, refId } = parseQualifiedRef(node.ref_id);
+      const next: InspectorTarget = {
+        kind: "concept",
+        refId,
+        name: node.name || refId,
+        ...(node.node_type ? { nodeType: node.node_type } : {}),
+        ...(peer ? { peer } : {}),
+      };
+      setNavHistory((prev) => [...prev, { target: selectedTarget, sideMode: "replay" }]);
+      setSideMode("inspector");
       setTarget(next);
     },
     [selectedTarget, setTarget],
   );
 
   const handleBack = useCallback(() => {
-    const popped = popNavHistory(navHistory);
-    setNavHistory(popped.history);
-    setTarget(popped.target);
-  }, [navHistory, setTarget]);
+    if (navHistory.length === 0) return;
+    const prev = navHistory[navHistory.length - 1]!;
+    setNavHistory((h) => h.slice(0, -1));
+    setSideMode(expanded ? prev.sideMode : "inspector");
+    setTarget(prev.target);
+  }, [navHistory, expanded, setTarget]);
 
   const handleCloseInspector = useCallback(() => {
     setNavHistory([]);
     setTarget(null);
   }, [setTarget]);
+
+  const replayRuns = useMemo(() => collectReplayRuns(tree), [tree]);
+  const selectedSpanRunId = selectedTarget?.kind === "span" ? selectedTarget.runId : undefined;
+  const activeReplayRun = useMemo(
+    () => pickDefaultReplayRun(replayRuns, selectedSpanRunId, manualReplayRunId),
+    [replayRuns, selectedSpanRunId, manualReplayRunId],
+  );
+
+  const handleReplayCursor = useCallback(
+    (at: number | null) => {
+      setReplayCursor(at);
+      if (at !== null && activeReplayRun) {
+        const ancestors = ancestorsOfRun(tree, activeReplayRun.runId);
+        setOpenRuns((prev) => {
+          if (prev.has(activeReplayRun.runId) && ancestors.every((id) => prev.has(id))) return prev;
+          const next = new Set(prev);
+          for (const id of ancestors) next.add(id);
+          next.add(activeReplayRun.runId);
+          return next;
+        });
+      }
+    },
+    [activeReplayRun, tree],
+  );
+
+  const switchSideMode = useCallback(
+    (next: SideMode) => {
+      setSideMode(next);
+      if (next === "inspector") {
+        setReplayCursor(null);
+        replayClock.set(null);
+      } else if (activeReplayRun) {
+        const ancestors = ancestorsOfRun(tree, activeReplayRun.runId);
+        setOpenRuns((prev) => {
+          if (prev.has(activeReplayRun.runId) && ancestors.every((id) => prev.has(id))) return prev;
+          const nextOpen = new Set(prev);
+          for (const id of ancestors) nextOpen.add(id);
+          nextOpen.add(activeReplayRun.runId);
+          return nextOpen;
+        });
+      }
+    },
+    [activeReplayRun, replayClock, tree],
+  );
 
   const [filter, setFilter] = useState<TimelineFilter>("all");
   const [search, setSearch] = useState("");
@@ -417,6 +497,8 @@ export function ConversationTrace({
               onSelect={handleSelect}
               jumpToErrorSignal={jumpSignals[node.run.runId] ?? 0}
               onModelLoaded={(m) => onModelLoaded(node.run.runId, m)}
+              cursor={expanded && sideMode === "replay" && activeReplayRun?.runId === node.run.runId ? replayCursor : null}
+              {...(expanded && sideMode === "replay" && activeReplayRun?.runId === node.run.runId ? { clock: replayClock } : {})}
               proposals={node.proposals}
               {...(node.turnData?.ask ? { ask: node.turnData.ask } : {})}
               claims={node.claims}
@@ -553,7 +635,7 @@ export function ConversationTrace({
         </DropdownMenu>
       </div>
 
-      {/* Timeline + Span Inspector (docked right pane in Expanded View, slide-over sheet in narrow sidebar) */}
+      {/* Timeline + Span Inspector / Graph Replay (Expanded View has right-pane toggle; narrow sidebar is sheet-only) */}
       <div
         className={cn(
           "relative min-h-0 flex-1 overflow-hidden",
@@ -572,14 +654,120 @@ export function ConversationTrace({
           )}
         </div>
 
-        <TraceInspector
-          target={selectedTarget}
-          mode={expanded ? "docked" : "sheet"}
-          canGoBack={navHistory.length > 0}
-          onBack={handleBack}
-          onClose={handleCloseInspector}
-          onNavigate={handleSelect}
-        />
+        {expanded ? (
+          <div className="flex min-h-0 flex-col border-l border-border/80 bg-background" data-testid="trace-right-pane">
+            <div
+              data-snapshot="omit"
+              data-testid="trace-side-mode-bar"
+              className="flex shrink-0 items-center justify-between gap-2 border-b border-border/80 bg-muted/30 px-2.5 py-1.5"
+            >
+              <div
+                className="inline-flex rounded-full bg-muted p-0.5"
+                role="tablist"
+                aria-label="Trace right pane view"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sideMode === "inspector"}
+                  data-testid="trace-mode-inspector"
+                  onClick={() => switchSideMode("inspector")}
+                  className={cn(
+                    "cursor-pointer rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors",
+                    sideMode === "inspector"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  Inspector
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sideMode === "replay"}
+                  data-testid="trace-mode-replay"
+                  onClick={() => switchSideMode("replay")}
+                  className={cn(
+                    "cursor-pointer rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors",
+                    sideMode === "replay"
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  Graph Replay
+                </button>
+              </div>
+
+              {sideMode === "replay" && replayRuns.length > 1 && activeReplayRun && (
+                <select
+                  aria-label="Replay run"
+                  data-testid="trace-replay-run-select"
+                  value={activeReplayRun.runId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setManualReplayRunId(nextId);
+                    setReplayCursor(null);
+                    replayClock.set(null);
+                    const ancestors = ancestorsOfRun(tree, nextId);
+                    setOpenRuns((prev) => {
+                      const next = new Set(prev);
+                      for (const id of ancestors) next.add(id);
+                      next.add(nextId);
+                      return next;
+                    });
+                  }}
+                  className="h-7 max-w-[200px] truncate rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-sky-500"
+                >
+                  {replayRuns.map((r) => (
+                    <option key={r.runId} value={r.runId}>
+                      {r.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {sideMode === "replay" ? (
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="trace-graph-replay">
+                {activeReplayRun ? (
+                  <RunGraph
+                    key={`${activeReplayRun.workflow}:${activeReplayRun.runId}`}
+                    workflow={activeReplayRun.workflow}
+                    runId={activeReplayRun.runId}
+                    live={activeReplayRun.live}
+                    fill
+                    details={false}
+                    calls={false}
+                    clock={replayClock}
+                    onReplay={handleReplayCursor}
+                    onSelectNode={handleReplaySelectNode}
+                  />
+                ) : (
+                  <p className="py-12 text-center text-xs text-muted-foreground">No runs available to replay.</p>
+                )}
+              </div>
+            ) : (
+              <TraceInspector
+                target={selectedTarget}
+                mode="docked"
+                className="min-h-0 flex-1 border-l-0"
+                canGoBack={navHistory.length > 0}
+                onBack={handleBack}
+                onClose={handleCloseInspector}
+                onNavigate={handleSelect}
+              />
+            )}
+          </div>
+        ) : (
+          <TraceInspector
+            target={selectedTarget}
+            mode="sheet"
+            canGoBack={navHistory.length > 0}
+            onBack={handleBack}
+            onClose={handleCloseInspector}
+            onNavigate={handleSelect}
+          />
+        )}
       </div>
     </div>
   );

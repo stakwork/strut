@@ -756,3 +756,84 @@ export function harnessStepTooltip(
   return cut(lines.join("\n"), MAX_TOOLTIP_CHARS);
 }
 
+/** Extract a human-readable string from a parsed structured reply object. */
+function extractReplyString(data: Record<string, unknown>): string | undefined {
+  const direct =
+    str(data.text) ??
+    (isRecord(data.object) ? str(data.object.text) : undefined) ??
+    (isRecord(data.output) ? str(data.output.text) : undefined) ??
+    str(data.reply) ??
+    str(data.message) ??
+    str(data.summary) ??
+    str(data.answer) ??
+    str(data.content);
+  if (direct) return direct;
+
+  if (isRecord(data.ask)) {
+    const msg = str(data.ask.message);
+    if (msg) return msg;
+  }
+  if (isRecord(data.object) && isRecord(data.object.ask)) {
+    const msg = str(data.object.ask.message);
+    if (msg) return msg;
+  }
+  return undefined;
+}
+
+/**
+ * Unwrap structured JSON agent replies (e.g. `{"text":"...","context":{...}}`
+ * or `{"object":{"text":"..."}}`, including double-wrapped and event-log-truncated
+ * JSON) into plain human-readable text so timeline `Reply:` rows never show raw JSON.
+ */
+export function unwrapReplyText(raw: string): string {
+  let current = stripTruncationMarker(raw).text;
+  if (!current) return "";
+
+  for (let depth = 0; depth < 3; depth++) {
+    if (!current.startsWith("{") && !current.startsWith("[")) return current;
+
+    const parsed = parsePartialJson(current);
+    if (parsed !== null) {
+      if (isRecord(parsed.value)) {
+        const extracted = extractReplyString(parsed.value);
+        if (extracted && extracted !== current) {
+          current = stripTruncationMarker(extracted).text;
+          continue;
+        }
+        const lines = summarizeResult(parsed.value, parsed.truncated);
+        if (lines.length > 0 && lines[0] !== "Empty result" && lines[0] !== "No result") {
+          return lines.join(" · ");
+        }
+      } else if (typeof parsed.value === "string" && parsed.value.trim()) {
+        const next = stripTruncationMarker(parsed.value.trim()).text;
+        if (next && next !== current) {
+          current = next;
+          continue;
+        }
+      } else if (Array.isArray(parsed.value)) {
+        const lines = summarizeResult(parsed.value, parsed.truncated);
+        if (lines.length > 0) return lines.join(" · ");
+      }
+    }
+
+    // Fallback when event-log truncation cut inside the first string value (e.g. `{"text":"Long reply...`).
+    const partialMatch = current.match(/"(?:text|reply|message|summary|answer)"\s*:\s*"((?:[^"\\]|\\.)*)/);
+    if (partialMatch?.[1]) {
+      const unescaped = partialMatch[1]
+        .replace(/\\n/g, "\n")
+        .replace(/\\t/g, "\t")
+        .replace(/\\"/g, '"')
+        .replace(/\\\\/g, "\\")
+        .trim();
+      if (unescaped && unescaped !== current) {
+        current = unescaped;
+        continue;
+      }
+    }
+    break;
+  }
+
+  return current;
+}
+
+

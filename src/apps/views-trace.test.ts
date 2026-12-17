@@ -10,8 +10,8 @@ import { createFixtureClient } from "./views/src/fixtures/client.js";
 import { WORKFLOW } from "./views/src/fixtures/runs.js";
 import { TRACE_EVENTS, TRACE_LIVE_RUN_ID, TRACE_RUN_ID } from "./views/src/fixtures/trace.js";
 import { fileName, snapshotHtml } from "./views/src/components/agent-trace/snapshot.js";
-import { conceptTooltip, harnessStepTooltip, parsePartialJson, turnSummaryLine, turnTooltip } from "./views/src/components/agent-trace/tooltip.js";
-import { extractRunSetup, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, timingPercent, type InspectorTarget } from "./views/src/components/agent-trace/timeline-model.js";
+import { conceptTooltip, harnessStepTooltip, parsePartialJson, turnSummaryLine, turnTooltip, unwrapReplyText } from "./views/src/components/agent-trace/tooltip.js";
+import { extractRunSetup, findActiveReplaySpan, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, timingPercent, type InspectorTarget } from "./views/src/components/agent-trace/timeline-model.js";
 import { deriveTelemetry, deriveWalkGraph, formatOverviewEntries, parsePayloadForOverview, popNavHistory, pushNavHistory } from "./views/src/components/agent-trace/inspector-model.js";
 
 after(teardownDom);
@@ -363,5 +363,46 @@ describe("strut/views — TraceTimeline model", () => {
     const step3 = popNavHistory(step2.history);
     assert.equal(step3.target, null);
     assert.equal(step3.history.length, 0);
+  });
+
+  it("unwrapReplyText unwraps structured JSON and truncated JSON replies to plain human-readable text", () => {
+    assert.equal(unwrapReplyText("Plain reply text"), "Plain reply text");
+    assert.equal(
+      unwrapReplyText(JSON.stringify({ text: "Checked commit b6f2b9ec.", context: { foo: "bar" } })),
+      "Checked commit b6f2b9ec.",
+    );
+    assert.equal(
+      unwrapReplyText(JSON.stringify({ object: { text: "Nested reply text" } })),
+      "Nested reply text",
+    );
+    assert.equal(
+      unwrapReplyText(JSON.stringify({ ask: { message: "Which branch should I push to?" } })),
+      "Which branch should I push to?",
+    );
+    // Double-wrapped structured JSON (step.end output wrapping a JSON reply string)
+    assert.equal(
+      unwrapReplyText(JSON.stringify({ text: JSON.stringify({ text: "Double unwrapped cleanly.", context: { a: 1 } }), model: "claude" })),
+      "Double unwrapped cleanly.",
+    );
+    // Truncated mid-string JSON preview from event log
+    assert.equal(
+      unwrapReplyText('{"text":"Line 1\\nLine 2 with \\"quotes\\" and more text [… truncated]'),
+      'Line 1\nLine 2 with "quotes" and more text',
+    );
+    assert.equal(unwrapReplyText(""), "");
+  });
+
+  it("findActiveReplaySpan picks the latest timeline row at or before the replay cursor", () => {
+    const model = foldAgentTrace(TRACE_EVENTS as TraceEvent[]);
+    assert.equal(findActiveReplaySpan(model, TRACE_RUN_ID, null), null);
+    const firstAt = model.summary.startedAt!;
+    const beforeStart = findActiveReplaySpan(model, TRACE_RUN_ID, firstAt - 10_000);
+    assert.equal(beforeStart, null);
+
+    // At the end of the run, should resolve to a span with timestamp <= endedAt
+    const endSpan = findActiveReplaySpan(model, TRACE_RUN_ID, (model.summary.endedAt ?? firstAt) + 1000);
+    assert.ok(endSpan, "resolves an active span at run end");
+    assert.ok(endSpan.id.startsWith(`${TRACE_RUN_ID}:`));
+    assert.ok(endSpan.at <= (model.summary.endedAt ?? firstAt) + 1000);
   });
 });
