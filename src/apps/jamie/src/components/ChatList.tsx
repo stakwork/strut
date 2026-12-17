@@ -13,20 +13,21 @@
 // server, whoever's, each with whose it is, searched with the rest; one
 // that is not theirs opens as a reader. On one person's strut (the list's
 // `solo`, STRUT_SOLO) there is nobody to share with: no Share, no Everyone.
-import { useRef, useState } from "react";
-import { Archive, ArchiveRestore, Bot, ChevronDown, ChevronRight, ExternalLink, GitPullRequest, Hash, Link2, MoreHorizontal, PanelLeftClose, Pencil, Search, SquarePen, UserX, Users, X } from "lucide-react";
+import { useEffect, useRef, useState, type MouseEvent } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Archive, ArchiveRestore, Bot, ChevronDown, ChevronRight, ExternalLink, GitPullRequest, Hash, Link2, MoreHorizontal, PanelLeftClose, Pencil, RefreshCw, Search, SquarePen, UserX, Users, X } from "lucide-react";
 import { useHost } from "@strut/kit";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { cn } from "@/lib/utils";
 import { groupByDay, hostPlace, ownerLabel, readsAsAdmin } from "../lib/chat";
-import { prHoverItems, prIconColor, prPill, prSummaryState, type PrStatus } from "../lib/pr";
+import { prFreshnessLabel, prGroupCheckedAt, prHoverItems, prIconColor, prKey, prPill, prRefetchInterval, prShouldAutoRefresh, prSummaryState, type PrStatus } from "../lib/pr";
 import { actorDisplayName, formatExactDateTime, relativeTime, relativeTimeLong } from "../lib/time";
 import type { ConversationJob, ConversationListItem, ConversationPr } from "../lib/types";
 import { PAGE, useConversationList, useNow, useUpdateConversation } from "../hooks";
 import { useViewer } from "../viewer";
 import { IconButton, Notice, Pill, RenameInput, errorText } from "./bits";
-import { usePullRequestStatuses } from "./PullRequestCard";
+import { PR_STALE_MS, usePullRequestStatuses, type PrStatusEntry } from "./PullRequestCard";
 import { useShareChat } from "./Share";
 import { Timestamp } from "./Timestamp";
 
@@ -54,6 +55,30 @@ export function ChatList({ active, onOpen, onNewChat, onHide, onConnect }: ChatL
   const viewer = useViewer();
   const { timeZone } = useHost();
   const now = useNow();
+  const qc = useQueryClient();
+  // On tab return, refresh already-checked live PRs in the shared cache
+  // (e.g. hovered sidebar PRs or previously opened PRs) without waking
+  // untouched historical sidebar rows or re-checking settled/unreadable PRs.
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      const matches = qc.getQueryCache().findAll({
+        queryKey: ["jamie", "pr"],
+        predicate: (q) => {
+          if (q.getObserversCount() === 0) return false;
+          if (q.state.dataUpdatedAt <= 0 && q.state.errorUpdatedAt <= 0) return false;
+          if (q.state.fetchStatus === "fetching") return false;
+          return prRefetchInterval(q.state as { data?: PrStatus; error: unknown }, 1) !== false;
+        },
+      });
+      for (const q of matches) {
+        void q.fetch(undefined, { cancelRefetch: false }).catch(() => undefined);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [qc]);
   // One person's strut (the list says so): nobody to share with, nobody
   // else's to read.
   const solo = !!open.data?.solo;
@@ -296,7 +321,7 @@ function Row({
       )}
       {item.host && !editing && <Hash className="relative z-10 size-3 shrink-0 text-muted-foreground" aria-label={`In ${hostPlace(item.host)}`} />}
       {share && item.shared && !editing && <Users className="relative z-10 size-3 shrink-0 text-muted-foreground" aria-label="Shared" />}
-      {prs.length > 0 && !editing && <PrHover prs={prs} statuses={prStatuses} showCount />}
+      {prs.length > 0 && !editing && <PrHover prs={prs} statuses={prStatuses} now={now} timeZone={timeZone} showCount />}
       {!editing && rowRel && rowExact && (
         <Timestamp
           at={item.updatedAt}
@@ -376,7 +401,7 @@ function Row({
         </span>
       </span>
     </div>
-    {item.jobs && item.jobs.length > 0 && <Jobs jobs={item.jobs} more={item.moreJobs ?? 0} prStatuses={prStatuses} onOpen={onOpen} />}
+    {item.jobs && item.jobs.length > 0 && <Jobs jobs={item.jobs} more={item.moreJobs ?? 0} prStatuses={prStatuses} now={now} timeZone={timeZone} onOpen={onOpen} />}
     </>
   );
 }
@@ -426,22 +451,68 @@ function EveryoneRow({ item, active, now, timeZone, onOpen }: { item: Conversati
 }
 
 /** PR icon (optionally with count) with a hover card listing each PR's
- *  state-colored icon, title, repo#number, and its link. */
+ *  state-colored icon, title, repo#number, freshness, and manual re-check. */
 function PrHover({
   prs,
   statuses,
+  now,
+  timeZone,
   showCount = false,
 }: {
   prs: readonly ConversationPr[];
-  statuses: ReadonlyMap<string, PrStatus | undefined>;
+  statuses: ReadonlyMap<string, PrStatusEntry>;
+  now: number;
+  timeZone?: string;
   showCount?: boolean;
 }) {
   const host = useHost();
-  const items = prHoverItems(prs, statuses);
+  const statusData = new Map<string, PrStatus | undefined>();
+  for (const [k, v] of statuses) statusData.set(k, v.data);
+  const items = prHoverItems(prs, statusData);
   const state = prSummaryState(items.map((p) => p.state));
   const label = `${items.length} pull request${items.length === 1 ? "" : "s"}${state ? ` (${state})` : ""}`;
+  const anyFetching = items.some((p) => statuses.get(prKey(p))?.isFetching);
+  const checkedAt = prGroupCheckedAt(
+    items.map((p) => ({ state: p.state, dataUpdatedAt: statuses.get(prKey(p))?.dataUpdatedAt })),
+  );
+  const latestErrorEntry = items
+    .map((p) => statuses.get(prKey(p)))
+    .find((e) => !!e?.error && e.errorUpdatedAt >= e.dataUpdatedAt);
+  const checkedExact = checkedAt > 0
+    ? formatExactDateTime(new Date(checkedAt).toISOString(), timeZone)
+    : undefined;
+  const freshnessText = anyFetching
+    ? "Checking…"
+    : checkedAt > 0 && !latestErrorEntry
+      ? prFreshnessLabel(checkedAt, false, now, timeZone) ?? "Not checked yet"
+      : latestErrorEntry
+        ? "Couldn't check"
+        : "Not checked yet";
+  const freshnessTitle = !anyFetching && latestErrorEntry
+    ? errorText(latestErrorEntry.error).replace(/^[a-z_]+: /, "")
+    : checkedExact;
+
+  const handleOpenChange = (open: boolean) => {
+    if (!open) return;
+    const at = Date.now();
+    for (const p of items) {
+      const entry = statuses.get(prKey(p));
+      if (!entry) continue;
+      if (prShouldAutoRefresh(entry, p.state, at, PR_STALE_MS)) {
+        void entry.refetch();
+      }
+    }
+  };
+
+  const handleManualRefresh = (e: MouseEvent<HTMLButtonElement>) => {
+    e.stopPropagation();
+    for (const p of items) {
+      void statuses.get(prKey(p))?.refetch();
+    }
+  };
+
   return (
-    <HoverCard openDelay={200} closeDelay={150}>
+    <HoverCard openDelay={200} closeDelay={150} onOpenChange={handleOpenChange}>
       <HoverCardTrigger asChild>
         <button
           type="button"
@@ -494,6 +565,21 @@ function PrHover({
             );
           })}
         </div>
+        <div className="mt-1 flex items-center justify-between gap-2 border-t px-2 pt-1.5 text-[11px] text-muted-foreground">
+          <span data-testid="pr-hover-freshness" title={freshnessTitle} className="min-w-0 truncate tabular-nums">
+            {freshnessText}
+          </span>
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={anyFetching}
+            data-testid="pr-hover-refresh"
+            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
+          >
+            <RefreshCw className={cn("size-3", anyFetching && "animate-spin")} />
+            Check again
+          </button>
+        </div>
       </HoverCardContent>
     </HoverCard>
   );
@@ -504,11 +590,15 @@ function Jobs({
   jobs,
   more,
   prStatuses,
+  now,
+  timeZone,
   onOpen,
 }: {
   jobs: readonly ConversationJob[];
   more: number;
-  prStatuses: ReadonlyMap<string, PrStatus | undefined>;
+  prStatuses: ReadonlyMap<string, PrStatusEntry>;
+  now: number;
+  timeZone?: string;
   onOpen: (job: string) => void;
 }) {
   const [all, setAll] = useState(false);
@@ -532,7 +622,7 @@ function Jobs({
           >
             {j.title ?? "Job"}
           </button>
-          {j.prs && j.prs.length > 0 && <PrHover prs={j.prs} statuses={prStatuses} />}
+          {j.prs && j.prs.length > 0 && <PrHover prs={j.prs} statuses={prStatuses} now={now} timeZone={timeZone} />}
           {j.running && <span role="status" aria-label="Working" className="relative z-10 size-1.5 shrink-0 animate-pulse rounded-full bg-amber-500" />}
         </div>
       ))}
