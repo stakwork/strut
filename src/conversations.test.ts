@@ -103,6 +103,7 @@ describe("conversations: the pure parts", () => {
       reasoning: "medium",
       modelCalls: 3,
       tokens: 44,
+      usage: { inputTokens: 4, cacheReadTokens: 30, cacheWriteTokens: 1, outputTokens: 9, totalTokens: 44 },
       cost: 0.03,
       tools: { job_start: 1, graph_search: 3 },
     });

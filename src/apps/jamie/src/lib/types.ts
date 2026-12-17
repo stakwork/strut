@@ -255,6 +255,15 @@ export interface RunConcept {
   step?: string;
 }
 
+/** Token counts for a run (`src/pricing.ts` `TokenUsage`). */
+export interface TokenUsage {
+  inputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+}
+
 /** strut's `TurnDetails`: shown under a turn, and in a job card for the
  *  job's run, when details are on. */
 export interface TurnDetails {
@@ -265,6 +274,7 @@ export interface TurnDetails {
   reasoning?: string;
   modelCalls?: number;
   tokens?: number;
+  usage?: TokenUsage;
   /** Dollars. */
   cost?: number;
   /** Calls per tool. */

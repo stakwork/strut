@@ -27,7 +27,7 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, holdRows, jobLook, jobRunWorkflow, jobTag, livePicture, liveStrip, nextTurn, parseCaptcha, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell } from "./jamie/src/lib/jobs.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
@@ -48,6 +48,46 @@ import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, 
 const runs = { byJob: new Map([["j1", { workflow: "job", runId: "r-job" }]]), byRun: new Map([["r-turn", { workflow: "orchestrator", runId: "r-turn" }]]) };
 
 describe("strut/jamie — the pure parts", () => {
+  it("job token counts: parseUsage, liveUsage, jobUsage, formatTokenCount, tokenBreakdown", () => {
+    assert.equal(parseUsage(undefined), undefined);
+    assert.equal(parseUsage({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, totalTokens: 0 }), undefined);
+    const settled = { inputTokens: 12_340, cacheReadTokens: 180_200, cacheWriteTokens: 4_500, outputTokens: 3_120, totalTokens: 200_160 };
+    assert.deepEqual(parseUsage(settled), settled);
+
+    // Live updates sum latest per step id across runId and child runs before `until`, and are excluded from liveStrip tally.
+    const updates = [
+      { kind: "usage", at: "2026-12-17T00:00:01Z", runId: "1000", id: "1000:job/agent", detail: { inputTokens: 500, cacheReadTokens: 1_000, cacheWriteTokens: 0, outputTokens: 100, totalTokens: 1_600 } },
+      { kind: "usage", at: "2026-12-17T00:00:02Z", runId: "1000", id: "1000:job/agent", detail: { inputTokens: 1_200, cacheReadTokens: 3_000, cacheWriteTokens: 400, outputTokens: 250, totalTokens: 4_850 } },
+      { kind: "usage", at: "2026-12-17T00:00:03Z", runId: "1050", id: "1050:sub/agent", detail: { inputTokens: 300, cacheReadTokens: 600, cacheWriteTokens: 0, outputTokens: 50, totalTokens: 950 } },
+      { kind: "usage", at: "2026-12-17T00:00:04Z", runId: "2000", id: "2000:job/agent", detail: { inputTokens: 9_999, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 1, totalTokens: 10_000 } },
+    ];
+    assert.deepEqual(liveUsage(updates, "1000", "2000"), {
+      inputTokens: 1_500,
+      cacheReadTokens: 3_600,
+      cacheWriteTokens: 400,
+      outputTokens: 300,
+      totalTokens: 5_800,
+    });
+    assert.deepEqual(liveStrip(updates, "1000", undefined, "2000").tally, []);
+
+    // jobUsage prefers settled runTotals, then detailsUsage, then live updates.
+    assert.deepEqual(jobUsage({ runTotals: settled, updates, runId: "1000", until: "2000" }), settled);
+    assert.deepEqual(jobUsage({ detailsUsage: settled, updates, runId: "1000", until: "2000" }), settled);
+    assert.deepEqual(jobUsage({ updates, runId: "1000", until: "2000" })?.inputTokens, 1_500);
+
+    // Formatting and hover breakdown
+    assert.equal(formatTokenCount(0), "0");
+    assert.equal(formatTokenCount(450), "450");
+    assert.equal(formatTokenCount(12_340), "12.3k");
+    assert.equal(formatTokenCount(1_460_000), "1.5M");
+    assert.deepEqual(tokenBreakdown(settled), {
+      input: "12.3k",
+      cache: "184.7k",
+      output: "3.1k",
+      title: "Input: 12,340 · Cache: 184,700 (180,200 read, 4,500 write) · Output: 3,120",
+    });
+  });
+
   it("detailParts: a turn's time in the viewer's zone, model without its provider, effort, duration, tokens, cost", () => {
     const d = { startedAt: "2026-11-04T14:02:00.000Z", finishedAt: "2026-11-04T14:02:09.000Z", durationMs: 8992, model: "anthropic/claude-opus-5-5", reasoning: "medium", modelCalls: 2, tokens: 32274, cost: 0.0309 };
     assert.deepEqual(detailParts(d, "Europe/London"), ["14:02", "claude-opus-5-5", "medium", "9.0s", "32.3k tokens", "$0.03"]);

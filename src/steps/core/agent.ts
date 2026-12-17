@@ -1876,6 +1876,16 @@ const agentStep = defineStep({
     const bankedSteps: any[] = [];
     let bankedUsage = emptyUsage();
     let bankedCost = 0;
+    const notifyUsage = () => {
+      const notify = (ctx?.services as { jobs?: { notify?: (job: string, u: Record<string, unknown>) => void } } | undefined)?.jobs?.notify;
+      if (!ctx?.job || !notify) return;
+      notify(ctx.job, {
+        kind: "usage",
+        ...(ctx.runId ? { runId: ctx.runId } : {}),
+        id: `${ctx.runId ?? ""}:${ctx.path ?? "agent"}`,
+        detail: { ...bankedUsage },
+      });
+    };
     /** Drops the turn's records (`ctx.records`) once it has any: a turn that
      *  ended — answered, failed or cancelled — is never continued. */
     let dropRecords: (() => Promise<void>) | undefined;
@@ -1955,6 +1965,7 @@ const agentStep = defineStep({
         const stepUsage = usageFromResult(sf.usage, sf.providerMetadata);
         bankedUsage = addUsage(bankedUsage, stepUsage);
         bankedCost += stepCost(sf);
+        notifyUsage();
         contextUsed = stepUsage.inputTokens + stepUsage.cacheReadTokens + stepUsage.cacheWriteTokens + stepUsage.outputTokens;
         const saved = bank({
           step: bankedSteps.length,
@@ -2102,6 +2113,7 @@ const agentStep = defineStep({
           });
           bankedUsage = addUsage(bankedUsage, got.usage);
           bankedCost += costOf(got.usage);
+          notifyUsage();
           if (got.summary === undefined) throw new Error(`the summary ended with finishReason "${got.finishReason}"`);
           const text = compactionMessage(got.summary, { messages: before.length, tokens });
           const message = { role: "user" as const, content: preamble ? `${text}\n\n${preamble}` : text };
