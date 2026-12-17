@@ -600,7 +600,7 @@ SYSTEM WORKFLOWS: the built-in automations strut ships, one folder each under sr
 
 ### `src/job-archive.ts`
 
-The transport for a job's files ("A job's files in the archive" above): `uploadFolder` (the names at the top of a folder, `./`-prefixed, through the system `tar` streamed by `startLocal`, gzipped and counted on the way, the object's size checked) and `downloadFolder` (the object through gunzip into `tar -x` in the folder, its tar size checked against the record's). Nothing is written beside the folder.
+The transport for a job's files ("A job's files in the archive" above): `uploadFolder` (the names at the top of a folder, `./`-prefixed, through the system `tar` streamed by `startLocal`, gzipped and counted on the way, the object's size checked) and `downloadFolder` (the object through gunzip into `tar -x` in the folder, its tar size checked against the record's; `tar` exits at the archive's end marker, so what follows it is counted and dropped, and only its exit code and that size judge the read: a pipe it closed first failed restores under load). Nothing is written beside the folder.
 
 ### `src/live-feed.ts`
 

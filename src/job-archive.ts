@@ -10,7 +10,7 @@
  * strut runs as root (a sandbox's user). Extracting, `tar` refuses a name
  * that leaves the folder (`..`, a leading `/`).
  */
-import { pipeline as pipe, type Readable } from "node:stream";
+import { pipeline as pipe, Writable, type Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGunzip, createGzip } from "node:zlib";
 import { mkdir } from "node:fs/promises";
@@ -62,6 +62,34 @@ export async function uploadFolder(objects: ObjectStore, key: string, dir: strin
   return { bytes, size };
 }
 
+/** A program's stdin that the program may stop reading: `tar -x` exits at
+ *  the archive's end marker, before the zeros that follow it, and how soon
+ *  it closes its end is a race. What comes after is taken and dropped; the
+ *  program's exit code and the bytes counted on the way judge the read. */
+function mayStopReading(stdin: Writable): Writable {
+  let open = true;
+  const stop = () => (open = false);
+  // EPIPE, or a destroyed pipe: it stopped reading.
+  stdin.on("error", stop);
+  stdin.on("close", stop);
+  return new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      if (!open || stdin.write(chunk)) return done();
+      const go = () => {
+        stdin.off("drain", go);
+        stdin.off("close", go);
+        done();
+      };
+      stdin.on("drain", go);
+      stdin.on("close", go);
+    },
+    final(done) {
+      if (open) stdin.end();
+      done();
+    },
+  });
+}
+
 /** Bring an uploaded folder back into `dir`, over what is there. Refuses an
  *  object that is not as long as the tar its record describes. */
 export async function downloadFolder(objects: ObjectStore, part: ArchivedPart, dir: string): Promise<void> {
@@ -70,7 +98,7 @@ export async function downloadFolder(objects: ObjectStore, part: ArchivedPart, d
   const said = stderrOf(tar);
   let bytes = 0;
   try {
-    await pipeline(await objects.get(part.key), createGunzip(), counting((n) => (bytes += n)), tar.stdin!);
+    await pipeline(await objects.get(part.key), createGunzip(), counting((n) => (bytes += n)), mayStopReading(tar.stdin!));
   } catch (err) {
     tar.kill("SIGKILL");
     throw new Error(`"${part.key}" could not be read back${said() ? ` (tar: ${said()})` : ""}: ${err instanceof Error ? err.message : String(err)}`);

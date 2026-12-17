@@ -10,6 +10,8 @@ import { randomBytes } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Readable } from "node:stream";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { z } from "zod";
 import { shellCapability } from "./capabilities.js";
 import { defineStep, flow, step, type StepRegistry } from "./core.js";
@@ -133,6 +135,20 @@ describe("job files: the tar transport", () => {
     await assert.rejects(downloadFolder(objects, { key: "k", bytes: up.bytes + 1, size: up.size, at: "" }, join(dataDir, "x")), /bytes of tar where/);
     await assert.rejects(downloadFolder(objects, { key: "missing", bytes: 1, size: 1, at: "" }, join(dataDir, "y")), /could not be read back/);
     await assert.rejects(uploadFolder(objects, "k2", dir, ["gone.txt"]), /tar exited/);
+  });
+
+  it("brings a folder back when tar stops reading at the archive's end, before the stream does", async () => {
+    // tar exits at its end marker; what follows it (a record's padding,
+    // here 4 MB, more than a pipe holds) is counted, never a failure.
+    const dir = join(dataDir, "folder");
+    await mkdir(dir, { recursive: true });
+    await writeFile(join(dir, "a.txt"), "hello\n");
+    await uploadFolder(objects, "k", dir, ["a.txt"]);
+    const padded = Buffer.concat([gunzipSync(objects.objects.get("k")!), Buffer.alloc(4 * 1024 * 1024)]);
+    await objects.put("padded", Readable.from([gzipSync(padded)]));
+    const back = join(dataDir, "back");
+    await downloadFolder(objects, { key: "padded", bytes: padded.length, size: 0, at: "" }, back);
+    assert.equal(await readFile(join(back, "a.txt"), "utf8"), "hello\n");
   });
 });
 
