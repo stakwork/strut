@@ -164,3 +164,88 @@ export function otherEdges(edges: Record<string, number> | undefined): EdgeCount
   }
   return items.sort((a, b) => b.count - a.count || a.type.localeCompare(b.type) || a.direction.localeCompare(b.direction));
 }
+
+export interface ParsedDiffRow {
+  op: "ctx" | "add" | "del";
+  a?: number;
+  b?: number;
+  text: string;
+}
+
+export interface ParsedDiffHunk {
+  aStart: number;
+  bStart: number;
+  section?: string;
+  gapBefore?: number;
+  rows: ParsedDiffRow[];
+}
+
+export interface ParsedDiff {
+  hunks: ParsedDiffHunk[];
+  adds: number;
+  dels: number;
+  section?: string;
+  truncated: boolean;
+}
+
+const HUNK_RE = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(?:\s+(.*))?$/;
+
+/** Parse unified diff text (from `formatDiff`) into hunks with line numbers and counts. */
+export function parseUnifiedDiff(value: string): ParsedDiff {
+  const rawLines = value.replace(/\r\n/g, "\n").split("\n");
+  const hunks: ParsedDiffHunk[] = [];
+  let cur: ParsedDiffHunk | null = null;
+  let aLine = 1;
+  let bLine = 1;
+  let prevBEnd = 0;
+  let adds = 0;
+  let dels = 0;
+  let truncated = false;
+
+  const ensureHunk = () => {
+    if (!cur) {
+      cur = { aStart: 1, bStart: 1, rows: [] };
+      hunks.push(cur);
+    }
+    return cur;
+  };
+
+  for (const raw of rawLines) {
+    if (raw.endsWith("… (see full input)")) {
+      truncated = true;
+    }
+    const m = HUNK_RE.exec(raw);
+    if (m) {
+      const aStart = Number(m[1]);
+      const bStart = Number(m[2]);
+      const section = m[3]?.trim() || undefined;
+      const gapBefore = prevBEnd > 0 && bStart > prevBEnd + 1 ? bStart - prevBEnd - 1 : hunks.length === 0 && bStart > 1 ? bStart - 1 : undefined;
+      cur = { aStart, bStart, ...(section ? { section } : {}), ...(gapBefore ? { gapBefore } : {}), rows: [] };
+      hunks.push(cur);
+      aLine = aStart;
+      bLine = bStart;
+      continue;
+    }
+    if (raw.startsWith("+")) {
+      const h = ensureHunk();
+      h.rows.push({ op: "add", b: bLine++, text: raw.slice(1) });
+      prevBEnd = bLine - 1;
+      adds++;
+    } else if (raw.startsWith("-")) {
+      const h = ensureHunk();
+      h.rows.push({ op: "del", a: aLine++, text: raw.slice(1) });
+      dels++;
+    } else if (raw.startsWith(" ")) {
+      const h = ensureHunk();
+      h.rows.push({ op: "ctx", a: aLine++, b: bLine++, text: raw.slice(1) });
+      prevBEnd = bLine - 1;
+    } else if (raw.length > 0) {
+      const h = ensureHunk();
+      h.rows.push({ op: "ctx", a: aLine++, b: bLine++, text: raw });
+      prevBEnd = bLine - 1;
+    }
+  }
+
+  const section = hunks.find((h) => h.section)?.section;
+  return { hunks, adds, dels, ...(section ? { section } : {}), truncated };
+}

@@ -270,6 +270,11 @@ for (const tb of testBackends()) describe(`merging a Concept branch, on ${tb.nam
     assert.equal(git(repo, "status", "--porcelain"), "");
     const rec = await json(strut, `/proposals/${one.proposal}`);
     assert.deepEqual([rec["step"], rec["status"], rec["approver"]], ["knowledge/write-pages", "pending", "admin"]);
+    assert.equal(rec["card"]?.title, "Write 2 Concepts into strut's checkout");
+    assert.ok(rec["card"]?.fields?.some((f: any) => f.label === "Concepts"));
+    const appDiff = rec["card"]?.fields?.find((f: any) => f.label === "App");
+    assert.equal(appDiff?.kind, "diff");
+    assert.match(appDiff?.value ?? "", /^@@ -/);
 
     const done = await post(strut, `/proposals/${one.proposal}/decide`, { action: "accept" });
     assert.equal(done["status"], "applied", JSON.stringify(done["result"]));

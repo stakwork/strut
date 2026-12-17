@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { buildCard } from "./proposal-card.js";
+import { buildCard, CARD_MAX_DIFF_VALUE, formatDiff } from "./proposal-card.js";
 import { defineStep, type AnyStepDef, type StepContext } from "./core.js";
 import { briefOf, proposalsCapability, proposeCall } from "./proposals.js";
 import createNode from "./steps/lib/graph/create-node.js";
@@ -41,6 +41,43 @@ describe("proposal card", () => {
     assert.equal(small.full, true);
     assert.equal(small.summary, "S");
     assert.equal(small.v, 1);
+  });
+
+  it("formatDiff and diff field clamp budget", () => {
+    const before = [
+      "# Canvas Planning",
+      "",
+      "## Intro",
+      "Line 1",
+      "Line 2",
+      "Line 3",
+      "Line 4",
+      "",
+      "## Milestones: names and order",
+      "- Existing bullet 1",
+      "- Do not append a new milestone.",
+      "- Existing bullet 3",
+    ].join("\n");
+    const after = before.replace(
+      "- Do not append a new milestone.",
+      "- Do not append a new milestone.\n- Organize features as a mini-roadmap inside each milestone.",
+    );
+    const diff = formatDiff(before, after, { context: 2 });
+    assert.match(diff, /^@@ -10,3 \+10,4 @@ ## Milestones: names and order/m);
+    assert.ok(diff.includes("+- Organize features as a mini-roadmap inside each milestone."));
+    assert.ok(!diff.includes("Line 1"), "distant unchanged lines should be folded out");
+    assert.equal(formatDiff(before, before), "");
+
+    // Diff fields are not truncated at 500 chars; they clamp at CARD_MAX_DIFF_VALUE.
+    const mediumDiff = "@@ -1,1 +1,2 @@\n line\n+" + "x".repeat(900);
+    const card = buildCard({ input: {}, title: "T", described: { fields: [{ label: "Canvas Planning", value: mediumDiff, kind: "diff" }] } });
+    assert.equal(card.full, true);
+    assert.equal(card.fields[0]!.value, mediumDiff);
+
+    const hugeDiff = "+" + "y".repeat(CARD_MAX_DIFF_VALUE + 200);
+    const clamped = buildCard({ input: {}, title: "T", described: { fields: [{ label: "Canvas Planning", value: hugeDiff, kind: "diff" }] } });
+    assert.equal(clamped.full, false);
+    assert.ok(clamped.fields[0]!.value.length <= CARD_MAX_DIFF_VALUE);
   });
 
   it("keeps the first 12 keys", () => {
@@ -110,6 +147,9 @@ describe("proposal card", () => {
       { key: "description", label: "Description", value: "New desc" },
       { key: "docs", label: "Text", value: "Deploy Mon-Thu.\nWatch 15m.", kind: "multiline" },
     ]);
+    const diffField = editDesc?.fields?.find((f) => f.label === "Change text");
+    assert.equal(diffField?.kind, "diff");
+    assert.ok(diffField?.value.includes("-Deploy Tue-Thu.") && diffField?.value.includes("+Deploy Mon-Thu.") && diffField?.value.includes(" Watch 15m."));
     assert.deepEqual(
       await editPage.applyEdits!(editCfg, graphCtxMock, { name: "Deployment Policy", description: "New desc", docs: "Deploy Mon-Thu.\nWatch 30m." }),
       {

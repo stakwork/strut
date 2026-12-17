@@ -177,7 +177,7 @@ export interface EditableField {
 export interface CardField {
   label: string;
   value: string;
-  kind?: "text" | "code" | "markdown" | "ref";
+  kind?: "text" | "code" | "markdown" | "ref" | "diff";
   danger?: boolean;
   /** A setting most people need not read: a host folds it under "Details"
    *  (a host that does not know the flag shows it with the rest). A danger

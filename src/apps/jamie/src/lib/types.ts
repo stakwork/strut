@@ -121,7 +121,7 @@ export interface WakeMark extends WakeOn {
 export interface CardField {
   label: string;
   value: string;
-  kind?: "text" | "code" | "markdown" | "ref";
+  kind?: "text" | "code" | "markdown" | "ref" | "diff";
   /** An error, or something deleted or overwritten: shown in place, never
    *  folded under Details. */
   danger?: boolean;
