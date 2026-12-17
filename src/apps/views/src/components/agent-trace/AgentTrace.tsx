@@ -11,6 +11,7 @@ import { nodeColor } from "../../lib/colors";
 import { errorText, fmtCost, fmtDuration, fmtTime } from "../../lib/format";
 import { getNodes } from "../../lib/graph-steps";
 import { RunGraphNodeReader } from "../run-graph/NodeReader";
+import { ConceptNodeIcon } from "../ConceptNodeIcon";
 import { RunStatus } from "../RunStatus";
 import type { ReplayClock } from "../../lib/replay-clock";
 import { downloadHtml, fileName, snapshotHtml } from "./snapshot";
@@ -322,19 +323,24 @@ function CallView({ model, session, order, onPeek }: { model: AgentTraceModel | 
         <section className="flex flex-col gap-1.5">
           <h3 className="text-xs font-medium text-muted-foreground">{call.access === "write" ? "Wrote" : "Read"} {call.nodes.length === 1 ? "1 node" : `${call.nodes.length} nodes`}</h3>
           <div className="flex flex-wrap gap-1.5">
-            {call.nodes.map((n) => (
-              <button
-                key={n.peer ? `${n.peer}:${n.ref_id}` : n.ref_id}
-                type="button"
-                disabled={!!n.peer}
-                onClick={() => onPeek(n)}
-                title={`${n.node_type ?? "node"} · ${n.ref_id}`}
-                className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-amber-600/45 bg-amber-500/10 px-2.5 py-0.5 font-mono text-[11px] text-amber-700 hover:border-amber-600 disabled:cursor-default dark:border-amber-400/45 dark:text-amber-400"
-              >
-                <span className="truncate font-semibold">{n.name || n.ref_id.slice(0, 8)}</span>
-                <span className="shrink-0 opacity-70">{n.node_type ?? "node"}</span>
-              </button>
-            ))}
+            {call.nodes.map((n) => {
+              const isConcept = n.node_type === "Concept";
+              const typeLabel = isConcept ? "Concept Node" : (n.node_type ?? "node");
+              return (
+                <button
+                  key={n.peer ? `${n.peer}:${n.ref_id}` : n.ref_id}
+                  type="button"
+                  disabled={!!n.peer}
+                  onClick={() => onPeek(n)}
+                  title={`${typeLabel} · ${n.ref_id}`}
+                  className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-amber-600/45 bg-amber-500/10 px-2.5 py-0.5 font-mono text-[11px] text-amber-700 hover:border-amber-600 disabled:cursor-default dark:border-amber-400/45 dark:text-amber-400"
+                >
+                  {isConcept && <ConceptNodeIcon size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
+                  <span className="truncate font-semibold">{n.name || n.ref_id.slice(0, 8)}</span>
+                  <span className="shrink-0 opacity-70">{typeLabel}</span>
+                </button>
+              );
+            })}
           </div>
         </section>
       )}
