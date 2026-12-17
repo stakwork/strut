@@ -169,13 +169,13 @@ export function appStateOf(deps: { dataDir: string; apps: () => Promise<string[]
  *  type), the nodes that carry `created_by` them (where it is kept), their
  *  Person nodes and the runs projected for them (`StrutRun.actor`). Nodes
  *  are erased with their edges; recorded edges are deleted. */
-export function graphOf(graph: GraphBackend, o: { erased?: (ref_id: string) => Promise<unknown>; recorded?: (people: readonly string[]) => Array<{ kind: "node" | "edge"; ref_id: string; namespace?: string }> } = {}): StoreClear {
+export function graphOf(graph: GraphBackend, o: { erased?: (ref_id: string) => Promise<unknown>; recorded?: (people: readonly string[]) => Promise<Array<{ kind: "node" | "edge"; ref_id: string; namespace?: string }>> } = {}): StoreClear {
   return async (people) => {
     const d = graph.dialect;
     const any = `(n:${graph.kind === "ladybug" ? "Node" : "Data_Bank"})`;
     const found = new Map<string, string>();
     const edges = new Set<string>();
-    for (const w of o.recorded?.(people) ?? []) {
+    for (const w of (await o.recorded?.(people)) ?? []) {
       if (w.kind === "node") found.set(w.ref_id, w.namespace ?? "");
       else edges.add(w.ref_id);
     }

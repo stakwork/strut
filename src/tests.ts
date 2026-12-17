@@ -22,7 +22,7 @@
  */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { rename, writeFile } from "node:fs/promises";
+import { appendFile, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /** The header a test's token rides in (src/scale/replay.ts sends it). */
@@ -64,10 +64,12 @@ export interface WroteRecord {
 interface TestsFile {
   tests: Array<TestRecord & { tokenHash: string }>;
   cleared: ClearedPerson[];
-  /** What each test person created in the graph, as it was written: what
-   *  DELETE erases (on Neo4j most types keep no `created_by`). */
-  wrote?: Record<string, WroteRecord[]>;
 }
+
+/** What test people created in the graph, one JSON line each `{ by, kind,
+ *  ref_id, namespace? }`, beside tests.json: appended as it is written, read
+ *  only at DELETE. Never in tests.json, which is rewritten whole. */
+export const WROTE_FILE = "tests-wrote.jsonl";
 
 export interface Tests {
   /** A new test, and its token: the only time the token is told. */
@@ -88,12 +90,13 @@ export interface Tests {
   /** Was this session of `actor` (ending at `exp`, lasting `sessionMs`)
    *  started before they were cleared? */
   clearedSession(actor: string | undefined, exp: number, sessionMs: number): boolean;
-  /** Note a graph write `by` made, when `by` is a test person. */
+  /** Note a graph write `by` made, when `by` is a test person: one line
+   *  appended to `tests-wrote.jsonl`, never a rewrite. */
   wrote(by: string, w: WroteRecord): void;
-  /** What these people created in the graph. */
-  wroteBy(people: readonly string[]): WroteRecord[];
-  /** When the records as they are now are on disk (a sign-up never waits
-   *  on its write). */
+  /** What these people created in the graph (DELETE reads it). */
+  wroteBy(people: readonly string[]): Promise<WroteRecord[]>;
+  /** When the records and the graph-write lines as they are now are on
+   *  disk (a sign-up or a graph write never waits on its own). */
   saved(): Promise<void>;
   /** Is anyone cleared now (so a request's session is worth reading)? */
   anyCleared(): boolean;
@@ -112,11 +115,49 @@ export function createTests(file?: string, o: { now?: () => number } = {}): Test
   if (file && existsSync(file)) {
     try {
       const raw = JSON.parse(readFileSync(file, "utf8")) as Partial<TestsFile>;
-      state = { tests: Array.isArray(raw.tests) ? raw.tests : [], cleared: Array.isArray(raw.cleared) ? raw.cleared : [], ...(raw.wrote && typeof raw.wrote === "object" ? { wrote: raw.wrote } : {}) };
+      state = { tests: Array.isArray(raw.tests) ? raw.tests : [], cleared: Array.isArray(raw.cleared) ? raw.cleared : [] };
     } catch (err) {
       console.error(`[tests] ${file} could not be read; starting empty:`, err);
     }
   }
+  // What test people created in the graph: appended, read only at DELETE.
+  type WroteLine = WroteRecord & { by: string };
+  const wroteFile = file ? join(dirname(file), WROTE_FILE) : undefined;
+  const wroteMemory: WroteLine[] = [];
+  let appending: Promise<unknown> = Promise.resolve();
+  const parse = (text: string): WroteLine[] => {
+    const out: WroteLine[] = [];
+    for (const l of text.split("\n")) {
+      if (!l) continue;
+      try {
+        out.push(JSON.parse(l) as WroteLine);
+      } catch {
+        // A line cut by a crash mid-append: skipped.
+      }
+    }
+    return out;
+  };
+  const readWrote = async (): Promise<WroteLine[]> => {
+    if (!wroteFile) return [...wroteMemory];
+    await appending;
+    return parse(await readFile(wroteFile, "utf8").catch(() => ""));
+  };
+  /** A deleted test's people's lines go: the one rewrite, at DELETE, in
+   *  the appends' own order, so none appended meanwhile is lost. */
+  const dropWrote = async (gone: ReadonlySet<string>) => {
+    if (!wroteFile) {
+      for (let i = wroteMemory.length - 1; i >= 0; i--) if (gone.has(wroteMemory[i]!.by)) wroteMemory.splice(i, 1);
+      return;
+    }
+    const done = appending.then(async () => {
+      const left = parse(await readFile(wroteFile, "utf8").catch(() => "")).filter((l) => !gone.has(l.by));
+      const tmp = `${wroteFile}.${process.pid}.tmp`;
+      await writeFile(tmp, left.map((l) => `${JSON.stringify(l)}\n`).join(""), { mode: 0o600 });
+      await rename(tmp, wroteFile);
+    });
+    appending = done.catch(() => undefined);
+    await done;
+  };
   // Every test person, for the payer's doors: asked synchronously, often.
   let people = new Set<string>();
   const index = () => {
@@ -198,25 +239,31 @@ export function createTests(file?: string, o: { now?: () => number } = {}): Test
       if (i < 0) return undefined;
       const [t] = state.tests.splice(i, 1);
       const at = now();
-      for (const actor of t!.people) {
-        state.cleared.push({ actor, at, until: at + sessionMs });
-        if (state.wrote) delete state.wrote[actor];
-      }
+      for (const actor of t!.people) state.cleared.push({ actor, at, until: at + sessionMs });
       index();
       await save();
+      await dropWrote(new Set(t!.people));
       return view(t!);
     },
     wrote(by, w) {
       if (!people.has(by)) return;
-      const mine = ((state.wrote ??= {})[by] ??= []);
-      mine.push({ kind: w.kind, ref_id: w.ref_id, ...(w.namespace ? { namespace: w.namespace } : {}) });
-      void save().catch((err) => console.error(`[tests] ${file} was not written:`, err));
+      const line: WroteLine = { by, kind: w.kind, ref_id: w.ref_id, ...(w.namespace ? { namespace: w.namespace } : {}) };
+      if (!wroteFile) {
+        wroteMemory.push(line);
+        return;
+      }
+      const text = `${JSON.stringify(line)}\n`;
+      appending = appending.then(() => {
+        mkdirSync(dirname(wroteFile), { recursive: true });
+        return appendFile(wroteFile, text, { mode: 0o600 });
+      }).catch((err) => console.error(`[tests] ${wroteFile} was not appended to:`, err));
     },
-    wroteBy(who) {
-      return who.flatMap((p) => state.wrote?.[p] ?? []);
+    async wroteBy(who) {
+      const set = new Set(who);
+      return (await readWrote()).filter((l) => set.has(l.by)).map(({ by: _, ...w }) => w);
     },
-    saved() {
-      return (next ?? running ?? Promise.resolve()).catch(() => undefined);
+    async saved() {
+      await Promise.all([(next ?? running ?? Promise.resolve()).catch(() => undefined), appending]);
     },
     anyCleared() {
       return state.cleared.some((c) => c.until > now());

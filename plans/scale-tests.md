@@ -389,7 +389,11 @@ Where: `src/concepts/`; docs/knowledge.md.
   - What a test person creates in the graph is RECORDED AS IT IS WRITTEN
     (review, 2026-12-17): the node and edge writers tell a listener of each
     node or edge a write creates for a caller (`src/graph/written.ts`), and
-    the test keeps its people's (`wrote` in `tests.json`). DELETE erases
+    the test appends its people's, one line each, to
+    `<dataDir>/tests-wrote.jsonl` (re-review: never in `tests.json`, whose
+    whole rewrite on every graph write would be event-loop delay the test
+    made itself). The file is read only at DELETE, which drops the deleted
+    test's people's lines. DELETE erases
     those nodes with their edges and deletes those edges, on Neo4j as on
     LadybugDB, whatever the type: Neo4j keeps `created_by` only on
     `OWN_CREATED_BY` types. No schema change. An upsert onto someone

@@ -1,10 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { createTests, testsPath } from "./tests.js";
+import { createTests, testsPath, WROTE_FILE } from "./tests.js";
 import { clearTestPeople, runsOf } from "./test-cleanup.js";
 import { MemoryRunStore } from "./store.js";
 import { openLedger } from "./payments/ledger.js";
@@ -99,6 +99,47 @@ describe("tests (load tests, plans/scale-tests.md item 4)", () => {
       // The writes coalesced: one in flight and one behind it hold the latest state.
       await tests.saved();
       assert.deepEqual([...((await createTests(file).get(test.id))?.people ?? [])].sort(), [...actors].sort());
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("1,000 graph writes by test people are appends to tests-wrote.jsonl, never a rewrite of tests.json; DELETE drops only that test's lines", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-tests-wrote-"));
+    try {
+      const file = testsPath(dir);
+      const tests = createTests(file);
+      const a = await tests.create({ by: "admin", minutes: 10 });
+      const b = await tests.create({ by: "admin", minutes: 10 });
+      await tests.signUp(a.token, "p256:a", unknown);
+      await tests.signUp(b.token, "p256:b", unknown);
+      await tests.saved();
+      const before = await stat(file);
+      const json = await readFile(file, "utf8");
+
+      for (let i = 0; i < 1000; i++) tests.wrote(i % 2 ? "p256:a" : "p256:b", { kind: i % 10 ? "node" : "edge", ref_id: `r${i}`, namespace: "default" });
+      tests.wrote("p256:ordinary", { kind: "node", ref_id: "theirs" });
+      await tests.saved();
+
+      const after = await stat(file);
+      assert.equal(await readFile(file, "utf8"), json, "tests.json is the test records alone, untouched");
+      assert.deepEqual([after.ino, after.mtimeMs], [before.ino, before.mtimeMs], "and never rewritten");
+      assert.ok(!json.includes("r999"));
+      const lines = (await readFile(join(dir, WROTE_FILE), "utf8")).trim().split("\n");
+      assert.equal(lines.length, 1000, "one line per write, none for someone who is not a test person");
+      assert.deepEqual(JSON.parse(lines[1]!), { by: "p256:a", kind: "node", ref_id: "r1", namespace: "default" });
+      assert.equal((await tests.wroteBy(["p256:a"])).length, 500);
+      // A restart reads the lines back.
+      assert.equal((await createTests(file).wroteBy(["p256:a", "p256:b"])).length, 1000);
+
+      // DELETE: test a's person's lines go, test b's stay.
+      await tests.remove(a.test.id, 1000);
+      assert.deepEqual(await tests.wroteBy(["p256:a"]), []);
+      assert.equal((await tests.wroteBy(["p256:b"])).length, 500);
+      assert.equal((await readFile(join(dir, WROTE_FILE), "utf8")).trim().split("\n").length, 500);
+      // Appends after the drop land after it.
+      tests.wrote("p256:b", { kind: "node", ref_id: "later" });
+      assert.equal((await tests.wroteBy(["p256:b"])).length, 501);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

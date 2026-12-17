@@ -365,7 +365,7 @@ for (const tb of testBackends()) {
         assert.notEqual(again.outcome, "created");
 
         assert.deepEqual(
-          tests.wroteBy(["p256:t"]).map((w) => [w.kind, w.ref_id]).sort(),
+          (await tests.wroteBy(["p256:t"])).map((w) => [w.kind, w.ref_id]).sort(),
           [["edge", drawn.ref_id], ["node", concept.ref_id], ["node", theirs.ref_id]].sort(),
         );
         if (graph.kind === "neo4j") {
@@ -396,7 +396,7 @@ for (const tb of testBackends()) {
       const stop = graph.nodes.created.on((w) => tests.wrote(w.by, w));
       try {
         await graph.nodes.write({ type: "Book", data: { name: "Ordinary" }, created_by: "p256:o" });
-        assert.deepEqual(tests.wroteBy(["p256:o"]), []);
+        assert.deepEqual(await tests.wroteBy(["p256:o"]), []);
       } finally {
         stop();
       }
