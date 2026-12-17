@@ -16,7 +16,7 @@ describe("strut-schemas (pure)", () => {
   it("library is well-formed", () => {
     assertLibraryWellFormed();
     assert.equal(STRUT_SCHEMAS.length, 15);
-    assert.equal(STRUT_EDGES.length, 30);
+    assert.equal(STRUT_EDGES.length, 31, "31 since a job's ABOUT edge to what it is linked to");
     assert.deepEqual(STRUT_EDGES.filter((e) => e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ["StrutRun-[ACCESSED]->Thing"]);
     const wfStep = STRUT_SCHEMAS.find((s) => s.type === "StrutWorkflowStep")!;
     assert.equal(wfStep.key_spec, "strutworkflowstep-workflow_name-content_hash-step_path");

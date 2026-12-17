@@ -790,6 +790,10 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   // quotes. jarvis's own name for "computed from" (ComputedFigure
   // -[:DERIVED_FROM]-> Excerpt), so one query reads both.
   { edge: "DERIVED_FROM", source: "StrutArtifact", target: "Thing", note: "any node" },
+  // What a job is about (plans/work-about-a-node.md): each live link on its
+  // record, so a card on any package's board reaches the jobs about it, and a
+  // job's Plan reaches the card through its job (projector `writeJobAbout`).
+  { edge: "ABOUT", source: "StrutJob", target: "Thing", note: "any node" },
   // Proposals (plans/proposals.md §2): the run that made one, and each node
   // its apply wrote (`result.nodes`, what the step reported).
   { edge: "IN_RUN", source: "StrutProposal", target: "StrutRun" },
@@ -840,7 +844,7 @@ export const OWN_CREATED_AT: Readonly<Record<string, "published_at" | "started_a
 export const OWN_CREATED_BY: ReadonlySet<string> = new Set(["StrutChat", "StrutJob", "Lingo", "Mishearing", "Concept"]);
 
 /** Edge types whose declared target is a wildcard (any node label). */
-export const WILDCARD_TARGET_EDGES = new Set(["ACCESSED", "DERIVED_FROM"]);
+export const WILDCARD_TARGET_EDGES = new Set(["ACCESSED", "DERIVED_FROM", "ABOUT"]);
 
 // ── Lookups ─────────────────────────────────────────────────────────────────
 

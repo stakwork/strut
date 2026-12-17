@@ -211,7 +211,12 @@ index. A change in this area updates this file, not AGENTS.md.
   directory has a `plan.md` with an items block also gets its `Plan` and a
   `PlanStep` per item, written at the end of each top-level run the way
   the file says them then (plans/plan-nodes.md, src/graph/plans.ts): what
-  anyone searches to find a plan, its items, and the jobs that did them. Not
+  anyone searches to find a plan, its items, and the jobs that did them.
+  A job's live links (plans/work-about-a-node.md) are `ABOUT` edges from
+  its `StrutJob` to each linked node the graph holds (`writeJobAbout`),
+  set again at the end of each top-level run and at once by about/link
+  and about/unlink (`writeJobAboutOf`, when the graph has the job's node),
+  so a canvas card reaches the jobs about it, and a job's Plan the card. Not
   yet: `job` on chats, a jobs sidebar, continuing ANOTHER job's thread from
   inside a turn (its files are in the other directory; `session_busy:`).
   **Neither a turn nor a listing reads every record** (2026-11-19). A
