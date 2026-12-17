@@ -162,7 +162,7 @@ describe("job files: the archive sweep", () => {
     // Last used a week and a day ago: its files go, its working copy stays.
     await lastUsed(root, WINDOW + DAY);
     assert.deepEqual((await sweep(0)).result, ["j1"]);
-    assert.deepEqual(await readdir(root), ["repo"]);
+    assert.deepEqual(await readdir(root), ["ARCHIVED.md", "repo"]);
     const rec = (await readJobRecord(root))!;
     assert.equal(rec.parts?.files?.archive?.key, "box-1/jobs/j1/files.tar.gz");
     assert.ok(rec.parts?.files?.evictedAt);
@@ -176,13 +176,17 @@ describe("job files: the archive sweep", () => {
     assert.equal(await jobFileExists(root, rec, "walkthroughs/01"), true);
     assert.equal(await jobFileExists(root, rec, "walkthroughs/"), true);
     assert.equal(await jobFileExists(root, rec, "walk"), false);
-    assert.deepEqual(await readdir(root), ["repo"]);
+    assert.deepEqual(await readdir(root), ["ARCHIVED.md", "repo"]);
     // Nothing more to do for it.
     assert.deepEqual((await sweep(0)).result, []);
 
-    // Opened (a run, a file route): back, as they were.
+    // While they are away, the folder says how to bring them back.
+    assert.match(await readFile(join(root, "ARCHIVED.md"), "utf8"), /job\/read .*job\/get/);
+
+    // Opened (a run, a file route): back, as they were, and the note gone.
     await quiet(() => openJobFiles(root));
     assert.equal(await readFile(join(root, "plan.md"), "utf8"), "# the plan\n");
+    assert.deepEqual((await readdir(root)).sort(), ["plan.md", "repo", "walkthroughs"]);
     assert.ok((await readFile(join(root, "walkthroughs", "01", "01.png"))).equals(frame));
     const back = (await readJobRecord(root))!;
     assert.equal(back.parts?.files?.evictedAt, undefined);
@@ -238,6 +242,23 @@ describe("job files: the archive sweep", () => {
     assert.equal(objects.objects.size, 0);
   });
 
+  it("a job's own ARCHIVED.md comes back as it was, and a restore that fails leaves the note", async () => {
+    const { root } = await aJob();
+    await writeFile(join(root, "ARCHIVED.md"), "the job's own notes\n");
+    await lastUsed(root, WINDOW + DAY);
+    assert.deepEqual((await sweep(0)).result, ["j1"]);
+    assert.match(await readFile(join(root, "ARCHIVED.md"), "utf8"), /job\/read/);
+    assert.deepEqual(await listJobFiles(root, await readJobRecord(root)), ["ARCHIVED.md", "plan.md", "walkthroughs/01/01.png"]);
+
+    useJobArchive(dataDir, bucket({ get: async () => Promise.reject(new Error("S3 GET failed (403)")) }));
+    await assert.rejects(openJobFiles(root), /could not be brought back/);
+    assert.match(await readFile(join(root, "ARCHIVED.md"), "utf8"), /job\/read/);
+
+    useJobArchive(dataDir, archive);
+    await quiet(() => openJobFiles(root));
+    assert.equal(await readFile(join(root, "ARCHIVED.md"), "utf8"), "the job's own notes\n");
+  });
+
   it("refuses to open a job whose files are in a bucket this strut cannot reach", async () => {
     const { root } = await aJob();
     await sweep(WINDOW + DAY);
@@ -252,7 +273,7 @@ describe("job files: the archive sweep", () => {
     const root = jobRoot(dataDir, "j1");
     assert.equal(await saveJobUpload(root, "j1", { name: "a.txt", bytes: Buffer.from("first") }), "uploads/a.txt");
     await sweep(WINDOW + DAY);
-    assert.deepEqual(await readdir(root), []);
+    assert.deepEqual(await readdir(root), ["ARCHIVED.md"]);
     const second = await quiet(() => saveJobUpload(root, "j1", { name: "a.txt", bytes: Buffer.from("second") }));
     assert.equal(second.result, "uploads/a-2.txt");
     assert.equal(await readFile(join(root, "uploads", "a.txt"), "utf8"), "first");
@@ -281,7 +302,7 @@ describe("job files: the doors that name a job", () => {
     await touchJob(root, "code-job");
     await lastUsed(root, WINDOW + DAY);
     assert.deepEqual((await sweep(0)).result, ["code-job"]);
-    assert.deepEqual(await readdir(root), []);
+    assert.deepEqual(await readdir(root), ["ARCHIVED.md"]);
 
     const ctx = { runId: "r1", job: "builder-job", services: { dataDir } } as never;
     const dir = (await quiet(() => resolveAppPath(ctx, "app", "code-job"))).result;

@@ -227,7 +227,9 @@ By what each frees, each a kind or a part added to the one sweep:
    (`jobs/.archived/<id>`); the sweep reads only the jobs marked in
    `jobs/.local/`; every upload is whole (no change test); a job opened in
    this process stays a day, as one brought back does, so a read or write
-   after its open never races the sweep. `job/get` and the app and journey
+   after its open never races the sweep; while the files are away the
+   folder holds `ARCHIVED.md`, a line naming the tools that bring them
+   back, for an agent that reads the folder with its own tools. `job/get` and the app and journey
    steps that name another job's folder open it too. Not brought back at a
    turn's start: the read-only mounts of other jobs' folders a
    conversation's sandbox gets (container mode), which would restore every

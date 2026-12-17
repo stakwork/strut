@@ -1424,7 +1424,9 @@ export async function deleteJob(
  * journey steps that name a job. A listing does not: the paths at the upload
  * are kept beside the record (`.archived/<id>`), and `listJobFiles` answers
  * from them. A job opened in this process stays a day (`opened`), so a read
- * or write that follows its open never finds the folder gone.
+ * or write that follows its open never finds the folder gone. While they
+ * are away the folder holds a note (`ARCHIVED_NOTE`) that names the tools
+ * that bring them back.
  *
  * Without a bucket nothing leaves (plans/retention.md §8.1).
  */
@@ -1453,6 +1455,13 @@ const filesLock = (root: string): string => `${resolve(root)}#files`;
 
 /** What the folder held when it left: `.archived/<id>`, its paths. */
 const ARCHIVED_DIR = ".archived";
+
+/** The note left in a job's folder while its files are away, for an agent
+ *  that looks there with its own tools instead of strut's. Taken away
+ *  before they come back, so a job's own file of that name comes back as
+ *  it was. */
+export const ARCHIVED_NOTE = "ARCHIVED.md";
+const ARCHIVED_NOTE_TEXT = "This job's files are in the archive. job/read (one file) or job/get (the whole folder) brings them back.\n";
 const archivedListFile = (root: string): string => join(dirname(root), ARCHIVED_DIR, basename(root));
 
 async function archivedList(root: string): Promise<string[]> {
@@ -1519,9 +1528,11 @@ export async function openJobFiles(root: string): Promise<void> {
     const rec = await readJobRecord(root);
     const files = left(rec);
     if (files) {
+      await rm(join(root, ARCHIVED_NOTE), { force: true });
       try {
         await downloadFolder(archive.objects, files.archive!, root);
       } catch (err) {
+        await writeFile(join(root, ARCHIVED_NOTE), ARCHIVED_NOTE_TEXT).catch(() => {});
         throw new Error(`job_files: job "${rec!.name}"'s files are in ${archive.label} and could not be brought back: ${errorText(err)}`);
       }
       await withLock(`${root}.json`, async () => {
@@ -1660,6 +1671,7 @@ export async function archiveIdleJobs(dataDir: string, o: JobArchiveSweep): Prom
         });
         if (!noted) return null;
         for (const e of entries) await rm(join(root, e), { recursive: true, force: true });
+        await writeFile(join(root, ARCHIVED_NOTE), ARCHIVED_NOTE_TEXT);
         await unmarkLocal(root);
         return { name: rec!.name, bytes: up.bytes };
       });

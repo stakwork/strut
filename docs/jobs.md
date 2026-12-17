@@ -275,7 +275,12 @@ index. A change in this area updates this file, not AGENTS.md.
   `startLocal` (nothing written beside it; links, executable bits and, as
   root, owners kept), checks the object's size, notes it on the record
   (`JobRecord.parts.files`: `archive`, `evictedAt`; the run summary's
-  `PartState`) and only then removes the files. A job a run holds (a live
+  `PartState`) and only then removes the files, leaving `ARCHIVED.md` in
+  the folder: one line naming `job/read` and `job/get`, for an agent that
+  looks there with its own tools (`cat`, `ls`, a container mount) instead
+  of strut's. It is taken away before the files come back, so a job's own
+  file of that name comes back as it was, and put back when they cannot
+  come back. A job a run holds (a live
   controller with the job, or `holdJob`) or that keeps a hold (a pod) is
   left alone, and so is everything without a bucket (plans/retention.md
   §8.1). It reads only the jobs marked in `jobs/.local/` (put by every
