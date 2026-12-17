@@ -1562,7 +1562,7 @@ describe("the API key gate", () => {
     // And a person's linked accounts
     // (plans/people-and-hosts.md §2.1): a host's call with the key, for its
     // signed-in person, or an admin's own.
-    const fullOnlyReads = ["GET /people/accounts", "GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/payouts", "GET /branches", "GET /branches/x/compare", "GET /tests"];
+    const fullOnlyReads = ["GET /people/accounts", "GET /people/accounts/lookup", "GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/payouts", "GET /branches", "GET /branches/x/compare", "GET /tests"];
     for (const r of fullOnlyReads) assert.ok(routes.includes(r), r);
     // So are anyone's launch, its cancel and a tool's call (plans/paid-runs.md §3).
     const publicPost = /^POST \/public\/(?:mcp|credit|credit\/claim|workflows\/x\/(?:run|runs\/x\/cancel)|steps\/x\/run)$/;
