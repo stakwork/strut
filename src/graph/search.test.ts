@@ -608,7 +608,7 @@ for (const tb of testBackends()) {
 
     it("ontology: listSchemas and getSchema mirror jarvis's shapes", { skip: neoOnly("the Schema meta-graph with Thing") }, async () => {
       const { schemas, edges } = await reader.listSchemas();
-      assert.equal(schemas.length, 24, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person) and dictation's (Lingo, Mishearing)");
+      assert.equal(schemas.length, 26, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep) and dictation's (Lingo, Mishearing)");
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
       assert.equal(run["parent"], "Thing");
@@ -641,9 +641,9 @@ for (const tb of testBackends()) {
       assert.equal(await reader.getSchema("Nope"), null);
     });
 
-    it("ontology: the registry's twenty-one types and twenty-eight edges, in jarvis's shapes", { skip: neo && "ladybug only" }, async () => {
+    it("ontology: the registry's twenty-three types and thirty edges, in jarvis's shapes", { skip: neo && "ladybug only" }, async () => {
       const { schemas, edges } = await reader.listSchemas();
-      assert.deepEqual(schemas.map((s) => s.type).sort(), ["Check", "Claim", "Concept", "EdgeText", "Evidence", "Lingo", "Merge", "Mishearing", "Person", "StrutApp", "StrutAppVersion", "StrutArtifact", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion", "StrutWorkflow", "StrutWorkflowStep", "StrutWorkflowVersion", "TestCase"]);
+      assert.deepEqual(schemas.map((s) => s.type).sort(), ["Check", "Claim", "Concept", "EdgeText", "Evidence", "Lingo", "Merge", "Mishearing", "Person", "Plan", "PlanStep", "StrutApp", "StrutAppVersion", "StrutArtifact", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion", "StrutWorkflow", "StrutWorkflowStep", "StrutWorkflowVersion", "TestCase"]);
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
       assert.equal(run["parent"], "Thing");
@@ -656,7 +656,7 @@ for (const tb of testBackends()) {
       assert.equal(concept["domain"], undefined);
       assert.equal(concept["key_spec"], "concept-name");
       assert.equal(concept.attributes["file"], "?string");
-      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 28);
+      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 30);
       assert.ok(edges.some((e) => e.edge_type === "FIRST_STEP" && e.source_type === "StrutWorkflowVersion" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "NEXT" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "STEP_TYPE" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutStep"));

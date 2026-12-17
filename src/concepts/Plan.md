@@ -20,7 +20,32 @@ claims:
 Work too large for one job, or that the person wants planned first.
 
 Keep ONE file in your directory, `plan.md`, and build nothing yourself.
-It holds:
+It opens with a block listing the items, which is how anyone finds the
+plan and sees how it is going:
+
+```
+---
+title: Custom cake orders
+items:
+  - id: orders
+    title: Order page on your website
+    state: done
+    job: <the job it was done in>
+  - id: texts
+    title: A text for each order
+    after: [orders]
+  - id: delivery
+    title: Delivery
+    state: later
+---
+```
+
+An item's `title` is a few words about what the person gets, put the way
+the questions are. Its `state` is planned, later (what the plan leaves
+out), done or dropped; `after` names the items it waits for, and `job` the
+job it was done in, once there is one. Keep the block as the plan changes.
+
+Below it, the file holds:
 
 - **Overview.** What will exist when the plan is done, in a few lines.
   First look for a smaller plan (what already exists, what can wait,
@@ -43,8 +68,7 @@ It holds:
   the simplest option that is safe; say what it leaves for later. Once
   ruled they move to **Decided**, with who decided: the person, the
   default, or the plan.
-- **Progress.** For each item: its job, its state, and what it did
-  differently from the plan.
+- **Progress.** For each item, what it did differently from the plan.
 
 The person reads only your reply, in the same words: a short overview as
 your `text`, the plan's requirements and open questions as the
@@ -54,6 +78,9 @@ directory, in the shape plans/requirements-card.md gives (the kit's
 `parsePrd` holds it to it): the why, the requirements most important
 first, each open question a decision of a few options with your
 suggestion, or a value with its default, and what the plan leaves out.
+The card is for the person: short, in plain words, only what they would
+want to change. A requirement that is obvious, or yours to decide, goes
+under **Decided** in `plan.md` instead.
 List it as `{ id: "prd", kind: "prd", title, path: "prd.json", label:
 "Requirements" }`, the same id every turn. Its Go comes back as one
 `[prd] Go on …` message holding every answer: those are the person's, so

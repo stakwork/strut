@@ -1237,6 +1237,35 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
     assert.equal(await edges("DERIVED_FROM"), 1);
   });
 
+  it("a job's plan: the end of a top-level run writes its plan.md's items as a Plan and PlanSteps; an item's job is linked, written from the index when the graph has none", async () => {
+    const [view] = await twoTurns();
+    const file = "---\nitems:\n  - id: a\n    title: Order page\n    state: done\n    job: j-item\n  - id: b\n    title: A text for each order\n    after: [a]\n---\n# Cakes\n";
+    const reads: string[] = [];
+    const jobs = {
+      get: async (id: string) => (id === "j-a" ? { ...view!, files: ["plan.md", "notes.md"] } : { ...view!, job: id, title: "Item", artifacts: [], runs: [], files: [] }),
+      read: async (_job: string, path: string) => (reads.push(path), path === "plan.md" ? { path, kind: "markdown", text: file } : null),
+    };
+    const report = await projectRuns(backend, store, { workflows: [WF], jobs: jobs as never });
+    assert.equal(report.plans, 1);
+    assert.deepEqual(reads, ["plan.md"]);
+    assert.equal(await count("Plan"), 1);
+    assert.equal(await count("PlanStep"), 2);
+    assert.equal(await count("StrutJob"), 2, "the item's job, written from the index");
+    const [linked] = await backend.query(
+      `MATCH ${d().node("s", "PlanStep", { item_id: "$id" })}-[:IN_JOB]->${d().node("j", "StrutJob")} RETURN j.job_id AS job`,
+      { id: "a" },
+    );
+    assert.equal(linked?.["job"], "j-item");
+    const [plan] = await backend.query(`MATCH ${d().node("p", "Plan")}-[:IN_JOB]->${d().node("j", "StrutJob")} RETURN p.title AS title, j.job_id AS job`);
+    assert.deepEqual([plan?.["title"], plan?.["job"]], ["Cakes", "j-a"], "the file's heading, the job that keeps it");
+
+    // A job with no plan.md reads nothing.
+    reads.length = 0;
+    const none = { get: async (id: string) => ({ ...view!, job: id }), read: jobs.read };
+    assert.equal((await projectRuns(backend, store, { workflows: [WF], jobs: none as never, skipSettled: false })).plans, 0);
+    assert.deepEqual(reads, []);
+  });
+
   it("proposals: a StrutProposal per gated call — written when made, IN_RUN once the run is projected, moved by each decision; an applied one is ACCESSED to the nodes it wrote the graph holds", async () => {
     await seedConceptSchema(backend);
     const [rule] = await backend.nodes.writeMany([{ type: "Concept", data: { name: "Rate limits", description: "How the API limits callers" } }], "create");
@@ -1255,7 +1284,7 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
       // The run ends: its projection links each of its proposals.
       const hash = (await ws.getWorkflowHash(WF))!;
       for (const e of sampleEvents(hash)) await store.append(WF, RUN, e);
-      const report = { runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, proposals: 0, workflowUsage: 0 };
+      const report = { runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, plans: 0, proposals: 0, workflowUsage: 0 };
       assert.ok(await projectRun(backend, store, WF, RUN, report, undefined, undefined, cap));
       assert.equal(report.proposals, 2);
       const inRun = async () =>
@@ -1602,7 +1631,7 @@ describe("orchestrator speaker (SENT edge)", () => {
   it("projectRun: SENT from the existing member to the turn's session; reprojecting adds none and creates no nodes", async () => {
     const f = fake([{ ref_id: "member-1", user_id: UID }, { ref_id: "member-2", user_id: UID }, { ref_id: "other", user_id: "c99999999999999999999999999" }]);
     const store = await seedRun(turnEvents({ actor: ACTOR }, "@someone"));
-    const report = { runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, proposals: 0, workflowUsage: 0 };
+    const report = { runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, plans: 0, proposals: 0, workflowUsage: 0 };
     await projectRun(f.backend, store, "orchestrator", "1", report);
     const session = "ref:StrutAgentSession:strutagentsession:1:orchestrator/turn";
     assert.deepEqual(sent(f.edges).map((e) => [e.source_ref_id, e.target_ref_id]).sort(), [["member-1", session], ["member-2", session]]);
