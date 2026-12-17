@@ -207,7 +207,7 @@ export function ConversationPanel({
       </div>
     );
     body = view === "trace" ? (
-      <ConversationTrace tree={traceTree ?? []} live={live} conversation={conversation} />
+      <ConversationTrace tree={traceTree ?? []} live={live} conversation={conversation} expanded={wide && !narrow} />
     ) : (
       <div className="h-full overflow-y-auto px-2 pb-4" data-testid="panel-index">
         {entries.length === 0 && (

@@ -64,6 +64,21 @@ export {
   type TraceProposal,
   type InjectedConcept,
 } from "./components/agent-trace/TraceTimeline";
+export { TraceInspector, type TraceInspectorProps } from "./components/agent-trace/TraceInspector";
+export {
+  deriveTelemetry,
+  deriveWalkGraph,
+  formatOverviewEntries,
+  parsePayloadForOverview,
+  popNavHistory,
+  pushNavHistory,
+  type OverviewEntry,
+  type OverviewValueKind,
+  type SessionTelemetry,
+  type WalkGraphEdge,
+  type WalkGraphLayout,
+  type WalkGraphNode,
+} from "./components/agent-trace/inspector-model";
 export { parsePartialJson, turnTooltip, turnSummaryLine, conceptTooltip, harnessStepTooltip } from "./components/agent-trace/tooltip";
 export { snapshotHtml, downloadHtml, fileName } from "./components/agent-trace/snapshot";
 export { createReplayClock, type ReplayClock } from "./lib/replay-clock";

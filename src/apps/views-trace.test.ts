@@ -11,7 +11,8 @@ import { WORKFLOW } from "./views/src/fixtures/runs.js";
 import { TRACE_EVENTS, TRACE_LIVE_RUN_ID, TRACE_RUN_ID } from "./views/src/fixtures/trace.js";
 import { fileName, snapshotHtml } from "./views/src/components/agent-trace/snapshot.js";
 import { conceptTooltip, harnessStepTooltip, parsePartialJson, turnSummaryLine, turnTooltip } from "./views/src/components/agent-trace/tooltip.js";
-import { extractRunSetup, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, timingPercent } from "./views/src/components/agent-trace/timeline-model.js";
+import { extractRunSetup, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, timingPercent, type InspectorTarget } from "./views/src/components/agent-trace/timeline-model.js";
+import { deriveTelemetry, deriveWalkGraph, formatOverviewEntries, parsePayloadForOverview, popNavHistory, pushNavHistory } from "./views/src/components/agent-trace/inspector-model.js";
 
 after(teardownDom);
 
@@ -225,5 +226,142 @@ describe("strut/views — TraceTimeline model", () => {
       id: "r1:turn:research/read#0:30",
       pillId: "r1:pill:research/read#0:29",
     });
+  });
+
+  it("formats span payloads into strictly zero-JSON Overview entries", () => {
+    // Valid JSON string (e.g. tool call arguments)
+    const entries = formatOverviewEntries(
+      JSON.stringify({
+        command: "npm test",
+        repo: "https://github.com/stakwork/strut",
+        dryRun: false,
+        tags: ["trace", "views"],
+        nested: { retries: 2, status: "ok" },
+        emptyField: "",
+      }),
+    );
+    assert.deepEqual(
+      entries.map((e) => [e.key, e.label, e.kind]),
+      [
+        ["command", "Command", "mono"],
+        ["repo", "Repo", "link"],
+        ["dryRun", "Dry run", "scalar"],
+        ["tags", "Tags", "chips"],
+        ["nested", "Nested", "chips"],
+      ],
+    );
+    assert.equal(entries[1]!.text, "stakwork/strut");
+    assert.equal(entries[2]!.text, "No");
+    assert.deepEqual(entries[3]!.items, ["trace", "views"]);
+    assert.deepEqual(entries[4]!.items, ["Retries: 2", "Status: ok"]);
+
+    // Truncated JSON preview still parses cleanly without leaking raw JSON syntax
+    const partial = formatOverviewEntries('{"path":"src/apps/jamie/App.tsx","summary":"Updated trace panel');
+    assert.ok(partial.length >= 1);
+    assert.equal(partial[0]!.kind, "mono");
+    assert.equal(partial[0]!.text, "src/apps/jamie/App.tsx");
+    assert.ok(partial.every((e) => !e.text?.includes("{") && !e.text?.includes("}")));
+
+    // Plain prose string with no JSON
+    assert.equal(parsePayloadForOverview("Plain output text"), "Plain output text");
+    const prose = formatOverviewEntries("Plain output text", "result");
+    assert.equal(prose.length, 1);
+    assert.equal(prose[0]!.label, "Result");
+    assert.equal(prose[0]!.text, "Plain output text");
+  });
+
+  it("derives Model, Context & Cache telemetry from a TraceSession", () => {
+    const t = deriveTelemetry({
+      path: "orchestrator/agent",
+      parent: null,
+      label: "agent",
+      status: "success",
+      startedAt: 1000,
+      endedAt: 5000,
+      model: "claude-sonnet-4",
+      reasoning: "medium",
+      prompt: "hi",
+      usage: { inputTokens: 20_000, cacheReadTokens: 80_000, cacheWriteTokens: 0, outputTokens: 3_500, totalTokens: 103_500 },
+      context: { used: 120_000, limit: 200_000 },
+      compactions: [{ at: 3000, where: "mid-turn", messages: 42, tokens: 95_000 }],
+      cost: 0.12,
+      modelCalls: 2,
+      toolCalls: 4,
+      errors: 0,
+      retries: 0,
+    });
+    assert.ok(t);
+    assert.equal(t.model, "claude-sonnet-4");
+    assert.equal(t.reasoning, "medium");
+    assert.equal(t.contextPct, 60);
+    assert.equal(t.cachePct, 80);
+    assert.equal(t.freshInput, 20_000);
+    assert.equal(t.outputTokens, 3_500);
+    assert.equal(t.compactions.length, 1);
+  });
+
+  it("derives a branching Walked SVG mini-graph with labeled PARENT_OF edges and fallback links", () => {
+    const nodes = [
+      { ref_id: "c-root", node_type: "Concept", name: "Architecture Principles" },
+      { ref_id: "c-a", node_type: "Concept", name: "Frontend" },
+      { ref_id: "c-b", node_type: "Concept", name: "Keep It Simple" },
+      { ref_id: "c-orphan", node_type: "Concept", name: "Naming Concepts" },
+    ];
+    const layout = deriveWalkGraph("c-root", nodes, {
+      edges: [
+        { source: "c-root", target: "c-a", edge_type: "PARENT_OF" },
+        { source: "c-root", target: "c-b", edge_type: "PARENT_OF" },
+      ],
+      ancestors: [],
+      truncated: false,
+    });
+    assert.equal(layout.rootName, "Architecture Principles");
+    assert.equal(layout.nodes.length, 4);
+    const rootNode = layout.nodes.find((n) => n.isRoot)!;
+    assert.equal(rootNode.refId, "c-root");
+    assert.equal(rootNode.depth, 0);
+    const parentEdges = layout.edges.filter((e) => e.explicit && e.label === "PARENT_OF");
+    assert.equal(parentEdges.length, 2);
+    const fallbackEdges = layout.edges.filter((e) => !e.explicit);
+    assert.equal(fallbackEdges.length, 1);
+    assert.equal(fallbackEdges[0]!.to, "c-orphan");
+  });
+
+  it("maintains ← Back navigation history across drill-downs and deduplicates repeated clicks", () => {
+    const walkTarget: InspectorTarget = {
+      kind: "walk",
+      rootRefId: "c-root",
+      nodes: [{ ref_id: "c-root", node_type: "Concept", name: "Job" }],
+    };
+    const rootConcept: InspectorTarget = { kind: "concept", refId: "c-root", name: "Job", injected: true, listed: 5 };
+    const childConcept: InspectorTarget = { kind: "concept", refId: "c-child", name: "Code Change" };
+
+    let history: InspectorTarget[] = [];
+    // First click from empty selection pushes nothing
+    history = pushNavHistory(history, null, walkTarget);
+    assert.equal(history.length, 0);
+
+    // Drill from walk -> root concept -> child concept
+    history = pushNavHistory(history, walkTarget, rootConcept);
+    assert.equal(history.length, 1);
+    // Clicking the same target again does not duplicate
+    history = pushNavHistory(history, rootConcept, rootConcept);
+    assert.equal(history.length, 1);
+
+    history = pushNavHistory(history, rootConcept, childConcept);
+    assert.equal(history.length, 2);
+
+    // Pop back step-by-step
+    const step1 = popNavHistory(history);
+    assert.equal(inspectorTargetKey(step1.target), "concept:c-root");
+    assert.equal(step1.history.length, 1);
+
+    const step2 = popNavHistory(step1.history);
+    assert.equal(inspectorTargetKey(step2.target), "walk:c-root");
+    assert.equal(step2.history.length, 0);
+
+    const step3 = popNavHistory(step2.history);
+    assert.equal(step3.target, null);
+    assert.equal(step3.history.length, 0);
   });
 });

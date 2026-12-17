@@ -6,7 +6,7 @@
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from "react";
 import { ChevronRight, Download, Search } from "lucide-react";
 import {
-  downloadHtml, fileName, snapshotHtml, TraceTimeline,
+  downloadHtml, fileName, popNavHistory, pushNavHistory, snapshotHtml, TraceInspector, TraceTimeline,
   type InspectorTarget, type TimelineFilter,
 } from "strut/views";
 import type { AgentTraceModel } from "@strut/kit";
@@ -22,6 +22,8 @@ export interface ConversationTraceProps {
   tree: readonly ConversationTraceNode[];
   live: boolean;
   conversation?: string;
+  /** Expanded View (wide split layout with docked Inspector on the right). */
+  expanded?: boolean;
   selectedTarget?: InspectorTarget | null;
   onSelectTarget?: (target: InspectorTarget | null) => void;
 }
@@ -109,18 +111,40 @@ export function ConversationTrace({
   tree,
   live,
   conversation,
+  expanded = false,
   selectedTarget: controlledTarget,
   onSelectTarget,
 }: ConversationTraceProps) {
   const [internalTarget, setInternalTarget] = useState<InspectorTarget | null>(null);
+  const [navHistory, setNavHistory] = useState<InspectorTarget[]>([]);
   const selectedTarget = controlledTarget !== undefined ? controlledTarget : internalTarget;
-  const handleSelect = useCallback(
-    (target: InspectorTarget) => {
-      if (onSelectTarget) onSelectTarget(target);
-      else setInternalTarget(target);
+
+  const setTarget = useCallback(
+    (next: InspectorTarget | null) => {
+      if (onSelectTarget) onSelectTarget(next);
+      else setInternalTarget(next);
     },
     [onSelectTarget],
   );
+
+  const handleSelect = useCallback(
+    (next: InspectorTarget) => {
+      setNavHistory((prev) => pushNavHistory(prev, selectedTarget, next));
+      setTarget(next);
+    },
+    [selectedTarget, setTarget],
+  );
+
+  const handleBack = useCallback(() => {
+    const popped = popNavHistory(navHistory);
+    setNavHistory(popped.history);
+    setTarget(popped.target);
+  }, [navHistory, setTarget]);
+
+  const handleCloseInspector = useCallback(() => {
+    setNavHistory([]);
+    setTarget(null);
+  }, [setTarget]);
 
   const [filter, setFilter] = useState<TimelineFilter>("all");
   const [search, setSearch] = useState("");
@@ -529,17 +553,33 @@ export function ConversationTrace({
         </DropdownMenu>
       </div>
 
-      {/* Smooth scrollable timeline list */}
+      {/* Timeline + Span Inspector (docked right pane in Expanded View, slide-over sheet in narrow sidebar) */}
       <div
-        ref={scrollRef}
-        className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-3 py-2.5 pb-8"
-        data-testid="trace-scroll"
-      >
-        {visibleTree.length === 0 ? (
-          <p className="py-10 text-center text-xs text-muted-foreground">No trace items match the current filter.</p>
-        ) : (
-          visibleTree.map((node) => renderNode(node, 0, []))
+        className={cn(
+          "relative min-h-0 flex-1 overflow-hidden",
+          expanded ? "grid grid-cols-[minmax(420px,1.15fr)_minmax(340px,0.85fr)]" : "flex flex-col",
         )}
+      >
+        <div
+          ref={scrollRef}
+          className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain px-3 py-2.5 pb-8"
+          data-testid="trace-scroll"
+        >
+          {visibleTree.length === 0 ? (
+            <p className="py-10 text-center text-xs text-muted-foreground">No trace items match the current filter.</p>
+          ) : (
+            visibleTree.map((node) => renderNode(node, 0, []))
+          )}
+        </div>
+
+        <TraceInspector
+          target={selectedTarget}
+          mode={expanded ? "docked" : "sheet"}
+          canGoBack={navHistory.length > 0}
+          onBack={handleBack}
+          onClose={handleCloseInspector}
+          onNavigate={handleSelect}
+        />
       </div>
     </div>
   );
