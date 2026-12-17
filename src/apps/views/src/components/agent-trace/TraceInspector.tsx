@@ -890,7 +890,7 @@ export function TraceInspector({
         ? "bg-indigo-500/12 text-indigo-700 dark:text-indigo-300"
         : badgeLabel === "Jamie"
           ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
-          : badgeLabel === "Harness"
+          : badgeLabel === "Step" || badgeLabel === "Harness"
             ? "bg-amber-500/12 text-amber-700 dark:text-amber-300"
             : "bg-muted text-foreground";
     title = target.title || target.id;

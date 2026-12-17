@@ -22,6 +22,8 @@ import type { GraphBackend } from "./graph/backend.js";
 import { seedStrutDomain } from "./graph/schema-seed.js";
 import { testBackends } from "./graph/test-util.js";
 import { projectRun, runsThatRead } from "./graph/projector.js";
+import { parsePrd } from "../kit/src/folds/prd.js";
+import { readPlanFile } from "./graph/plans.js";
 import { runWorkflow } from "./runner.js";
 
 describe("concept files (pure)", () => {
@@ -267,6 +269,20 @@ describe("concept files (pure)", () => {
     // `ask`, one line of it, so the job stops for the person's go.
     assert.match(plan.docs!, /a short overview as\s+your `text`, the plan's requirements and open questions as the\s+Requirements card, and one line of `ask` saying it waits for them, since\s+you cannot go on without their go/);
     assert.match(plan.docs!, /\{ id: "prd", kind: "prd", title, path: "prd\.json", label:\s+"Requirements" \}/);
+    // The card's shape is on the page, as an example the kit's parsePrd reads: pointed at
+    // plans/requirements-card.md, which a job cannot open, 16 plan jobs of 16 wrote a card Jamie could
+    // not draw (`suggestion`, options as strings, `values`, no `v`; 2026-12-17), and 16 of 16 could with
+    // it. It is about none of the page's cases: a bakery example had the bakery case copy its decision.
+    // The page is read whole.
+    const card = plan.docs!.match(/```json\n([^]*?)\n```/)?.[1];
+    assert.ok(card, "the card's example");
+    const read = parsePrd(card!);
+    assert.ok(read.ok, read.ok ? "" : read.problems.join("; "));
+    assert.ok(plan.docs!.length < 6000, `Plan is read whole as a job's kind: ${plan.docs!.length}`);
+    // The items block's example is the same plan as the card's, about none of the cases: a cake plan
+    // there had the bakery case title its plans "Custom cake orders" (2026-12-17). It reads as a plan.
+    const block = readPlanFile(plan.docs!.match(/```\n(---\n[^]*?\n---)\n```/)?.[1] ?? "");
+    assert.deepEqual([block?.title, block?.items.map((i) => i.state)], [JSON.parse(card!).title, ["done", "planned", "later"]]);
     assert.match(plan.docs!, /The detail is in `plan\.md`\s+for whoever wants it/);
     // The review reads the item's work (its job, what it published), not the reply that hands it back: told
     // "finished and verified", the plan's job only edited its file (2026-11-22, a whole conversation).

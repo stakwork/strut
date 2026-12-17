@@ -69,3 +69,27 @@ describe("turnDetails — context window telemetry", () => {
     assert.equal(turnDetails(baseSummary(), withComp).compactions, 2);
   });
 });
+
+describe("turnDetails — failed steps and retries", () => {
+  it("counts every step.error (tool calls included) and every step.retry", () => {
+    const events: RunEvent[] = [
+      ev({ type: "step.start", path: "o/turn", stepType: "agent", input: { model: "claude-sonnet-5-5" } }),
+      ev({ type: "step.start", path: "o/turn/0", stepType: "tool:graph/find" }),
+      ev({ type: "step.error", path: "o/turn/0", stepType: "tool:graph/find", error: { message: "boom" } }),
+      ev({ type: "step.start", path: "o/fetch", stepType: "http" }),
+      ev({ type: "step.retry", path: "o/fetch", stepType: "http", iteration: 1 }),
+      ev({ type: "step.retry", path: "o/fetch", stepType: "http", iteration: 2 }),
+      ev({ type: "step.end", path: "o/fetch", stepType: "http", output: {} }),
+      ev({ type: "step.end", path: "o/turn", stepType: "agent", output: { result: "ok" } }),
+    ];
+    const d = turnDetails(baseSummary(), events);
+    assert.equal(d.errors, 1);
+    assert.equal(d.retries, 2);
+  });
+
+  it("leaves both out when nothing failed", () => {
+    const d = turnDetails(baseSummary(), [ev({ type: "step.end", path: "o/turn", stepType: "agent", output: {} })]);
+    assert.equal("errors" in d, false);
+    assert.equal("retries" in d, false);
+  });
+});

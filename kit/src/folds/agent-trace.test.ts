@@ -492,4 +492,42 @@ describe("foldAgentTrace — telemetry, compactions, harness steps, retries", ()
       ],
     );
   });
+
+  it("surfaces keptSystem on resumed agent sessions (explicit keptSystem flag, turn > 0, and truncated string output)", () => {
+    // Turn 1: fresh session (turn: 0) — system prompt actually entered the session
+    const turn1 = foldAgentTrace([
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { system: "You are Jamie.", prompt: "Hi" } },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(2), output: { result: "Hello", session: { id: "s1", turn: 0, offset: 0 } } },
+      { type: "run.end", path: WF, ts: T(3) },
+    ]);
+    assert.equal(turn1.sessions[0]!.keptSystem, undefined);
+
+    // Turn 2 with explicit keptSystem: true
+    const turn2Explicit = foldAgentTrace([
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { system: "Updated system.", prompt: "Follow up" } },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(2), output: { result: "Sure", session: { id: "s1", turn: 1, offset: 4, keptSystem: true } } },
+      { type: "run.end", path: WF, ts: T(3) },
+    ]);
+    assert.equal(turn2Explicit.sessions[0]!.keptSystem, true);
+
+    // Turn 2 with identical system prompt (turn: 1, no explicit keptSystem flag)
+    const turn2Same = foldAgentTrace([
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { system: "You are Jamie.", prompt: "Next" } },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(2), output: { result: "Ok", session: { id: "s1", turn: 1, offset: 4 } } },
+      { type: "run.end", path: WF, ts: T(3) },
+    ]);
+    assert.equal(turn2Same.sessions[0]!.keptSystem, true);
+
+    // Truncated JSON string preview carrying keptSystem: true
+    const turn2Preview = foldAgentTrace([
+      { type: "run.start", path: WF, workflow: WF, ts: T(0) },
+      { type: "step.start", path: `${WF}/a`, stepType: "agent", ts: T(1), input: { system: "You are Jamie.", prompt: "Preview" } },
+      { type: "step.end", path: `${WF}/a`, stepType: "agent", ts: T(2), output: '{"result":"ok","session":{"id":"s1","turn":2,"keptSystem":true [truncated]' },
+      { type: "run.end", path: WF, ts: T(3) },
+    ]);
+    assert.equal(turn2Preview.sessions[0]!.keptSystem, true);
+  });
 });

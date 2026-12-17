@@ -25,17 +25,17 @@ plan and sees how it is going:
 
 ```
 ---
-title: Custom cake orders
+title: Borrowing board games
 items:
-  - id: orders
-    title: Order page on your website
+  - id: shelf
+    title: Members see which games are free
     state: done
     job: <the job it was done in>
-  - id: texts
-    title: A text for each order
-    after: [orders]
-  - id: delivery
-    title: Delivery
+  - id: reserve
+    title: Members reserve a game
+    after: [shelf]
+  - id: late-fees
+    title: Late fees
     state: later
 ---
 ```
@@ -74,13 +74,41 @@ The person reads only your reply, in the same words: a short overview as
 your `text`, the plan's requirements and open questions as the
 Requirements card, and one line of `ask` saying it waits for them, since
 you cannot go on without their go. Write the card as `prd.json` in your
-directory, in the shape plans/requirements-card.md gives (the kit's
-`parsePrd` holds it to it): the why, the requirements most important
-first, each open question a decision of a few options with your
-suggestion, or a value with its default, and what the plan leaves out.
-The card is for the person: short, in plain words, only what they would
-want to change. A requirement that is obvious, or yours to decide, goes
-under **Decided** in `plan.md` instead.
+directory: the why, the requirements most important first, each open
+question a decision of a few options with your suggestion, or a value
+with its default, and what the plan leaves out. The card is for the
+person: short, in plain words, only what they would want to change. A
+requirement that is obvious, or yours to decide, goes under **Decided** in
+`plan.md` instead. The card reads this shape:
+
+```json
+{
+  "v": 1,
+  "title": "Borrowing board games",
+  "why": "Members ask at the desk to borrow a game, and nobody knows which games are out. Members should see what is free and reserve it.",
+  "requirements": [
+    { "id": "r1", "text": "Members see which games are free today", "status": "proposed" }
+  ],
+  "decisions": [
+    {
+      "id": "d1",
+      "question": "Who can reserve a game?",
+      "reversible": true,
+      "options": [
+        { "id": "a", "text": "Any member", "pros": ["Simplest"], "cons": ["A game can sit reserved"] },
+        { "id": "b", "text": "Members with nothing overdue", "pros": ["Fewer late returns"], "cons": ["One more rule"] }
+      ],
+      "suggested": "a",
+      "chosen": null
+    }
+  ],
+  "questions": [
+    { "id": "q1", "text": "How long can a member keep a game?", "type": "number", "default": "7", "unit": "days", "answer": null }
+  ],
+  "out": ["Late fees"]
+}
+```
+
 List it as `{ id: "prd", kind: "prd", title, path: "prd.json", label:
 "Requirements" }`, the same id every turn. Its Go comes back as one
 `[prd] Go on …` message holding every answer: those are the person's, so

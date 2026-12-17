@@ -82,9 +82,14 @@ export {
 export {
   findActiveReplaySpan,
   findFirstCompactionSpan,
-  interleaveCompactions,
+  groupHarnessSteps,
+  hasRecentWorkText,
   inspectorTargetKey,
+  interleaveCompactions,
+  isPlumbingStep,
+  PLUMBING_STEP_TYPES,
   type ActiveReplaySpan,
+  type HarnessTimelineEntry,
 } from "./components/agent-trace/timeline-model";
 export {
   parsePartialJson, turnTooltip, turnSummaryLine, conceptTooltip, harnessStepTooltip, unwrapReplyText,

@@ -7,7 +7,10 @@ import { createFixtureClient } from "./views/src/fixtures/client.js";
 import { WORKFLOW } from "./views/src/fixtures/runs.js";
 import { TRACE_EVENTS, TRACE_LIVE_RUN_ID, TRACE_RUN_ID } from "./views/src/fixtures/trace.js";
 import { conceptTooltip, harnessStepTooltip, parsePartialJson, turnSummaryLine, turnTooltip, unwrapReplyText } from "./views/src/components/agent-trace/tooltip.js";
-import { extractRunSetup, findActiveReplaySpan, findFirstCompactionSpan, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, interleaveCompactions, timingPercent, type InspectorTarget } from "./views/src/components/agent-trace/timeline-model.js";
+import {
+  extractRunSetup, findActiveReplaySpan, findFirstCompactionSpan, findFirstErrorSpan, formatOffset, groupAgentRows, groupHarnessSteps, hasRecentWorkText, inspectorTargetKey, interleaveCompactions, isPlumbingStep, modelHasConcepts, timingPercent,
+  type InspectorTarget,
+} from "./views/src/components/agent-trace/timeline-model.js";
 import { deriveTelemetry, deriveWalkGraph, formatOverviewEntries, parsePayloadForOverview, popNavHistory, pushNavHistory } from "./views/src/components/agent-trace/inspector-model.js";
 
 describe("strut/views — AgentTrace", () => {
@@ -421,5 +424,138 @@ describe("strut/views — TraceTimeline model", () => {
     assert.ok(hit);
     assert.equal(hit.id, "r-comp:compaction:orchestrator/turn:0");
     assert.equal(hit.compaction.summary, "Open summary text");
+  });
+
+  it("extractRunSetup omits injected root Concepts, System Prompt, and empty Recent Work on Turn 2+ (keptSystem)", () => {
+    // Continued turn with keptSystem: true and empty context/recent text -> setup is completely empty
+    const turn2Empty: TraceEvent[] = [
+      { type: "run.start", ts: "2026-12-17T10:00:00.000Z" },
+      { type: "step.start", path: "wf/rules", stepType: "context/concept", ts: "2026-12-17T10:00:00.050Z", input: { name: "Orchestrator" } },
+      {
+        type: "step.end",
+        path: "wf/rules",
+        stepType: "context/concept",
+        ts: "2026-12-17T10:00:00.100Z",
+        output: { text: "Orchestrator docs" },
+        nodes: [{ ref_id: "c-orch", node_type: "Concept", name: "Orchestrator" }],
+      },
+      { type: "step.start", path: "wf/recent", stepType: "context/recent", ts: "2026-12-17T10:00:00.100Z" },
+      { type: "step.end", path: "wf/recent", stepType: "context/recent", ts: "2026-12-17T10:00:00.150Z", output: { text: "", hash: "abc123" } },
+      { type: "step.start", path: "wf/agent", stepType: "agent", ts: "2026-12-17T10:00:00.200Z", input: { system: "You are Jamie.", prompt: "Follow up" } },
+      { type: "step.end", path: "wf/agent", stepType: "agent", ts: "2026-12-17T10:00:01.000Z", output: { text: "Done!", session: { id: "s1", turn: 1, offset: 4, keptSystem: true } } },
+      { type: "run.end", ts: "2026-12-17T10:00:01.100Z" },
+    ];
+    const mEmpty = foldAgentTrace(turn2Empty);
+    const rEmpty = extractRunSetup(mEmpty);
+    assert.deepEqual(rEmpty.setup.injectedConcepts, []);
+    assert.equal(rEmpty.setup.systemPrompt, undefined);
+    assert.equal(rEmpty.setup.recentWork, undefined);
+    assert.deepEqual(rEmpty.otherHarnessSteps, []);
+    assert.equal(modelHasConcepts(mEmpty), false, "discarded Turn 2+ context/concept does not trigger Concepts filter");
+
+    // Continued turn with keptSystem: true, non-empty Recent Work, and an explicit Concept read during the turn
+    const turn2WithRecentAndRead: TraceEvent[] = [
+      { type: "run.start", ts: "2026-12-17T10:00:00.000Z" },
+      { type: "step.start", path: "wf/rules", stepType: "context/concept", ts: "2026-12-17T10:00:00.050Z", input: { name: "Orchestrator" } },
+      {
+        type: "step.end",
+        path: "wf/rules",
+        stepType: "context/concept",
+        ts: "2026-12-17T10:00:00.100Z",
+        output: { text: "Orchestrator docs" },
+        nodes: [{ ref_id: "c-orch", node_type: "Concept", name: "Orchestrator" }],
+      },
+      { type: "step.start", path: "wf/recent", stepType: "context/recent", ts: "2026-12-17T10:00:00.100Z" },
+      { type: "step.end", path: "wf/recent", stepType: "context/recent", ts: "2026-12-17T10:00:00.150Z", output: { text: "[Recent Work]\n- strut", hash: "def456" } },
+      { type: "step.start", path: "wf/agent", stepType: "agent", ts: "2026-12-17T10:00:00.200Z", input: { system: "You are Jamie.", prompt: "Check Code Change" } },
+      { type: "step.start", path: "wf/agent/001-graph_graph_get", stepType: "tool:graph_graph_get", ts: "2026-12-17T10:00:00.300Z", input: { name: "Code Change" } },
+      {
+        type: "step.end",
+        path: "wf/agent/001-graph_graph_get",
+        stepType: "tool:graph_graph_get",
+        ts: "2026-12-17T10:00:00.400Z",
+        output: { name: "Code Change" },
+        nodes: [{ ref_id: "c-cc", node_type: "Concept", name: "Code Change" }],
+      },
+      { type: "step.end", path: "wf/agent", stepType: "agent", ts: "2026-12-17T10:00:01.000Z", output: { text: "Read it!", session: { id: "s1", turn: 2, offset: 8 } } },
+      { type: "run.end", ts: "2026-12-17T10:00:01.100Z" },
+    ];
+    const mWithRecent = foldAgentTrace(turn2WithRecentAndRead);
+    const rWithRecent = extractRunSetup(mWithRecent);
+    assert.deepEqual(rWithRecent.setup.injectedConcepts, []);
+    assert.equal(rWithRecent.setup.systemPrompt, undefined);
+    assert.equal(rWithRecent.setup.recentWork?.stepType, "context/recent");
+    assert.equal(modelHasConcepts(mWithRecent), true, "explicit Concept read via graph/graph-get still shows on Turn 2+");
+
+    // hasRecentWorkText handles objects, JSON strings, and empty/whitespace text
+    assert.equal(hasRecentWorkText({ output: { text: "", hash: "h" } }), false);
+    assert.equal(hasRecentWorkText({ output: { text: "   ", hash: "h" } }), false);
+    assert.equal(hasRecentWorkText({ output: { text: "Recent apps", hash: "h" } }), true);
+    assert.equal(hasRecentWorkText({ output: '{"text":"","hash":"h"}' }), false);
+    assert.equal(hasRecentWorkText({ output: '{"text":"[Recent Work]\\n- strut","hash":"h"}' }), true);
+    assert.equal(hasRecentWorkText({ output: undefined }), false);
+  });
+
+  it("groupHarnessSteps folds consecutive structural plumbing steps by step type (never duration) and never hides failures", () => {
+    const mk = (path: string, stepType: string, durationMs: number, status: "success" | "error" = "success", error?: string) => ({
+      path,
+      stepType,
+      status,
+      startedAt: 1000,
+      endedAt: 1000 + durationMs,
+      durationMs,
+      ...(error ? { error } : {}),
+    });
+
+    // Plumbing classification is strictly by stepType (never duration)
+    assert.equal(isPlumbingStep(mk("wf/if", "if", 5000)), true);
+    assert.equal(isPlumbingStep(mk("wf/pack", "pack", 1)), true);
+    assert.equal(isPlumbingStep(mk("wf/dir", "job/dir", 0)), true);
+    assert.equal(isPlumbingStep(mk("wf/checkout", "git/checkout", 0)), false);
+    assert.equal(isPlumbingStep(mk("wf/verify", "meta/verify-job", 0)), false);
+    assert.equal(isPlumbingStep(mk("wf/start", "job/start", 0)), false);
+    assert.equal(isPlumbingStep(mk("wf/bad-if", "if", 1, "error", "bad expr")), false);
+
+    const steps = [
+      mk("wf/dir", "job/dir", 2),
+      mk("wf/if1", "if", 1),
+      mk("wf/checkout", "git/checkout", 0), // 0ms real action step must NOT be folded
+      mk("wf/if2", "if", 5000), // slow plumbing step still folds by type
+      mk("wf/pack1", "pack", 3),
+      mk("wf/bad-pack", "pack", 1, "error", "pack failed"), // failing plumbing step must stay visible
+      mk("wf/noop", "noop", 0),
+    ];
+
+    const grouped = groupHarnessSteps(steps, "r1");
+    assert.equal(grouped.length, 5);
+
+    assert.equal(grouped[0]!.kind, "plumbing");
+    if (grouped[0]!.kind === "plumbing") {
+      assert.equal(grouped[0]!.summary, "2 steps · job/dir, if");
+      assert.equal(grouped[0]!.steps.length, 2);
+      assert.equal(grouped[0]!.durationMs, 3);
+    }
+
+    assert.equal(grouped[1]!.kind, "step");
+    if (grouped[1]!.kind === "step") {
+      assert.equal(grouped[1]!.step.stepType, "git/checkout");
+    }
+
+    assert.equal(grouped[2]!.kind, "plumbing");
+    if (grouped[2]!.kind === "plumbing") {
+      assert.equal(grouped[2]!.summary, "2 steps · if, pack");
+      assert.equal(grouped[2]!.steps.length, 2);
+    }
+
+    assert.equal(grouped[3]!.kind, "step");
+    if (grouped[3]!.kind === "step") {
+      assert.equal(grouped[3]!.step.stepType, "pack");
+      assert.equal(grouped[3]!.step.status, "error");
+    }
+
+    assert.equal(grouped[4]!.kind, "plumbing");
+    if (grouped[4]!.kind === "plumbing") {
+      assert.equal(grouped[4]!.summary, "1 step · noop");
+    }
   });
 });

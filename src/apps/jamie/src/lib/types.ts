@@ -283,6 +283,10 @@ export interface TurnDetails {
   compactions?: number;
   /** Calls per tool. */
   tools?: Record<string, number>;
+  /** Steps that failed, after their retries. */
+  errors?: number;
+  /** Attempts a step made again after failing. */
+  retries?: number;
 }
 
 /** `conversation/get`. */

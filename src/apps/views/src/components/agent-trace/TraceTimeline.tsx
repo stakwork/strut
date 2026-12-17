@@ -14,8 +14,8 @@ import type { ReplayClock } from "../../lib/replay-clock";
 import { ConceptNodeIcon } from "../ConceptNodeIcon";
 import { AGENT_TRACE_INTERVAL_MS } from "./AgentTrace";
 import {
-  extractRunSetup, findActiveReplaySpan, findFirstCompactionSpan, findFirstErrorSpan, formatOffset, groupAgentRows, inspectorTargetKey, timingPercent,
-  type ActiveReplaySpan, type InjectedConcept, type InspectorTarget, type TimelineDisplayItem, type TimelineFilter, type TraceClaim, type TraceDeliverable, type TraceProposal,
+  extractRunSetup, findActiveReplaySpan, findFirstCompactionSpan, findFirstErrorSpan, formatOffset, groupAgentRows, groupHarnessSteps, inspectorTargetKey, timingPercent,
+  type ActiveReplaySpan, type HarnessTimelineEntry, type InjectedConcept, type InspectorTarget, type TimelineDisplayItem, type TimelineFilter, type TraceClaim, type TraceDeliverable, type TraceProposal,
 } from "./timeline-model";
 import { conceptTooltip, harnessStepTooltip, parsePartialJson, turnSummaryLine, turnTooltip, unwrapReplyText } from "./tooltip";
 
@@ -287,11 +287,24 @@ export function TraceTimeline({
     });
   }, []);
 
+  const firstAgentStart = model?.agents[0]?.session.startedAt ?? Infinity;
+  const preEntries = useMemo(
+    () => groupHarnessSteps(otherHarnessSteps.filter((s) => (s.startedAt ?? Infinity) < firstAgentStart), runId),
+    [otherHarnessSteps, firstAgentStart, runId],
+  );
+  const postEntries = useMemo(
+    () => groupHarnessSteps(otherHarnessSteps.filter((s) => (s.startedAt ?? Infinity) >= firstAgentStart), runId),
+    [otherHarnessSteps, firstAgentStart, runId],
+  );
+
   // Collect all expandable ids inside this timeline for Expand all / Collapse all.
   const expandableIds = useMemo(() => {
     const ids: string[] = [];
     if (setup.injectedConcepts.length || setup.systemPrompt || setup.recentWork) {
       ids.push(`${runId}:setup`);
+    }
+    for (const entry of preEntries) {
+      if (entry.kind === "plumbing") ids.push(entry.id);
     }
     const visit = (items: readonly TimelineDisplayItem[]) => {
       for (const item of items) {
@@ -305,8 +318,11 @@ export function TraceTimeline({
     for (const a of model?.agents ?? []) {
       visit(groupAgentRows(a.rows, runId, 0, a.session.compactions, a.session.path));
     }
+    for (const entry of postEntries) {
+      if (entry.kind === "plumbing") ids.push(entry.id);
+    }
     return ids;
-  }, [model, runId, setup]);
+  }, [model, postEntries, preEntries, runId, setup]);
 
   const lastExpandVersion = useRef(expandAllVersion);
   useEffect(() => {
@@ -320,7 +336,7 @@ export function TraceTimeline({
       kind: "span",
       id: `${runId}:compaction:${session.path}:${idx}`,
       title: "Context Compaction",
-      badge: "Harness",
+      badge: "Step",
       status: c.error ? "error" : "success",
       startedAt: c.at,
       ...(c.durationMs !== undefined ? { durationMs: c.durationMs } : {}),
@@ -552,7 +568,7 @@ export function TraceTimeline({
                       kind: "span",
                       id: `${runId}:harness:${setup.recentWork!.path}`,
                       title: "Recent Work",
-                      badge: "Harness",
+                      badge: "Step",
                       status: setup.recentWork!.status,
                       startedAt: setup.recentWork!.startedAt,
                       durationMs: setup.recentWork!.durationMs,
@@ -613,7 +629,7 @@ export function TraceTimeline({
               kind: "span",
               id,
               title: step.stepType,
-              badge: "Harness",
+              badge: "Step",
               status: step.status,
               startedAt: step.startedAt,
               durationMs: step.durationMs,
@@ -638,7 +654,7 @@ export function TraceTimeline({
             {formatOffset(step.startedAt, effectiveOrigin)}
           </span>
           <span className="shrink-0 rounded-full bg-amber-500/12 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-            Harness
+            Step
           </span>
           <span className={cn("min-w-0 flex-1 truncate text-xs", isErr ? "font-medium text-destructive" : "text-foreground")}>
             {step.stepType}
@@ -651,6 +667,53 @@ export function TraceTimeline({
             </span>
           )}
         </button>
+      </div>
+    );
+  };
+
+  const renderHarnessEntry = (entry: HarnessTimelineEntry) => {
+    if (entry.kind === "step") return renderHarnessRow(entry.step);
+
+    if (filter === "errors") return null;
+    if (filter === "concepts" && !entry.steps.some((s) => s.nodes?.some((n) => n.node_type === "Concept"))) return null;
+    if (query && !entry.steps.some((s) => matchesSearch(s.stepType) || matchesSearch(s.path))) return null;
+
+    const hasReplayStep = entry.steps.some((s) => replayActiveId === `${runId}:harness:${s.path}`);
+    const isOpen = openIds.has(entry.id) || Boolean(query) || hasReplayStep;
+
+    return (
+      <div key={entry.id} className="relative flex shrink-0 flex-col" data-testid="trace-plumbing-group">
+        <button
+          type="button"
+          data-span-id={entry.id}
+          aria-expanded={isOpen}
+          onClick={(e) => toggleOpen(entry.id, e)}
+          title={`${entry.summary}\nClick to ${isOpen ? "collapse" : "expand"} structural workflow steps`}
+          className="relative flex min-h-6 w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-left text-muted-foreground transition-colors hover:border-border/60 hover:bg-muted/40 hover:text-foreground"
+        >
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute -left-[18px] top-1/2 size-2 -translate-y-1/2 rounded-full border border-border bg-background"
+          />
+          <span className="w-10 shrink-0 text-right font-mono text-[10px] tabular-nums text-muted-foreground/80">
+            {formatOffset(entry.startedAt, effectiveOrigin)}
+          </span>
+          <span className="inline-flex min-w-0 items-center gap-1 rounded-full bg-muted/70 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground">
+            <ChevronRight className={cn("size-3 shrink-0 transition-transform", isOpen && "rotate-90")} />
+            <span className="truncate">{entry.summary}</span>
+          </span>
+          <span className="flex-1" />
+          {entry.durationMs !== null && entry.durationMs > 0 && (
+            <span className="shrink-0 font-mono text-[10px] tabular-nums text-muted-foreground/80">
+              {fmtDuration(entry.durationMs)}
+            </span>
+          )}
+        </button>
+        {isOpen && (
+          <div className="ml-4 mt-0.5 flex flex-col gap-0.5 border-l border-border/60 pl-3">
+            {entry.steps.map(renderHarnessRow)}
+          </div>
+        )}
       </div>
     );
   };
@@ -1064,11 +1127,6 @@ export function TraceTimeline({
     return null;
   };
 
-  // Partition non-setup harness steps into those before the first agent and those during/after.
-  const firstAgentStart = model.agents[0]?.session.startedAt ?? Infinity;
-  const preHarness = otherHarnessSteps.filter((s) => (s.startedAt ?? Infinity) < firstAgentStart);
-  const postHarness = otherHarnessSteps.filter((s) => (s.startedAt ?? Infinity) >= firstAgentStart);
-
   return (
     <div ref={rootRef} className={cn("flex flex-col gap-1", className)} data-testid="trace-timeline" data-run-id={runId}>
       {renderSetup()}
@@ -1079,7 +1137,7 @@ export function TraceTimeline({
           tone === "job" ? "before:bg-indigo-500/35" : "before:bg-sky-500/35",
         )}
       >
-        {preHarness.map(renderHarnessRow)}
+        {preEntries.map(renderHarnessEntry)}
 
         {model.agents.map((agent) => {
           const items = groupAgentRows(agent.rows, runId, 0, agent.session.compactions, agent.session.path);
@@ -1101,7 +1159,7 @@ export function TraceTimeline({
 
         {model.agents.length === 0 && children}
 
-        {postHarness.map(renderHarnessRow)}
+        {postEntries.map(renderHarnessEntry)}
 
         {/* Human stop / approval card markers */}
         {filter !== "concepts" &&

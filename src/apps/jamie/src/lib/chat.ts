@@ -4,7 +4,7 @@
 // composer's "/Concept" trigger and its model picker. Nothing here imports
 // React or the kit.
 
-import type { AccountLinks, AgentList, AgentModelList, ConversationListItem, ConversationTurn, ModelCatalog, TurnDetails, WakeMark } from "./types";
+import type { AccountLinks, AgentList, AgentModelList, ConversationListItem, ConversationTurn, ModelCatalog, WakeMark } from "./types";
 
 /** Where this conversation is read, as the orchestrator's `context.where`
  *  says it (plans/jamie-app.md §1.3): what the person sees beside the reply. */
@@ -443,59 +443,31 @@ export function cacheExpired(expiresAt: string | undefined, now: number): boolea
   return !Number.isNaN(at) && at <= now;
 }
 
-/** What is left of the prompt cache, as the details show it: "Cache 42:07",
- *  "Cache 1:00:00", or "Cache expired". */
-export function cacheCountdown(expiresAt: string, now: number): string {
+/** What is left of the prompt cache, as a countdown: "42:07", "1:00:00", or
+ *  undefined once it has run out or when none is set. */
+export function cacheCountdown(expiresAt: string | undefined, now: number): string | undefined {
+  if (!expiresAt) return undefined;
   const left = Math.ceil((Date.parse(expiresAt) - now) / 1000);
-  if (!(left > 0)) return "Cache expired";
+  if (!(left > 0)) return undefined;
   const h = Math.floor(left / 3600);
   const m = Math.floor((left % 3600) / 60);
   const s = String(left % 60).padStart(2, "0");
-  return `Cache ${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${s}`;
+  return `${h ? `${h}:${String(m).padStart(2, "0")}` : m}:${s}`;
+}
+
+/** Tooltip for the locked effort chip: explains why effort is held and, while
+ *  the prompt cache has a live expiration time, counts down to when it opens. */
+export function effortLockedTooltip(expiresAt: string | undefined, now: number): string {
+  const left = cacheCountdown(expiresAt, now);
+  return left
+    ? `Effort is held while the prompt cache is warm (expires in ${left})`
+    : "Effort is held while the conversation's prompt cache is warm";
 }
 
 /** Where a host's conversation is continued, as a person reads it: a Sphinx
  *  tribe for the Sphinx daemon's, else the host's name. */
 export function hostPlace(host: string): string {
   return host === "sphinx" ? "a Sphinx tribe" : host;
-}
-
-/** A turn's details as the short parts of one muted line: when it started
- *  (in the viewer's zone; UTC for a bad one), its model (without the provider) and effort, how
- *  long it took, its tokens and its cost. Its tool calls are `toolCalls`'. */
-export function detailParts(d: TurnDetails, timeZone?: string): string[] {
-  const parts: string[] = [];
-  const at = new Date(d.startedAt);
-  if (!Number.isNaN(at.getTime())) {
-    const format = (tz?: string) => new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23", ...(tz ? { timeZone: tz } : {}) }).format(at);
-    try {
-      parts.push(format(timeZone?.trim() || undefined));
-    } catch {
-      parts.push(format("UTC"));
-    }
-  }
-  if (d.model) parts.push(d.model.split("/").pop()!);
-  if (d.reasoning) parts.push(d.reasoning);
-  parts.push(duration(d.durationMs));
-  if (d.tokens) parts.push(`${d.tokens >= 1000 ? `${(d.tokens / 1000).toFixed(1)}k` : d.tokens} tokens`);
-  if (d.cost !== undefined) parts.push(d.cost > 0 && d.cost < 0.01 ? "<$0.01" : `$${d.cost.toFixed(2)}`);
-  return parts;
-}
-
-/** "4.2s", "3m 07s". */
-function duration(ms: number): string {
-  if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-  const s = Math.round(ms / 1000);
-  return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
-}
-
-/** A turn's tool calls: "3 tool calls", and by tool (most first) for its
- *  hover. None: undefined. */
-export function toolCalls(tools: Record<string, number> | undefined): { label: string; byTool: string } | undefined {
-  const rows = Object.entries(tools ?? {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-  const total = rows.reduce((sum, [, n]) => sum + n, 0);
-  if (!total) return undefined;
-  return { label: `${total} tool call${total === 1 ? "" : "s"}`, byTool: rows.map(([tool, n]) => `${tool} ×${n}`).join("\n") };
 }
 
 /** Whether the list offers Connect: once `account/links` has answered, and

@@ -166,7 +166,7 @@ export function formatDayDivider(iso: string | undefined, now: number | Date, ti
   return formatInZone(date, { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) }, timeZone);
 }
 
-/** Short duration string matching DetailsLine: "5.1s", "2m 14s". */
+/** Short duration string: "5.1s", "2m 14s". */
 export function formatDuration(ms: number | undefined): string | undefined {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return undefined;
   if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
