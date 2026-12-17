@@ -4,9 +4,9 @@
 // drawn by strut/views' AgentTrace: its agents, their tool calls (a call
 // opens whole: input, output, the nodes it named), the Concepts they read
 // (a click reads one). So a conversation replays end to end, its jobs
-// included. A run's trace is read only once its section nears the view, so
-// a long conversation costs what is looked at; a run a job's turn launched
-// starts folded.
+// included. Every run starts collapsed so the Trace tab opens on an
+// overview of all turns; a run's trace is read only once it is expanded
+// and nears the view, so a long conversation costs what is looked at.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Bot, ChevronDown, ChevronRight, CornerDownRight, MessageCircle, Zap } from "lucide-react";
 import { AgentTrace, RunStatus } from "strut/views";
@@ -35,7 +35,7 @@ function heading(run: TraceRun): string {
 }
 
 function TraceRunSection({ run }: { run: TraceRun }) {
-  const [open, setOpen] = useState(!run.child);
+  const [open, setOpen] = useState(false);
   const status = run.status ?? "running";
   const Icon = run.child ? CornerDownRight : run.job ? Bot : run.wake ? Zap : MessageCircle;
   const sub = run.job ? undefined : run.wake ? "A job it started ended" : run.prompt;
