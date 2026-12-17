@@ -50,6 +50,24 @@ describe("turnDetails — context window telemetry", () => {
     ];
     assert.equal(turnDetails(baseSummary(), eventsBadCtx).context, undefined);
   });
+
+  it("counts compaction step.start events into details.compactions and omits when 0", () => {
+    const noComp: RunEvent[] = [
+      ev({ type: "step.start", path: "o/turn", stepType: "agent", input: { model: "claude-sonnet-5-5" } }),
+      ev({ type: "step.end", path: "o/turn", stepType: "agent", output: { result: "ok" } }),
+    ];
+    assert.equal(turnDetails(baseSummary(), noComp).compactions, undefined);
+
+    const withComp: RunEvent[] = [
+      ev({ type: "step.start", path: "o/turn", stepType: "agent", input: { model: "claude-sonnet-5-5" } }),
+      ev({ type: "step.start", path: "o/turn/001-compaction", stepType: "compaction", input: { at: "open", messages: 30, tokens: 160000 } }),
+      ev({ type: "step.end", path: "o/turn/001-compaction", stepType: "compaction", output: "summary" }),
+      ev({ type: "step.start", path: "o/turn/003-compaction", stepType: "compaction", input: { at: "step", messages: 12, tokens: 170000 } }),
+      ev({ type: "step.end", path: "o/turn/003-compaction", stepType: "compaction", output: "summary 2" }),
+      ev({ type: "step.end", path: "o/turn", stepType: "agent", output: { result: "ok" } }),
+    ];
+    assert.equal(turnDetails(baseSummary(), withComp).compactions, 2);
+  });
 });
 
 describe("turnDetails — failed steps and retries", () => {

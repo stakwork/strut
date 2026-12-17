@@ -198,6 +198,7 @@ export interface TraceSummary {
   cost: number;
   errors: number;
   retries: number;
+  compactions: number;
   running: boolean;
   startedAt: number | null;
 }
@@ -676,6 +677,7 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
             where: field(e.input, "at") ?? "step",
             messages: numberField(e.input, "messages") ?? 0,
             tokens: numberField(e.input, "tokens") ?? 0,
+            afterCalls: owner.calls.length,
           };
           owner.compactions.push(entry);
           compactionsByPath.set(e.path, entry);
@@ -685,7 +687,12 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
             const endAt = ms(e.ts);
             const dur = typeof e.durationMs === "number" ? e.durationMs : endAt !== null && entry.at !== null ? Math.max(0, endAt - entry.at) : undefined;
             if (dur !== undefined) entry.durationMs = dur;
-            if (e.type === "step.error") entry.error = errorText(e.error);
+            if (e.type === "step.end") {
+              const summary = asText(e.output).trim();
+              if (summary) entry.summary = summary;
+            } else {
+              entry.error = errorText(e.error);
+            }
           }
         }
         continue;
@@ -769,6 +776,7 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
   let toolCalls = 0;
   let errors = 0;
   let retries = 0;
+  let compactions = 0;
   let startedAt: number | null = null;
   for (const s of sessions) {
     for (const k of Object.keys(usage) as (keyof TokenUsage)[]) usage[k] += s.usage?.[k] ?? 0;
@@ -776,6 +784,7 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
     modelCalls += s.modelCalls;
     toolCalls += s.toolCalls;
     errors += s.errors;
+    compactions += s.compactions?.length ?? 0;
     if (s.startedAt !== null) startedAt = startedAt === null ? s.startedAt : Math.min(startedAt, s.startedAt);
   }
   for (const h of harnessSteps) {
@@ -799,6 +808,7 @@ export function foldAgentTrace(events: readonly TraceEvent[], transcripts?: Trac
       cost,
       errors,
       retries,
+      compactions,
       running: agents.some((a) => a.live),
       startedAt,
     },

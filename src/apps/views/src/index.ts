@@ -81,9 +81,11 @@ export {
 } from "./components/agent-trace/inspector-model";
 export {
   findActiveReplaySpan,
+  findFirstCompactionSpan,
   groupHarnessSteps,
   hasRecentWorkText,
   inspectorTargetKey,
+  interleaveCompactions,
   isPlumbingStep,
   PLUMBING_STEP_TYPES,
   type ActiveReplaySpan,
