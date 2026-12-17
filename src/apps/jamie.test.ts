@@ -25,7 +25,7 @@ import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, effortLockedTooltip, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -86,21 +86,6 @@ describe("strut/jamie — the pure parts", () => {
       output: "3.1k",
       title: "Input: 12,340 · Cache: 184,700 (180,200 read, 4,500 write) · Output: 3,120",
     });
-  });
-
-  it("detailParts: a turn's time in the viewer's zone, model without its provider, effort, duration, tokens, cost", () => {
-    const d = { startedAt: "2026-11-04T14:02:00.000Z", finishedAt: "2026-11-04T14:02:09.000Z", durationMs: 8992, model: "anthropic/claude-opus-5-5", reasoning: "medium", modelCalls: 2, tokens: 32274, cost: 0.0309 };
-    assert.deepEqual(detailParts(d, "Europe/London"), ["14:02", "claude-opus-5-5", "medium", "9.0s", "32.3k tokens", "$0.03"]);
-    assert.deepEqual(detailParts({ ...d, durationMs: 187_000, tokens: 900, cost: 0.004 }, "Not/AZone"), ["14:02", "claude-opus-5-5", "medium", "3m 07s", "900 tokens", "<$0.01"]);
-    // A turn that called no model: its time and duration alone.
-    assert.deepEqual(detailParts({ startedAt: d.startedAt, finishedAt: d.finishedAt, durationMs: 120 }, "UTC"), ["14:02", "0.1s"]);
-  });
-
-  it("toolCalls: the count, and by tool, most first, for the hover", () => {
-    assert.deepEqual(toolCalls({ job_start: 1, graph_search: 3, bash: 0 }), { label: "4 tool calls", byTool: "graph_search ×3\njob_start ×1" });
-    assert.equal(toolCalls({ job_start: 1 })?.label, "1 tool call");
-    assert.equal(toolCalls(undefined), undefined);
-    assert.equal(toolCalls({}), undefined);
   });
 
   it("relativeTime & relativeTimeLong: full and compact labels across seconds, minutes, hours, calendar days, weeks, months, years", () => {
@@ -784,17 +769,21 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low", override: "high" }), "high", "cache-expired conversation takes an explicit pick");
   });
 
-  it("the prompt cache: expired once its time came, and a countdown to it", () => {
+  it("the prompt cache: expired once its time came, countdown, and locked effort tooltip", () => {
     const at = Date.parse("2026-12-06T14:00:00.000Z");
     const expires = new Date(at).toISOString();
     assert.equal(cacheExpired(undefined, at), false, "a conversation that keeps none never expires");
     assert.equal(cacheExpired(expires, at - 1), false);
     assert.equal(cacheExpired(expires, at), true);
-    assert.equal(cacheCountdown(expires, at - 3_600_000), "Cache 1:00:00");
-    assert.equal(cacheCountdown(expires, at - 2_527_000), "Cache 42:07");
-    assert.equal(cacheCountdown(expires, at - 9_400), "Cache 0:10", "a part second counts as left");
-    assert.equal(cacheCountdown(expires, at), "Cache expired");
-    assert.equal(cacheCountdown(expires, at + 60_000), "Cache expired");
+    assert.equal(cacheCountdown(undefined, at), undefined);
+    assert.equal(cacheCountdown(expires, at - 3_600_000), "1:00:00");
+    assert.equal(cacheCountdown(expires, at - 2_527_000), "42:07");
+    assert.equal(cacheCountdown(expires, at - 9_400), "0:10", "a part second counts as left");
+    assert.equal(cacheCountdown(expires, at), undefined);
+    assert.equal(cacheCountdown(expires, at + 60_000), undefined);
+    assert.equal(effortLockedTooltip(expires, at - 2_527_000), "Effort is held while the prompt cache is warm (expires in 42:07)");
+    assert.equal(effortLockedTooltip(expires, at), "Effort is held while the conversation's prompt cache is warm");
+    assert.equal(effortLockedTooltip(undefined, at), "Effort is held while the conversation's prompt cache is warm");
   });
 
   it("where a deliverable shows: what draws better in the thread in place, the rest handed to the host on the first click", () => {
