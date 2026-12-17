@@ -281,6 +281,7 @@ export interface ConversationTraceSummary {
   cost: number;
   modelCalls: number;
   errors: number;
+  retries: number;
   live: boolean;
 }
 
@@ -433,8 +434,29 @@ export function conversationTraceTree(
   return sortTree(roots);
 }
 
-/** Session-level totals derived from a causal conversation trace tree. */
-export function conversationTraceSummary(nodes: readonly ConversationTraceNode[]): ConversationTraceSummary {
+/** A trace node's run details: its turn's, or its job run's. */
+function runDetails(node: ConversationTraceNode) {
+  return node.turnData?.details ?? node.jobView?.runs.find((r) => r.runId === node.run.runId)?.details;
+}
+
+/** A run's failed steps and retries. A settled run's come from its details,
+ *  so a card counts them before it is opened; a run still going has only
+ *  what its opened timeline loaded (`meta`). A run that failed counts at
+ *  least one. */
+export function runErrors(node: ConversationTraceNode, meta?: LoadedRunMeta): { errors: number; retries: number } {
+  const details = runDetails(node);
+  const errors = details ? (details.errors ?? 0) : (meta?.errors ?? 0);
+  const retries = details ? (details.retries ?? 0) : (meta?.retries ?? 0);
+  const failed = node.run.status === "error" || Boolean(node.turnData?.error);
+  return { errors: Math.max(errors, failed ? 1 : 0), retries };
+}
+
+/** Session-level totals derived from a causal conversation trace tree, a
+ *  run still going counting what its opened timeline loaded (`metaByRun`). */
+export function conversationTraceSummary(
+  nodes: readonly ConversationTraceNode[],
+  metaByRun: Readonly<Record<string, LoadedRunMeta>> = {},
+): ConversationTraceSummary {
   const jobIds = new Set<string>();
   let turns = 0;
   let runs = 0;
@@ -443,6 +465,7 @@ export function conversationTraceSummary(nodes: readonly ConversationTraceNode[]
   let cost = 0;
   let modelCalls = 0;
   let errors = 0;
+  let retries = 0;
   let live = false;
 
   const visit = (list: readonly ConversationTraceNode[]) => {
@@ -451,11 +474,11 @@ export function conversationTraceSummary(nodes: readonly ConversationTraceNode[]
       if (!node.run.job) turns++;
       else jobIds.add(node.run.job);
       if (inFlight(node.run.status)) live = true;
-      if (node.run.status === "error" || node.turnData?.error) errors++;
+      const counted = runErrors(node, metaByRun[node.run.runId]);
+      errors += counted.errors;
+      retries += counted.retries;
 
-      const details =
-        node.turnData?.details ??
-        node.jobView?.runs.find((r) => r.runId === node.run.runId)?.details;
+      const details = runDetails(node);
       if (details) {
         durationMs += details.durationMs;
         tokens += details.tokens ?? 0;
@@ -470,7 +493,7 @@ export function conversationTraceSummary(nodes: readonly ConversationTraceNode[]
   };
   visit(nodes);
 
-  return { turns, jobs: jobIds.size, runs, durationMs, tokens, cost, modelCalls, errors, live };
+  return { turns, jobs: jobIds.size, runs, durationMs, tokens, cost, modelCalls, errors, retries, live };
 }
 
 export type TraceFilter = "all" | "errors" | "concepts" | "jobs";
@@ -490,13 +513,8 @@ export function matchesTraceNode(
   metaByRun: Readonly<Record<string, LoadedRunMeta>> = {},
 ): boolean {
   const q = query.trim().toLowerCase();
-  const meta = metaByRun[node.run.runId];
-  const hasError =
-    node.run.status === "error" ||
-    Boolean(node.turnData?.error) ||
-    (meta?.errors ?? 0) > 0 ||
-    (meta?.retries ?? 0) > 0 ||
-    node.claims.some((c) => c.status === "refuted");
+  const counted = runErrors(node, metaByRun[node.run.runId]);
+  const hasError = counted.errors > 0 || counted.retries > 0 || node.claims.some((c) => c.status === "refuted");
   const rawConcepts = node.turnData?.concepts ?? node.jobView?.runs.find((r) => r.runId === node.run.runId)?.concepts;
   const concepts = conceptsReadBy(rawConcepts);
   const hasConcepts = concepts.length > 0;

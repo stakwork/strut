@@ -1,7 +1,7 @@
-// What a settled run took — its timing, model, spend and tool calls — read
-// off its summary and log: the details line under a conversation turn
-// (`conversation/get`, src/conversations.ts) and inside a job run's card
-// (`job/get`, src/job-index.ts). Pure.
+// What a settled run took — its timing, model, spend, tool calls and failed
+// steps — read off its summary and log: the details line under a
+// conversation turn (`conversation/get`, src/conversations.ts) and inside a
+// job run's card (`job/get`, src/job-index.ts). Pure.
 import type { RunEvent, RunSummary } from "./core.js";
 import type { TokenUsage } from "./pricing.js";
 
@@ -27,6 +27,12 @@ export interface TurnDetails {
   context?: { used: number; limit: number };
   /** Calls per tool its agents made (`tool:<type>` steps), by tool. */
   tools?: Record<string, number>;
+  /** Steps that failed (`step.error`, once per step after its retries),
+   *  tool calls and sub-agents included. Absent when none did. */
+  errors?: number;
+  /** Attempts a step made again after failing (`step.retry`). Absent
+   *  when none did. */
+  retries?: number;
 }
 
 /** A tool call's logged `output` or `input`: the JSON text the model was
@@ -64,6 +70,12 @@ export function turnDetails(summary: RunSummary, events: readonly RunEvent[]): T
   for (const [type, n] of Object.entries(summary.stepCounts ?? {})) {
     if (type.startsWith("tool:")) tools[type.slice(5)] = n.success + n.error;
   }
+  let errors = 0;
+  let retries = 0;
+  for (const e of events) {
+    if (e.type === "step.error") errors++;
+    else if (e.type === "step.retry") retries++;
+  }
   const spent = summary.totals;
   return {
     startedAt: summary.startedAt,
@@ -74,5 +86,7 @@ export function turnDetails(summary: RunSummary, events: readonly RunEvent[]): T
     ...(spent ? { modelCalls: spent.modelCalls, tokens: spent.usage.totalTokens, usage: spent.usage, cost: spent.cost } : {}),
     ...(context ? { context } : {}),
     ...(Object.keys(tools).length ? { tools } : {}),
+    ...(errors ? { errors } : {}),
+    ...(retries ? { retries } : {}),
   };
 }

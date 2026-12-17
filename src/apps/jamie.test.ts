@@ -34,7 +34,7 @@ import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
-import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts } from "./jamie/src/lib/trace.js";
+import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
 
 /**
@@ -450,6 +450,7 @@ describe("strut/jamie — the pure parts", () => {
       cost: 0.073,
       modelCalls: 7,
       errors: 1,
+      retries: 0,
       live: true,
     });
     assert.deepEqual(conversationTraceTree([]), []);
@@ -462,6 +463,40 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(matchesTraceNode(tree[1]!, "errors", ""), false, "turn with no errors excluded by Errors filter");
     assert.equal(matchesTraceNode(tree[0]!, "all", "login bug"), true, "search matches nested job title");
     assert.equal(matchesTraceNode(tree[1]!, "all", "login bug"), false);
+  });
+
+  it("runErrors: a settled run's failed steps and retries count before its card is opened", () => {
+    const at = "2026-12-07T10:00:00Z";
+    const details = (extra: Record<string, unknown> = {}) => ({ startedAt: at, finishedAt: at, durationMs: 1000, ...extra });
+    const turn = (n: number, runId: string, extra: Record<string, unknown>) =>
+      ({ turn: n, runId, workflow: "orchestrator", at, status: "success", proposals: [], jobs: [], ...extra });
+    const tree = conversationTraceTree([
+      // Succeeded, but a tool call failed and a step retried: nothing opened.
+      turn(0, "1000", { details: details({ errors: 2, retries: 1 }) }),
+      // Succeeded cleanly.
+      turn(1, "2000", { details: details() }),
+      // Failed with no counted step (cut off): still one error.
+      turn(2, "3000", { status: "error", error: "stopped", details: details() }),
+      // Still going: no details yet.
+      turn(3, "4000", { status: "running" }),
+    ] as never);
+    const [failedTools, clean, failedRun, running] = tree;
+
+    assert.deepEqual(runErrors(failedTools!), { errors: 2, retries: 1 });
+    assert.deepEqual(runErrors(clean!), { errors: 0, retries: 0 });
+    assert.deepEqual(runErrors(failedRun!), { errors: 1, retries: 0 });
+    assert.equal(matchesTraceNode(failedTools!, "errors", ""), true, "in the Errors filter unopened");
+    assert.equal(matchesTraceNode(clean!, "errors", ""), false);
+
+    // A settled run keeps its details' counts once opened; a running one takes its loaded timeline's.
+    const meta = { "1000": { errors: 5, retries: 0 }, "4000": { errors: 1, retries: 2 } };
+    assert.deepEqual(runErrors(failedTools!, meta["1000"]), { errors: 2, retries: 1 });
+    assert.deepEqual(runErrors(running!), { errors: 0, retries: 0 });
+    assert.deepEqual(runErrors(running!, meta["4000"]), { errors: 1, retries: 2 });
+
+    const sum = conversationTraceSummary(tree, meta);
+    assert.equal(sum.errors, 4);
+    assert.equal(sum.retries, 3);
   });
 
   it("groupDeliverables: the artifacts index, a section per job under its title and one for Jamie's own, ordered by their newest", () => {

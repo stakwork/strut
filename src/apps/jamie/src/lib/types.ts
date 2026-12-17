@@ -281,6 +281,10 @@ export interface TurnDetails {
   context?: { used: number; limit: number };
   /** Calls per tool. */
   tools?: Record<string, number>;
+  /** Steps that failed, after their retries. */
+  errors?: number;
+  /** Attempts a step made again after failing. */
+  retries?: number;
 }
 
 /** `conversation/get`. */

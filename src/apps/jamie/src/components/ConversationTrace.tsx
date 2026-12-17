@@ -14,7 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { cn } from "@/lib/utils";
 import { inFlight } from "../lib/chat";
 import {
-  ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationTraceSummary, matchesTraceNode, pickDefaultReplayRun,
+  ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationTraceSummary, matchesTraceNode, pickDefaultReplayRun, runErrors,
   type ConversationTraceNode, type LoadedRunMeta,
 } from "../lib/trace";
 
@@ -276,16 +276,7 @@ export function ConversationTrace({
     });
   }, []);
 
-  const summary = useMemo(() => conversationTraceSummary(tree), [tree]);
-  const totalLoadedErrors = useMemo(() => {
-    let loadedErrs = 0;
-    let loadedRetries = 0;
-    for (const m of Object.values(metaByRun)) {
-      loadedErrs += m.errors;
-      loadedRetries += m.retries;
-    }
-    return { errors: Math.max(summary.errors, loadedErrs), retries: loadedRetries };
-  }, [summary.errors, metaByRun]);
+  const summary = useMemo(() => conversationTraceSummary(tree, metaByRun), [tree, metaByRun]);
 
   const originMs = useMemo(() => {
     const first = tree[0]?.run;
@@ -356,8 +347,7 @@ export function ConversationTrace({
     const effort = details?.reasoning ?? meta?.reasoning;
     const peer = nodePeer(node);
     const concepts = nodeConcepts(node);
-    const errCount = (node.run.status === "error" || node.turnData?.error ? 1 : 0) + (meta?.errors ?? 0);
-    const retryCount = meta?.retries ?? 0;
+    const { errors: errCount, retries: retryCount } = runErrors(node, meta);
     const showErrChip = errCount > 0 || retryCount > 0;
     const barPct = maxTurnMs > 0 && durMs > 0 ? Math.max(4, Math.min(100, Math.round((durMs / maxTurnMs) * 100))) : 0;
 
@@ -559,11 +549,11 @@ export function ConversationTrace({
               </span>
             </>
           )}
-          {(totalLoadedErrors.errors > 0 || totalLoadedErrors.retries > 0) && (
+          {(summary.errors > 0 || summary.retries > 0) && (
             <span className="inline-flex items-center rounded-full bg-destructive/12 px-2 py-0.5 text-[11px] font-semibold text-destructive">
-              {totalLoadedErrors.errors > 0 ? `${totalLoadedErrors.errors} ${totalLoadedErrors.errors === 1 ? "error" : "errors"}` : ""}
-              {totalLoadedErrors.errors > 0 && totalLoadedErrors.retries > 0 ? " · " : ""}
-              {totalLoadedErrors.retries > 0 ? `${totalLoadedErrors.retries} ${totalLoadedErrors.retries === 1 ? "retry" : "retries"}` : ""}
+              {summary.errors > 0 ? `${summary.errors} ${summary.errors === 1 ? "error" : "errors"}` : ""}
+              {summary.errors > 0 && summary.retries > 0 ? " · " : ""}
+              {summary.retries > 0 ? `${summary.retries} ${summary.retries === 1 ? "retry" : "retries"}` : ""}
             </span>
           )}
         </div>
@@ -610,7 +600,7 @@ export function ConversationTrace({
           {(
             [
               ["all", "All"],
-              ["errors", totalLoadedErrors.errors > 0 ? `Errors (${totalLoadedErrors.errors})` : "Errors"],
+              ["errors", summary.errors > 0 ? `Errors (${summary.errors})` : "Errors"],
               ["concepts", "Concepts"],
               ["jobs", "Jobs"],
             ] as const
@@ -627,7 +617,7 @@ export function ConversationTrace({
                   ? id === "errors"
                     ? "bg-destructive text-destructive-foreground"
                     : "bg-foreground text-background"
-                  : id === "errors" && totalLoadedErrors.errors > 0
+                  : id === "errors" && summary.errors > 0
                     ? "bg-destructive/10 text-destructive hover:bg-destructive/15"
                     : "bg-muted/75 text-muted-foreground hover:bg-muted hover:text-foreground",
               )}
