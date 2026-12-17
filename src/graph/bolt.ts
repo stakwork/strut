@@ -76,10 +76,20 @@ export function rowOf(rec: Neo4jRecord): Row {
 function plain(v: unknown): unknown {
   if (v === null || v === undefined) return v;
   if (neo4j.isNode(v)) {
-    return { labels: [...v.labels], properties: plainMap(v.properties) };
+    return {
+      ...(typeof v.elementId === "string" ? { elementId: v.elementId } : {}),
+      labels: [...v.labels],
+      properties: plainMap(v.properties),
+    };
   }
   if (neo4j.isRelationship(v)) {
-    return { type: v.type, properties: plainMap(v.properties) };
+    return {
+      ...(typeof v.elementId === "string" ? { elementId: v.elementId } : {}),
+      type: v.type,
+      ...(typeof v.startNodeElementId === "string" ? { startNodeElementId: v.startNodeElementId } : {}),
+      ...(typeof v.endNodeElementId === "string" ? { endNodeElementId: v.endNodeElementId } : {}),
+      properties: plainMap(v.properties),
+    };
   }
   if (neo4j.isInt(v)) return v.toNumber();
   if (Array.isArray(v)) return v.map(plain);
