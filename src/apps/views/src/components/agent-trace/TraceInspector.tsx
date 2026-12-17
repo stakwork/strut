@@ -746,11 +746,11 @@ function SpanBody({
           ? "Mid-turn (between tool steps)"
           : c.where;
     const detailEntries: OverviewEntry[] = [
-      { key: "trigger", label: "Trigger", kind: "text", text: triggerLabel },
-      { key: "messages", label: "Messages Summarized", kind: "text", text: String(c.messages) },
-      { key: "tokens", label: "Context Size Before Compaction", kind: "text", text: `${fmtTokens(c.tokens)} tokens` },
+      { key: "trigger", label: "Trigger", kind: "scalar", text: triggerLabel },
+      { key: "messages", label: "Messages Summarized", kind: "scalar", text: String(c.messages) },
+      { key: "tokens", label: "Context Size Before Compaction", kind: "scalar", text: `${fmtTokens(c.tokens)} tokens` },
       ...(c.durationMs !== undefined
-        ? [{ key: "duration", label: "Duration", kind: "text" as const, text: fmtDuration(c.durationMs) }]
+        ? [{ key: "duration", label: "Duration", kind: "scalar" as const, text: fmtDuration(c.durationMs) }]
         : []),
     ];
     const errorEntries = c.error ? formatOverviewEntries(c.error, "error") : [];
