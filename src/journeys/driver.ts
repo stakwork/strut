@@ -14,6 +14,7 @@ import type { Frame, FrameLocator, Locator, Page } from "playwright-core";
 import { flattenObs, withoutHostRefusals, type BrowserService, type HostedNetwork, type StrutFetch, type Viewport } from "../browser/service.js";
 import { atPath, openOf, type Persona } from "./journey.js";
 import { CAMERA_GLOBAL } from "./fakes.js";
+import type { CallRecorder } from "./calls.js";
 import { sameValue, type Expectations, type JourneyDriver, type Looked, type TapTarget } from "./play.js";
 
 /** How long a verb looks for its target, and an `expect` waits, by default. */
@@ -30,6 +31,8 @@ export interface DriverOptions {
   /** The fake camera's photos, in order, as files. */
   photos: string[];
   timeoutMs?: number;
+  /** Where each persona's `step_run` calls are logged (./calls.ts). */
+  calls?: CallRecorder;
 }
 
 /** A driver, and the sessions to let go of when the journey ends. */
@@ -61,7 +64,7 @@ export function journeyDriver(o: DriverOptions): JourneyDriver & { close(): Prom
       const s = session();
       const r = await o.browser.hostApp(
         key(),
-        { strut: o.strut, init: o.init, network: () => s.network },
+        { strut: o.calls ? o.calls.wrap(o.strut, current!, s.actor) : o.strut, init: o.init, network: () => s.network },
         { name: app, actor: s.actor, viewport: o.viewport, ...(input ? { link: input } : {}), timeoutMs: ms * 3 },
       );
       s.opened = true;

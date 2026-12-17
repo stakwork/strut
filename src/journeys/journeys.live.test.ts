@@ -27,6 +27,7 @@ import { WorkspaceManager } from "../workspace.js";
 import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { BrowserService } from "../browser/service.js";
+import type { JourneyCalls } from "./calls.js";
 import type { JourneyResult } from "./runner.js";
 
 const WEB_DIST = join(dirname(new URL(import.meta.url).pathname), "..", "..", "web", "dist");
@@ -173,6 +174,11 @@ test("a journey across two apps passes in free mode: the fake camera's photos, a
   assert.equal(walk.status, "done");
   assert.equal(walk.frames.length, 10);
   assert.equal(walk.frames[4]!.caption, "shoot: 2");
+  // The page's calls are kept beside the walkthrough (plans/scale-tests.md item 2).
+  assert.ok(r.calls && r.calls.count > 0, JSON.stringify(r.calls));
+  const calls = JSON.parse(await readFile(join(dirname(join(root, "data", "artifacts", r.walkthrough!.replace(/^\/artifacts\//, ""))), "calls.json"), "utf8")) as JourneyCalls;
+  assert.equal(calls.journey, "scan-and-back");
+  assert.ok(calls.calls.some((c) => c.type === "run/launch"), JSON.stringify(calls.calls.map((c) => c.type)));
   // Nothing reached this server: the run, its pay and its data were the copy's.
   assert.deepEqual(await strut.store.listRuns("count-photos"), []);
 });

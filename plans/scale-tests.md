@@ -242,6 +242,27 @@ recipe.
 
 Where: `src/concepts/`; docs/knowledge.md.
 
+## Progress
+
+- **Item 2, a journey play keeps its calls: built** (job bbd07451, branch
+  `feature/journey-calls`). `src/journeys/calls.ts`; docs/apps.md "JOURNEY
+  CALLS". Different from the plan:
+  - The recorder wraps the fetch the host answers the page with
+    (`StrutFetch`), not the browser's network. On a real box it records
+    when the page is hosted with a fetch that reaches that box: item 6 hosts
+    the target's app that way (over the peer link).
+  - A value written in the app's own files (a workflow's name in its code)
+    counts as traced, as one in the journey file does.
+  - A value over 4096 characters (a photo's base64) is a file of its own
+    beside `calls.json`, `{ blob: "calls-<hash>.txt" }`.
+  - Only the caller's own id is `{ person: "actor" }`; another persona's id
+    is traced only when an answer carried it.
+  - A value the page makes itself (a time, a random id) is untraced, and
+    stays so when played again on the target: items 3 and 6 decide how to
+    treat those.
+  - The claims card shows what a play cost the box as a line on its
+    evidence ("The page made 42 calls, 1.2 MB.").
+
 ## Not in v1
 
 - Copy boxes (a box restored from another's backup): not needed before

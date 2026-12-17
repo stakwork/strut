@@ -12,6 +12,7 @@ import { createHash } from "node:crypto";
 import type { CheckNotEvaluated, CheckResult } from "../graph/claims.js";
 import type { LastVerify } from "../verify.js";
 import type { LedgerClaim } from "../ledger.js";
+import { callsLine } from "./calls.js";
 import type { JourneyResult } from "./result.js";
 
 /** What a journey's check reads: the app, the version under check (its
@@ -60,6 +61,7 @@ export function journeyCheckResult(r: JourneyResult): (CheckResult | CheckNotEva
   const notes = [
     ...(r.notJudged.length ? [`${r.notJudged.length} judge step${r.notJudged.length === 1 ? "" : "s"} not judged (free mode).`] : []),
     ...(r.flaky ? ["It failed the first time and passed played again."] : []),
+    ...(r.calls ? [`The page made ${callsLine(r.calls)}.`] : []),
   ];
   const content = r.pass
     ? ["Every step held.", ...notes].join(" ")
