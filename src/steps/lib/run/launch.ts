@@ -46,6 +46,8 @@ export default defineStep({
       ...(ctx.actor ? { actor: ctx.actor } : {}),
       ...(ctx.principal ? { principal: ctx.principal } : {}),
       ...(ctx.app ? { app: ctx.app } : {}),
+      // A paired device's launch is scoped to it: its `key` is its own.
+      ...(ctx.host ? { host: ctx.host.name } : {}),
       ...(ctx.mcp?.length ? { mcp: ctx.mcp } : {}),
       // A run on a Concept branch launches on it (src/branches.ts).
       ...(ctx.branch ? { branch: ctx.branch } : {}),

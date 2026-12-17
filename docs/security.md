@@ -495,6 +495,58 @@ container in the compose (strut and any service that registers steps).
   beneath the person's own name), else as the key's own actor's name, by
   `self`, never over a host's (`people.setAccountName`). Malformed, or with
   no account, it is a 400.
+- **Paired devices — a robot of an app** (src/devices.ts; specs/API.md
+  §13.7). A device that is not a page (a robot on someone's lawn) should
+  never hold the deployment key, and copying any key onto it by hand is
+  the step people get wrong. It PAIRS with one app as a TV pairs: `POST
+  /devices/pair` (open) answers `{ code, poll, expiresAt, interval }` — a
+  code of eight from `A–Z 2–9` with no `I`, `O`, `0`, `1` (`KQ7M-2PXD`),
+  which it shows on its own screen, and a POLL HANDLE (`strut-pair.<claims>.<hmac>`,
+  `{ device, nonce, exp }`, ten minutes). An ADMIN types the code into the
+  app: `device/pair { code, name }`, the app's own page call alone
+  (`pageCall`, `isAdmin`, never a preview build's: `isPreviewLabel`, a page
+  no person published, which an agent opens with `app/look`), refused for
+  an app whose `hosts:` names no `device`. Not `adminClick`: it also needs
+  the admin signed in by name, and an admin of a strut on someone's own
+  network may sign in with the key alone. A code nobody asked for — a typo, or one from before a restart
+  — is refused by name: the codes wait in memory, and a restart forgets
+  them (the device asks again). The pairing IS a linked account:
+  `device:<id>` linked to the actor `device:<id>` in people.db's
+  `accounts`, named, the app as the one that vouched (`host`), so the
+  device's name is the actor's name wherever strut shows one
+  (`people.names`). The device's poll (`POST /devices/pair/token { poll }`,
+  open; `202 { pending }`, `404 gone:` when no code waits, `401` for a handle
+  strut did not sign or one already answered) then answers its PAIRED TOKEN
+  once (auth.ts `pairedToken`: `strut-paired.<claims>.<hmac>`, `{ device,
+  app, exp }`, signed like a device token, unsigned with no secret, Bearer
+  only). The gate holds it to its link on EVERY request, as it holds Peel's
+  (`people.linkOf`: the link, its actor and the app it names), so
+  `device/remove` ends it at once (401) and closes its sockets in the app's
+  channels (`channels.revokeDevice`); it lives for years
+  (`PAIRED_TOKEN_DAYS`), since the link, not the clock, ends it. Rotating
+  the token secret (`STRUT_API_KEY`, else `STRUT_SECRET_KEY`) ends every
+  one, as it ends every person token: each device pairs again. Past the
+  link it opens `POST /mcp` alone (anything else is 403), and there it is a
+  HOST's call (scope `host`, `hostCalls`), host `device` (`DEVICE_HOST`,
+  which no `STRUT_HOST_KEYS` entry may take), its account the device's,
+  its person linked: the app it paired with, and no other (a call naming
+  another app is refused), the steps that app's `hosts.device` lists
+  (docs/apps.md "A host calls an app's tools"), on the shared bag, as the
+  device's actor, with `ctx.host.account` saying which device. Its
+  `run/*` reach only the runs it launched (`openFlow` scopes a caller whose
+  `RunCaller.host` (runs.ts) is `device` on every workflow, sealed or not; `ownRun`):
+  another device's run, or a person's, is "not found" to it, so one
+  robot's stolen token never reads or cancels another robot's session. It
+  reaches that app's device steps until an admin removes it. `device/list` lists an
+  app's devices. The door (`ctx.services.devices`) is on the shared bag for
+  those steps; a package's step never holds it (the fence takes it off, as
+  it takes the admin doors), so no package's code pairs or removes a device.
+  Both routes are budgeted per address as the visitors' are,
+  bodies capped; at most a thousand codes wait at once, and at most five
+  from one address (`PENDING_PER_ADDRESS`, 429), so one client cannot hold
+  every code and keep the box's devices from pairing. An attacker with many
+  addresses still can, as with every per-address budget here.
+  `src/devices.test.ts` runs the whole flow.
 - **Scope — what another strut may do** (plans/federation.md §3). Past the
   credential, the gate asks `createStrut({ resolveScope(c) })` — the twin of
   `resolveActor`, the host's call (mcp maps its JWT's scope) — whether the
@@ -1195,7 +1247,7 @@ THE LINK RULE ("Links" above): `pathInside(root, path)`, the real path of a path
 
 ### `src/auth.ts`
 
-the pieces of createStrut's one gate in front of EVERY route, reads included — carriesApiKey (Bearer or `?key=`) + requireApiKey (the per-route twin) + warnIfUnconfigured (STRUT_API_KEY shared secret) + the PEER KEY (STRUT_PEER_KEY: carriesPeerKey, scopeFromKey — the default `resolveScope`; a `peer` request reads, launches a `peer: true` workflow, controls a run a peer launched, and the gate 403s the rest) + the PERSON TOKEN (personToken / verifyPersonToken / personOf: the peer key attenuated to one actor, `strut-person.<claims>.<hmac>` signed like a session, Bearer only, minted by `POST /peers/tokens` — scope `peer:person`, `isPeerScope`: a peer whose actor is its credential's own, which alone launches a `peer: person` workflow, opens its actor's own sessions and gets an app's `step_run` alone on `POST /mcp`; plans/chained-orchestrators.md §2, plans/apps.md §7.4; minted with `apps: true`, the gate holds it to the apps, `appsTokenMay`; with a list of names, to those apps alone, `appNamedBy` and `onlyApps`) + actorFromHeader, the default `resolveActor` (x-strut-actor, honored only with the key; a person token's actor wins) + the FILE TOKEN (fileToken / fileScopeOf / carriesFileToken): the key attenuated to one run's or job's files, an HMAC the listing mints, what an artifact link carries as `?t=` so the key is never in a URL a served page can read. The TURN TOKEN (`turnToken` / `isTurnToken`, plans/agent-containers.md §8): an HMAC over `mcp-turn:<id>` under the run token's secret, what an ACP agent's turn sends as a bearer to its own door, `/mcp/turns/<id>` (src/turn-doors.ts), opened only while the turn lasts. The app IDENTITY a served document carries: `appIdentity` (`app:<name>@<vN>.<token>`), read back by `appOfIdentity` → `ctx.app`. The INVITE TOKEN (`inviteToken` / `inviteOf`, plans/human-steps.md §5.8): `strut-invite.<claims>.<hmac>` naming a Sphinx invite's code and the worker app, what an invite link opens that app with — it gives the one worker who comes with it the app's invite-only task types, while the daemon still has the invite. The CHANNEL TICKET (`channelTicket` / `channelTicketOf`, plans/app-channels.md §2): `strut-channel.<claims>.<hmac>` naming the viewer, the app and its version for a minute, the one credential that opens `GET /channels` — a browser host's upgrade, which carries no header (unsigned, and taken at its word, with no secret to sign under) + the VISITOR's session (plans/app-repos.md §5): role `visitor`, scope `visitor`, in a cookie of its own (`strut_visitor`, so a visitor's sign-in never replaces the operator's console session on one origin) and accepted as `Authorization: Bearer <token>` or `x-strut-visitor` (a page framed by another site keeps the token, ruled 4) — `visitorOf`, `startVisitorSession`; and the visitor's CHALLENGE (`strut-visitor.<claims>.<hmac>`, `{ host, visitorKey, nonce, exp }`, a minute, good once: `visitorChallenge` / `redeemVisitorChallenge`). The LINK CHALLENGE (`linkChallenge` / `readLinkChallenge` / `redeemLinkChallenge`, plans/people-and-hosts.md §2.1): `strut-link.<claims>.<hmac>`, `{ host, actor?, name?, nonce, exp }`, what Peel signs to link its key (ten minutes, naming a person) or renew its token (a minute, naming nobody); the token it buys is a person token whose `account` claim the gate checks against the link on every request. `fullSession` — "is this session the key's equal" — is an ALLOWLIST (no role, or `admin`), so a member's, a visitor's or a role strut does not know opens nothing. The HOST KEYS (`hostKeys` / `hostOf`, `STRUT_HOST_KEYS`, plans/jamie-in-tribes.md §5.1): a program that brings people to strut, scope `host`
+the pieces of createStrut's one gate in front of EVERY route, reads included — carriesApiKey (Bearer or `?key=`) + requireApiKey (the per-route twin) + warnIfUnconfigured (STRUT_API_KEY shared secret) + the PEER KEY (STRUT_PEER_KEY: carriesPeerKey, scopeFromKey — the default `resolveScope`; a `peer` request reads, launches a `peer: true` workflow, controls a run a peer launched, and the gate 403s the rest) + the PERSON TOKEN (personToken / verifyPersonToken / personOf: the peer key attenuated to one actor, `strut-person.<claims>.<hmac>` signed like a session, Bearer only, minted by `POST /peers/tokens` — scope `peer:person`, `isPeerScope`: a peer whose actor is its credential's own, which alone launches a `peer: person` workflow, opens its actor's own sessions and gets an app's `step_run` alone on `POST /mcp`; plans/chained-orchestrators.md §2, plans/apps.md §7.4; minted with `apps: true`, the gate holds it to the apps, `appsTokenMay`; with a list of names, to those apps alone, `appNamedBy` and `onlyApps`) + actorFromHeader, the default `resolveActor` (x-strut-actor, honored only with the key; a person token's actor wins) + the FILE TOKEN (fileToken / fileScopeOf / carriesFileToken): the key attenuated to one run's or job's files, an HMAC the listing mints, what an artifact link carries as `?t=` so the key is never in a URL a served page can read. The TURN TOKEN (`turnToken` / `isTurnToken`, plans/agent-containers.md §8): an HMAC over `mcp-turn:<id>` under the run token's secret, what an ACP agent's turn sends as a bearer to its own door, `/mcp/turns/<id>` (src/turn-doors.ts), opened only while the turn lasts. The app IDENTITY a served document carries: `appIdentity` (`app:<name>@<vN>.<token>`), read back by `appOfIdentity` → `ctx.app`. The INVITE TOKEN (`inviteToken` / `inviteOf`, plans/human-steps.md §5.8): `strut-invite.<claims>.<hmac>` naming a Sphinx invite's code and the worker app, what an invite link opens that app with — it gives the one worker who comes with it the app's invite-only task types, while the daemon still has the invite. The CHANNEL TICKET (`channelTicket` / `channelTicketOf`, plans/app-channels.md §2): `strut-channel.<claims>.<hmac>` naming the viewer, the app and its version for a minute, the one credential that opens `GET /channels` — a browser host's upgrade, which carries no header (unsigned, and taken at its word, with no secret to sign under) + the VISITOR's session (plans/app-repos.md §5): role `visitor`, scope `visitor`, in a cookie of its own (`strut_visitor`, so a visitor's sign-in never replaces the operator's console session on one origin) and accepted as `Authorization: Bearer <token>` or `x-strut-visitor` (a page framed by another site keeps the token, ruled 4) — `visitorOf`, `startVisitorSession`; and the visitor's CHALLENGE (`strut-visitor.<claims>.<hmac>`, `{ host, visitorKey, nonce, exp }`, a minute, good once: `visitorChallenge` / `redeemVisitorChallenge`). The LINK CHALLENGE (`linkChallenge` / `readLinkChallenge` / `redeemLinkChallenge`, plans/people-and-hosts.md §2.1): `strut-link.<claims>.<hmac>`, `{ host, actor?, name?, nonce, exp }`, what Peel signs to link its key (ten minutes, naming a person) or renew its token (a minute, naming nobody); the token it buys is a person token whose `account` claim the gate checks against the link on every request. `fullSession` — "is this session the key's equal" — is an ALLOWLIST (no role, or `admin`), so a member's, a visitor's or a role strut does not know opens nothing. The PAIRED TOKEN (`pairedToken` / `verifyPairedToken` / `pairedOf`, src/devices.ts): `strut-paired.<claims>.<hmac>`, `{ device, app, exp }`, a paired device's Bearer, held by the gate to its link and to `POST /mcp` as host `device` (`DEVICE_HOST`); and its POLL HANDLE (`pairPoll` / `readPairPoll` / `spendPairPoll`), `strut-pair.<claims>.<hmac>`, ten minutes, answered with a token once. The HOST KEYS (`hostKeys` / `hostOf`, `STRUT_HOST_KEYS`, plans/jamie-in-tribes.md §5.1): a program that brings people to strut, scope `host`
 
 ### `src/secret-store.ts`
 
@@ -1224,6 +1276,14 @@ the static check on a custom step's SOURCE — imports of child_process / fs / n
 ### `src/steps/lib/account/`
 
 `account/link`, `account/links`, `account/unlink` (plans/people-and-hosts.md §2.1): the viewer's linked accounts and the link challenge that links one (`{ challenge, exp, link, qr }`: Peel's `peel://strut/link?url=&challenge=` link, and it as a QR), over `ctx.services.accounts` (src/people.ts `accountsCapability`). `account/links` also answers `jamieConnect`: false when `STRUT_HOST_CONFIG` says `"jamieConnect": false` (`StrutOptions.jamieConnect`), the host linking Peel in its own settings, or when `STRUT_JAMIE_CONNECT=0` (the desktop's default: Peel cannot reach a strut on loopback), and Jamie then draws no Connect icon. A host reaches the same capability for its signed-in person through `GET /people/accounts`, `POST /people/accounts/challenge` and `DELETE /people/accounts/:account` (createStrut's People block, `requestAccounts`, the app door's bag too): `full` scope only (`403`), the request's actor (`resolveActor`: `x-strut-actor` beside the key, or an admin's own session; none `400`), a challenge bound to `STRUT_PUBLIC_URL`, else the request's origin; `503` when nothing signs it (the capability's `no_secret:`). `_shared.ts`'s `requireAccounts`: only a FIRST-PARTY page's own call for its viewer (`RUN_STEP_FLOW`), never an agent's tool or another app's — the Jamie app's Connect panel
+
+### `src/devices.ts`
+
+PAIRED DEVICES ("Paired devices" above): `createDevices(people)` — `start()` (a code and its poll handle; the codes that wait, in memory, at most `PENDING_MAX`), `poll(handle)` (pending, gone, or the paired token once the code's device is linked), and `capability(channels)`, the `device/*` steps' door on `ctx.services.devices` (`pair`, `list`, `remove`); `deviceAccount` / `deviceActor` (`device:<id>`), `normalCode` (a code as typed).
+
+### `src/steps/lib/device/`
+
+`device/pair { code, name }`, `device/list`, `device/remove { device }`: an app's paired devices over `ctx.services.devices`, only as an admin's own page call of that app (`deviceDoor`).
 
 ### `src/steps/lib/secret/`
 

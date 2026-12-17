@@ -79,6 +79,9 @@ export interface People extends PeopleReader {
   linkOf(account: Account): Promise<AccountLink | undefined>;
   /** The accounts `actor` linked, the newest first. */
   accountsOf(actor: string): Promise<AccountLink[]>;
+  /** The accounts of `kind` that `host` vouched for, the newest first: an
+   *  app's paired devices (src/devices.ts). */
+  accountsOn(kind: string, host: string): Promise<AccountLink[]>;
   /** Keeps `raw` (cleaned) as the name `account`'s holder goes by, as a
    *  host passed on what they wrote (`x-strut-account-name`, §1): on the
    *  account when it is linked (read beneath the person's own name), else as
@@ -456,6 +459,10 @@ export function createPeople(file: string, opts: PeopleOptions = {}): People {
     async accountsOf(actor) {
       if (!kept()) return [];
       return ((await open()).prepare("SELECT * FROM accounts WHERE actor = ? ORDER BY at DESC").all(actor) as unknown as AccountRow[]).map(linkOfRow);
+    },
+    async accountsOn(kind, host) {
+      if (!kept()) return [];
+      return ((await open()).prepare("SELECT * FROM accounts WHERE kind = ? AND host = ? ORDER BY at DESC").all(kind, host) as unknown as AccountRow[]).map(linkOfRow);
     },
     async link(account, actor, extra = {}) {
       const name = cleanName(extra.name);

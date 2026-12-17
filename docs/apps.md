@@ -230,6 +230,18 @@ index. A change in this area updates this file, not AGENTS.md.
   2xx. A request may be up to 36 MiB (`HOST_CALL_BODY_MAX_BYTES`, a 25 MiB
   file as base64). Tested in src/apps/host-door.test.ts with a test app
   and test steps: nothing here is about Sphinx or Support.
+  A PAIRED DEVICE (a robot; docs/security.md "Paired devices",
+  src/devices.ts) calls through the same door as host `device`:
+  `hosts: { device: { steps: [...] } }` says what an app's devices may
+  call, and only a person's publish or a seed widens it, as for any host.
+  Its token names the one app it paired with (a call naming another is
+  refused: `host.app` throws), it runs as the device's own actor
+  (`device:<id>`), and `ctx.host.account` says which device. An admin
+  pairs one from the app's page (`device/pair`, below); an app with no
+  `hosts.device` pairs none. Its `run/*` reach only the runs it launched
+  itself, on every workflow, sealed or not (`openFlow`, runs.ts `RunCaller.host`),
+  while the app's pages still read the device's runs of an unsealed one.
+  Tested in src/devices.test.ts.
 
 - **An app's own SQLite** (plans/apps.md §4.4, work item 3;
   plans/people-and-hosts.md item 4; specs/API.md §14.17; `src/apps/data.ts`,
@@ -381,6 +393,10 @@ RENAMED SEEDED APPS, old name → new: `strut/staff` → `strut/workers` (the ad
 ### `src/steps/lib/channel/`
 
 channel/send { channel, data, key? }, channel/read { channel, since?, wait?, limit? }, channel/derive { scope }, channel/device-token { channel, device, ttlSec? }, channel/revoke { channel | device, reason? } (plans/app-channels.md §5, §6): an app's CHANNELS for code the app runs — a step its page called, a workflow it launched (`ctx.app`; refused without it, and refused from a page, `NOT_A_PAGES` in src/apps/tools.ts: a page uses `useChannel`). `channel/send` and `channel/derive` also take `app` (strut#1312, `resolveChannelApp` in `_shared.ts`): from a PACKAGE's own code (`callerPackage`: the package its fence stamped on the services bag, `fencedPackageOf` in src/packages/fence.ts, else the prefix of the step a page called or of the frame's workflow) it names another app of that package or an app declaring `worker: <pkg>`, and needs no `ctx.app` (a scheduled sweep reaches the package's admin page); naming `ctx.app` itself is the default; anything else is refused. A `worker: <pkg>` app is reachable in all its channels, derived names included. A message is stamped with the code as sender (`senderCode`: the workflow's name, or in a step run the type the page called, read back from the registry), so a referee's `key: board` state is its own whichever player set it off and no page replaces it; `channel/read` waits like `job/updates` (an AI player); `channel/derive` is `HMAC(per-app key, scope)` (auth.ts `derivedChannelName`), a room name a gatekeeper step hands to the players its own rules let in; `channel/device-token` mints a token (auth.ts `deviceToken`) for ONE channel and one device id — in the run's log for whoever started the run alone (`secretOutput`, src/run-secrets.ts), so another person's page reads `"[secret]"` — which a device that is not a page opens `GET /channels/device?token=` with (`Channels.connectDevice`: stamped `from: { device }`, closed when the token ends); `channel/revoke` puts a channel's sockets, or one device's, out now (`Channels.revoke`, `revokeDevice`); a device revoke also refuses that device's tokens minted before it (their `iat`), in memory until they would have ended (`Channels.deviceRevoked`, checked by the device socket's route: 403)
+
+### `src/steps/lib/device/`
+
+device/pair { code, name }, device/list, device/remove { device } (src/devices.ts; docs/security.md "Paired devices"): an app's PAIRED DEVICES, only as an ADMIN's own page call of that app, never a preview's (`deviceDoor`: `pageCall`, `isAdmin`, not `isPreviewLabel`). `device/pair` pairs the device showing `code` on its screen with the app, as `name` (a code nobody shows is refused by name; an app whose `hosts:` names no `device` pairs none); its poll then gets the token that calls the app's `hosts.device` steps. `device/list` lists the app's devices, `{ device, name?, at }`, the newest first. `device/remove` unpairs one of the app's: its token is refused from its next call, and its sockets in the app's channels close now (`channels.revokeDevice`, so a channel device token a workflow mints for a paired device should name the device's id).
 
 ### `src/apps/summary.ts`
 

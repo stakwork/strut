@@ -239,3 +239,13 @@ describe("Support's `sphinx` behind the fence (requires.sphinx)", () => {
     assert.deepEqual(Object.keys(supportOnWorkers(doors, app(false))), ["staffAdmin"]);
   });
 });
+
+describe("paired devices behind the fence (src/devices.ts)", () => {
+  it("a package's step never holds the devices door: an admin pairs on an app's page through strut's own device/* steps", async () => {
+    const sees = defineStep({ type: "acme/robots/peek", input: z.object({}), output: z.any(), run: async (_cfg, ctx) => "devices" in ((ctx.services ?? {}) as Record<string, unknown>) }) as AnyStepDef;
+    const devices = { pair: async () => ({}), list: async () => [], remove: async () => false };
+    const ctx = { runId: "r0", path: "peek", scope: {}, input: undefined, emit: async () => {}, services: { secrets: box(), devices }, app: { name: "acme/robots/drive", version: "v1" } } as unknown as StepContext<any>;
+    assert.equal(await fenceStep(sees, { package: "acme/robots", secrets: [] }).run({}, ctx), false);
+    assert.equal(await sees.run({}, ctx), true, "strut's own step, unfenced, holds it");
+  });
+});
