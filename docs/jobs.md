@@ -289,20 +289,28 @@ index. A change in this area updates this file, not AGENTS.md.
   `restoredAt`: the runner for EVERY run under a job before its first step
   (a fresh run, a resume, a check of it, a child: `JobsCapability.open`),
   an upload and its delete, `GET /jobs/:id/files/<path>`, a run's files
-  route when they are its job's, `job/read`, and a `docx/*` step reading
-  another job's file by its link. Files brought back stay a
-  day (`RESTORED_KEEP_MS`), then go again. A bucket that cannot give them
+  route when they are its job's, `job/read`, `job/get` (it hands out the
+  folder, `dir`; one that cannot come back leaves the rest of the view and
+  says why in `filesError`), the app and journey steps that name another
+  job's folder (`app/get`, `app/publish`, `app/look`, `app/journey`,
+  `journeys/play`, `journeys/check`, through `resolveAppPath`), and a
+  `docx/*` step reading another job's file by its link. Files brought back
+  stay a day (`RESTORED_KEEP_MS`), then go again; so do files this process
+  opened (in memory), so what reads or writes after an open, outside the
+  lock, never finds the folder gone. A bucket that cannot give them
   back fails the open with `job_files:` (the run ends in that error; the
   file route answers 503): a reader must not find the folder empty, nor a
   writer write where a later restore lands. A listing brings nothing back:
   the paths the folder had are kept in `jobs/.archived/<id>`, and
   `listJobFiles` (`GET /jobs/:id` `files`, `GET /jobs/:id/files`) and
-  `jobFileExists` (a deliverable's link, an artifact url) answer from them.
+  `jobFileExists` (a deliverable's link, an artifact url; a folder is there
+  while a file under it is) answer from them.
   `sweepJobs` keeps the record of a job whose files are in the bucket, and
-  `DELETE /jobs/:id` deletes the object. Not brought back: the read-only
-  mounts of other jobs' folders a conversation's sandbox gets (container
-  mode's `readJobs`), which would bring back every job a conversation ever
-  started at each of its turns.
+  `DELETE /jobs/:id` deletes the object. Not brought back at the start of
+  a turn: the read-only mounts of other jobs' folders a conversation's
+  sandbox gets (container mode's `readJobs`), which would bring back every
+  job a conversation ever started at each of its turns. A mount is the
+  job's own folder, so a `job/get` of the job in the turn fills it.
 - **A budget on a job — a cap on its model calls, kept at the gateway**
   (stadeum plans/experiments.md, "A budget on a job"; `src/jobs.ts`,
   `src/mothership.ts`). `JobRecord.budgetUsd` is a person's yes to the

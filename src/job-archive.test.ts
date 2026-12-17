@@ -14,6 +14,7 @@ import { z } from "zod";
 import { shellCapability } from "./capabilities.js";
 import { defineStep, flow, step, type StepRegistry } from "./core.js";
 import { downloadFolder, uploadFolder } from "./job-archive.js";
+import { createJobIndex } from "./job-index.js";
 import {
   archiveIdleJobs,
   deleteJob,
@@ -31,6 +32,9 @@ import {
 import { MemoryObjectStore, type ObjectStore } from "./object-store.js";
 import type { RunArchive } from "./run-archive.js";
 import { runWorkflow } from "./runner.js";
+import { resolveAppPath } from "./steps/lib/app/_shared.js";
+import jobGet from "./steps/lib/job/get.js";
+import { MemoryRunStore } from "./store.js";
 
 const DAY = 86_400_000;
 const WINDOW = 7 * DAY;
@@ -152,6 +156,10 @@ describe("job files: the archive sweep", () => {
     assert.equal(await jobFileExists(root, rec, "walkthroughs/01/01.png"), true);
     assert.equal(await jobFileExists(root, rec, "./plan.md"), true);
     assert.equal(await jobFileExists(root, rec, "nope.md"), false);
+    // A folder that left is there while a file under it is: a recording handed over by its folder.
+    assert.equal(await jobFileExists(root, rec, "walkthroughs/01"), true);
+    assert.equal(await jobFileExists(root, rec, "walkthroughs/"), true);
+    assert.equal(await jobFileExists(root, rec, "walk"), false);
     assert.deepEqual(await readdir(root), ["repo"]);
     // Nothing more to do for it.
     assert.deepEqual((await sweep(0)).result, []);
@@ -173,6 +181,17 @@ describe("job files: the archive sweep", () => {
     assert.deepEqual(await listJobFiles(root, await readJobRecord(root)), ["notes.md", "plan.md", "walkthroughs/01/01.png"]);
     await quiet(() => jobsCapability(dataDir).open!("j1"));
     assert.equal(await readFile(join(root, "notes.md"), "utf8"), "written after the restore\n");
+  });
+
+  it("leaves a job this process opened a day, so what reads or writes after the open finds its files", async () => {
+    const { root } = await aJob();
+    await lastUsed(root, WINDOW + DAY);
+    // Due, and opened (a read about to happen): it stays.
+    await openJobFiles(root);
+    assert.deepEqual((await sweep(0)).result, []);
+    assert.equal(await readFile(join(root, "plan.md"), "utf8"), "# the plan\n");
+    // A day later it goes.
+    assert.deepEqual((await sweep(2 * DAY)).result, ["j1"]);
   });
 
   it("leaves alone a job a run holds, one with holds, and everything with no bucket", async () => {
@@ -238,6 +257,41 @@ describe("job files: the archive sweep", () => {
   });
 });
 
+describe("job files: the doors that name a job", () => {
+  it("an app or journey step pointed at another job's folder finds its files there", async () => {
+    const root = jobRoot(dataDir, "code-job");
+    await mkdir(join(root, "app"), { recursive: true });
+    await writeFile(join(root, "app", "index.html"), "<h1>hi</h1>");
+    await touchJob(root, "code-job");
+    await lastUsed(root, WINDOW + DAY);
+    assert.deepEqual((await sweep(0)).result, ["code-job"]);
+    assert.deepEqual(await readdir(root), []);
+
+    const ctx = { runId: "r1", job: "builder-job", services: { dataDir } } as never;
+    const dir = (await quiet(() => resolveAppPath(ctx, "app", "code-job"))).result;
+    assert.equal(await readFile(join(dir, "index.html"), "utf8"), "<h1>hi</h1>");
+  });
+
+  it("job/get brings back the folder it hands out, and says so when it cannot", async () => {
+    const { root } = await aJob();
+    await lastUsed(root, WINDOW + DAY);
+    await sweep(0);
+    const ctx = (): never => ({ runId: "r1", services: { dataDir, jobs: createJobIndex({ dataDir, store: new MemoryRunStore() }) } }) as never;
+    const get = () => quiet(() => jobGet.run({ job: "j1", threads: false, concepts: false }, ctx()) as Promise<Record<string, unknown>>);
+
+    useJobArchive(dataDir, bucket({ get: async () => Promise.reject(new Error("S3 GET failed (403)")) }));
+    const failed = (await get()).result;
+    assert.equal(failed["dir"], root);
+    assert.deepEqual(failed["files"], ["plan.md", "walkthroughs/01/01.png"]);
+    assert.match(String(failed["filesError"]), /job_files: .*403/);
+
+    useJobArchive(dataDir, archive);
+    const view = (await get()).result;
+    assert.equal(view["filesError"], undefined);
+    assert.equal(await readFile(join(String(view["dir"]), "plan.md"), "utf8"), "# the plan\n");
+  });
+});
+
 describe("job files: the runner", () => {
   const readPlan = defineStep({
     type: "read-plan",
@@ -255,7 +309,7 @@ describe("job files: the runner", () => {
     await sweep(WINDOW + DAY);
     const services = { jobs: jobsCapability(dataDir) };
     const ran = await quiet(() => runWorkflow(wf, {}, registry, { services, job: "j1" }));
-    assert.equal(ran.result.status, "success");
+    assert.equal(ran.result.status, "success", ran.result.error?.message);
     assert.deepEqual(ran.result.output, { plan: "# the plan\n" });
 
     await sweep(WINDOW + 3 * DAY);

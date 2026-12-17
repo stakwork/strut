@@ -1406,6 +1406,7 @@ export async function deleteJob(
   if (kept && archive) await archive.objects.delete(kept.key).catch((err) => console.warn(`[archive] job "${name}": its files in ${archive.label} were not deleted: ${errorText(err)}`));
   await rm(archivedListFile(root), { force: true });
   await unmarkLocal(root);
+  opened.delete(resolve(root));
   return { released };
 }
 
@@ -1419,8 +1420,11 @@ export async function deleteJob(
  * and the record says so (`parts.files`). Whatever reads or writes the
  * folder first calls `openJobFiles`, which brings it back: a run under the
  * job (the runner, through `JobsCapability.open`), an upload, the file
- * routes, `job/read`. A listing does not: the paths at the upload are kept
- * beside the record (`.archived/<id>`), and `listJobFiles` answers from them.
+ * routes, `job/read`, `job/get` (it hands out the folder), and the app and
+ * journey steps that name a job. A listing does not: the paths at the upload
+ * are kept beside the record (`.archived/<id>`), and `listJobFiles` answers
+ * from them. A job opened in this process stays a day (`opened`), so a read
+ * or write that follows its open never finds the folder gone.
  *
  * Without a bucket nothing leaves (plans/retention.md §8.1).
  */
@@ -1468,6 +1472,10 @@ const LOCAL_INDEXED_FILE = ".local-indexed";
 const localFile = (root: string): string => join(dirname(root), LOCAL_DIR, basename(root));
 /** Marks this process has written, so an open writes each one once. */
 const marked = new Set<string>();
+/** When this process last opened each job's files: the sweep leaves them a
+ *  day (`RESTORED_KEEP_MS`), so what an open let through reads and writes
+ *  the folder without the lock. */
+const opened = new Map<string, number>();
 
 async function markLocal(root: string): Promise<void> {
   if (marked.has(resolve(root))) return;
@@ -1525,13 +1533,18 @@ export async function openJobFiles(root: string): Promise<void> {
       console.log(`[archive] job "${rec!.name}": its files came back from ${archive.label}`);
     }
     await markLocal(root);
+    opened.set(resolve(root), Date.now());
   });
 }
 
 /** Whether a job has a file at `rel` (a path in its folder): on this disk,
- *  or, while its files are in the bucket, among those that left. */
+ *  or, while its files are in the bucket, among those that left (a folder:
+ *  one of them is in it). */
 export async function jobFileExists(root: string, rec: JobRecord | null, rel: string): Promise<boolean> {
-  if (rec?.parts?.files?.evictedAt) return (await archivedList(root)).includes(relative(root, resolve(root, rel)));
+  if (rec?.parts?.files?.evictedAt) {
+    const path = relative(root, resolve(root, rel));
+    return (await archivedList(root)).some((p) => p === path || p.startsWith(`${path}/`));
+  }
   try {
     await access(jobFilePath(root, rel));
     return true;
@@ -1572,7 +1585,8 @@ export interface JobArchiveSweep {
  * run and keeping no hold: its folder, without its working copies, goes up
  * whole, and once the bucket holds it, leaves this disk. Every upload is
  * whole, so a job used since its last one goes up again. Files a read
- * brought back stay a day (`RESTORED_KEEP_MS`). Resolves to the jobs whose
+ * brought back, or this process opened, stay a day (`RESTORED_KEEP_MS`).
+ * Resolves to the jobs whose
  * files left. Never throws: a job that fails is tried at the next sweep.
  */
 export async function archiveIdleJobs(dataDir: string, o: JobArchiveSweep): Promise<string[]> {
@@ -1593,9 +1607,12 @@ export async function archiveIdleJobs(dataDir: string, o: JobArchiveSweep): Prom
   const due = (root: string, rec: JobRecord | null): boolean | null => {
     if (!rec || rec.parts?.files?.evictedAt) return null;
     const restored = rec.parts?.files?.restoredAt;
+    const open = opened.get(resolve(root));
+    if (open !== undefined && now() - open > RESTORED_KEEP_MS) opened.delete(resolve(root));
     return (
       now() - Date.parse(rec.usedAt) > o.windowMs &&
       !(restored && now() - Date.parse(restored) <= RESTORED_KEEP_MS) &&
+      !(open !== undefined && now() - open <= RESTORED_KEEP_MS) &&
       !rec.holds?.length &&
       !held.has(root) &&
       !o.isLive?.(rec.name)

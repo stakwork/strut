@@ -225,10 +225,14 @@ By what each frees, each a kind or a part added to the one sweep:
    the job's own steps (`job/dir`, `git/checkout`, a walkthrough's frames)
    at one seam; the listing kept beside the record is paths only
    (`jobs/.archived/<id>`); the sweep reads only the jobs marked in
-   `jobs/.local/`; every upload is whole (no change test). Not brought back:
-   the read-only mounts of other jobs' folders a conversation's sandbox
-   gets (container mode), which would restore every job a conversation
-   started at each turn. Left for its own change: `sweepJobs` onto the
+   `jobs/.local/`; every upload is whole (no change test); a job opened in
+   this process stays a day, as one brought back does, so a read or write
+   after its open never races the sweep. `job/get` and the app and journey
+   steps that name another job's folder open it too. Not brought back at a
+   turn's start: the read-only mounts of other jobs' folders a
+   conversation's sandbox gets (container mode), which would restore every
+   job a conversation started at each turn; a `job/get` in the turn fills
+   the mount. Left for its own change: `sweepJobs` onto the
    hourly sweep and `STRUT_COPY_TTL` (§8.3 is still open).
 4. **`step:` and `check:` runs (14 GB)**: the sweep walks every run key,
    after check run summaries carry their subject and reported cost
