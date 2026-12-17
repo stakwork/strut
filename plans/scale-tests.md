@@ -1,0 +1,263 @@
+# Scale tests: Jamie hammers a box and fixes what breaks
+
+Status: **plan, 2026-12-16.** Nothing built. Written against strut `main` @
+c8692ec0. Companion to `app-journeys.md` and `journey-claims.md` (the journey
+file, its runner, its claims), which this reuses.
+
+## The story
+
+An admin is about to open their Stadeum to real people. Before that, from
+their own Mac, they tell Jamie: *"Smash Book Scanner on dev.stadeum.ai: 40
+people on each journey, ramp over 2 minutes, hold 10."*
+
+Jamie says what it will run (which journeys, how many people, roughly what
+the apps' model calls cost), and on a yes it starts. A page opens with 24
+phone screens in an 8×3 grid, each one a real person's journey, live. Behind
+each phone, up to 40 more people do the same journey without a screen.
+Under the grid, the box's own vital signs move second by second.
+
+When something gives (a call slows, people wait on each other, a query reads
+every record, memory climbs), Jamie does not write a report. It names the
+first wall, fixes it in a job (in strut, the package or the app, wherever the
+cause is), waits until the fix is live on the box, and runs the same test
+again. Then the next wall, until the goal holds: say, p95 under 1 s and no
+errors at 960 people.
+
+Afterwards everything the test people did is cleared, and nobody was paid.
+
+## Rulings (Evan, 2026-12-16)
+
+1. **The output is fixes, not a report.** Jamie finds the first wall, fixes
+   it, runs again.
+2. **What to catch:** the box's health every second, people needlessly
+   waiting on each other (a queue of one, an `await` in a loop, a fixed
+   delay), and graph queries (slow ones, and ones that read every record).
+3. **24 visible phones, up to 40 replays behind each:** up to 960 people.
+   Journeys are the scenario language; a strut app needs no custom harness.
+4. **Start local.** Peel's strut on the person's Mac drives the Mac's Chrome
+   and reaches the target over the peer link. It is built into strut (a
+   seeded workflow and its steps), so a box can run it too later. The phones
+   never run on the box under test: they would slow the thing being measured.
+5. **Test the box itself, before it goes live.** The point is that a Stadeum
+   tests its own infra before real users arrive, so there is nobody to
+   protect and no copy box is needed (a copy would also carry the treasury's
+   seed and every outside token). First target: dev.stadeum.ai.
+6. **Test people are never paid, and what they did is cleared after.**
+
+## What is there today
+
+- **Journeys** (`src/journeys/`): a user story per YAML file, played in a
+  real browser with personas, fakes (camera, wallet, location) and a
+  walkthrough (a frame per step). App journeys play on a throwaway copy of
+  strut in this process; web journeys play any URL.
+- **Journeys are claims**: each play is Evidence about one app version, so a
+  play older than the live version is already known to be stale.
+- **The look stream** (`GET /apps/look/stream`, `src/browser/look-stream.ts`):
+  an app's page as JPEG frames over a WebSocket, sent only when the page
+  paints, at most 5 a second.
+- **Peers**: a peer credential reads every GET on the other box; a person's
+  own link carries their role there.
+- **The app monitor** (`src/apps/monitor.ts`): calls, errors, bytes and
+  server time per app, version and step type, per minute.
+- **Jobs** change code, open PRs and read CI.
+- **The payer** (`src/payments/payer.ts`): the one thing that moves sats out,
+  called by exactly three doors.
+
+Missing: any per-second view of the box's health (`/health` reports almost
+nothing), the calls a journey's page made (a play keeps its frames and the
+model answers, not its calls), any notion of a test person, and a way past
+the per-address limits for one test (1,200 `/public` calls a minute and 60
+launches a minute per address, so 960 people from one Mac stop there).
+
+## Work items
+
+Items 1, 2–3 and 4–5 are independent; 6 needs them all; 7 needs 6.
+
+### 1. The pulse: the box's health every second
+
+`GET /health/pulse?since=<ms>` → `{ samples: [...] }`: the last 10 minutes,
+one sample a second, kept in a ring in memory. Behind the one gate (admin
+key, a person's session, or a peer credential), never open like `/health`.
+The scale runner polls it each second through the peer link.
+
+A sample:
+
+| Field | What |
+|---|---|
+| `loop` | event-loop delay p50, p99, max (`perf_hooks.monitorEventLoopDelay`) |
+| `memory` | heap used, heap limit, RSS, GC pause in the second |
+| `cpu` | the process's CPU % |
+| `http` | requests in flight, done by status class, p95 ms |
+| `runs` | in flight, waiting for a slot (`STRUT_PUBLIC_RUNS_MAX`), wakes pending |
+| `waits` | per named queue or lock: how many waited and for how long |
+| `graph` | per query (its Cypher with values stripped, as a fingerprint): count, total ms, max ms; the slowest few in full with their plan |
+| `refused` | budget refusals by kind (address, person's day, public runs full) |
+| `models` | model calls in flight, p95 ms |
+| `disk` | free bytes under `dataDir` |
+
+- **Graph timing in one place:** `GraphEngine.query` and `tx`
+  (`src/graph/engine.ts`) time every call on both backends. A query over
+  200 ms is EXPLAINed once per fingerprint; a plan that scans a whole label
+  (`NodeByLabelScan`, `AllNodesScan`) is flagged "reads every record".
+- **Waits are named:** every place that makes people queue reports into one
+  counter (`waited(name, ms)`): the package build's `oneAtATime`, the
+  projector's, the public-run slots, the wake delay, Ladybug's write queue.
+  A new queue reports too: that is the convention.
+- Useful on its own: an admin (or Jamie) can read it on any normal day.
+
+Where: `src/pulse.ts`, the route in `createStrut.ts`, `specs/API.md`,
+docs/server.md.
+
+### 2. A journey play keeps its calls
+
+Every play records the `step_run` calls its page makes: from the page's
+requests to `/mcp` and `/public/mcp`, so the same recorder works on a
+throwaway copy and on a real box. Kept as `calls.json` beside the
+walkthrough, on the same Evidence, so it belongs to that app version.
+
+```json
+{ "app": "book-scanner", "version": "v8", "journey": "scan-a-book",
+  "calls": [
+    { "t": 0,    "as": "new-worker", "type": "run/launch",
+      "config": { "workflow": "book-isbn-lookup", "input": { "photo": "fixtures/cover.jpg" } },
+      "ms": 140, "ok": true, "bytes": 64 },
+    { "t": 1200, "as": "new-worker", "type": "run/get",
+      "config": { "workflow": "book-isbn-lookup", "runId": { "from": 0, "path": "runId" }, "wait": 5000 },
+      "ms": 2900, "ok": true, "bytes": 1204 } ] }
+```
+
+- **Values carried forward:** a value in a later call's config that first
+  appeared in an earlier answer (a task id) is written as `{ from, path }`;
+  the person's own id as `{ person: "actor" }`. Found at record time by
+  matching values of 8 or more characters.
+- **Untraced values** (in neither the journey file nor an earlier answer,
+  such as an id only the throwaway copy had) are marked. A recording with
+  any is not replayed as it is (item 6 records it again on the target).
+- **Polling is kept**, with its timing: 40 open screens polling every 5 s is
+  load too.
+- Elsewhere: an app's claims can show what each journey costs the box
+  ("42 calls, 1.2 MB").
+
+Where: `src/journeys/` (the driver records; `result.ts` carries it),
+docs/apps.md "JOURNEYS".
+
+### 3. Replay a recording as new people
+
+A light client, no browser: for each person, a fresh P-256 key, the real
+sign-up (`GET /visitors/challenge`, sign, `POST /visitors/session` carrying
+the test's token, item 4), then the recorded calls at the recorded pace,
+values carried forward. Each call is timed and its end sorted: ok, refused
+(and by which budget), step error, 5xx, timeout.
+
+- Up to 40 copies a journey, started across the ramp.
+- Runs in the local strut's process through `ctx.services.http`.
+
+Where: `src/scale/replay.ts`.
+
+### 4. Test people
+
+A **test** is a record on the target: `{ id, by, address, until, people }`.
+Anyone who signs in carrying its token is one of its test people. Their ids
+are ordinary (`p256:…`); the test lists them.
+
+- **Never paid.** The payer's three doors (`POST /earnings/withdraw`, a
+  `remote/buy-credit` proposal, a worker's `<package>/withdraw`) refuse a
+  test person before the payer is called. Their earnings are still counted,
+  so a journey's pay steps work and the test can say what would have been
+  paid.
+- **Cleared after.** `DELETE /tests/:id` (at the end of a run, or by the
+  admin) removes what strut keeps for those people: their sessions, the runs
+  they launched and their files, graph nodes they wrote, ledger and earnings
+  rows, app state keyed by them, the monitor's call log. The admin's own
+  apps, workflows and pages are untouched.
+- **A package's own data** (its SQLite under the data root) is the package's
+  to clear: a package names a step in its manifest that strut calls with the
+  test's people when the test is deleted (open question 1).
+
+Where: `src/tests.ts` (the record, the check), the payer's doors, the
+cleanup; docs/security.md and docs/payments.md.
+
+### 5. The test pass
+
+An admin of the target starts a test (`POST /tests { minutes, address? }`),
+directly or through their own peer link from their Mac, and gets its token.
+While it lasts, requests carrying the token from that address skip the
+per-address budgets, and its test people skip the per-person daily caps.
+`STRUT_PUBLIC_RUNS_MAX` is not lifted: it is the box's real capacity, a wall
+worth finding. The box's admins see a line while it runs: "Load test running
+until 14:05". It ends at `until`, or when deleted.
+
+Where: `src/tests.ts`, `src/public-routes.ts` and `src/visitors.ts` (the
+budgets), the web UI's banner.
+
+### 6. The scale run and the wall
+
+**Step `app/scale`**:
+`{ peer, journeys: [{ app, journey, copies }] (≤ 24, copies ≤ 40), ramp, hold, goal?: { p95Ms, errors } }`
+→ `{ held, peak, journeys: [{ app, journey, people, p50, p95, errors: { <kind>: n } }], walls, pulse, cost }`.
+**Workflow `scale`** (seeded, like `journeys`) wraps it.
+
+1. Starts a test on the target (item 5), unless one is given.
+2. For each journey: the newest recording of the target's live version. If
+   there is none, it is stale, or it has untraced values, the tile's phone
+   plays the journey on the target first and that play is the recording.
+3. Each tile's phone plays its journey on the target in the Mac's Chrome, at
+   phone size, again and again, while its copies (item 3) replay behind it.
+   In a scale run `expect` still holds (a phone that can't see what it
+   expects is an error under load); `check` and `judge` are skipped (the
+   journeys' claims already say whether the app works).
+4. The pulse (item 1) is read every second. The run ends after the hold, or
+   early once the goal is clearly broken.
+5. `walls`: the moments the numbers turned, each lined up with the pulse
+   (which wait grew, which query, the loop, memory) and the slowest calls.
+   Memory that does not come back down after the load stops is a wall too.
+6. Deletes the test (item 4) unless told to keep it.
+
+**The wall** is a page (`strut/scale`, opened from Jamie's job card): the
+8×3 grid, each tile streamed like the look stream (JPEG on paint, at most 5
+a second, 390×844) with its journey's people, p95 and errors, and the
+pulse's lines under it. Scale pages have their own cap of 24, apart from
+`BROWSER_SESSIONS_MAX`.
+
+Where: `src/steps/lib/app/scale.ts`, `src/scale/`, `src/workflows/scale.yaml`,
+`src/apps/scale/`, the stream beside `src/browser/look-stream.ts`; docs/apps.md
+and docs/browser.md.
+
+### 7. Jamie fixes
+
+A Concept page, `Scale Tests` (beside `Journey Tests`): a posture, not a
+recipe.
+
+- Say what will run and what it costs before starting.
+- Read a run's walls with the pulse and the slowest calls, then the code
+  behind the first wall. Look for the patterns that make people wait or
+  scale badly: an `await` in a loop over independent things, a queue of
+  one, a fixed delay, a lock held across a network call, a call per item, a
+  whole list rewritten to change one row, a lookup with no index.
+- Fix it in a job, in the repo that owns the cause (strut, the package, the
+  app). Wait until the fix is live on the target, then run the same test
+  again.
+- Stop when the goal holds, or when the person says so. Say what changed in
+  numbers: "p95 4.2 s → 180 ms at 380 people; next wall at 900".
+
+Where: `src/concepts/`; docs/knowledge.md.
+
+## Not in v1
+
+- Copy boxes (a box restored from another's backup): not needed before
+  go-live (ruling 5).
+- Phones on Stadeum (browser-only boxes, more phones, more addresses).
+- Destructive tests while the load holds (stop Neo4j, fill the disk):
+  allowed before go-live, but later.
+- "Holds 960 people" as a claim about the app.
+
+## Open questions
+
+1. **A package's own data at cleanup.** The package names a step strut calls
+   with the test's people (proposed), or something else?
+2. **The apps' real model calls.** 960 people means 960 times each journey's
+   model cost, on the target's keys. Jamie states the estimate (journeys
+   already count a play's cost); is that enough, or should test people's
+   model calls be answered from the recordings?
+3. **Who may read the pulse.** Any credential that passes the gate, or
+   admins and peers only?
