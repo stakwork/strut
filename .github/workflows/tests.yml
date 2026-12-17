@@ -125,6 +125,9 @@ jobs:
       - name: Install
         run: yarn install --frozen-lockfile --ignore-scripts
 
+      - name: Install the kit
+        run: yarn --cwd kit install --frozen-lockfile --ignore-scripts
+
       - name: Test seeded Concepts (LadybugDB)
         run: >-
           ./node_modules/.bin/tsx --test --test-timeout=120000 --test-force-exit
