@@ -9,7 +9,7 @@
 // filled-in values say it all.
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ListChecks, Loader2, Plus, X } from "lucide-react";
-import { parsePrd, prdAnswers, prdStanding, useHost, type PrdPicks, type PrdStanding } from "@strut/kit";
+import { parsePrd, prdAnswers, prdSettled, prdStanding, useHost, type PrdPicks, type PrdStanding } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { errorText } from "../lib/format";
 
@@ -70,10 +70,12 @@ function Requirement({ text, keep, onKeep }: { text: string; keep: boolean; onKe
 export function PrdCard({ prd: value, version = 1, onGo, answered = false, defaultOpen = true, className }: PrdCardProps) {
   const host = useHost();
   const read = parsePrd(value);
-  const [open, setOpen] = useState(defaultOpen && !answered);
+  // A version that asks nothing more (every answer in the file) is answered too.
+  const closed = answered || (read.ok && prdSettled(read.prd));
+  const [open, setOpen] = useState(defaultOpen && !closed);
   useEffect(() => {
-    if (answered) setOpen(false);
-  }, [answered]);
+    if (closed) setOpen(false);
+  }, [closed]);
   const [picks, setPicks] = useState<PrdPicks>({});
   const [adding, setAdding] = useState("");
   const [sent, setSent] = useState<{ state: "idle" | "busy" | "sent" } | { state: "failed"; error: string }>({ state: "idle" });
@@ -100,7 +102,7 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
     set((p) => ({ ...p, added: [...(p.added ?? []), { text: adding.trim(), keep: true }] }));
     setAdding("");
   };
-  const done = answered || sent.state === "sent";
+  const done = closed || sent.state === "sent";
   const link = prd.canvas?.link;
   const go = async () => {
     if (!onGo) return;

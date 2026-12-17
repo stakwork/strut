@@ -88,7 +88,11 @@ file); a decision's pick is the person's, else its `chosen`, else its
 `default`. `keep: none` when nothing is kept; `drop` only when something
 is. Quoted words are JSON strings (a quote or a line break escaped). `N`
 is the card's version: how many of the conversation's turns the job
-delivered it in.
+delivered it in. A job lists its card on every turn, so a newer version is
+not by itself a question: one with nothing open (no requirement
+`proposed`, every decision `chosen`, every question `answer`ed,
+`prdSettled`) draws closed, its Go "Sent", as a card the job has answered
+since.
 
 ## What was built (item 2)
 

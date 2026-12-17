@@ -9,8 +9,9 @@
  *
  * `parsePrd` holds a file to the contract, `prdStanding` reads the card as
  * it stands — what the file holds, under what the person changed on it —
- * and `prdAnswers` writes that as the one message Go sends the job: every
- * answer in it, a value left alone the same as one typed. Pure.
+ * `prdAnswers` writes that as the one message Go sends the job: every
+ * answer in it, a value left alone the same as one typed — and
+ * `prdSettled` says when a card asks nothing more. Pure.
  */
 
 const STATUSES = ["proposed", "accepted", "dropped"] as const;
@@ -261,6 +262,21 @@ export function prdStanding(prd: Prd, picks: PrdPicks = {}): PrdStanding {
     }),
     questions: prd.questions.map((question) => ({ question, value: (picks.values?.[question.id] ?? question.answer ?? question.default).trim() })),
   };
+}
+
+/**
+ * Nothing left on the card for the person to answer: every requirement
+ * accepted or dropped, every decision `chosen` and every question
+ * `answer`ed — what a job writes once Go's answers are in. A job lists its
+ * card again on later turns (the same id every turn), so a newer version
+ * is not by itself a new question: one that asks nothing has no Go.
+ */
+export function prdSettled(prd: Prd): boolean {
+  return (
+    prd.requirements.every((r) => r.status !== "proposed") &&
+    prd.decisions.every((d) => d.chosen !== null) &&
+    prd.questions.every((q) => q.answer !== null)
+  );
 }
 
 /** Words in quotes, on one line: a quote or a line break inside escaped. */

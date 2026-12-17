@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parsePrd, prdAnswers, prdStanding, type Prd } from "./prd.js";
+import { parsePrd, prdAnswers, prdSettled, prdStanding, type Prd } from "./prd.js";
 
 /** The bakery's card (plans/requirements-card.md, the mock's). */
 const CAKES = {
@@ -196,5 +196,21 @@ describe("prdAnswers", () => {
   it("says when nothing is kept, and a question with no unit is its value alone", () => {
     const prd = parsed({ v: 1, title: "T", why: "W", requirements: [{ id: "r1", text: "x", status: "dropped" }], questions: [{ id: "q1", text: "Name?", default: "Ada" }] });
     assert.equal(prdAnswers(prd), ['[prd] Go on "T" (prd v1):', "- keep: none", "- drop: r1", '- q1 "Name?": "Ada"'].join("\n"));
+  });
+});
+
+describe("prdSettled", () => {
+  it("a card with a proposed requirement, an open decision or an unanswered question is not settled", () => {
+    assert.equal(prdSettled(parsed(CAKES)), false);
+    const answered = (c: typeof CAKES & Record<string, unknown>) => {
+      for (const r of c.requirements) r.status = "accepted";
+      for (const d of c.decisions) (d as { chosen: string | null }).chosen = d.suggested;
+      for (const q of c.questions) (q as { answer: string | null }).answer = q.default;
+    };
+    assert.equal(prdSettled(parsed(with_(answered))), true, "the version written after Go asks nothing");
+    assert.equal(prdSettled(parsed(with_((c) => { answered(c); c.requirements[4]!.status = "dropped"; }))), true, "a dropped requirement is answered");
+    assert.equal(prdSettled(parsed(with_((c) => { answered(c); c.requirements[2]!.status = "proposed"; }))), false, "a new requirement is a question");
+    assert.equal(prdSettled(parsed(with_((c) => { answered(c); (c.decisions[1] as { chosen: string | null }).chosen = null; }))), false, "an open decision");
+    assert.equal(prdSettled(parsed(with_((c) => { answered(c); (c.questions[0] as { answer: string | null }).answer = null; }))), false, "an unanswered value");
   });
 });
