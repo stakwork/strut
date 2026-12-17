@@ -10,6 +10,7 @@ import type { CSSProperties, ReactNode } from "react";
 import type { AccessedNode, TraceRow, TraceTurn } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { fmtTokens, toolLabel } from "../../lib/format";
+import { ConceptNodeIcon } from "../ConceptNodeIcon";
 
 export const ROW_H = 34;
 export const TOP_PAD = 10;
@@ -27,7 +28,7 @@ export interface TraceGeometry {
   turnIndent: number;
 }
 
-export const WIDE: TraceGeometry = { laneX: [96, 176, 248], gutter: 52, rail: 224, indent: 26, turnIndent: 40 };
+export const WIDE: TraceGeometry = { laneX: [96, 176, 248], gutter: 52, rail: 268, indent: 26, turnIndent: 40 };
 export const COMPACT: TraceGeometry = { laneX: [12, 30, 48], gutter: 0, rail: 0, indent: 16, turnIndent: 26 };
 /** Below this width (CSS px) a trace lays out COMPACT. */
 export const COMPACT_BELOW = 640;
@@ -235,11 +236,14 @@ export interface RowProps {
   current?: boolean;
 }
 
+const isConceptNode = (node: AccessedNode) => node.node_type === "Concept";
+
 /** One 34px row: the time gutter, its marker on the lane, and its content. */
 export function TraceRowItem(p: RowProps) {
   const { vr, index, geo } = p;
   const lane = viewLane(vr);
   const gutter = geo.gutter ? clock(atOf(vr), p.startMs) : "";
+  const conceptRow = vr.type === "row" && vr.row.kind === "node" && isConceptNode(vr.row.node) ? vr.row : null;
   return (
     <div
       className={cn("absolute right-0 left-0 flex items-center rounded-md transition-colors duration-300 hover:bg-muted/40", p.current && "bg-primary/10")}
@@ -248,7 +252,22 @@ export function TraceRowItem(p: RowProps) {
       data-replay={p.current ? "current" : undefined}
     >
       {gutter && <div className="absolute left-1 text-right font-mono text-[10px] text-muted-foreground tabular-nums" style={{ width: geo.gutter }}>{gutter}</div>}
-      <Marker x={geo.laneX[lane]!}>{marker(vr, lane)}</Marker>
+      {conceptRow ? (
+        <span
+          className={cn(
+            "pointer-events-none absolute top-1/2 flex size-[18px] -translate-y-1/2 items-center justify-center rounded-full border",
+            conceptRow.verb === "read"
+              ? "border-amber-600/60 bg-card text-amber-600 dark:border-amber-400/60 dark:text-amber-400"
+              : "border-amber-600 bg-amber-600 text-white dark:border-amber-400 dark:bg-amber-400 dark:text-amber-950",
+          )}
+          style={{ left: geo.laneX[lane]! - 9 }}
+          aria-hidden
+        >
+          <ConceptNodeIcon size={12} strokeWidth={2} />
+        </span>
+      ) : (
+        <Marker x={geo.laneX[lane]!}>{marker(vr, lane)}</Marker>
+      )}
       <RowContent {...p} lane={lane} />
     </div>
   );
@@ -364,13 +383,15 @@ function chipPlace(x: number, geo: TraceGeometry): { style: CSSProperties; rail:
 function NodeChip({ row, x, geo, onPeek, onCall, peeking }: { row: NodeRow; x: number; geo: TraceGeometry; onPeek: RowProps["onPeek"]; onCall: RowProps["onCall"]; peeking: string | null }) {
   const n = row.node;
   const wrote = row.verb !== "read";
+  const isConcept = isConceptNode(n);
   const name = n.name || n.ref_id.slice(0, 8);
-  const title = `${name}\n${n.node_type ?? "node"} · ${row.verb} by ${row.tool}${n.peer ? ` · in @${n.peer}'s graph` : ""}`;
+  const title = `${name}\n${isConcept ? "Concept Node" : (n.node_type ?? "node")} · ${row.verb} by ${row.tool}${n.peer ? ` · in @${n.peer}'s graph` : ""}`;
   const place = chipPlace(x, geo);
   return (
     <>
       {place.rail && <div className="absolute top-1/2 border-t border-dashed border-amber-600/60 dark:border-amber-400/60" style={{ left: x + 12, right: RAIL_RIGHT + geo.rail + 12 }} aria-hidden />}
       <span
+        data-node-type={n.node_type ?? undefined}
         className={cn(
           "absolute top-1/2 flex h-[26px] min-w-0 -translate-y-1/2 items-center rounded-full border font-mono text-[11px] hover:shadow-sm",
           wrote
@@ -381,9 +402,17 @@ function NodeChip({ row, x, geo, onPeek, onCall, peeking }: { row: NodeRow; x: n
         style={place.style}
       >
         <button type="button" disabled={!!n.peer} onClick={() => onPeek(n)} title={title} className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-l-full pl-2.5 disabled:cursor-default">
-          <svg width={11} height={11} viewBox="0 0 12 12" className="shrink-0" aria-hidden>
-            <rect x={2.5} y={2.5} width={7} height={7} transform="rotate(45 6 6)" fill="none" stroke="currentColor" strokeWidth={1.6} />
-          </svg>
+          {isConcept ? (
+            <>
+              <ConceptNodeIcon size={13} strokeWidth={2} className="shrink-0" aria-hidden />
+              <span className="shrink-0 text-[9.5px] font-medium opacity-75">Concept Node</span>
+              <span className="shrink-0 opacity-45" aria-hidden>·</span>
+            </>
+          ) : (
+            <svg width={11} height={11} viewBox="0 0 12 12" className="shrink-0" aria-hidden>
+              <rect x={2.5} y={2.5} width={7} height={7} transform="rotate(45 6 6)" fill="none" stroke="currentColor" strokeWidth={1.6} />
+            </svg>
+          )}
           <span className="min-w-0 flex-1 overflow-hidden text-left font-semibold text-ellipsis whitespace-nowrap">{name}</span>
         </button>
         <button type="button" onClick={() => onCall(row.session, row.order)} title={`The call: ${row.tool}`} className="h-full shrink-0 rounded-r-full pr-2.5 pl-1.5 text-[9px] tracking-[0.12em] opacity-85 hover:underline">
