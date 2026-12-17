@@ -277,6 +277,8 @@ export interface TurnDetails {
   usage?: TokenUsage;
   /** Dollars. */
   cost?: number;
+  /** Context window occupancy at the end of the agent's last model call. */
+  context?: { used: number; limit: number };
   /** Calls per tool. */
   tools?: Record<string, number>;
 }

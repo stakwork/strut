@@ -1,0 +1,53 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { turnDetails } from "./run-details.js";
+import type { RunEvent, RunSummary } from "./core.js";
+
+const ev = (e: Partial<RunEvent>) => ({ ts: "t", workflow: "orchestrator", runId: "r", ...e }) as RunEvent;
+
+const baseSummary = (): RunSummary =>
+  ({
+    runId: "r",
+    workflow: "orchestrator",
+    startedAt: "2026-12-04T19:16:28.710Z",
+    finishedAt: "2026-12-04T19:16:37.702Z",
+    durationMs: 8992,
+    status: "success",
+    input: {},
+    stepCounts: {},
+  }) as RunSummary;
+
+describe("turnDetails — context window telemetry", () => {
+  it("surfaces context { used, limit } from the first agent step's step.end output", () => {
+    const events: RunEvent[] = [
+      ev({ type: "step.start", path: "o/turn", stepType: "agent", input: { model: "claude-opus-5-5", reasoning: "high" } }),
+      ev({ type: "step.end", path: "o/turn", stepType: "agent", output: { result: "ok", context: { used: 142500, limit: 1000000 } } }),
+    ];
+    const d = turnDetails(baseSummary(), events);
+    assert.deepEqual(d.context, { used: 142500, limit: 1000000 });
+    assert.equal(d.model, "claude-opus-5-5");
+    assert.equal(d.reasoning, "high");
+  });
+
+  it("parses context when step.end output is stored as a JSON string", () => {
+    const events: RunEvent[] = [
+      ev({ type: "step.start", path: "o/turn", stepType: "agent", input: { model: "claude-sonnet-5-5" } }),
+      ev({ type: "step.end", path: "o/turn", stepType: "agent", output: JSON.stringify({ result: "ok", context: { used: 88000, limit: 200000 } }) }),
+    ];
+    assert.deepEqual(turnDetails(baseSummary(), events).context, { used: 88000, limit: 200000 });
+  });
+
+  it("omits context when absent or invalid (e.g., limit <= 0)", () => {
+    const eventsNoCtx: RunEvent[] = [
+      ev({ type: "step.start", path: "o/turn", stepType: "agent", input: { model: "claude-sonnet-5-5" } }),
+      ev({ type: "step.end", path: "o/turn", stepType: "agent", output: { result: "ok" } }),
+    ];
+    assert.equal(turnDetails(baseSummary(), eventsNoCtx).context, undefined);
+
+    const eventsBadCtx: RunEvent[] = [
+      ev({ type: "step.start", path: "o/turn", stepType: "agent", input: { model: "claude-sonnet-5-5" } }),
+      ev({ type: "step.end", path: "o/turn", stepType: "agent", output: { result: "ok", context: { used: 10, limit: 0 } } }),
+    ];
+    assert.equal(turnDetails(baseSummary(), eventsBadCtx).context, undefined);
+  });
+});

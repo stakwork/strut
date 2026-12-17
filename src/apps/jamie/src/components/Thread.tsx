@@ -29,7 +29,7 @@ import { cn } from "@/lib/utils";
 import { NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, turnEffort, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
-import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns } from "../lib/trace";
+import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree } from "../lib/trace";
 import type { ConversationTurn, WakeMark } from "../lib/types";
 import { useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
@@ -102,6 +102,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   const [details, setDetails] = useAppState<boolean>("turnDetails", false);
   /** The artifacts panel beside the thread, and what it shows. */
   const [panel, setPanel] = useState<PanelView | null>(null);
+  const [panelExpanded, setPanelExpanded] = useState(false);
   const [panelNarrow, setPanelNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < 1024);
   useEffect(() => {
     const onResize = () => setPanelNarrow(window.innerWidth < 1024);
@@ -116,6 +117,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
     stoppedByUser.current = null;
     stop.reset();
     rename.reset();
+    setPanelExpanded(false);
   }, [session]);
   // Its coding agent: chosen by its first message, then its own.
   const begun = effortLocked(draft, conv.view?.conversation.turns);
@@ -141,6 +143,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
   );
   // Every run it made, its jobs' included: the panel's trace.
   const traceRuns = useMemo(() => conversationRuns(turns, convJobs.jobsById), [turns, convJobs.jobsById]);
+  const traceTree = useMemo(() => conversationTraceTree(turns, convJobs.jobsById), [turns, convJobs.jobsById]);
   // One card per pull request, and per Requirements card: the newest turn that names it shows it.
   const cards = useMemo(() => threadCards(turns), [turns]);
   // Each job's newest card in the thread (it follows the job's newer turns),
@@ -367,7 +370,7 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
         )}
       </header>
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
-        <div className="flex min-w-0 flex-1 flex-col">
+        <div className={cn("flex min-w-0 flex-1 flex-col", panelExpanded && panel === "trace" && !panelNarrow && "hidden")}>
       <div
         ref={scroller}
         onScroll={(e) => {
@@ -467,13 +470,19 @@ export function Thread({ session, draft, everyone = false, onReadAsAdmin, solo =
           <ConversationPanel
             view={panel}
             onViewChange={setPanel}
-            onClose={() => setPanel(null)}
+            onClose={() => {
+              setPanel(null);
+              setPanelExpanded(false);
+            }}
             narrow={panelNarrow}
             conversation={session}
             live={live}
             deliverables={allDeliverables.items}
             runs={allDeliverables.runs}
             trace={traceRuns}
+            traceTree={traceTree}
+            expanded={panelExpanded}
+            onExpandedChange={setPanelExpanded}
           />
         )}
       </div>
