@@ -103,6 +103,7 @@ describe("a journey play's calls", () => {
     assert.deepEqual(task!.untraced, ["input.task"]);
     assert.equal(calls.untraced, 2);
     assert.deepEqual({ app: calls.app, version: calls.version, journey: calls.journey }, { app: "book-scanner", version: "v8", journey: "scan-a-book" });
+    assert.equal(calls.recordedOn, "copy", "a play on a throwaway copy says so");
   });
 
   it("says what a play cost the box in a line", () => {

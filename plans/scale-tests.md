@@ -1,6 +1,6 @@
 # Scale tests: Jamie hammers a box and fixes what breaks
 
-Status: **plan, 2026-12-16; item 1 built 2026-12-17** (see Progress). Written against strut `main` @
+Status: **plan, 2026-12-16; items 1–3 built 2026-12-17** (see Progress). Written against strut `main` @
 c8692ec0. Companion to `app-journeys.md` and `journey-claims.md` (the journey
 file, its runner, its claims), which this reuses.
 
@@ -316,6 +316,40 @@ Where: `src/concepts/`; docs/knowledge.md.
     (`config.<path>`, `input.<path>`). `t` counts from when the first page
     opened, not from the copy's boot. A batch's calls each count their own
     answer's bytes.
+- **Item 3, replay a recording as new people: built** (job 4a01585e,
+  branch `feature/journey-replay`). `src/scale/replay.ts`; docs/apps.md
+  "JOURNEY REPLAY"; tests in `src/scale/replay.test.ts`. Different from the
+  plan:
+  - `calls.json` says where it was recorded: `recordedOn`, `copy` or a
+    box's origin (every play is `copy` until item 6 records on the
+    target). A copy's recording, or another box's, with untraced values is
+    refused naming the paths (`calls.<i>.config.<path>`). One recorded on
+    the target gives each person a fresh value of the same shape for each
+    untraced one: a UUID gets a new UUID, an ISO time gets now, anything
+    else is sent as recorded.
+  - The test token is an optional setting, sent as `x-strut-test` on every
+    request (sign-up included). Item 4 names the header it reads. Without
+    a token the per-address budgets hold.
+  - Refusals are named by the pulse's kinds, read off the words each
+    budget answers with (`refusalOf`), since a refusal inside `step_run`
+    comes back as the step's error text, not a status. A sign-up refused
+    by the address's budget is now counted in the pulse as
+    `address.requests` (it was not before).
+  - Two ends beside the plan's five: `unreachable` (no answer at all) and
+    `skipped` (a call whose carried answer never came, or whose person
+    never signed up). `step` also covers a door that said no for another
+    reason (401, 404).
+  - Calls go at their recorded `t` whether or not an earlier one has
+    answered; a call waits only for the answers it carries. Public pages'
+    identities are read before anyone starts, so no one waits on them.
+  - p50 and p95 are over the calls that ended `ok`.
+  - `createStrut({ publicRequestsPerMinute })` sets the per-address budget,
+    so a test can meet it.
+  - Open: a call that is not `public` (a member's page on `/mcp`) needs
+    the app's own page, read with the person's session. A person who just
+    signed up with a key is a visitor, not a member, so the target refuses
+    it and the call ends `step`. Recordings of member journeys need test
+    people who are members (item 4) before they can be replayed.
 
 ## Not in v1
 
