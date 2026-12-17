@@ -51,8 +51,10 @@ const recording = (recordedOn: string): JourneyCalls => ({
     { t: 0, as: "worker", app: "game", public: true, type: "app/state", config: { set: { who: { person: "actor" }, round: RECORDED_ID, at: RECORDED_AT, note: "a long note" } }, ms: 5, ok: true, bytes: 40, untraced: ["config.set.round", "config.set.at"] },
     { t: 15, as: "worker", app: "game", public: true, type: "run/launch", config: { workflow: "mine", input: { actor: { person: "actor" } } }, ms: 5, ok: true, bytes: 30 },
     { t: 40, as: "worker", app: "game", public: true, type: "run/get", config: { workflow: "mine", runId: { from: 1, path: "runId" }, wait: 2000 }, ms: 50, ok: true, bytes: 200 },
-    // Well after the write: calls go at their `t`, whether or not an earlier one has answered.
-    { t: 400, as: "worker", app: "game", public: true, type: "app/state", config: {}, ms: 5, ok: true, bytes: 40 },
+    // Calls go at their `t` whether or not an earlier one has answered, and
+    // wait only for the answers they carry: this read carries the write's
+    // answer, so it never overtakes the write on a slow box (CI did).
+    { t: 400, as: "worker", app: "game", public: true, type: "app/state", config: { set: { read: { from: 0, path: "state.note" } } }, ms: 5, ok: true, bytes: 40 },
   ],
 });
 
@@ -146,7 +148,7 @@ describe("replay: a recording played as new people (plans/scale-tests.md item 3)
     const rounds = new Set<string>();
     for (const mine of byToken.values()) {
       assert.equal(new Set(mine.map((c) => c.visit)).size, 1, "one visit per person");
-      const [set, launch, get, read] = [mine.find((c) => c.type === "app/state" && c.config["set"])!, mine.find((c) => c.type === "run/launch")!, mine.find((c) => c.type === "run/get")!, mine.find((c) => c.type === "app/state" && !c.config["set"])!];
+      const [set, launch, get, read] = [mine.find((c) => c.type === "app/state" && c.config["set"]?.["who"])!, mine.find((c) => c.type === "run/launch")!, mine.find((c) => c.type === "run/get")!, mine.find((c) => c.type === "app/state" && c.config["set"]?.["read"])!];
       const actor = get.answer!["output"]["actor"] as string;
       assert.ok(actors.includes(actor), "the run is this person's");
       // `{ person: "actor" }` is this person's id, in the config and the input.
@@ -163,6 +165,7 @@ describe("replay: a recording played as new people (plans/scale-tests.md item 3)
       assert.notEqual(set.config["set"]["at"], RECORDED_AT);
       assert.ok(Math.abs(Date.parse(set.config["set"]["at"]) - Date.now()) < 60_000, "now");
       assert.equal(set.config["set"]["note"], "a long note");
+      assert.equal(read.config["set"]["read"], "a long note", "the read carried the write's answer");
       assert.equal(read.answer!["state"]["round"], round, "kept for this person");
     }
     assert.equal(rounds.size, 3, "each person gets their own");

@@ -56,6 +56,7 @@ import { asEngine } from "./neo4j-engine.js";
 import { SchemaResolver, fromStrut, type NodeSchema } from "./schema-resolver.js";
 import { nodeTitleFor } from "./title.js";
 import { applyTextEdits, type TextEdit } from "./text-edits.js";
+import { WrittenListeners } from "./written.js";
 import { OWN_CREATED_BY, STRUT_DOMAIN_LABEL, THING_REFUSED, THING_TYPE, isGenericProperty, embeddingColumn, getStrutSchema, vectorStem } from "./strut-schemas.js";
 
 export type { PreparedNode, WriteMode, WriteOutcome };
@@ -475,6 +476,8 @@ export const stampKey = (schema: Pick<NodeSchema, "attributes">): string => ("cr
 
 export class NodeWriter {
   readonly resolver: SchemaResolver;
+  /** Told of each node a write CREATES for a caller (`created_by`): ./written.ts. */
+  readonly created = new WrittenListeners();
   private readonly engine: GraphEngine;
   constructor(
     engine: EngineLike,
@@ -603,6 +606,12 @@ export class NodeWriter {
       }
     };
     await (opts.tx ? go(opts.tx) : this.engine.tx(go));
+    if (this.created.size) {
+      results.forEach((r, i) => {
+        const by = inputs[i]!.created_by;
+        if (by && r.outcome === "created") this.created.tell({ kind: "node", ref_id: r.ref_id, namespace, by });
+      });
+    }
     this.embedRecomposed(opts.tx);
     if (this.defers(opts)) this.opts.later!(results.map((r) => r.ref_id));
     return results;

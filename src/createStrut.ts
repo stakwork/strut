@@ -16,7 +16,7 @@ import { fileURLToPath } from "node:url";
 
 import { accessedNodesOf, type AnyStepDef, type Flow, type McpServer, type OnNodeMark, type OnWriteMark, type PeerOpen, type RunAttachment, type StepRegistry, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepContext } from "./core.js";
 import type { RunStore } from "./store.js";
-import { FileRunStore, MemoryRunStore, countSteps, generateRunId, localRuns, summarizeFromEvents } from "./store.js";
+import { FileRunStore, MemoryRunStore, countSteps, generateRunId, localRuns, stepRunKey, summarizeFromEvents } from "./store.js";
 import { RunArchiveError, archiveFromEnv, checkArchive, errorText, type RunArchive } from "./run-archive.js";
 import type { ChatStore, ChatEvent, ChatMeta } from "./chat-store.js";
 import {
@@ -45,6 +45,9 @@ import { RunController, runLineage } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { principalRequired } from "./auth.js";
 import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, DEVICE_HOST, pairedOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
+import { createTests, testsPath, TEST_HEADER, TEST_MINUTES_MAX } from "./tests.js";
+import { appStateOf, clearTestPeople, graphOf, runsOf, sessionOfPeople, type CleanupDeps } from "./test-cleanup.js";
+import { VISITOR_SESSION_DAYS } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
 import { archivedArtifacts, type ArchivedArtifacts } from "./artifacts-archive.js";
@@ -62,7 +65,7 @@ import { payoutLine } from "./steps/lib/support/_shared.js";
 import { readEarnings, type EarningsDeps, type EarningsQuery } from "./payments/earnings.js";
 import type { EarningsAdminDoor } from "./steps/lib/earnings/_door.js";
 import { EARNINGS_ROUTES, inProcessDoor, SELLING_ROUTES, STAFF_ROUTES, type AdminDoor } from "./steps/lib/_admin-door.js";
-import { createWithdrawals, WithdrawError, WITHDRAWALS_FILE } from "./payments/withdrawals.js";
+import { createWithdrawals, TEST_PERSON_REFUSAL, WithdrawError, WITHDRAWALS_FILE } from "./payments/withdrawals.js";
 import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceMsat, WORKER_ADDRESS, type Payouts, type PayoutTo } from "./payments/payouts.js";
 import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
@@ -2240,6 +2243,16 @@ export async function createStrut<TServices = unknown>(
     rate: payments.rate,
     lightning: () => payments.lightning(),
   });
+  // LOAD TESTS (plans/scale-tests.md item 4, src/tests.ts): a test's people
+  // are never paid — each door below asks before the payer — and what they
+  // did is cleared when the test is deleted (`DELETE /tests/:id`).
+  const tests = createTests(store instanceof MemoryRunStore ? undefined : testsPath(dataDir), opts.payments?.now ? { now: opts.payments.now } : {});
+  const testPerson = (actor: string) => tests.isTestPerson(actor);
+  // What a test person's calls create in the graph is noted as it is written
+  // (src/graph/written.ts), so DELETE /tests/:id erases it on Neo4j too.
+  const stopWatching = graph
+    ? [graph.nodes.created.on((w) => tests.wrote(w.by, w)), graph.edges.created.on((w) => tests.wrote(w.by, w))]
+    : [];
   // Withdraw (§8, src/payments/withdrawals.ts): pays through the payer —
   // `payments.payer()`, never on the services bag — and keeps a payment the
   // wallet answered `pending` on file beside the ledger until it settles
@@ -2262,6 +2275,7 @@ export async function createStrut<TServices = unknown>(
       void supportPayoutLine(p);
       onPayoutPaid?.(p);
     },
+    testPerson,
   });
   // A worker's withdrawal (plans/human-steps.md §8.2, src/payments/payouts.ts):
   // the payer's THIRD door — a keysend to the Sphinx address the worker's
@@ -2278,6 +2292,7 @@ export async function createStrut<TServices = unknown>(
     lightning: () => payments.lightning(),
     rate: () => payments.rate.read(),
     ...(opts.payments?.now ? { now: opts.payments.now } : {}),
+    testPerson,
   });
   // Add sats (§8, §9; src/payments/deposits.ts): an invoice INTO the wallet,
   // made by its receive side, for an admin to pay from their own, so this
@@ -2306,6 +2321,7 @@ export async function createStrut<TServices = unknown>(
     rate: () => payments.rate.read(),
     // A person's name here, sent with their sign-in at a seller (for showing).
     nameOf: async (person) => (await people.names([person]))[person]?.name,
+    testPerson,
     spendRefusal: (control) =>
       runLineage(control).some((c) => noRemoteSpend.has(c))
         ? "spend_refused: a stranger's public run, a run another strut launched without a person's credential, or a run either started never spends the credit this strut server bought (plans/paid-runs.md decision 16)"
@@ -3523,6 +3539,7 @@ export async function createStrut<TServices = unknown>(
   ];
   /** A person's own place, which their token removes (§5.4). */
   const PERSON_PLACE = /^\/people\/places\/[^/]+\/[^/]+$/;
+  const TEST_ONE = /^\/tests\/[^/]+$/;
   const hostMay = (method: string, path: string) => HOST_ROUTES.some(([m, re]) => m === method && re.test(path));
   /** The sign-in routes: open to anyone, since signing in is how a visitor
    *  gets a credential (src/visitors.ts). */
@@ -3551,6 +3568,15 @@ export async function createStrut<TServices = unknown>(
     const open = read
       ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || !!deviceTokenOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
       : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (((path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || indexKeptSend(c.req.method, path))) || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path) || PAIR_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
+    // A load test's person whose test was deleted (src/tests.ts): a session
+    // they started before it was cleared opens nothing; signing in again
+    // starts a new one.
+    if (path !== VISITOR_SESSION_PATH && tests.anyCleared()) {
+      const visitor = visitorOf(c);
+      if (visitor && tests.clearedSession(visitor.actor, visitor.exp, VISITOR_SESSION_DAYS * 86_400_000)) {
+        return c.json({ error: "unauthorized: this session's load test was deleted — sign in again" }, 401);
+      }
+    }
     if (open) return next();
     // An outside agent's turn (src/turn-doors.ts): its token opens its own
     // door while the turn lasts, and nothing else.
@@ -3646,10 +3672,10 @@ export async function createStrut<TServices = unknown>(
     if (!read) {
       const scope = await scopeOf(c);
       const post = c.req.method === "POST";
-      const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places" || CHANNEL_TICKET_POST.test(path));
-      const personDelete = scope === "peer:person" && c.req.method === "DELETE" && PERSON_PLACE.test(path);
+      const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places" || CHANNEL_TICKET_POST.test(path) || path === "/tests");
+      const personDelete = scope === "peer:person" && c.req.method === "DELETE" && (PERSON_PLACE.test(path) || TEST_ONE.test(path));
       if (isPeerScope(scope) && !personDelete && !(post && (PEER_POST.test(path) || path === "/packages/subscriptions/sync" || personPost))) {
-        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, mint an app's channel ticket, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes" }, 403);
+        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, mint an app's channel ticket, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes, and an admin's link starts and deletes a load test (/tests)" }, 403);
       }
     }
     return next();
@@ -3676,6 +3702,7 @@ export async function createStrut<TServices = unknown>(
       // the token, which a page framed by another site keeps and sends as a
       // bearer (ruled 4).
       if (redeemed.session.role === "visitor") {
+        if (redeemed.session.actor) await joinTest(c, redeemed.session.actor);
         c.header("set-cookie", visitorSessionCookie(redeemed.token, redeemed.session.exp, isSecureRequest(c)));
         return c.json({ ...redeemed.session, token: redeemed.token });
       }
@@ -6016,6 +6043,7 @@ export async function createStrut<TServices = unknown>(
    *  `name` the visitor gave is kept as their own (plans/people-and-hosts.md
    *  §1); one that cannot be kept never fails the sign-in. */
   const signVisitorIn = async (c: Context, actor: string, sphinxAddress?: string, name?: unknown) => {
+    await joinTest(c, actor);
     const started = startVisitorSession(actor, sphinxAddress)!;
     if (typeof name === "string") await people.setName(actor, name, "self").catch((err) => console.error(`[people] ${actor}'s name was not kept:`, err));
     c.header("set-cookie", visitorSessionCookie(started.token, started.session.exp, isSecureRequest(c)));
@@ -6029,7 +6057,7 @@ export async function createStrut<TServices = unknown>(
         "access-control-allow-origin": "*",
         "access-control-allow-methods": "GET, POST, DELETE",
         // `authorization`: the visitor's token (GET /visitors), or a NIP-98 event.
-        "access-control-allow-headers": "content-type, authorization, x-strut-ui",
+        "access-control-allow-headers": `content-type, authorization, x-strut-ui, ${TEST_HEADER}`,
         "access-control-max-age": "600",
       });
     }
@@ -6184,7 +6212,10 @@ export async function createStrut<TServices = unknown>(
       return c.json({ error: "the body is JSON: { challenge, key, sig, invoice }, or { challenge, key, sig, address, msat }" }, 400);
     }
     const refuse = (error: string) => c.json({ error: `unauthorized: ${error}` }, 401);
-    const refused = (err: PayoutError) => c.json({ error: err.message, code: err.code, ...err.detail }, err.code === "bad_request" || err.code === "bad_invoice" ? 400 : 409);
+    const refused = (err: PayoutError) => c.json({ error: err.message, code: err.code, ...err.detail }, err.code === "bad_request" || err.code === "bad_invoice" ? 400 : err.code === "test_person" ? 403 : 409);
+    // A load test's person is never paid: refused before a stranger's
+    // Lightning address is even asked for an invoice.
+    if (testPerson(actor)) return refused(new PayoutError("test_person", TEST_PERSON_REFUSAL));
     const challenge = typeof body["challenge"] === "string" ? body["challenge"] : "";
     const key = fromHex(body["key"]);
     const sig = fromHex(body["sig"]);
@@ -6245,6 +6276,110 @@ export async function createStrut<TServices = unknown>(
     if (!sig || !key) return c.json({ status: "ERROR", reason: "sig and key are required (LUD-04)" }, 400);
     const got = await lnurlLogins.sign(k1, sig, key);
     return "error" in got ? c.json({ status: "ERROR", reason: got.error }) : c.json({ status: "OK" });
+  });
+
+  // ── Load tests (plans/scale-tests.md item 4, src/tests.ts) ─────────────
+  //
+  // An ADMIN starts one — the key, an admin's session, or an admin's own
+  // peer link (`linkedAdmins`) — and is told its token once. A sign-up
+  // carrying it (`x-strut-test`) makes a person this box has never seen one
+  // of its people (`joinTest`, from `signVisitorIn` and a visitor's ticket).
+  // DELETE clears what they did (src/test-cleanup.ts) and answers what was
+  // cleared and which packages kept their data.
+  const testAdmin = async (c: Context) => linkedAdmins.has(c.req.raw) || (await scopeOf(c)) === "full";
+  const testAdminRefused = (c: Context) => c.json({ error: "forbidden: a load test is an admin's (the key, an admin's session, or an admin's own link)" }, 403);
+  app.post("/tests", async (c) => {
+    if (!(await testAdmin(c))) return testAdminRefused(c);
+    const body = (await c.req.json().catch(() => undefined)) as Record<string, unknown> | undefined;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "the body is { minutes, address? }" }, 400);
+    const minutes = body["minutes"];
+    if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0 || minutes > TEST_MINUTES_MAX) {
+      return c.json({ error: `minutes is how long the test lasts: above 0, at most ${TEST_MINUTES_MAX}` }, 400);
+    }
+    const address = body["address"];
+    if (address !== undefined && (typeof address !== "string" || !address.trim() || address.length > 100)) return c.json({ error: "address is the address the test's requests come from" }, 400);
+    const by = (await resolveActor(c)) ?? personOf(c)?.actor ?? "key";
+    const { test, token } = await tests.create({ by, minutes, ...(typeof address === "string" ? { address: address.trim() } : {}) });
+    c.header("cache-control", "no-store");
+    return c.json({ ...test, token }, 201);
+  });
+  app.get("/tests", async (c) => {
+    if (!(await testAdmin(c))) return testAdminRefused(c);
+    return c.json({ tests: await tests.list() });
+  });
+  /** Has this box ever seen `actor`: a sign-in, a name or a link
+   *  (people.db), or earnings on the books? Only someone it has not may
+   *  become a test person. Indexed lookups alone, never the graph: a
+   *  sign-up under load must not scan (a test token only signs up fresh
+   *  keys). */
+  const knownPerson = async (actor: string): Promise<boolean> =>
+    (await people.knows(actor)) || ((await (await ledgerIfAny())?.payeeEarned(actor)) ?? 0) > 0;
+  /** A sign-up carrying a test's token (`x-strut-test`): a person this box
+   *  never saw joins the test. Never fails the sign-in. Then they are seen. */
+  const joinTest = async (c: Context, actor: string): Promise<void> => {
+    const token = c.req.header(TEST_HEADER)?.trim();
+    try {
+      if (token) {
+        const got = await tests.signUp(token, actor, knownPerson);
+        if ("test" in got) console.log(`[tests] ${actor} joined test ${got.test.id}`);
+      }
+      await people.saw(actor);
+    } catch (err) {
+      console.error(`[tests] the sign-up of ${actor} was not checked against a test:`, err);
+    }
+  };
+  /** Every store strut keeps by person (docs/security.md "Load tests"),
+   *  each cleared of a deleted test's people; and each package's own. */
+  const testCleanup: CleanupDeps = {
+    stores: {
+      runs: runsOf({
+        store,
+        dataDir,
+        keys: async () => [...new Set([...(await workspace.listWorkflows()).map((w) => w.name), RUN_STEP_FLOW, ...Object.keys(registry).map((t) => stepRunKey(t))])],
+        live: (workflow, runId) => controllers.get(`${workflow}/${runId}`),
+        unpark: (workflow, runId) => waitingRuns.remove(workflow, runId),
+      }),
+      sessions: async (who) => {
+        const set = new Set(who);
+        let n = 0;
+        for (const s of await sessionStore.list()) {
+          if (!sessionOfPeople(s, set)) continue;
+          await sessionStore.delete(s.id);
+          n++;
+        }
+        return n;
+      },
+      ...(graph ? { graph: graphOf(graph, { erased: (ref) => nodeFiles.remove(ref), recorded: (who) => tests.wroteBy(who) }) } : {}),
+      ledger: async (who) => (await (await ledgerIfAny())?.forgetWorkers(who)) ?? 0,
+      appState: appStateOf({ dataDir, apps: async () => (await apps.list()).map((a) => a.name) }),
+      appCalls: async (who) => appMonitor.forgetViewers(who),
+      visitorLimits: async (who) => visitorBudget.forget(who),
+      people: (who) => people.forget(who),
+    },
+    packages: async () =>
+      (await listInstalledPackages({ workspace, cache: packageStore, ...(graph ? { graph } : {}) })).filter(holdsItsOwn).map((p) => ({ package: p.package, ...(p.provides?.cleanup ? { cleanup: p.provides.cleanup } : {}) })),
+    runPackageStep: async (type, pkg, config) => {
+      const r = await runSingleStep(type, registry, services, { config, literalConfig: true, package: pkg });
+      if (r.status !== "success") throw new Error(r.error?.message ?? `${type}: ${r.status}`);
+      return r.output;
+    },
+  };
+  app.delete("/tests/:id", async (c) => {
+    if (!(await testAdmin(c))) return testAdminRefused(c);
+    const test = await tests.get(c.req.param("id"));
+    if (!test) return c.json({ error: `no test ${c.req.param("id")} here` }, 404);
+    const cleared = await clearTestPeople(test.people, testCleanup);
+    // Something not cleared: the test stays, so the same DELETE runs again.
+    // Runs still finishing (cancelled now) are a 409: try again once they ended.
+    if (cleared.failed) {
+      const running = cleared.failed.every((f) => f.running);
+      return c.json(
+        { id: test.id, people: test.people.length, ...cleared, error: running ? "the test's people still have runs finishing (cancelled now): send the DELETE again once they end" : "some of the test's people were not cleared: send the DELETE again" },
+        running ? 409 : 502,
+      );
+    }
+    await tests.remove(test.id, VISITOR_SESSION_DAYS * 86_400_000);
+    return c.json({ id: test.id, people: test.people.length, ...cleared });
   });
 
   // ── Peel links to this strut (plans/people-and-hosts.md §2.1) ──────────
@@ -13997,6 +14132,8 @@ export async function createStrut<TServices = unknown>(
   }
 
   async function close(): Promise<void> {
+    for (const stop of stopWatching) stop();
+    await tests.saved();
     // The verify passes in flight finish while every store is still open, and
     // none starts after: no Evidence is written once close returns. So do
     // the apps' journeys being recorded as their claims.

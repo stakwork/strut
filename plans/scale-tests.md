@@ -350,6 +350,60 @@ Where: `src/concepts/`; docs/knowledge.md.
     signed up with a key is a visitor, not a member, so the target refuses
     it and the call ends `step`. Recordings of member journeys need test
     people who are members (item 4) before they can be replayed.
+- **Item 4, test people: built** (job 5d5936d6, branch
+  `feature/test-people`). `src/tests.ts`, `src/test-cleanup.ts`,
+  `POST /tests`, `GET /tests`, `DELETE /tests/:id` (specs/API.md §8.4);
+  docs/security.md "Load tests", docs/payments.md "Test people are never
+  paid"; tests in `src/tests.test.ts` and `src/test-people.test.ts`.
+  Different from the plan:
+  - The record is a file (`<dataDir>/tests.json`), not the graph: nothing
+    reads it but strut, and the payer's doors ask it synchronously. The
+    token is kept only as its hash.
+  - Only a person this box has NEVER SEEN becomes a test person (the plan
+    said anyone who signs in with the token). "Seen" is a new `seen` table
+    in people.db, written at every visitor sign-in from this release on,
+    plus a name, a linked account or earnings: indexed lookups, never the
+    graph (a test token only signs up fresh keys). A visitor who signed in
+    before this release and left nothing in those is not known.
+  - A sign-up never queues (review, 2026-12-17): `known` first, then one
+    synchronous check-and-add, so 200 at once all land, none twice.
+    `tests.json` is written at most one write in flight and one behind it
+    with the latest state, and the sign-in does not wait on it.
+  - The payer has more callers than the plan's three doors: `/visitors/
+    withdraw` (a browser key's payout, into `payouts.pay`), the payout's
+    own sends (`withdrawals.keysend` / `payout`) and the staff's Sphinx
+    invites. docs/payments.md lists each and why it is covered.
+  - Sessions are signed tokens, so "removing" them is refusing them: a
+    cleared person's sessions started before the delete get 401 for 30
+    days (a visitor session's life). Signing in again works.
+  - The ledger's tables refuse deletes by trigger. `forgetWorkers` is the
+    one delete it takes: the triggers stand down inside its transaction and
+    are restored before it commits. An owner account's charges for a test
+    person's answers stay (the owner's books): item 5 decides whether a
+    test's answers should charge an owner at all.
+  - A package's cleanup step is `provides.cleanup: <step>` in `strut.yaml`,
+    called with `{ people }`; it may answer `{ cleared: n }`. DELETE answers
+    `kept`: every installed package that names none. A cleanup step that
+    fails answers 502 and keeps the test, so the same DELETE runs again; a
+    run still going is cancelled and the DELETE answers 409 until it ended.
+  - What a test person creates in the graph is RECORDED AS IT IS WRITTEN
+    (review, 2026-12-17): the node and edge writers tell a listener of each
+    node or edge a write creates for a caller (`src/graph/written.ts`), and
+    the test appends its people's, one line each, to
+    `<dataDir>/tests-wrote.jsonl` (re-review: never in `tests.json`, whose
+    whole rewrite on every graph write would be event-loop delay the test
+    made itself). The file is read only at DELETE, which drops the deleted
+    test's people's lines. DELETE erases
+    those nodes with their edges and deletes those edges, on Neo4j as on
+    LadybugDB, whatever the type: Neo4j keeps `created_by` only on
+    `OWN_CREATED_BY` types. No schema change. An upsert onto someone
+    else's node finds it and is never recorded.
+  - Not cleared (docs/security.md lists why): a run's proposals and jobs, an
+    app made here's own SQLite (closed to visitors), and a node an AGENT in
+    a test person's run wrote (an agent's tool call stamps its workflow's
+    name, not the person).
+  - Item 3's open point stands: test people are visitors (ruled for v1), so
+    a recording of a member's journey still cannot be replayed.
 
 ## Not in v1
 

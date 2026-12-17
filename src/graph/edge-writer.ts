@@ -43,6 +43,7 @@ import { GraphValidationError, type WriterCallOptions } from "./node-writer.js";
 import { SchemaResolver } from "./schema-resolver.js";
 import { STRUT_EDGES, WILDCARD_TARGET_EDGES, isStrutType, typeLabelOf } from "./strut-schemas.js";
 import { writeNamespace } from "./ladybug/namespaces.js";
+import { WrittenListeners } from "./written.js";
 
 export { typeLabelOf };
 
@@ -186,6 +187,8 @@ interface ResolvedEdge {
 
 export class EdgeWriter {
   readonly resolver: SchemaResolver;
+  /** Told of each edge a write CREATES for a caller (`created_by`): ./written.ts. */
+  readonly created = new WrittenListeners();
   private readonly engine: GraphEngine;
   constructor(engine: EngineLike, opts: EdgeWriterOptions = {}) {
     this.engine = asEngine(engine);
@@ -220,6 +223,12 @@ export class EdgeWriter {
       }
     };
     await (tx ? go(tx) : this.engine.tx(go));
+    if (this.created.size) {
+      results.forEach((r, i) => {
+        const by = inputs[i]!.created_by;
+        if (by && r.created) this.created.tell({ kind: "edge", ref_id: r.ref_id, by });
+      });
+    }
     return results;
   }
 
