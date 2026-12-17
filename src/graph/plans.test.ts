@@ -56,6 +56,38 @@ describe("readPlanFile (pure)", () => {
     assert.equal(plan.title, "The heading");
   });
 
+  it("a block that is not YAML is read line by line, so a title as people say it costs nothing", () => {
+    // As a real plan job wrote it (2026-12-17): a title opening with a quoted
+    // phrase is not YAML, and neither is one with a colon in it.
+    const plan = readPlanFile(`---
+title: Share a note: with someone else
+items:
+  - id: sharing
+    title: Share a note with another account, view-only
+  - id: shared-list
+    title: "Shared with me" list, so the other person can find shared notes
+    after: [sharing]
+  - id: links
+    title: 'Step 3: links'
+    state: later
+    after:
+      - sharing
+      - shared-list
+    job: j-9
+---
+## Overview
+`)!;
+    assert.equal(plan.title, "Share a note: with someone else");
+    assert.deepEqual(
+      plan.items.map((i) => [i.id, i.title, i.state, i.after, i.jobs]),
+      [
+        ["sharing", "Share a note with another account, view-only", "planned", [], []],
+        ["shared-list", '"Shared with me" list, so the other person can find shared notes', "planned", ["sharing"], []],
+        ["links", "Step 3: links", "later", ["sharing", "shared-list"], ["j-9"]],
+      ],
+    );
+  });
+
   it("nothing without a block that lists an item", () => {
     assert.equal(readPlanFile("# A plan\n\nNo block."), null);
     assert.equal(readPlanFile("---\ntitle: T\n---\nbody"), null);

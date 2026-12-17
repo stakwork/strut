@@ -61,13 +61,63 @@ function strs(v: unknown): string[] {
   return [...new Set(all)];
 }
 
+/** One `key: value`'s value as the block writes it: a `[a, b]` list, a
+ *  value in matching quotes without them, else the text as it is. */
+function looseValue(raw: string): string | string[] {
+  const v = raw.trim();
+  if (v.startsWith("[") && v.endsWith("]")) return v.slice(1, -1).split(",").map((x) => looseValue(x) as string).filter(Boolean);
+  if (v.length >= 2 && (v[0] === '"' || v[0] === "'") && v.endsWith(v[0]!)) return v.slice(1, -1);
+  return v;
+}
+
+/**
+ * The block read line by line, for one that is not YAML: a model writes
+ * titles as people say them, and `title: "Shared with me" list` or
+ * `title: Step 1: orders` is not YAML, which would cost the whole plan.
+ * `- key: value` starts an item, `key: value` sets one of its fields (a
+ * field with no value takes the `- value` lines under it), and a line with
+ * no indent sets the plan's own.
+ */
+function looseFront(block: string): Record<string, unknown> {
+  const front: Record<string, unknown> = {};
+  const items: Array<Record<string, unknown>> = [];
+  let list: string[] | null = null;
+  for (const line of block.split(/\r?\n/)) {
+    if (!line.trim() || line.trim().startsWith("#")) continue;
+    const top = /^(\w+):\s*(.*)$/.exec(line);
+    if (top) {
+      list = null;
+      if (top[1] !== "items") front[top[1]!] = looseValue(top[2]!);
+      continue;
+    }
+    const start = /^\s*-\s+(\w+):\s*(.*)$/.exec(line);
+    const field = start ? null : /^\s+(\w+):\s*(.*)$/.exec(line);
+    const entry = start ?? field;
+    if (entry) {
+      if (start) items.push({});
+      const item = items[items.length - 1];
+      if (!item) continue;
+      if (entry[2]!.trim()) {
+        item[entry[1]!] = looseValue(entry[2]!);
+        list = null;
+      } else item[entry[1]!] = list = [];
+      continue;
+    }
+    const more = /^\s+-\s+(.*)$/.exec(line);
+    if (more && list) list.push(looseValue(more[1]!) as string);
+  }
+  front["items"] = items;
+  return front;
+}
+
 /**
  * The items block at the top of a plan file, or null when there is none or
  * it lists no item. Read with YAML's failsafe schema, so every value is text
- * (a job id of digits stays the id it is). An item needs an `id` and a
- * `title`; a second item whose id keys the same (`Order-Page`, `orderpage`)
- * is left out; an unknown `state` is `planned`; an `after` naming no item of
- * the plan, or itself, is dropped.
+ * (a job id of digits stays the id it is), and line by line when it is not
+ * YAML (`looseFront`). An item needs an `id` and a `title`; a second item
+ * whose id keys the same (`Order-Page`, `orderpage`) is left out; an unknown
+ * `state` is `planned`; an `after` naming no item of the plan, or itself, is
+ * dropped.
  */
 export function readPlanFile(text: string): PlanFile | null {
   const m = FRONT.exec(text);
@@ -76,7 +126,7 @@ export function readPlanFile(text: string): PlanFile | null {
   try {
     front = yaml.load(m[1]!, { schema: yaml.FAILSAFE_SCHEMA });
   } catch {
-    return null;
+    front = looseFront(m[1]!);
   }
   if (!front || typeof front !== "object" || Array.isArray(front)) return null;
   const f = front as Record<string, unknown>;
