@@ -9,7 +9,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { serve } from "@hono/node-server";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -248,7 +248,7 @@ import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
 import { sandboxedSteps, type SandboxedSteps } from "./step-runner.js";
 import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
-import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, settleJobChecklist, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobRun, type JobsCapability } from "./jobs.js";
+import { CARRIED_INPUTS, JOB_WORKFLOWS, archiveIdleJobs, deleteJob, jobBudgetOf, jobBudgetProblem, jobFileExists, jobFilePath, jobRoot, jobsCapability, listJobFiles, openJobFiles, useJobArchive, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, settleJobChecklist, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobRun, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import { createFollowUps } from "./follow-ups.js";
@@ -1304,6 +1304,9 @@ export async function createStrut<TServices = unknown>(
     store.useArchive(configured);
     return configured;
   })();
+  // An idle job's files go to the same bucket (plans/retention.md §7.3,
+  // src/jobs.ts `archiveIdleJobs`), and come back when something opens them.
+  useJobArchive(dataDir, archive);
   /** For a scan over many runs: it reads what is on this disk and never
    *  restores from the archive. */
   const localStore = localRuns(store);
@@ -8728,6 +8731,8 @@ export async function createStrut<TServices = unknown>(
     if (at instanceof Response) return at;
     const relPath = c.req.param("path");
     try {
+      // Its files may be in the archive bucket: brought back first.
+      await openJobFiles(at.root);
       const bytes = new Uint8Array(await readFile(jobFilePath(at.root, relPath)));
       return c.body(
         bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
@@ -8738,7 +8743,8 @@ export async function createStrut<TServices = unknown>(
       if (err?.code === "ENOENT" || err?.code === "EISDIR") {
         return c.json({ error: `no file "${relPath}" in job "${at.id}"` }, 404);
       }
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+      const message = err instanceof Error ? err.message : String(err);
+      return c.json({ error: message }, message.startsWith("job_files:") ? 503 : 400);
     }
   });
 
@@ -11162,8 +11168,8 @@ export async function createStrut<TServices = unknown>(
     const job = /^\/jobs\/([^/]+)\/files\/(.+)$/.exec(url);
     if (job) {
       try {
-        await access(jobFilePath(jobRoot(dataDir, decodeURIComponent(job[1]!)), decodeURIComponent(job[2]!)));
-        return true;
+        const root = jobRoot(dataDir, decodeURIComponent(job[1]!));
+        return await jobFileExists(root, await readJobRecord(root), decodeURIComponent(job[2]!));
       } catch {
         return false;
       }
@@ -11478,6 +11484,7 @@ export async function createStrut<TServices = unknown>(
       try {
         // A job run's files are the job's; a plain run's, its artifacts —
         // what its artifact links point at. Each guard keeps the path inside.
+        if (job) await openJobFiles(jobRoot(dataDir, job));
         const bytes = job ? new Uint8Array(await readFile(jobFilePath(jobRoot(dataDir, job), q.path))) : artifacts ? await artifacts.read(q.runId, q.path) : null;
         return bytes ? fileResult(q.path, bytes) : null;
       } catch (err: any) {
@@ -11568,6 +11575,18 @@ export async function createStrut<TServices = unknown>(
     workspace,
     ...(fleetRetention ? { fallback: fleetRetention.retention } : archive ? { fallback: ARCHIVE_LOCAL_WINDOW } : {}),
     ...(archive ? { archive: { check: () => checkArchive(archive) } } : {}),
+    // An idle job's files (plans/retention.md §7.3): the fleet window when
+    // it is one, else the archive's own; a run of the job holds it.
+    ...(archive
+      ? {
+          jobs: () =>
+            archiveIdleJobs(dataDir, {
+              windowMs: fleetRetention && "windowMs" in fleetRetention.retention ? fleetRetention.retention.windowMs : ARCHIVE_LOCAL_WINDOW.windowMs,
+              isLive: (job) => [...controllers.values()].some((c) => c.job?.id === job),
+              check: () => checkArchive(archive),
+            }),
+        }
+      : {}),
   });
   if (archive) {
     // Said once at boot, when the bucket has answered or refused.

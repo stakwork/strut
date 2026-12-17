@@ -826,9 +826,13 @@ async function executeRun<TServices = unknown>(
       const budget = await jobsOf(opts?.services)?.budget?.(budgetJob).catch(() => undefined);
       if (budget && budget.leftUsd <= 0) throw new Error(budgetSpentMessage(budgetJob, budget));
     }
+    // The job's files are on this disk before any step runs (src/jobs.ts
+    // `openJobFiles`): the archive may have taken an idle job's, and every
+    // run under a job — a resume, a check of it, a child — passes here.
+    if (opts?.job) await jobsOf(opts?.services)?.open?.(opts.job);
     parsedInput = workflow.input.parse(input);
   } catch (err) {
-    const branchErr = err instanceof Error && /^(branch_fixed|no_branch|job_budget_spent):/.test(err.message);
+    const branchErr = err instanceof Error && /^(branch_fixed|no_branch|job_budget_spent|job_files):/.test(err.message);
     const error = {
       message: branchErr ? (err as Error).message : `Input validation failed: ${err instanceof Error ? err.message : String(err)}`,
       stack: err instanceof Error ? err.stack : undefined,

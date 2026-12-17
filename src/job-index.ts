@@ -28,7 +28,7 @@ import type { SessionInfo, SessionStore } from "./session-store.js";
 import { idProblem, sessionInfo } from "./session-store.js";
 import { artifactEntriesOf, artifactIdOf, artifactKind, resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { aboutNodes, liveLinks, type AboutLink } from "./about.js";
-import { jobBudgetOf, jobFilePath, jobHolder, jobRoot, jobsAbout, jobsByUse, jobSpentUsd, listJobFiles, noteJobSessions, readJobRecord, turnOf, type JobBudget, type JobHold, type JobRecord, type JobRun } from "./jobs.js";
+import { jobBudgetOf, jobFileExists, jobFilePath, jobHolder, jobRoot, jobsAbout, jobsByUse, jobSpentUsd, listJobFiles, noteJobSessions, openJobFiles, readJobRecord, turnOf, type JobBudget, type JobHold, type JobRecord, type JobRun } from "./jobs.js";
 import { foldJobThreads, type JobThread, type ThreadRun } from "./job-threads.js";
 import { runConcepts, type RunConcept } from "./run-concepts.js";
 import { turnDetails, type TurnDetails } from "./run-details.js";
@@ -338,14 +338,14 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
 
   const appsAt = deps.appVersion ? { appVersion: deps.appVersion } : {};
 
-  /** Does a `/jobs/<id>/files/…` link point at a file in `root`? (Any other
-   *  url is taken as given.) */
-  const existsIn = (root: string) => async (url: string): Promise<boolean> => {
+  /** Does a `/jobs/<id>/files/…` link point at a file of the job at `root`
+   *  — on this disk, or among those the archive took? (Any other url is
+   *  taken as given.) */
+  const existsIn = (root: string, rec: JobRecord) => async (url: string): Promise<boolean> => {
     const m = /^\/jobs\/[^/]+\/files\/(.+)$/.exec(url);
     if (!m) return true;
     try {
-      await access(jobFilePath(root, decodeURIComponent(m[1]!)));
-      return true;
+      return await jobFileExists(root, rec, decodeURIComponent(m[1]!));
     } catch {
       return false;
     }
@@ -363,7 +363,7 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
   ): Promise<{ threads: JobThread[]; omittedRuns?: number; logs: Map<string, RunLogFold> }> => {
     const lines = [...(rec.runs ?? [])].reverse();
     const limit = opts.limit && opts.limit > 0 ? opts.limit : THREADS_RUN_LIMIT;
-    const exists = existsIn(rootOf(rec.name));
+    const exists = existsIn(rootOf(rec.name), rec);
     // What the job holds at an address: a deliverable link there is left out.
     const held = async () => (rec.holds ?? []).flatMap((h) => (h.url ? [h.url] : []));
     const runs: ThreadRun[] = [];
@@ -439,7 +439,7 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
         kept.push({ raw, runId: run.runId });
       }
     }
-    const exists = existsIn(rootOf(rec.name));
+    const exists = existsIn(rootOf(rec.name), rec);
     // What the job holds at an address: a deliverable link there is left out.
     const held = async () => (rec.holds ?? []).flatMap((h) => (h.url ? [h.url] : []));
     const artifacts: JobArtifact[] = [];
@@ -639,6 +639,8 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
 
     async read(job, path, opts = {}) {
       if (idProblem(job)) return null;
+      // Its files may be in the archive bucket: brought back first.
+      await openJobFiles(rootOf(job));
       const abs = jobFilePath(rootOf(job), path);
       let bytes: Buffer;
       try {

@@ -3,7 +3,8 @@
  * sweep that evicts finished runs' logs (docs/engine.md "Retention"). The
  * first part of plans/retention.md: a record keeps its index here and its
  * parts leave the disk; a run's index is its summary, its one part so far
- * the log.
+ * the log. The same sweep then runs the jobs' side (`jobs`: an idle job's
+ * files to the bucket, src/jobs.ts `archiveIdleJobs`).
  *
  * `retain: 1h` keeps a finished run's log for a window; `retain: { runs: 20 }`
  * keeps the newest 20 finished runs'. Past that a run's `events.jsonl` and
@@ -39,7 +40,7 @@ export const CRASHED_STALE_MS = 3_600_000;
 const TAIL_BYTES = 64 * 1024;
 /** With an archive and no `retain:` or `STRUT_RETENTION`: how long a
  *  finished run's log stays on this disk. */
-export const ARCHIVE_LOCAL_WINDOW: Retention = { windowMs: 7 * 86_400_000 };
+export const ARCHIVE_LOCAL_WINDOW: { windowMs: number } = { windowMs: 7 * 86_400_000 };
 /** How much log one sweep uploads. A backlog drains over many sweeps, the
  *  logs due for eviction first; one log bigger than this still goes. */
 export const ARCHIVE_BYTES_PER_SWEEP = 4 * 1024 ** 3;
@@ -124,6 +125,9 @@ export interface RetentionDeps {
    *  settles when the bucket answers and rejects with why not: a sweep it
    *  rejects archives and evicts nothing. */
   archive?: { check(): Promise<void>; bytesPerSweep?: number };
+  /** The jobs' side of the sweep, after the runs' (src/jobs.ts
+   *  `archiveIdleJobs`): an idle job's files to the bucket. */
+  jobs?: () => Promise<unknown>;
   now?: () => number;
   intervalMs?: number;
 }
@@ -189,6 +193,12 @@ export function createRetention(deps: RetentionDeps): Retainer {
   }
 
   async function sweepOnce(): Promise<number> {
+    const evicted = await sweepRuns();
+    await deps.jobs?.().catch((err: unknown) => console.warn("[retention] the jobs' sweep failed:", err));
+    return evicted;
+  }
+
+  async function sweepRuns(): Promise<number> {
     await deps.resumeSettled;
     const names = (await deps.workspace.listWorkflows()).map((w) => w.name);
     const policies = new Map<string, Retention>();

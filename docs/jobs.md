@@ -100,7 +100,9 @@ index. A change in this area updates this file, not AGENTS.md.
   took the job meanwhile instead of failing: `reholdJob`, `StepDef.onReplay`),
   and the generalization of yesterday's `workdir`:
   `git/checkout { workdir: "{{ $job }}" }` checks repositories out INTO it,
-  the idle sweep removes those and keeps the job's own files. So a job
+  the idle sweep removes those and keeps the job's own files (with the
+  archive bucket, they go there once the job is idle: "A job's files in
+  the archive" below). So a job
   workflow is `job/dir → agent (cwd: the dir, session: "{{ $job }}") →
   pack`, and turn twelve opens the `plan.md` turn three wrote with a
   transcript that remembers writing it; without a job the same YAML is a
@@ -273,6 +275,59 @@ index. A change in this area updates this file, not AGENTS.md.
   and looked at with them, not with browser-explore. job-seed.test.ts
   pins the four and runs each as the job's agent tool.
 
+- **A job's files in the archive** (plans/retention.md §7.3; `src/jobs.ts`
+  `archiveIdleJobs` / `openJobFiles`, `src/job-archive.ts`). With the
+  archive bucket (`STRUT_ARCHIVE_S3_*`), a job's folder leaves this disk
+  once nobody has used the job for the retention window: `STRUT_RETENTION`
+  when it is a duration, else 7 days (ruled 2026-12-17: the fleet window,
+  no window of its own). The retention sweep, hourly, uploads the folder
+  without its working copies (copies, which `sweepJobs` removes and nothing
+  uploads) and container mode's git caches as ONE gzipped tar,
+  `<prefix>/jobs/<id>/files.tar.gz`, by the system `tar` streamed through
+  `startLocal` (nothing written beside it; links, executable bits and, as
+  root, owners kept), checks the object's size, notes it on the record
+  (`JobRecord.parts.files`: `archive`, `evictedAt`; the run summary's
+  `PartState`) and only then removes the files, leaving `ARCHIVED.md` in
+  the folder: one line naming `job/read` and `job/get`, for an agent that
+  looks there with its own tools (`cat`, `ls`, a container mount) instead
+  of strut's. It is taken away before the files come back, so a job's own
+  file of that name comes back as it was, and put back when they cannot
+  come back. A job a run holds (a live
+  controller with the job, or `holdJob`) or that keeps a hold (a pod) is
+  left alone, and so is everything without a bucket (plans/retention.md
+  §8.1). It reads only the jobs marked in `jobs/.local/` (put by every
+  open; every job on file once per data directory, stamped
+  `jobs/.local-indexed`), so a swarm of old jobs costs a sweep nothing.
+  Every upload is whole: a job used since its last one goes up again over
+  the same key. One sweep uploads up to 4 GB (`ARCHIVE_BYTES_PER_SWEEP`),
+  the first job always. Whatever reads or writes the folder OPENS it first
+  (`openJobFiles`, one at a time per job, beside the sweep's upload under
+  the same lock), which brings the tar back into the folder and notes
+  `restoredAt`: the runner for EVERY run under a job before its first step
+  (a fresh run, a resume, a check of it, a child: `JobsCapability.open`),
+  an upload and its delete, `GET /jobs/:id/files/<path>`, a run's files
+  route when they are its job's, `job/read`, `job/get` (it hands out the
+  folder, `dir`; one that cannot come back leaves the rest of the view and
+  says why in `filesError`), the app and journey steps that name another
+  job's folder (`app/get`, `app/publish`, `app/look`, `app/journey`,
+  `journeys/play`, `journeys/check`, through `resolveAppPath`), and a
+  `docx/*` step reading another job's file by its link. Files brought back
+  stay a day (`RESTORED_KEEP_MS`), then go again; so do files this process
+  opened (in memory), so what reads or writes after an open, outside the
+  lock, never finds the folder gone. A bucket that cannot give them
+  back fails the open with `job_files:` (the run ends in that error; the
+  file route answers 503): a reader must not find the folder empty, nor a
+  writer write where a later restore lands. A listing brings nothing back:
+  the paths the folder had are kept in `jobs/.archived/<id>`, and
+  `listJobFiles` (`GET /jobs/:id` `files`, `GET /jobs/:id/files`) and
+  `jobFileExists` (a deliverable's link, an artifact url; a folder is there
+  while a file under it is) answer from them.
+  `sweepJobs` keeps the record of a job whose files are in the bucket, and
+  `DELETE /jobs/:id` deletes the object. Not brought back at the start of
+  a turn: the read-only mounts of other jobs' folders a conversation's
+  sandbox gets (container mode's `readJobs`), which would bring back every
+  job a conversation ever started at each of its turns. A mount is the
+  job's own folder, so a `job/get` of the job in the turn fills it.
 - **A budget on a job — a cap on its model calls, kept at the gateway**
   (stadeum plans/experiments.md, "A budget on a job"; `src/jobs.ts`,
   `src/mothership.ts`). `JobRecord.budgetUsd` is a person's yes to the
@@ -558,7 +613,11 @@ SYSTEM WORKFLOWS: the built-in automations strut ships, one folder each under sr
 
 ### `src/jobs.ts`
 
-`jobFilePath` is the real path of a file in a job's directory, refused when a link leads out of it (docs/security.md "Links"); the file route, `job/read` and the uploads go through it. The job directory (plans/jobs.md): `<dataDir>/jobs/<encoded id>/` + its record beside it (usedAt, the repos checked out into it), held by one run at a time (`job_busy:`; a child run launched by `meta/run-workflow` shares it — its controller descends from the holder's; `reholdJob` takes it again for a run a durable resume replays past `job/dir` or a kept `git/checkout` — their `onReplay` — and waits while another run holds it, told at once when it goes), the idle sweep (holds released, repositories removed, files kept; it reads only the jobs in `jobs/.sweep/`), the two INDEXES beside the records (`jobs/.used/` by `usedAt`, `jobsByUse`; `jobs/.sweep/`, `needsSweep`; kept by `updateJobRecord`, filled for older records by one pass, `jobsIndexed`, stamped in `jobs/.indexed`), HOLDS (plans/jobs.md §6: `ctx.services.jobs.hold/release/holds` — what a tool claimed that outlives the run, a pod, recorded with the registry step that lets it go; `releaseWith` runs it under a minimal context from the sweep and from `DELETE /jobs/:id` → `deleteJob`), `withLock` (the in-process keyed mutex the git steps share), the file listing/path guard the `/jobs/:id/files` routes use, `JOB_WORKFLOWS` + `turnOf` (the job-shaped workflows a job's turns may run — `job`, `builder` — and the job's newest such run: what `job/continue` launches and `GET /jobs/:id` reports as `workflow`), `CARRIED_INPUTS` (what a job's next turn that strut launches takes from its newest turn's `run.start` input when the launch names none: `kind`, `peer`, and the coding agent it runs on over ACP with that agent's `mode` and `model`, and the `cwd` it works in; `job/continue` through the launcher, `launchJobTurn` for follow-ups and PR fixes, and `run/launch` with a `job` on a job-shaped workflow, which is how a card in Jamie sends the job its next turn (Go on, Fix, a captcha's answer, a stored secret), all through createStrut's `carryJobInputs`; a card that carried none put a job on a coding agent back on strut's own agent and its model key), the FOLLOW-UPS a step asked for (`JobRecord.followUps`, `editFollowUps`, marked in `jobs/.follow-ups/` and read back by `jobsFollowingUp`; src/follow-ups.ts runs them), and LIVE UPDATES (plans/live-artifacts.md: `setJobCallback` keeps a launch's `jobCallback` in `jobs/.callbacks/`, never in the record; `notifyJob` / `ctx.services.jobs.notify` POST `job.update` there, ordered per job and coalesced per thing; holds and the verify pass announce themselves, a hold's update naming the job's turn in flight through the `runOf` seam; the jobs a run starts through `job/start` / `job/continue` INHERIT the launching run's `jobCallback` — kept beside its log by `RunStore.setRunJobCallback`, so a jobless orchestrator turn carries one for the jobs it starts, CALLBACKS.md §5); every update is also KEPT, callback or not, in a per-job feed (`readJobUpdates`, src/live-feed.ts, 200 things a job, in memory) that `ctx.services.jobs.updates`, the `job/updates` step and `GET /jobs/:id/updates` read — how an app's page, which cannot be called, follows its jobs (plans/live-feeds.md §1). And `prFixes` with `editPrFixes`: the one automatic fix per pull request (plans/pr-checks.md, src/pr-checks.ts), changed under the record's lock without stamping `usedAt`
+`jobFilePath` is the real path of a file in a job's directory, refused when a link leads out of it (docs/security.md "Links"); the file route, `job/read` and the uploads go through it. The job directory (plans/jobs.md): `<dataDir>/jobs/<encoded id>/` + its record beside it (usedAt, the repos checked out into it), held by one run at a time (`job_busy:`; a child run launched by `meta/run-workflow` shares it — its controller descends from the holder's; `reholdJob` takes it again for a run a durable resume replays past `job/dir` or a kept `git/checkout` — their `onReplay` — and waits while another run holds it, told at once when it goes), the idle sweep (holds released, repositories removed, files kept; it reads only the jobs in `jobs/.sweep/`; never removes the record of a job whose files are in the bucket), the ARCHIVE of an idle job's files ("A job's files in the archive" above: `useJobArchive`, `archiveIdleJobs`, `openJobFiles`, `jobFileExists`, `jobs/.local/`, `jobs/.archived/`; the tar transport is `src/job-archive.ts`), the two INDEXES beside the records (`jobs/.used/` by `usedAt`, `jobsByUse`; `jobs/.sweep/`, `needsSweep`; kept by `updateJobRecord`, filled for older records by one pass, `jobsIndexed`, stamped in `jobs/.indexed`), HOLDS (plans/jobs.md §6: `ctx.services.jobs.hold/release/holds` — what a tool claimed that outlives the run, a pod, recorded with the registry step that lets it go; `releaseWith` runs it under a minimal context from the sweep and from `DELETE /jobs/:id` → `deleteJob`), `withLock` (the in-process keyed mutex the git steps share), the file listing/path guard the `/jobs/:id/files` routes use, `JOB_WORKFLOWS` + `turnOf` (the job-shaped workflows a job's turns may run — `job`, `builder` — and the job's newest such run: what `job/continue` launches and `GET /jobs/:id` reports as `workflow`), `CARRIED_INPUTS` (what a job's next turn that strut launches takes from its newest turn's `run.start` input when the launch names none: `kind`, `peer`, and the coding agent it runs on over ACP with that agent's `mode` and `model`, and the `cwd` it works in; `job/continue` through the launcher, `launchJobTurn` for follow-ups and PR fixes, and `run/launch` with a `job` on a job-shaped workflow, which is how a card in Jamie sends the job its next turn (Go on, Fix, a captcha's answer, a stored secret), all through createStrut's `carryJobInputs`; a card that carried none put a job on a coding agent back on strut's own agent and its model key), the FOLLOW-UPS a step asked for (`JobRecord.followUps`, `editFollowUps`, marked in `jobs/.follow-ups/` and read back by `jobsFollowingUp`; src/follow-ups.ts runs them), and LIVE UPDATES (plans/live-artifacts.md: `setJobCallback` keeps a launch's `jobCallback` in `jobs/.callbacks/`, never in the record; `notifyJob` / `ctx.services.jobs.notify` POST `job.update` there, ordered per job and coalesced per thing; holds and the verify pass announce themselves, a hold's update naming the job's turn in flight through the `runOf` seam; the jobs a run starts through `job/start` / `job/continue` INHERIT the launching run's `jobCallback` — kept beside its log by `RunStore.setRunJobCallback`, so a jobless orchestrator turn carries one for the jobs it starts, CALLBACKS.md §5); every update is also KEPT, callback or not, in a per-job feed (`readJobUpdates`, src/live-feed.ts, 200 things a job, in memory) that `ctx.services.jobs.updates`, the `job/updates` step and `GET /jobs/:id/updates` read — how an app's page, which cannot be called, follows its jobs (plans/live-feeds.md §1). And `prFixes` with `editPrFixes`: the one automatic fix per pull request (plans/pr-checks.md, src/pr-checks.ts), changed under the record's lock without stamping `usedAt`
+
+### `src/job-archive.ts`
+
+The transport for a job's files ("A job's files in the archive" above): `uploadFolder` (the names at the top of a folder, `./`-prefixed, through the system `tar` streamed by `startLocal`, gzipped and counted on the way, the object's size checked) and `downloadFolder` (the object through gunzip into `tar -x` in the folder, its tar size checked against the record's; `tar` exits at the archive's end marker, so what follows it is counted and dropped, and only its exit code and that size judge the read: a pipe it closed first failed restores under load). Nothing is written beside the folder.
 
 ### `src/live-feed.ts`
 
