@@ -27,6 +27,7 @@ grants:
     - graph/graph-edges
     - graph/graph-neighbors
     - job/get
+    - job/plan
     - job/updates
     - job/verify
     - app/claims

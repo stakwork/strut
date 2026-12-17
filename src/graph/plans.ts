@@ -4,7 +4,8 @@
  * per item, written the way the file says them now: `readPlanFile` reads the
  * block (pure), `writePlan` writes the nodes and their edges. The projector
  * calls both at the end of each top-level run of a job, so the model never
- * calls a tool to keep the graph in step: it keeps its file.
+ * calls a tool to keep the graph in step: it keeps its file. `readPlan`
+ * reads it back for a card to draw (`job/plan`, Jamie's chart).
  *
  *   Plan ──IN_JOB──▶ StrutJob (the plan's)      Plan ──HAS_STEP──▶ PlanStep
  *   PlanStep ──AFTER──▶ PlanStep                PlanStep ──IN_JOB──▶ StrutJob
@@ -16,7 +17,7 @@
 import yaml from "js-yaml";
 import type { GraphBackend } from "./backend.js";
 import type { NodeInput } from "./node-writer.js";
-import { sanitizeKeyValue } from "./node-writer.js";
+import { composeNodeKey, sanitizeKeyValue } from "./node-writer.js";
 import { PLAN_STEP_TYPE, PLAN_TYPE } from "./seed-types.js";
 
 /** The file a job keeps its plan in, relative to its directory. */
@@ -258,4 +259,52 @@ export async function writePlan(backend: GraphBackend, plan: PlanFile, at: Write
     if (missing.length) await backend.edges.writeMany(missing.map((w) => ({ edge: w.edge, source_ref_id: source, target_ref_id: w.target })));
   }
   return { planRef, steps: written.length, removed };
+}
+
+/** A plan as the graph holds it, for a card to draw (Jamie's chart). */
+export interface PlanView {
+  title: string;
+  /** In the plan's order. */
+  items: Array<Pick<PlanItem, "id" | "title" | "state" | "after" | "jobs">>;
+}
+
+/**
+ * A job's plan as the graph holds it: its title, and each step in the
+ * plan's order with its state, the items it comes after (`AFTER`) and the
+ * jobs it was done in (`IN_JOB`, by job id). Null when the graph holds no
+ * plan of that job, or no `Plan` as strut seeds it.
+ */
+export async function readPlan(backend: GraphBackend, job: string): Promise<PlanView | null> {
+  const schema = await backend.schemas.schema(PLAN_TYPE);
+  if (schema?.key_spec !== "plan-plan_key") return null;
+  const plan = await backend.reader.getNodeByKey(PLAN_TYPE, composeNodeKey(schema, { plan_key: planKeyOf(job) }));
+  if (!plan) return null;
+  const held = await backend.reader.neighbors(plan.ref_id, { edge_types: ["HAS_STEP"], direction: "forward", limit: 1000 });
+  const steps = held.nodes
+    .filter((n) => n.node_type === PLAN_STEP_TYPE && n.ref_id !== plan.ref_id)
+    .sort((a, b) => Number(a.properties["position"] ?? 0) - Number(b.properties["position"] ?? 0));
+  const idOf = new Map(steps.map((s) => [s.ref_id, String(s.properties["item_id"])]));
+  const items = await Promise.all(
+    steps.map(async (s) => {
+      const out = await backend.reader.neighbors(s.ref_id, { edge_types: ["AFTER", "IN_JOB"], direction: "forward", limit: 1000 });
+      const jobOf = new Map(out.nodes.filter((n) => n.node_type === "StrutJob").map((n) => [n.ref_id, n.properties["job_id"]]));
+      const after: string[] = [];
+      const jobs: string[] = [];
+      for (const e of out.edges) {
+        if (e.source !== s.ref_id) continue;
+        if (e.edge_type === "AFTER" && idOf.has(e.target)) after.push(idOf.get(e.target)!);
+        const j = e.edge_type === "IN_JOB" ? jobOf.get(e.target) : undefined;
+        if (typeof j === "string" && j) jobs.push(j);
+      }
+      const state = String(s.properties["state"] ?? "");
+      return {
+        id: idOf.get(s.ref_id)!,
+        title: String(s.properties["title"] ?? idOf.get(s.ref_id)),
+        state: (PLAN_STATES as readonly string[]).includes(state) ? (state as PlanState) : "planned",
+        after,
+        jobs,
+      };
+    }),
+  );
+  return { title: String(plan.properties["title"] ?? job), items };
 }

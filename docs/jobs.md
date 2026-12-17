@@ -212,6 +212,9 @@ index. A change in this area updates this file, not AGENTS.md.
   `PlanStep` per item, written at the end of each top-level run the way
   the file says them then (plans/plan-nodes.md, src/graph/plans.ts): what
   anyone searches to find a plan, its items, and the jobs that did them.
+  `job/plan { job }` reads it back as `{ title, items: [{ id, title, state,
+  after, jobs }] }` (null with no graph, or no plan), what Jamie's job card
+  draws as a chart.
   A job's live links (plans/work-about-a-node.md) are `ABOUT` edges from
   its `StrutJob` to each linked node the graph holds (`writeJobAbout`),
   set again at the end of each top-level run and at once by about/link
