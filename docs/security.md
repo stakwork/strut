@@ -791,7 +791,10 @@ instead of baked into env at deploy time.
   for that work and runs nothing before it, as the workflow's owner. That
   package alone also reads a linked box's pages copied here, one peer's at a
   time, each with its last failed copy (`peerPages`, src/apps/peer-pages.ts),
-  so it can tell the customer whose page it is. And an
+  so it can tell the customer whose page it is, and puts a page of a linked
+  box in the public view as `<peer>/<app>` (`peerPages.show`) when the
+  customer's app declares its work: refused for a box with no link here and
+  for a name that is an app of this box no copy made. And an
   admin's app (`admin: true`, strut's or a package's) answers an admin
   alone: a page's call of one without `AppRef.admin` — a member holding
   its token — is refused before its grants (`is an admin's app`,
