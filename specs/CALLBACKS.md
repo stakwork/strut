@@ -374,6 +374,12 @@ how an app's page, which cannot be called, follows its jobs; a restart
 empties it and the next read says `reset: true`. `API.md` has the shape;
 `plans/live-feeds.md` the design.
 
+One kind is in the feed alone and never posted: `usage`, what an agent has
+spent so far, after each of its model calls — `id` `<runId>:<step path>`,
+`detail: { inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens,
+totalTokens }`, cumulative for that agent step, so the newest says
+everything. A run's whole spend, once it ends, is its summary's `totals`.
+
 ## 6. Proposals — what the run asked the person to approve
 
 A run whose agent has tools in `approve:` (`plans/proposals.md`) may have
