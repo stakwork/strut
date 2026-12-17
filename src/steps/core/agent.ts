@@ -1876,6 +1876,9 @@ const agentStep = defineStep({
     const bankedSteps: any[] = [];
     let bankedUsage = emptyUsage();
     let bankedCost = 0;
+    // The tokens spent so far, after each model call: the job's feed keeps
+    // them for a live card, and never posts them to its host (jobs.ts
+    // `FEED_ONLY_KINDS`).
     const notifyUsage = () => {
       const notify = (ctx?.services as { jobs?: { notify?: (job: string, u: Record<string, unknown>) => void } } | undefined)?.jobs?.notify;
       if (!ctx?.job || !notify) return;
