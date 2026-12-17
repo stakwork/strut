@@ -23,6 +23,7 @@ import { seedStrutDomain } from "./graph/schema-seed.js";
 import { testBackends } from "./graph/test-util.js";
 import { projectRun, runsThatRead } from "./graph/projector.js";
 import { parsePrd } from "../kit/src/folds/prd.js";
+import { readPlanFile } from "./graph/plans.js";
 import { runWorkflow } from "./runner.js";
 
 describe("concept files (pure)", () => {
@@ -278,6 +279,10 @@ describe("concept files (pure)", () => {
     const read = parsePrd(card!);
     assert.ok(read.ok, read.ok ? "" : read.problems.join("; "));
     assert.ok(plan.docs!.length < 6000, `Plan is read whole as a job's kind: ${plan.docs!.length}`);
+    // The items block's example is the same plan as the card's, about none of the cases: a cake plan
+    // there had the bakery case title its plans "Custom cake orders" (2026-12-17). It reads as a plan.
+    const block = readPlanFile(plan.docs!.match(/```\n(---\n[^]*?\n---)\n```/)?.[1] ?? "");
+    assert.deepEqual([block?.title, block?.items.map((i) => i.state)], [JSON.parse(card!).title, ["done", "planned", "later"]]);
     assert.match(plan.docs!, /The detail is in `plan\.md`\s+for whoever wants it/);
     // The review reads the item's work (its job, what it published), not the reply that hands it back: told
     // "finished and verified", the plan's job only edited its file (2026-11-22, a whole conversation).
