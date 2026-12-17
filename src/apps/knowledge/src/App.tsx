@@ -239,6 +239,13 @@ function Knowledge() {
     [narrow, applySelection],
   );
 
+  // Select without re-centring so boxes stay in their spots until manually moved.
+  const handleGraphSelect = useCallback((n: Picked) => pick(n, { keepCentre: true }), [pick]);
+  const handleGraphDeselect = useCallback(() => {
+    setSel(null);
+    setCard(false);
+  }, []);
+
   const navigateTo = useCallback(
     (next: { history: SelectionHistory<Picked>; item: Picked } | null) => {
       if (!next) return;
@@ -555,12 +562,8 @@ function Knowledge() {
         selected={sel?.ref_id ?? null}
         height={Math.max(320, graphH)}
         className="rounded-none border-0"
-        // Select without re-centring so boxes stay in their spots until manually moved.
-        onSelect={(n) => pick(n, { keepCentre: true })}
-        onDeselect={() => {
-          setSel(null);
-          setCard(false);
-        }}
+        onSelect={handleGraphSelect}
+        onDeselect={handleGraphDeselect}
       />
     );
   }
