@@ -97,6 +97,34 @@ export function matchEdgeTypes(edgeTypes: readonly OntologyEdgeType[], query: st
     .map((s) => s.item);
 }
 
+/** Extract an optional inline `type:<NodeType>` filter from a sidebar search query when it matches a known type. */
+export function parseSearchQuery(
+  raw: string,
+  types: readonly OntologyType[],
+): { keyword: string; type: string | null } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { keyword: "", type: null };
+  const byName = new Map<string, string>();
+  for (const t of types) {
+    byName.set(t.type.toLowerCase(), t.type);
+    byName.set(typePlural(t.type).toLowerCase(), t.type);
+  }
+  const tokens = trimmed.split(/\s+/);
+  let matchedType: string | null = null;
+  const rest: string[] = [];
+  for (const tok of tokens) {
+    if (!matchedType && tok.toLowerCase().startsWith("type:") && tok.length > 5) {
+      const candidate = byName.get(tok.slice(5).toLowerCase());
+      if (candidate) {
+        matchedType = candidate;
+        continue;
+      }
+    }
+    rest.push(tok);
+  }
+  return { keyword: rest.join(" "), type: matchedType };
+}
+
 /** A schema's description as a reader should see it: an attribute spec (`?string`) or a seeder's note is none. */
 export function typeDescription(d: string | undefined): string {
   const t = (d ?? "").trim();

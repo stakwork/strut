@@ -33,7 +33,7 @@ import {
   updateHistoryItem,
   visibleTrail,
 } from "./knowledge/src/lib/history.js";
-import { groupEdgeTypes, groupLinks, isSystemType, linkLabel, matchEdgeTypes, matchNodeTypes, orderTypes, textOf, typeDescription, typePlural } from "./knowledge/src/lib/ontology.js";
+import { groupEdgeTypes, groupLinks, isSystemType, linkLabel, matchEdgeTypes, matchNodeTypes, orderTypes, parseSearchQuery, textOf, typeDescription, typePlural } from "./knowledge/src/lib/ontology.js";
 import {
   buildRawOntology,
   edgesForSchema,
@@ -287,6 +287,13 @@ describe("strut/knowledge: the ontology and a node's links", () => {
     assert.deepEqual(matchEdgeTypes(edgeTypes, "call").map((e) => e.edge_type), ["CALLED_BY", "CALLS", "HAS_CALL"]);
     assert.deepEqual(matchEdgeTypes(edgeTypes, "parent of").map((e) => e.edge_type), ["PARENT_OF"]);
     assert.deepEqual(matchEdgeTypes(edgeTypes, ""), []);
+
+    // Inline type:<NodeType> parsing extracts known singular/plural types and leaves unknown tokens intact.
+    assert.deepEqual(parseSearchQuery("type:Concept workflow", types), { keyword: "workflow", type: "Concept" });
+    assert.deepEqual(parseSearchQuery("meeting type:people notes", types), { keyword: "meeting notes", type: "Person" });
+    assert.deepEqual(parseSearchQuery("type:Concept", types), { keyword: "", type: "Concept" });
+    assert.deepEqual(parseSearchQuery("type:Unknown foo", types), { keyword: "type:Unknown foo", type: null });
+    assert.deepEqual(parseSearchQuery("  call  ", types), { keyword: "call", type: null });
   });
 });
 

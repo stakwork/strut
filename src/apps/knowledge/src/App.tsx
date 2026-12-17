@@ -11,7 +11,7 @@
 // every pick is reported back so the host's address bar follows it. Narrow
 // (a phone, a side panel), the sidebar and the graph take the page in turn.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ArrowLeft, ArrowRight, ChevronRight, History, Loader2, Moon, Network, PanelLeftClose, PanelLeftOpen, Plus, Search } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowRight, ChevronRight, History, Loader2, Moon, Network, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from "lucide-react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
 import { ConceptNodeIcon, edgeColor, MermaidDiagrams, NodeGraph, readableLabel } from "strut/views";
 import { Input } from "@/components/ui/input";
@@ -32,7 +32,7 @@ import {
   visibleTrail,
   type SelectionHistory,
 } from "./lib/history";
-import { isSystemType, matchEdgeTypes, matchNodeTypes, typePlural } from "./lib/ontology";
+import { isSystemType, matchEdgeTypes, matchNodeTypes, parseSearchQuery, typePlural } from "./lib/ontology";
 import { Tree } from "./components/Tree";
 import { TypeList } from "./components/TypeList";
 import { TypesMenu } from "./components/TypesMenu";
@@ -135,25 +135,33 @@ function Knowledge() {
   useEffect(() => setRailOpen(!narrow), [narrow]);
 
   const [text, setText] = useState("");
+  const [searchType, setSearchType] = useState<string | null>(null);
   const typed = useTyped(text);
-  const search = useSearch(typed);
-  const searching = typed.length > 1;
-  const [only, setOnly] = useState<string | null>(null);
+  const parsedSearch = useMemo(() => parseSearchQuery(typed, types), [typed, types]);
+  const searchKeyword = parsedSearch.keyword;
+  const activeSearchType = searchType ?? parsedSearch.type;
+  const search = useSearch(searchKeyword, { type: activeSearchType ?? undefined });
+  const searching = searchKeyword.length > 1;
   const [openSearchType, setOpenSearchType] = useState<string | null>(null);
   const [openSearchEdge, setOpenSearchEdge] = useState<string | null>(null);
   useEffect(() => {
-    setOnly(null);
     setOpenSearchType(null);
     setOpenSearchEdge(null);
-  }, [typed]);
-  const matchedNodeTypes = useMemo(() => (searching ? matchNodeTypes(types, typed) : []), [searching, types, typed]);
-  const matchedEdgeTypes = useMemo(() => (searching ? matchEdgeTypes(edgeTypes, typed) : []), [searching, edgeTypes, typed]);
-  const hits = useMemo(() => (search.data ?? []).filter((h) => !only || h.node_type === only), [search.data, only]);
+  }, [searchKeyword, activeSearchType]);
+  const matchedNodeTypes = useMemo(() => (searching && !activeSearchType ? matchNodeTypes(types, searchKeyword) : []), [searching, activeSearchType, types, searchKeyword]);
+  const matchedEdgeTypes = useMemo(() => (searching && !activeSearchType ? matchEdgeTypes(edgeTypes, searchKeyword) : []), [searching, activeSearchType, edgeTypes, searchKeyword]);
+  const hits = search.data ?? [];
   const hitTypes = useMemo(() => {
+    if (activeSearchType) return [];
     const m = new Map<string, number>();
     for (const h of search.data ?? []) m.set(h.node_type, (m.get(h.node_type) ?? 0) + 1);
     return [...m.entries()].sort((a, b) => b[1] - a[1]);
-  }, [search.data]);
+  }, [search.data, activeSearchType]);
+
+  const clearSearchType = useCallback(() => {
+    setSearchType(null);
+    if (parsedSearch.type) setText(parsedSearch.keyword);
+  }, [parsedSearch]);
 
   /** The picked node (in the card) and the node the graph is drawn round: every pick, a tap on the graph too, moves both. */
   const [sel, setSel] = useState<Picked | null>(null);
@@ -321,10 +329,64 @@ function Knowledge() {
           <PanelLeftClose className="size-4" />
         </button>
       </header>
-      <div className="relative shrink-0 border-b p-3">
-        <Search className="absolute left-5 top-5 size-4 text-muted-foreground" />
-        <Input className="pl-8" value={text} onChange={(e) => setText(e.target.value)} placeholder="Search people, docs, concepts…" aria-label="Search everything" />
-        {search.isFetching && <Loader2 className="absolute right-5 top-5 size-4 animate-spin text-muted-foreground" />}
+      <div className="shrink-0 space-y-2 border-b p-3">
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
+          <Input
+            className="pl-8 pr-8"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder={activeSearchType ? `Search ${typePlural(activeSearchType).toLowerCase()}…` : "Search people, docs, concepts…"}
+            aria-label="Search everything"
+          />
+          {search.isFetching ? (
+            <Loader2 className="pointer-events-none absolute right-2.5 top-2.5 size-4 animate-spin text-muted-foreground" />
+          ) : text ? (
+            <button
+              type="button"
+              onClick={() => setText("")}
+              aria-label="Clear search"
+              className="absolute right-2 top-2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+              data-testid="clear-search-text"
+            >
+              <X className="size-3.5" />
+            </button>
+          ) : null}
+        </div>
+        {types.length > 0 && (
+          <div className="flex items-center gap-1.5">
+            {activeSearchType && <Dot type={activeSearchType} />}
+            <select
+              value={activeSearchType ?? ""}
+              onChange={(e) => {
+                const next = e.target.value || null;
+                setSearchType(next);
+                if (!next && parsedSearch.type) setText(parsedSearch.keyword);
+              }}
+              aria-label="Filter by node type"
+              data-testid="search-type-filter"
+              className="flex h-7 min-w-0 flex-1 rounded-md border border-input bg-background px-2 text-xs text-foreground shadow-xs focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              <option value="">All node types</option>
+              {types.map((t) => (
+                <option key={t.type} value={t.type}>
+                  {typePlural(t.type)} ({t.count.toLocaleString()})
+                </option>
+              ))}
+            </select>
+            {activeSearchType && (
+              <button
+                type="button"
+                onClick={clearSearchType}
+                aria-label="Clear node type filter"
+                className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+                data-testid="clear-search-type"
+              >
+                <X className="size-3.5" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto">
         {searching ? (
@@ -425,26 +487,67 @@ function Knowledge() {
                 </div>
               )}
               {search.isError && <p className="px-2 text-sm text-muted-foreground">Couldn't search the graph.</p>}
-              {hitTypes.length > 1 && (
-                <div className="flex flex-wrap gap-1.5 px-1 pt-1">
-                  <button type="button" onClick={() => setOnly(null)} className={cn("rounded-md border px-2 py-0.5 text-xs", !only && "border-primary/50 bg-primary/10")}>
-                    All <span className="tabular-nums text-muted-foreground">{search.data?.length ?? 0}</span>
+              {activeSearchType ? (
+                <div className="flex flex-wrap items-center gap-1.5 px-1 pt-1">
+                  <button type="button" onClick={clearSearchType} className="rounded-md border px-2 py-0.5 text-xs text-muted-foreground hover:text-foreground">
+                    All types
                   </button>
-                  {hitTypes.map(([t, c]) => (
-                    <button key={t} type="button" onClick={() => setOnly(only === t ? null : t)} className={cn("inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs", only === t && "border-primary/50 bg-primary/10")}>
-                      <Dot type={t} />
-                      {t} <span className="tabular-nums text-muted-foreground">{c}</span>
-                    </button>
-                  ))}
+                  <span className="inline-flex items-center gap-1.5 rounded-md border border-primary/50 bg-primary/10 px-2 py-0.5 text-xs" data-testid="active-search-type">
+                    <Dot type={activeSearchType} />
+                    {activeSearchType} {search.data && <span className="tabular-nums text-muted-foreground">{hits.length}</span>}
+                  </span>
                 </div>
+              ) : (
+                hitTypes.length > 1 && (
+                  <div className="flex flex-wrap gap-1.5 px-1 pt-1">
+                    <button type="button" onClick={clearSearchType} className="rounded-md border border-primary/50 bg-primary/10 px-2 py-0.5 text-xs">
+                      All <span className="tabular-nums text-muted-foreground">{search.data?.length ?? 0}</span>
+                    </button>
+                    {hitTypes.map(([t, c]) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setSearchType(t)}
+                        className="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs hover:bg-muted/60"
+                        data-testid={`search-hit-type-${t}`}
+                      >
+                        <Dot type={t} />
+                        {t} <span className="tabular-nums text-muted-foreground">{c}</span>
+                      </button>
+                    ))}
+                  </div>
+                )
               )}
               {search.data && !matchedNodeTypes.length && !matchedEdgeTypes.length && !hits.length && (
-                <p className="px-2 text-sm text-muted-foreground">Nothing matches “{typed}”.</p>
+                <p className="px-2 text-sm text-muted-foreground">
+                  {activeSearchType ? `Nothing in ${typePlural(activeSearchType).toLowerCase()} matches “${searchKeyword}”.` : `Nothing matches “${searchKeyword}”.`}
+                </p>
               )}
               {hits.map((h) => (
-                <NodeRow key={h.ref_id} node={h} selected={sel?.ref_id === h.ref_id} onSelect={(n) => pick(n)} />
+                <NodeRow key={h.ref_id} node={h} selected={sel?.ref_id === h.ref_id} onSelect={(n) => pick(n)} showType={!activeSearchType} />
               ))}
             </div>
+          </div>
+        ) : activeSearchType ? (
+          <div className="py-2" data-testid="filtered-type-browse">
+            <div className="flex items-center gap-2 px-4 pb-1 pt-1">
+              <Dot type={activeSearchType} />
+              <span className="flex-1 truncate text-xs font-medium uppercase tracking-wide text-muted-foreground">{typePlural(activeSearchType)}</span>
+            </div>
+            {activeSearchType === TREE_TYPE && tree ? (
+              <div className="pl-3">
+                <Tree
+                  tree={tree}
+                  open={open}
+                  onToggle={toggleRow}
+                  selectedKey={selKey}
+                  onPath={onPath}
+                  onSelect={(r) => pick({ ref_id: r.id, node_type: TREE_TYPE, name: tree.nodes[r.id]!.name })}
+                />
+              </div>
+            ) : (
+              <TypeList type={activeSearchType} selected={sel?.ref_id ?? null} onSelect={(n) => pick(n)} />
+            )}
           </div>
         ) : (
           <nav className="py-2" aria-label="Ontology" data-testid="ontology">
