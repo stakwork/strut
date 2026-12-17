@@ -152,7 +152,7 @@ export const NEO4J_DIALECT: Dialect = {
   project: (alias, fields) => `{${fields.map((f) => `${q(f)}: ${projected(alias, f)}`).join(", ")}}`,
 };
 
-const txOf = (mtx: ManagedTransaction): GraphTx => ({ run: (cypher, params = {}) => txRows(mtx, cypher, params) });
+const txOf = (mtx: ManagedTransaction, bolt: Bolt): GraphTx => ({ run: (cypher, params = {}) => txRows(mtx, cypher, params, bolt) });
 
 export class Neo4jEngine implements GraphEngine {
   readonly kind = "neo4j" as const;
@@ -178,7 +178,7 @@ export class Neo4jEngine implements GraphEngine {
   /** A managed write transaction — retried by the driver on transient
    *  errors, so `fn` may run more than once. */
   tx<T>(fn: (tx: GraphTx) => Promise<T>): Promise<T> {
-    return this.bolt.write((mtx) => fn(txOf(mtx)));
+    return this.bolt.write((mtx) => fn(txOf(mtx, this.bolt)));
   }
 }
 

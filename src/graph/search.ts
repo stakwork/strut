@@ -1618,7 +1618,7 @@ export class Neo4jReader implements GraphReader {
   }
 
   private rows(tx: ManagedTransaction | undefined, cypher: string, params: Record<string, unknown> = {}): Promise<Row[]> {
-    return tx ? txRows(tx, cypher, params) : this.bolt.run(cypher, params);
+    return tx ? txRows(tx, cypher, params, this.bolt) : this.bolt.run(cypher, params);
   }
 }
 

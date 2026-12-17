@@ -1030,7 +1030,8 @@ in place of `runsAs`. `enabled` covers every person's runs.
 `STRUT_WORKSPACE_BACKEND`), `path` the LadybugDB file on `ladybug`, `drain`
 present while draining (`{ since, reason, until?, idle }`, §8.1); without
 the key, `{ ok: true }` and nothing else — the one route a keyless probe may
-call.
+call. `GET /health/pulse` (behind the gate) is the box's health every
+second (§8.3).
 
 ### 8.1 Drain — a quiet moment to restart (`src/drain.ts`)
 
@@ -1128,6 +1129,55 @@ One (actor, name) refreshes one at a time. Readers that come during a
 refresh wait for its answer, so two runs never spend one refresh token.
 Without `CONNECT_URL` and `CONNECT_TOKEN`, a value is handed over as it
 is. A plain `{ value }` drops any expiry and refresh token kept before.
+
+### 8.3 Pulse — the box's health every second (`src/pulse.ts`)
+
+`GET /health/pulse?since=<ms>` → `{ samples: PulseSample[] }`, oldest first:
+one sample a second, the last 10 minutes, kept in memory (a restart starts
+it empty). `since` (epoch ms) keeps only the samples after it, so a poller
+asks with the last `at` it saw; anything but a number is 400. Behind the
+gate like every route but `/health`: the key, a person's session, or a
+peer's credential. A sample (`PulseSample`; times in ms, sizes in bytes):
+
+```json
+{ "at": 1797525020319,
+  "loop": { "p50": 0.1, "p99": 3.2, "max": 12.4 },
+  "memory": { "heapUsed": 182000000, "heapLimit": 4345298944, "rss": 412000000, "gcMs": 1.8 },
+  "cpu": 23.5,
+  "http": { "inFlight": 4, "done": { "2xx": 51, "4xx": 2 }, "p95": 140 },
+  "runs": { "inFlight": 3, "public": 1, "publicMax": 10, "wakesPending": 0 },
+  "waits": { "ladybug-writes": { "count": 6, "ms": 210, "max": 80 } },
+  "graph": { "count": 120, "ms": 640,
+    "queries": [{ "query": "MATCH (n:Node {key: $k}) RETURN n.title", "count": 40, "ms": 300, "max": 22, "readsEvery": true }],
+    "slowest": [{ "query": "MATCH (n:Node {key: $k}) RETURN n.title", "ms": 22, "plan": ["RESULT_COLLECTOR", "PROJECTION", "FILTER", "SCAN_NODE_TABLE"], "readsEvery": true }] },
+  "refused": { "address.requests": 3 },
+  "models": { "inFlight": 2, "done": 5, "p95": 4100 },
+  "disk": { "free": 51000000000 } }
+```
+
+- `loop`: event-loop delay beyond its 10 ms timer; `cpu`: % of one core.
+- `http`: requests in flight at the second's end, those that ended in it
+  by status class, and their p95.
+- `runs`: runs in flight (paused ones not counted); public runs in flight
+  against their limit (`STRUT_PUBLIC_RUNS_MAX`: past it a launch is
+  refused, counted in `refused["public-runs.full"]`); conversations with a
+  wake waiting for their turn.
+- `waits`: per named queue, how many waited 1 ms or more, how long in all,
+  the longest — `package-writes`, `projector`, `public-runs`,
+  `public-tools`, `wake`, `ladybug-writes`.
+- `graph`: every statement on either backend, grouped by its Cypher with
+  literal values stripped: the 10 that took longest in the second, and
+  the 3 slowest statements in full. One over 200 ms is EXPLAINed once (on
+  a LadybugDB file, reads only), and `plan` lists its operators top down;
+  `readsEvery` marks a plan that scans a whole label (`NodeByLabelScan`,
+  `AllNodesScan`, `SCAN_NODE_TABLE`).
+- `refused`: budget refusals by kind — `address.requests`,
+  `address.launches`, `address.calls`, `file-link.requests`, `person.day`,
+  `public-runs.full`, `public-tools.full`, `public-tools.address`,
+  `item.day`.
+- `models`: model calls in flight, ended in the second, and their p95
+  (a stream until its last part).
+- `disk.free`: free bytes under the data dir (`null` until first read).
 
 ## 9. Agent sessions
 

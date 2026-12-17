@@ -55,6 +55,7 @@ import { JOB_WORKFLOWS, withLock } from "./jobs.js";
 import { peerIdProblem } from "./peers.js";
 import { encodeId, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
 import type { RunStore } from "./store.js";
+import { waited } from "./pulse.js";
 
 export const WAKE_SILENT = "[silent]";
 /** The job's reply as the prompt carries it, at most. */
@@ -368,6 +369,8 @@ export interface Wakes {
   kick(session: string): void;
   /** Launch what a dead process left waiting (boot). */
   reconcile(): Promise<void>;
+  /** Conversations with ends queued, waiting for their turn (src/pulse.ts). */
+  waiting(): number;
 }
 
 export function createWakes(deps: WakeDeps): Wakes {
@@ -375,6 +378,9 @@ export function createWakes(deps: WakeDeps): Wakes {
   /** Sessions whose file holds something queued or in flight. */
   const pending = new Set<string>();
   const retrying = new Set<string>();
+  /** Since when each session has had ends queued: how long its wake waited
+   *  for the session, said to the pulse once they go (src/pulse.ts). */
+  const waitingSince = new Map<string, number>();
 
   const read = async (session: string): Promise<WakeFile> => {
     try {
@@ -391,6 +397,13 @@ export function createWakes(deps: WakeDeps): Wakes {
     await rename(`${file}.tmp`, file);
     if (f.queued.length || f.turn) pending.add(f.session);
     else pending.delete(f.session);
+    const since = waitingSince.get(f.session);
+    if (f.queued.length) {
+      if (since === undefined) waitingSince.set(f.session, performance.now());
+    } else if (since !== undefined) {
+      waitingSince.delete(f.session);
+      waited("wake", performance.now() - since);
+    }
   };
   const startOf = async (workflow: string, runId: string): Promise<RunEvent | undefined> =>
     (await deps.store.getRunEvents(workflow, runId).catch(() => [])).find((e) => e.type === "run.start");
@@ -565,6 +578,7 @@ export function createWakes(deps: WakeDeps): Wakes {
     kick(session) {
       if (pending.has(session)) go(session);
     },
+    waiting: () => waitingSince.size,
     async reconcile() {
       let names: string[];
       try {
