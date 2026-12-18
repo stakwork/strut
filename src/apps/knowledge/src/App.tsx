@@ -53,6 +53,8 @@ import "./styles.css";
 const NARROW = 768;
 /** The trail keeps this many steps. */
 const TRAIL = 8;
+/** Bookkeeping edges hidden by default on the graph, with per-node count indicators to toggle them. */
+const DEFAULT_HIDDEN_EDGE_TYPES = ["ACCESSED", "ACCESSED_BY", "IN_RUN"] as const;
 
 function useNarrow() {
   const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < NARROW);
@@ -728,6 +730,7 @@ function Knowledge() {
       <NodeGraph
         refId={centre}
         hiddenTypes={hidden}
+        defaultHiddenEdgeTypes={DEFAULT_HIDDEN_EDGE_TYPES}
         selected={sel?.ref_id ?? null}
         height={Math.max(320, graphH)}
         className="rounded-none border-0"
