@@ -263,12 +263,24 @@ the `sideEffects` and `type` rules, and that the recorded versions are
   that frames the page is asked to (`strut:open`, strut `specs/API.md`
   §14.3); `{ open: "tab" }` (`&open=tab`) opens it as the page of a new
   browser tab, the one the person is on left as it is.
+- **`src/worker-gate.ts`** — THE WORKER GATE, around every app: in a page
+  whose `app.yaml` names a `worker:` package, once its viewer is signed in
+  (a member's page always is; a visitor once `useVisitor()` has an actor), it
+  asks `<package>/me` as `useWorker()` does, with the page's invite. When none
+  of the page's work is theirs to take (`types` naming this page as their
+  `app`, or naming none) and nothing of it is in hand (`holding`, work saved
+  as it goes, an answer waiting on its check or sent back), the page shows a
+  standard screen in the app's place, "Not open to you yet" with Check again;
+  suspended or banned, "No work for you here". Before sign-in, and when
+  `me` fails, the app shows. A page that shows its own screen for this
+  (strut/views' `WorkerPage`) calls `useOwnAccessScreen()`, and the gate
+  stands down. `noWorkHere(me, page)` is the rule.
 - **`src/bootstrap.ts`** (`@strut/kit/bootstrap`) — §2.4: connects the MCP Apps
   client (`@modelcontextprotocol/ext-apps`, never a hand-rolled postMessage),
   which sends `ui/initialize`; applies the host context to the document; reads
   the file token off `<meta name="strut-app-token">` (written by the file route
   as the document is served, never at build); mounts
-  `<StrutProvider><ErrorBoundary><App/></ErrorBoundary></StrutProvider>`;
+  `<StrutProvider><ErrorBoundary><WorkerGate><App/></WorkerGate></ErrorBoundary></StrutProvider>`;
   reports its size (`ui/notifications/size-changed`); turns render failures and
   `window.onerror` into `app/report-error { message, stack?, componentStack? }`,
   once per distinct error. First, when its module is evaluated (before the

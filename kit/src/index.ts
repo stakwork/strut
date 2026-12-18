@@ -19,6 +19,7 @@ export * from "./wallet/index.js";
 export { useChannel, newChannel, type UseChannel, type UseChannelOptions } from "./channel-hooks.js";
 export * from "./channels/index.js";
 export { useVisitor, useAccountWidget, type UseVisitor, type UseAccountWidget } from "./visitor-hooks.js";
+export { WorkerGate, useOwnAccessScreen, noWorkHere } from "./worker-gate.js";
 export * from "./visitor/index.js";
 export { useCamera, type UseCamera } from "./camera-hooks.js";
 export * from "./camera/index.js";
