@@ -28,7 +28,7 @@ import { randomUUID } from "node:crypto";
 import type { ManagedTransaction } from "neo4j-driver";
 import { Bolt, int, txRows, type Row } from "./bolt.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
-import { EDGE_LIVE, NODE_LIVE } from "./deletion.js";
+import { EDGE_LIVE, NODE_LIVE, SCHEMA_LIVE } from "./deletion.js";
 import { typeLabelOf } from "./edge-writer.js";
 import { renderVectorField, type Embedder } from "./node-writer.js";
 import { fromNeo4j } from "./neo4j-engine.js";
@@ -1512,7 +1512,7 @@ export class Neo4jReader implements GraphReader {
    */
   async listSchemas(opts: { domains?: string[]; includeDeleted?: boolean } = {}): Promise<{ schemas: SchemaEnvelope[]; edges: OntologyEdge[] }> {
     const rows = await this.bolt.run(
-      `MATCH (n:Schema) ${opts.includeDeleted ? "" : "WHERE (n.is_deleted IS NULL OR n.is_deleted = false)"}
+      `MATCH (n:Schema) ${opts.includeDeleted ? "" : `WHERE ${SCHEMA_LIVE("n")}`}
        OPTIONAL MATCH path = (n)-[:CHILD_OF*1..]->(ancestor:Schema)
        OPTIONAL MATCH (n)-[r]->(m:Schema)
        ${opts.includeDeleted ? "" : "WHERE r IS NULL OR (r.is_deleted IS NULL OR r.is_deleted = false)"}
@@ -1618,7 +1618,7 @@ export class Neo4jReader implements GraphReader {
   }
 
   private rows(tx: ManagedTransaction | undefined, cypher: string, params: Record<string, unknown> = {}): Promise<Row[]> {
-    return tx ? txRows(tx, cypher, params) : this.bolt.run(cypher, params);
+    return tx ? txRows(tx, cypher, params, this.bolt) : this.bolt.run(cypher, params);
   }
 }
 

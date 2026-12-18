@@ -139,12 +139,13 @@ export default defineStep({
       console.log(`[context/concept] no "${cfg.name}" page: ${typeof page === "string" ? page : "not found"}`);
       return { text: "" };
     }
+    const children = page.children ?? [];
     const text = renderConceptSection(
       {
         name: page.name ?? cfg.name,
         ...(typeof page.properties?.docs === "string" ? { docs: page.properties.docs } : {}),
         ...(page.paths?.length ? { paths: page.paths } : {}),
-        children: (page.children ?? []).map((c) => ({
+        children: children.map((c) => ({
           name: c.name,
           ...(c.description ? { description: c.description } : {}),
           ...(c.children?.length ? { children: c.children } : {}),
@@ -156,6 +157,6 @@ export default defineStep({
       { docs: cfg.docs, frame: cfg.frame, max: cfg.max },
     );
     // The page it was asked for, as graph/graph-get reported it — never the children.
-    return withAccessedNodes({ text }, accessedNodesOf(out) ?? []);
+    return withAccessedNodes({ text, ...(children.length ? { listed: children.length } : {}) }, accessedNodesOf(out) ?? []);
   },
 });

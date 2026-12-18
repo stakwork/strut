@@ -1,0 +1,31 @@
+{
+  "v": 1,
+  "title": "Custom cake orders",
+  "why": "You take cake orders by phone and messages, and details get lost: a flavour misheard, a pickup day written on the wrong page, a name spelled three ways. Customers should order on your website instead, choosing from what you really make, and you should hear about each order straight away on your phone. Regulars should not have to type everything again, and you should see the whole week before you buy ingredients.",
+  "requirements": [
+    { "id": "r1", "text": "Customers order a cake on your website", "status": "proposed" },
+    { "id": "r2", "text": "You get a text within a minute of each order", "status": "proposed" },
+    { "id": "r3", "text": "Customers can't pick a day you can't make", "status": "proposed" },
+    { "id": "r4", "text": "Customers get an email confirming their order", "status": "proposed" },
+    { "id": "r5", "text": "You see every upcoming order in one place", "status": "proposed" },
+    { "id": "r6", "text": "Regulars order again without retyping", "status": "proposed" },
+    { "id": "r7", "text": "You print the week's ingredients list", "status": "proposed" },
+    { "id": "r8", "text": "Customers can add a photo of what they want", "status": "proposed" }
+  ],
+  "decisions": [
+    {
+      "id": "d1",
+      "question": "Do customers pay when they order?",
+      "reversible": true,
+      "options": [
+        { "id": "a", "text": "They pay at pickup", "pros": ["Ready soonest", "Nothing to set up"], "cons": ["Some won't show up"] },
+        { "id": "b", "text": "A deposit when ordering", "pros": ["Fewer no-shows"], "cons": ["A payment account, small fees"] },
+        { "id": "c", "text": "Full price up front", "pros": ["No chasing payment"], "cons": ["Fees on every cake"] }
+      ],
+      "suggested": "a",
+      "chosen": null
+    }
+  ],
+  "questions": [],
+  "out": ["Delivery"]
+}

@@ -3,15 +3,16 @@
 // Send — Stop while a turn runs. Enter sends; Shift+Enter is a new line. Its
 // text is each chat's own draft, kept until it is sent (`useDraft`); files
 // are not kept. A chat opened puts the focus in it, except on a touch screen.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Check, ChevronDown, FileText, Loader2, Lock, Paperclip, Square, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
-import { EFFORTS, agentPick, detectSlash, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type SlashTrigger } from "../lib/chat";
+import { EFFORTS, agentPick, detectSlash, effortLockedTooltip, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type SlashTrigger } from "../lib/chat";
 import { isImageMediaType } from "../lib/attachments";
 import { ConceptNodeIcon } from "strut/views";
-import { useAgentModels, useAgents, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
+import { useAgentModels, useAgents, useClock, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
 import type { AgentModelList } from "../lib/types";
 import { ImageThumbnail } from "./Attachments";
 import { IconButton } from "./bits";
@@ -54,12 +55,18 @@ export interface ComposerProps {
   disabled?: boolean;
   sending?: boolean;
   /** The conversation's effort; no `onChange` while it is held. */
-  effort?: { value: string; onChange?: (v: string) => void };
+  effort?: { value: string; onChange?: (v: string) => void; cacheExpiresAt?: string };
   /** The conversation has started: its coding agent, when it has one. */
   started?: { agent?: string } | null;
+  /** Visual presentation: elevated centered composer on empty New chat, or
+   *  compact bottom dock in a thread. */
+  variant?: "centered" | "docked";
+  /** Direction popovers and the "/" menu open: downward when centered, upward
+   *  when docked at the bottom. */
+  popoverSide?: "top" | "bottom";
 }
 
-export function Composer({ placeholder, draft, focusKey, onSend, running, restore, disabled, sending, effort, started = null }: ComposerProps) {
+export function Composer({ placeholder, draft, focusKey, onSend, running, restore, disabled, sending, effort, started = null, variant = "docked", popoverSide = "top" }: ComposerProps) {
   const [text, setText] = useDraft(draft);
   const [files, setFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -152,10 +159,14 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
   const send = async () => {
     const t = text.trim();
     if ((!t && files.length === 0) || disabled || sending || running) return;
-    if (await onSend(t, files, model)) {
-      setText("");
-      setFiles([]);
-      setSlash(null);
+    const prevText = text;
+    const prevFiles = files;
+    setText("");
+    setFiles([]);
+    setSlash(null);
+    if (!(await onSend(t, prevFiles, model))) {
+      setText(prevText);
+      setFiles(prevFiles);
     }
   };
 
@@ -178,11 +189,10 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
     setSlash(null);
   }, [draft]);
 
-  useEffect(() => {
-    if (!focusKey || touchScreen()) return;
-    const frame = requestAnimationFrame(() => focusEnd(area.current));
-    return () => cancelAnimationFrame(frame);
-  }, [focusKey]);
+  useLayoutEffect(() => {
+    if (!focusKey || disabled || touchScreen()) return;
+    focusEnd(area.current);
+  }, [focusKey, disabled]);
 
   const appliedRestore = useRef<string | null>(null);
   useEffect(() => {
@@ -197,22 +207,26 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
 
   return (
     <div
-      className={cn(
-        "relative rounded-xl border bg-background shadow-sm focus-within:ring-1 focus-within:ring-ring",
-        lit && "border-primary ring-2 ring-primary",
-      )}
-      data-dragging={lit || undefined}
+      className="jamie-composer relative"
+      data-variant={variant}
+      data-dragging={lit ? "true" : undefined}
     >
       {lit && (
         <div
-          className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-primary/10 text-sm font-medium text-primary"
+          className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-[inherit] border-2 border-dashed border-primary bg-primary/10 text-sm font-medium text-primary"
           data-testid="drop-zone"
         >
           Drop files to attach
         </div>
       )}
       {slash && (
-        <div className="absolute inset-x-0 bottom-full z-20 mb-1 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md" data-testid="slash-menu">
+        <div
+          className={cn(
+            "absolute inset-x-0 z-20 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md",
+            popoverSide === "bottom" ? "top-full mt-1" : "bottom-full mb-1",
+          )}
+          data-testid="slash-menu"
+        >
           {concepts.isPending ? (
             <p className="px-3 py-2 text-xs text-muted-foreground">Looking…</p>
           ) : concepts.isError ? (
@@ -292,9 +306,9 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
             void send();
           }
         }}
-        className="block max-h-52 min-h-10 w-full resize-none bg-transparent px-3 py-2.5 text-base outline-none md:text-sm [field-sizing:content] placeholder:text-muted-foreground/70"
+        className="jamie-composer-textarea block max-h-52 min-h-10 w-full resize-none bg-transparent px-3.5 py-2.5 text-base outline-none md:text-sm [field-sizing:content] placeholder:text-muted-foreground/70"
       />
-      <div className="flex min-w-0 items-center gap-1 px-2 pb-2">
+      <div className={cn("flex min-w-0 items-center gap-1 pb-2", variant === "centered" ? "px-3 pb-2.5" : "px-2.5 pb-2")}>
         <input
           ref={picker}
           type="file"
@@ -316,9 +330,11 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
         >
           <Paperclip />
         </IconButton>
-        <ModelPicker value={model} onChange={setModel} started={started} agentModels={agentModels} onOpen={setPicking} />
+        <ModelPicker value={model} onChange={setModel} started={started} agentModels={agentModels} onOpen={setPicking} side={popoverSide} />
         {/* A coding agent thinks as it is set to: strut's effort never reaches it. */}
-        {effort && !started?.agent && !pickedAgent(model) && <EffortPicker value={effort.value} onChange={effort.onChange} />}
+        {effort && !started?.agent && !pickedAgent(model) && (
+          <EffortPicker value={effort.value} onChange={effort.onChange} side={popoverSide} {...(effort.cacheExpiresAt ? { cacheExpiresAt: effort.cacheExpiresAt } : {})} />
+        )}
         {fileError && <span className="truncate text-xs text-amber-700 dark:text-amber-300">{fileError}</span>}
         <div className="ml-auto shrink-0">
           {running ? (
@@ -376,12 +392,14 @@ function ModelPicker({
   started,
   agentModels,
   onOpen,
+  side = "top",
 }: {
   value: string;
   onChange: (v: string) => void;
   started: { agent?: string } | null;
   agentModels: Record<string, AgentModelList | undefined>;
   onOpen: (open: boolean) => void;
+  side?: "top" | "bottom";
 }) {
   const [open, setOpen] = useState(false);
   const models = useModels();
@@ -408,7 +426,7 @@ function ModelPicker({
           <ChevronDown className="size-3 shrink-0" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" side="top" className="w-72 p-0">
+      <PopoverContent align="start" side={side} className="w-72 p-0">
         <Command>
           <CommandInput placeholder={coding ? "Search" : "Search models"} />
           <CommandList className="max-h-72">
@@ -451,16 +469,25 @@ function ModelPicker({
  *  (`useAppState`) for new conversations, held per conversation while its
  *  prompt cache is warm, and open again once that ran out. Without `onChange`
  *  the conversation holds one: shown, locked. */
-function EffortPicker({ value, onChange }: { value: string; onChange?: (v: string) => void }) {
+function EffortPicker({ value, onChange, cacheExpiresAt, side = "top" }: { value: string; onChange?: (v: string) => void; cacheExpiresAt?: string; side?: "top" | "bottom" }) {
   const [open, setOpen] = useState(false);
+  const now = useClock(!onChange ? cacheExpiresAt : undefined);
   const name = EFFORTS.find((e) => e.value === value)?.name ?? value;
   const chip = "flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground";
   if (!onChange) {
+    const tooltip = effortLockedTooltip(cacheExpiresAt, now);
     return (
-      <span data-testid="effort-chip" data-locked="" title="Effort is held while the conversation's prompt cache is warm" className={chip}>
-        <Lock className="size-3 shrink-0" />
-        <span>{name}</span>
-      </span>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <span data-testid="effort-chip" data-locked="" tabIndex={0} aria-label={tooltip} className={chip}>
+            <Lock className="size-3 shrink-0" />
+            <span>{name}</span>
+          </span>
+        </TooltipTrigger>
+        <TooltipContent side="top" sideOffset={6} className="tabular-nums">
+          {tooltip}
+        </TooltipContent>
+      </Tooltip>
     );
   }
   return (
@@ -471,7 +498,7 @@ function EffortPicker({ value, onChange }: { value: string; onChange?: (v: strin
           <ChevronDown className="size-3 shrink-0" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" side="top" className="w-44 p-1">
+      <PopoverContent align="start" side={side} className="w-44 p-1">
         {EFFORTS.map((e) => (
           <button
             key={e.value}

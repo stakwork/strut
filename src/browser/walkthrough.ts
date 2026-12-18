@@ -104,6 +104,13 @@ export class Recording {
     return { file, url, small: (await modelCopy(png)).small };
   }
 
+  /** A file of the play's own beside the manifest (`calls.json`): its served link. */
+  async addFile(name: string, text: string): Promise<string> {
+    await this.write(name, Buffer.from(text));
+    const rel = `${this.dir}/${name}`;
+    return this.sink.job ? jobFileUrl(this.sink.job.name, rel) : `/artifacts/${this.sink.runId}/${rel}`;
+  }
+
   /** The end: `done`, or `stopped` with what failed — marked on the last
    *  frame too, so the viewer shows the reason under the frame it is about. */
   async finish(failed: string[]): Promise<void> {

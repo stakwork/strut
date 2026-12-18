@@ -14,7 +14,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useHost, useUiBase } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { artifactShareUrl } from "../lib/artifacts";
-import { groupDeliverables, type ConversationDeliverable, type TraceRun } from "../lib/trace";
+import { groupDeliverables, type ConversationDeliverable, type ConversationTraceNode, type TraceRun } from "../lib/trace";
 import { ArtifactCard, artifactLook, ShareArtifactButton, type ArtifactIcon, type TurnRuns } from "./ArtifactCard";
 import { ConversationTrace } from "./ConversationTrace";
 import { IconButton } from "./bits";
@@ -31,8 +31,19 @@ export interface ConversationPanelProps {
   live: boolean;
   deliverables: readonly ConversationDeliverable[];
   runs: TurnRuns;
-  /** Every run of the conversation, oldest first (`conversationRuns`): the trace. */
+  /** Every run of the conversation, oldest first (`conversationRuns`): the trace count. */
   trace: readonly TraceRun[];
+  /** Causal conversation trace tree (`conversationTraceTree`): the redesigned Trace timeline. */
+  traceTree?: readonly ConversationTraceNode[];
+  /** Whether older turns exist before the currently loaded conversation window. */
+  hasOlder?: boolean;
+  /** True while an older page of conversation turns is loading. */
+  loadingOlder?: boolean;
+  /** Load the next older page of conversation turns. */
+  loadOlder?: () => void | Promise<void>;
+  /** Controlled Expanded View state (hides chat pane in Trace view). */
+  expanded?: boolean;
+  onExpandedChange?: (expanded: boolean) => void;
 }
 
 /** A deliverable's key in the panel: the same one the thread gives its card. */
@@ -63,8 +74,19 @@ export function ConversationPanel({
   deliverables,
   runs,
   trace,
+  traceTree,
+  hasOlder,
+  loadingOlder,
+  loadOlder,
+  expanded,
+  onExpandedChange,
 }: ConversationPanelProps) {
-  const [wide, setWide] = useState(false);
+  const [localWide, setLocalWide] = useState(false);
+  const wide = expanded !== undefined ? expanded : localWide;
+  const setWide = (next: boolean) => {
+    if (onExpandedChange) onExpandedChange(next);
+    else setLocalWide(next);
+  };
   const host = useHost();
   const uiBase = useUiBase();
   /** Open an entry: here, or the host's when its card hands it over (closing
@@ -113,7 +135,11 @@ export function ConversationPanel({
         />
       )}
       {!narrow && (
-        <IconButton label={wide ? "Standard width" : "Wider panel"} onClick={() => setWide((w) => !w)} className="size-7 [&_svg]:size-4">
+        <IconButton
+          label={view === "trace" ? (wide ? "Return to sidebar" : "Expanded view") : (wide ? "Standard width" : "Wider panel")}
+          onClick={() => setWide(!wide)}
+          className="size-7 [&_svg]:size-4"
+        >
           {wide ? <Minimize2 /> : <Maximize2 />}
         </IconButton>
       )}
@@ -190,7 +216,15 @@ export function ConversationPanel({
       </div>
     );
     body = view === "trace" ? (
-      <ConversationTrace runs={trace} live={live} />
+      <ConversationTrace
+        tree={traceTree ?? []}
+        live={live}
+        conversation={conversation}
+        hasOlder={hasOlder}
+        loadingOlder={loadingOlder}
+        loadOlder={loadOlder}
+        expanded={wide && !narrow}
+      />
     ) : (
       <div className="h-full overflow-y-auto px-2 pb-4" data-testid="panel-index">
         {entries.length === 0 && (
@@ -221,15 +255,18 @@ export function ConversationPanel({
       <aside
         aria-label={view === "trace" ? "Trace" : "Artifacts"}
         className={cn(
-          "flex min-h-0 flex-col border-l bg-background",
+          "flex min-h-0 flex-col bg-background",
           narrow
-            ? "absolute inset-y-0 right-0 z-30 w-[92%] max-w-xl shadow-xl"
-            : wide
-              ? "w-[min(58vw,780px)] shrink-0"
-              : "w-[min(44vw,520px)] shrink-0",
+            ? "absolute inset-y-0 right-0 z-30 w-[92%] max-w-xl border-l shadow-xl"
+            : wide && view === "trace"
+              ? "min-w-0 flex-1"
+              : wide
+                ? "w-[min(58vw,780px)] shrink-0 border-l"
+                : "w-[min(44vw,520px)] shrink-0 border-l",
         )}
         data-testid="conversation-panel"
         data-view={view}
+        data-expanded={wide ? "true" : "false"}
       >
         {header}
         <div className="min-h-0 flex-1 overflow-hidden">{body}</div>

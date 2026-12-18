@@ -193,7 +193,9 @@ describe("free public runs", () => {
     assert.equal(start.maxCostUsd, 2, "with no per-run cap, what is left of the day");
     const refused = await launch("spend", { input: { cost: 1 } });
     assert.equal(refused.status, 429);
-    assert.match(((await refused.json()) as { error: string }).error, /spent its daily cap \(\$5\.00\)/);
+    const refusedBody = (await refused.json()) as { error: string; budget?: string };
+    assert.match(refusedBody.error, /spent its daily cap \(\$5\.00\)/);
+    assert.equal(refusedBody.budget, "item.day");
     const after = Number(refused.headers.get("retry-after"));
     assert.ok(after > 0 && after <= 86_400, String(after));
     // Credentials are ignored: the key is not a way past the cap.
@@ -219,7 +221,9 @@ describe("free public runs", () => {
     assert.equal(direct[60], 429);
     const over = await launchFrom(strut, "::ffff:203.0.113.7", "192.0.2.1");
     assert.equal(over.status, 429, "the same client over IPv4-mapped IPv6");
-    assert.match(((await over.json()) as { error: string }).error, /too many launches: 60 a minute/);
+    const overBody = (await over.json()) as { error: string; budget?: string };
+    assert.match(overBody.error, /too many launches: 60 a minute/);
+    assert.equal(overBody.budget, "address.launches");
     assert.equal((await launchFrom(strut, "203.0.113.8", "192.0.2.1")).status, 404, "another client has its own");
     // Through a proxy on the container network (trusted by default), the
     // hop it appended names each visitor; what a client wrote before it does not.
@@ -319,7 +323,9 @@ describe("free public runs", () => {
     const refused = await launch("spend", { input: {} });
     assert.equal(refused.status, 429);
     assert.equal(refused.headers.get("retry-after"), "30");
-    assert.match(((await refused.json()) as { error: string }).error, /too many public runs in flight on this server \(2\)/);
+    const refusedBody = (await refused.json()) as { error: string; budget?: string };
+    assert.match(refusedBody.error, /too many public runs in flight on this server \(2\)/);
+    assert.equal(refusedBody.budget, "public-runs.full");
     await ended("spend", a.runId, a.token);
     await ended("spend", b.runId, b.token);
     await launched("spend", { input: {} });

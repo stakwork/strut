@@ -79,6 +79,9 @@ export interface People extends PeopleReader {
   linkOf(account: Account): Promise<AccountLink | undefined>;
   /** The accounts `actor` linked, the newest first. */
   accountsOf(actor: string): Promise<AccountLink[]>;
+  /** The accounts of `kind` that `host` vouched for, the newest first: an
+   *  app's paired devices (src/devices.ts). */
+  accountsOn(kind: string, host: string): Promise<AccountLink[]>;
   /** Keeps `raw` (cleaned) as the name `account`'s holder goes by, as a
    *  host passed on what they wrote (`x-strut-account-name`, §1): on the
    *  account when it is linked (read beneath the person's own name), else as
@@ -108,6 +111,16 @@ export interface People extends PeopleReader {
   /** Keeps what host `name` says of itself. */
   setHost(name: string, account: Account, hook: string): Promise<HostSelf>;
   /** Folds the WAL into the file. */
+  /** Mark `actor` as one who signed in here. */
+  saw(actor: string): Promise<void>;
+  /** Does this box know `actor` at all: a sign-in, a name, or an account
+   *  linked to them (a load test adds only people it does not,
+   *  src/tests.ts)? */
+  knows(actor: string): Promise<boolean>;
+  /** Forget these people (a deleted load test's, src/test-cleanup.ts):
+   *  their names, their linked accounts and those accounts' places. The
+   *  rows removed. */
+  forget(actors: readonly string[]): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -358,6 +371,9 @@ async function openDb(file: string): Promise<DatabaseSync> {
      )`,
   );
   db.exec("CREATE INDEX IF NOT EXISTS places_account ON places (account)");
+  // Every person who signed in here, once (a load test adds only people
+  // this box has never seen, src/tests.ts).
+  db.exec("CREATE TABLE IF NOT EXISTS seen (actor TEXT PRIMARY KEY, at INTEGER NOT NULL)");
   db.exec(
     `CREATE TABLE IF NOT EXISTS hosts (
        name TEXT PRIMARY KEY,
@@ -415,6 +431,34 @@ export function createPeople(file: string, opts: PeopleOptions = {}): People {
     async nameOf(actor) {
       return (await people.names([actor]))[actor]?.name;
     },
+    async saw(actor) {
+      if (!actor) return;
+      (await open()).prepare("INSERT INTO seen (actor, at) VALUES (?, ?) ON CONFLICT (actor) DO NOTHING").run(actor, Date.now());
+    },
+    async knows(actor) {
+      if (!actor || !kept()) return false;
+      const conn = await open();
+      return !!(conn.prepare("SELECT 1 FROM seen WHERE actor = ?").get(actor) ?? conn.prepare("SELECT 1 FROM people WHERE actor = ?").get(actor) ?? conn.prepare("SELECT 1 FROM accounts WHERE actor = ?").get(actor));
+    },
+    async forget(actors) {
+      const asked = [...new Set(actors)];
+      if (!asked.length || !kept()) return 0;
+      const conn = await open();
+      const marks = asked.map(() => "?").join(", ");
+      const accounts = conn.prepare(`SELECT kind, key FROM accounts WHERE actor IN (${marks})`).all(...asked) as Array<{ kind: string; key: string }>;
+      let n = 0;
+      const hosts: string[] = [];
+      for (const a of accounts) {
+        const gone = conn.prepare("DELETE FROM places WHERE account = ? RETURNING host").all(accountText(a)) as Array<{ host: string }>;
+        hosts.push(...gone.map((r) => r.host));
+        n += gone.length;
+      }
+      n += Number(conn.prepare(`DELETE FROM accounts WHERE actor IN (${marks})`).run(...asked).changes);
+      n += Number(conn.prepare(`DELETE FROM people WHERE actor IN (${marks})`).run(...asked).changes);
+      n += Number(conn.prepare(`DELETE FROM seen WHERE actor IN (${marks})`).run(...asked).changes);
+      changed(hosts);
+      return n;
+    },
     async setName(actor, raw, by) {
       const name = cleanName(raw);
       if (!actor || !name) return false;
@@ -456,6 +500,10 @@ export function createPeople(file: string, opts: PeopleOptions = {}): People {
     async accountsOf(actor) {
       if (!kept()) return [];
       return ((await open()).prepare("SELECT * FROM accounts WHERE actor = ? ORDER BY at DESC").all(actor) as unknown as AccountRow[]).map(linkOfRow);
+    },
+    async accountsOn(kind, host) {
+      if (!kept()) return [];
+      return ((await open()).prepare("SELECT * FROM accounts WHERE kind = ? AND host = ? ORDER BY at DESC").all(kind, host) as unknown as AccountRow[]).map(linkOfRow);
     },
     async link(account, actor, extra = {}) {
       const name = cleanName(extra.name);

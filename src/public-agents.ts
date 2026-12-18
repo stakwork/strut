@@ -81,6 +81,9 @@ export interface PublicAgentOptions {
   doors: PublicDoors;
   /** The caller's address (`visitorAddress`). */
   who: string;
+  /** A live load test's token from its own address (src/tests.ts
+   *  `passes`): the address's budgets do not hold. */
+  pass?: boolean;
   /** The connection's `Authorization`, when it sent an L402 credential. */
   authorization?: string | undefined;
   /** This server's base URL: every link the tools hand out is absolute. */
@@ -120,6 +123,8 @@ function refusal(a: PublicAnswer | PublicLaunchOutcome): Record<string, unknown>
     error: code && !message.startsWith(`${code}:`) ? `${code}: ${message}` : message,
     status: a.status,
     ...(code ? { code } : {}),
+    // The budget that said no, as the pulse names it: read, not parsed.
+    ...(typeof a.body["budget"] === "string" ? { budget: a.body["budget"] } : {}),
     ...(retry ? { retry_after_s: Number(retry) } : {}),
     ...(a.body["credit"] !== undefined ? { credit: a.body["credit"] } : {}),
   };
@@ -318,6 +323,7 @@ export function buildPublicAgentTools(o: PublicAgentOptions): ToolSet {
         const launching = o.doors.launch({
           name: workflow,
           who: o.who,
+          ...(o.pass ? { pass: true } : {}),
           ...(pay.authorization ? { authorization: pay.authorization } : {}),
           readBody: async () => ({ body: { input: input ?? {}, ...(key ? { key } : {}) } }),
           defaultKey: (parsed) => defaultLaunchKey(workflow, parsed),
@@ -379,6 +385,7 @@ export function buildPublicAgentTools(o: PublicAgentOptions): ToolSet {
         const work = o.doors.call({
           type,
           who: o.who,
+          ...(o.pass ? { pass: true } : {}),
           ...(pay.authorization ? { authorization: pay.authorization } : {}),
           readBody: async () => ({ body: { config: config ?? {} } }),
         });

@@ -7,7 +7,7 @@ import { carded, turnDeliverables, type FileRun, type Shown } from "./artifacts"
 import { inFlight } from "./chat";
 import { prKey, prOf } from "./pr";
 import type { LiveItem } from "./jobs";
-import type { ConceptUse, ConversationTurn, JobView, RunConcept } from "./types";
+import type { ArtifactRef, ConceptUse, ConversationTurn, JobView, LedgerClaim, ProposalBrief, RunConcept } from "./types";
 
 /** Opened, listed the neighbours of, or edited: the Concept's page was read. */
 export function isRead(use: ConceptUse): boolean {
@@ -258,3 +258,365 @@ export function conversationRuns(turns: readonly ConversationTurn[], jobsById?: 
   }
   return out.sort((a, b) => startOf(a) - startOf(b) || a.runId.localeCompare(b.runId));
 }
+
+/** One node in the causal conversation trace tree: a Jamie turn at the top,
+ *  spawned Job turns nested under the Jamie turn that started or continued
+ *  them, and child workflow runs nested under their parent Job turn. */
+export interface ConversationTraceNode {
+  run: TraceRun;
+  jobView?: JobView;
+  turnData?: ConversationTurn;
+  children: ConversationTraceNode[];
+  deliverables: ArtifactRef[];
+  claims: LedgerClaim[];
+  proposals: ProposalBrief[];
+}
+
+export interface ConversationTraceSummary {
+  turns: number;
+  jobs: number;
+  runs: number;
+  durationMs: number;
+  tokens: number;
+  cost: number;
+  modelCalls: number;
+  errors: number;
+  retries: number;
+  live: boolean;
+}
+
+const byStart = (a: ConversationTraceNode, b: ConversationTraceNode) =>
+  startOf(a.run) - startOf(b.run) || a.run.runId.localeCompare(b.run.runId);
+
+function sortTree(nodes: ConversationTraceNode[]): ConversationTraceNode[] {
+  nodes.sort(byStart);
+  for (const n of nodes) if (n.children.length) sortTree(n.children);
+  return nodes;
+}
+
+/**
+ * Causal conversation trace tree: nests spawned Job runs under the Jamie turn
+ * that started or continued them (`turn.jobs`), nests child workflow runs
+ * (`parentRunId`) under their parent Job turn, and attaches `deliverables`,
+ * `claims`, `proposals`, `jobView`, and `turnData`. Pure.
+ */
+export function conversationTraceTree(
+  turns: readonly ConversationTurn[],
+  jobsById?: ReadonlyMap<string, JobView>,
+): ConversationTraceNode[] {
+  const orderedTurns = [...turns].sort((a, b) => a.turn - b.turn || startOf(a) - startOf(b));
+  const roots: ConversationTraceNode[] = [];
+  const turnNodeByRunId = new Map<string, ConversationTraceNode>();
+  const jobRunOwner = new Map<string, string>();
+  const deliveredByRunId = new Map<string, ArtifactRef[]>();
+
+  for (const t of orderedTurns) {
+    const node: ConversationTraceNode = {
+      run: {
+        workflow: t.workflow,
+        runId: t.runId,
+        at: t.at,
+        status: t.status,
+        turn: t.turn + 1,
+        ...(t.wake ? { wake: true as const } : t.prompt ? { prompt: t.prompt } : {}),
+      },
+      turnData: t,
+      children: [],
+      deliverables: [...(t.artifacts ?? [])],
+      claims: [],
+      proposals: [...(t.proposals ?? [])],
+    };
+    roots.push(node);
+    turnNodeByRunId.set(t.runId, node);
+    for (const j of t.jobs) {
+      if (!jobRunOwner.has(j.runId)) jobRunOwner.set(j.runId, t.runId);
+    }
+    for (const d of t.delivered ?? []) {
+      if (d.artifacts?.length && !deliveredByRunId.has(d.runId)) {
+        deliveredByRunId.set(d.runId, [...d.artifacts]);
+      }
+    }
+  }
+
+  for (const job of conversationJobIds(orderedTurns)) {
+    const view = jobsById?.get(job);
+    if (!view) {
+      // Job not fetched yet: place runs named in `turn.jobs` under their spawning turn,
+      // and any run seen only in `turn.delivered` at top level.
+      const named = new Map<string, { workflow: string; runId: string; at: string; owner?: string }>();
+      for (const t of orderedTurns) {
+        for (const j of t.jobs) {
+          if (j.job === job && j.workflow && !named.has(j.runId)) {
+            named.set(j.runId, { workflow: j.workflow, runId: j.runId, at: t.at, owner: t.runId });
+          }
+        }
+        for (const d of t.delivered ?? []) {
+          if (d.job === job && d.workflow && !named.has(d.runId)) {
+            named.set(d.runId, { workflow: d.workflow, runId: d.runId, at: t.at });
+          }
+        }
+      }
+      [...named.values()]
+        .sort((a, b) => startOf(a) - startOf(b) || a.runId.localeCompare(b.runId))
+        .forEach((r, i) => {
+          const node: ConversationTraceNode = {
+            run: { workflow: r.workflow, runId: r.runId, at: r.at, job, turn: i + 1 },
+            children: [],
+            deliverables: deliveredByRunId.get(r.runId) ?? [],
+            claims: [],
+            proposals: [],
+          };
+          const parent = r.owner ? turnNodeByRunId.get(r.owner) : undefined;
+          if (parent) parent.children.push(node);
+          else roots.push(node);
+        });
+      continue;
+    }
+
+    const own = view.runs
+      .filter((r) => !r.parentRunId)
+      .sort((a, b) => startOf(a) - startOf(b) || a.runId.localeCompare(b.runId));
+    const turnOf = new Map(own.map((r, i) => [r.runId, i + 1]));
+    const newestOwnRunId = own.at(-1)?.runId;
+    const runIds = new Set(view.runs.map((r) => r.runId));
+
+    const artifactsByRun = new Map<string, ArtifactRef[]>();
+    for (const art of view.artifacts ?? []) {
+      const targetRunId = art.runId && runIds.has(art.runId) ? art.runId : newestOwnRunId;
+      if (!targetRunId) continue;
+      let list = artifactsByRun.get(targetRunId);
+      if (!list) artifactsByRun.set(targetRunId, (list = []));
+      list.push(art);
+    }
+
+    const nodeByRunId = new Map<string, ConversationTraceNode>();
+    for (const r of view.runs) {
+      const turn = turnOf.get(r.runId) ?? (r.parentRunId ? turnOf.get(r.parentRunId) : undefined) ?? 1;
+      const matched = artifactsByRun.get(r.runId);
+      const node: ConversationTraceNode = {
+        run: {
+          workflow: r.workflow,
+          runId: r.runId,
+          ...(r.at ? { at: r.at } : {}),
+          status: r.status,
+          job,
+          ...(view.title ? { jobTitle: view.title } : {}),
+          turn,
+          ...(r.parentRunId ? { child: true as const } : {}),
+        },
+        jobView: view,
+        children: [],
+        deliverables: matched?.length ? matched : (deliveredByRunId.get(r.runId) ?? []),
+        claims: r.runId === newestOwnRunId && view.claims?.length ? [...view.claims] : [],
+        proposals: [],
+      };
+      nodeByRunId.set(r.runId, node);
+    }
+
+    // Attach child workflow runs under their parent Job turn, and Job turns under
+    // the Jamie turn that started/continued them (or top-level if none).
+    for (const r of view.runs) {
+      const node = nodeByRunId.get(r.runId)!;
+      if (r.parentRunId) {
+        const parentJobTurn = nodeByRunId.get(r.parentRunId);
+        if (parentJobTurn) {
+          parentJobTurn.children.push(node);
+          continue;
+        }
+      }
+      const ownerTurnId = jobRunOwner.get(r.runId);
+      const ownerTurn = ownerTurnId ? turnNodeByRunId.get(ownerTurnId) : undefined;
+      if (ownerTurn) ownerTurn.children.push(node);
+      else roots.push(node);
+    }
+  }
+
+  return sortTree(roots);
+}
+
+/** A trace node's run details: its turn's, or its job run's. */
+function runDetails(node: ConversationTraceNode) {
+  return node.turnData?.details ?? node.jobView?.runs.find((r) => r.runId === node.run.runId)?.details;
+}
+
+/** A run's failed steps and retries. A settled run's come from its details,
+ *  so a card counts them before it is opened; a run still going has only
+ *  what its opened timeline loaded (`meta`). A run that failed counts at
+ *  least one. */
+export function runErrors(node: ConversationTraceNode, meta?: LoadedRunMeta): { errors: number; retries: number } {
+  const details = runDetails(node);
+  const errors = details ? (details.errors ?? 0) : (meta?.errors ?? 0);
+  const retries = details ? (details.retries ?? 0) : (meta?.retries ?? 0);
+  const failed = node.run.status === "error" || Boolean(node.turnData?.error);
+  return { errors: Math.max(errors, failed ? 1 : 0), retries };
+}
+
+/** Session-level totals derived from a causal conversation trace tree, a
+ *  run still going counting what its opened timeline loaded (`metaByRun`). */
+export function conversationTraceSummary(
+  nodes: readonly ConversationTraceNode[],
+  metaByRun: Readonly<Record<string, LoadedRunMeta>> = {},
+): ConversationTraceSummary {
+  const jobIds = new Set<string>();
+  let turns = 0;
+  let runs = 0;
+  let durationMs = 0;
+  let tokens = 0;
+  let cost = 0;
+  let modelCalls = 0;
+  let errors = 0;
+  let retries = 0;
+  let live = false;
+
+  const visit = (list: readonly ConversationTraceNode[]) => {
+    for (const node of list) {
+      runs++;
+      if (!node.run.job) turns++;
+      else jobIds.add(node.run.job);
+      if (inFlight(node.run.status)) live = true;
+      const counted = runErrors(node, metaByRun[node.run.runId]);
+      errors += counted.errors;
+      retries += counted.retries;
+
+      const details = runDetails(node);
+      if (details) {
+        durationMs += details.durationMs;
+        tokens += details.tokens ?? 0;
+        cost += details.cost ?? 0;
+        modelCalls += details.modelCalls ?? 0;
+      } else {
+        const jobRun = node.jobView?.runs.find((r) => r.runId === node.run.runId);
+        if (typeof jobRun?.durationMs === "number") durationMs += jobRun.durationMs;
+      }
+      if (node.children.length) visit(node.children);
+    }
+  };
+  visit(nodes);
+
+  return { turns, jobs: jobIds.size, runs, durationMs, tokens, cost, modelCalls, errors, retries, live };
+}
+
+export type TraceFilter = "all" | "errors" | "concepts" | "jobs";
+
+export interface LoadedRunMeta {
+  errors: number;
+  retries: number;
+  compactions?: number;
+  model?: string;
+  reasoning?: string;
+}
+
+/** Check whether a trace node (or any descendant) matches the active filter pill and search query. */
+export function matchesTraceNode(
+  node: ConversationTraceNode,
+  filter: TraceFilter,
+  query: string,
+  metaByRun: Readonly<Record<string, LoadedRunMeta>> = {},
+): boolean {
+  const q = query.trim().toLowerCase();
+  const counted = runErrors(node, metaByRun[node.run.runId]);
+  const hasError = counted.errors > 0 || counted.retries > 0 || node.claims.some((c) => c.status === "refuted");
+  const rawConcepts = node.turnData?.concepts ?? node.jobView?.runs.find((r) => r.runId === node.run.runId)?.concepts;
+  const concepts = conceptsReadBy(rawConcepts);
+  const hasConcepts = concepts.length > 0;
+  const isJob = Boolean(node.run.job);
+
+  const selfMatchesFilter =
+    filter === "all" ||
+    (filter === "errors" && hasError) ||
+    (filter === "concepts" && hasConcepts) ||
+    (filter === "jobs" && isJob);
+
+  const selfMatchesSearch =
+    !q ||
+    (node.run.prompt ?? "").toLowerCase().includes(q) ||
+    (node.run.jobTitle ?? "").toLowerCase().includes(q) ||
+    node.run.workflow.toLowerCase().includes(q) ||
+    (node.turnData?.text ?? "").toLowerCase().includes(q) ||
+    concepts.some((c) => c.name.toLowerCase().includes(q)) ||
+    node.deliverables.some((d) => d.title.toLowerCase().includes(q)) ||
+    node.claims.some((c) => c.text.toLowerCase().includes(q));
+
+  if (selfMatchesFilter && selfMatchesSearch) return true;
+  return node.children.some((ch) => matchesTraceNode(ch, filter, query, metaByRun));
+}
+
+export interface ReplayRunOption {
+  runId: string;
+  workflow: string;
+  label: string;
+  hasGraphActivity: boolean;
+  live: boolean;
+}
+
+/** Flatten the conversation trace tree into ordered run options for Graph Replay. */
+export function collectReplayRuns(tree: readonly ConversationTraceNode[]): ReplayRunOption[] {
+  const out: ReplayRunOption[] = [];
+  const seen = new Set<string>();
+  const visit = (nodes: readonly ConversationTraceNode[]) => {
+    for (const node of nodes) {
+      if (!seen.has(node.run.runId)) {
+        seen.add(node.run.runId);
+        const isJob = Boolean(node.run.job);
+        const rawConcepts =
+          node.turnData?.concepts ?? node.jobView?.runs.find((r) => r.runId === node.run.runId)?.concepts;
+        const label = isJob
+          ? (node.run.child
+              ? `${node.run.workflow} · turn ${node.run.turn}`
+              : (node.run.jobTitle || `Job ${node.run.job!.slice(0, 8)}`))
+          : `Jamie · Turn ${node.run.turn}`;
+        const status = node.run.status;
+        out.push({
+          runId: node.run.runId,
+          workflow: node.run.workflow,
+          label,
+          hasGraphActivity: (rawConcepts?.length ?? 0) > 0,
+          live: status === "running" || status === "paused",
+        });
+      }
+      if (node.children.length) visit(node.children);
+    }
+  };
+  visit(tree);
+  return out;
+}
+
+/**
+ * Pick the active run for Graph Replay:
+ * 1. Explicit manual selection from the run selector (if still present)
+ * 2. The run of the currently selected span (if any)
+ * 3. First run with recorded graph/Concept activity
+ * 4. First run in the conversation
+ */
+export function pickDefaultReplayRun(
+  runs: readonly ReplayRunOption[],
+  selectedRunId?: string | null,
+  manualRunId?: string | null,
+): ReplayRunOption | null {
+  if (runs.length === 0) return null;
+  if (manualRunId) {
+    const manual = runs.find((r) => r.runId === manualRunId);
+    if (manual) return manual;
+  }
+  if (selectedRunId) {
+    const selected = runs.find((r) => r.runId === selectedRunId);
+    if (selected) return selected;
+  }
+  return runs.find((r) => r.hasGraphActivity) ?? runs[0] ?? null;
+}
+
+/** Ancestor runIds from root down to (not including) `targetRunId`, for auto-expanding during replay. */
+export function ancestorsOfRun(tree: readonly ConversationTraceNode[], targetRunId: string): string[] {
+  const path: string[] = [];
+  const walk = (nodes: readonly ConversationTraceNode[]): boolean => {
+    for (const node of nodes) {
+      if (node.run.runId === targetRunId) return true;
+      path.push(node.run.runId);
+      if (node.children.length && walk(node.children)) return true;
+      path.pop();
+    }
+    return false;
+  };
+  return walk(tree) ? path : [];
+}
+

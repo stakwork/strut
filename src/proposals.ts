@@ -105,6 +105,10 @@ export interface ProposalBrief {
   decidedAt?: string;
   /** Replaced by a newer proposal while it waited: a host may leave it out. */
   replacedBy?: string;
+  /** The conversation thread this proposal belongs to, when any (`threadOf`). */
+  session?: string;
+  /** The job whose run made this proposal, when any. */
+  job?: string;
 }
 
 export type NewProposal = Pick<Proposal, "step" | "input" | "rationale" | "title" | "summary" | "card" | "approver" | "by" | "replaces">;
@@ -203,6 +207,7 @@ export function threadOf(p: Pick<Proposal, "by">): string | undefined {
 }
 
 export function briefOf(p: Proposal): ProposalBrief {
+  const session = threadOf(p);
   return {
     id: p.id,
     step: p.step,
@@ -216,6 +221,8 @@ export function briefOf(p: Proposal): ProposalBrief {
     createdAt: p.createdAt,
     ...(p.decision ? { decidedAt: p.decision.at } : {}),
     ...(p.replacedBy ? { replacedBy: p.replacedBy } : {}),
+    ...(session ? { session } : {}),
+    ...(p.by.job ? { job: p.by.job } : {}),
   };
 }
 

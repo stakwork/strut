@@ -3,7 +3,9 @@
  *  (`@modelcontextprotocol/ext-apps`: never a hand-rolled postMessage), which
  *  sends `ui/initialize`; applies the host context to the document; reads the
  *  app's file token off the `<meta>` the file route wrote (§7.2); mounts
- *  `<StrutProvider><ErrorBoundary><App/></ErrorBoundary></StrutProvider>`;
+ *  `<StrutProvider><ErrorBoundary><WorkerGate><App/></WorkerGate></ErrorBoundary></StrutProvider>`
+ *  (the gate: a worker page whose viewer may take none of its work shows a
+ *  standard screen instead, worker-gate.ts);
  *  reports its size (`ui/notifications/size-changed`, the SDK's observer);
  *  and turns a render failure or a `window.onerror` into `app/report-error`.
  *  Before any of that — before the app's own modules run — a page with no
@@ -17,6 +19,7 @@ import { createBridgeClient, type StrutClient } from "./client.js";
 import { ErrorBoundary, createErrorReporter, installWindowErrorReporting, type ErrorReporter } from "./error-boundary.js";
 import { BridgeHost } from "./host.js";
 import { StrutProvider } from "./provider.js";
+import { WorkerGate } from "./worker-gate.js";
 import { createBridgeWallet, type WalletBridgeApp, type WalletClient } from "./wallet/client.js";
 import { createBridgeChannels, type ChannelsBridgeApp, type ChannelsClient } from "./channels/client.js";
 import { createBridgeAccount, createBridgeVisitor, type AccountClient, type VisitorBridgeApp, type VisitorClient } from "./visitor/client.js";
@@ -186,7 +189,7 @@ export async function bootstrap(AppComponent: ComponentType, options: BootstrapO
     createElement(
       StrutProvider,
       { client, host, wallet, channels, visitor, account, camera, haptics, location, images, liveVideo, queryClient: options.queryClient },
-      createElement(ErrorBoundary, { onError: reporter }, createElement(AppComponent)),
+      createElement(ErrorBoundary, { onError: reporter }, createElement(WorkerGate, null, createElement(AppComponent))),
     ),
   );
 

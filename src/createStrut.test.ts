@@ -1413,8 +1413,10 @@ describe("listen()", () => {
  *  checks the visitor's session and their key's signature itself. */
 const VISITOR_SIGN_IN_ROUTES = ["GET /visitors", "GET /visitors/challenge", "GET /visitors/lnurl", "POST /visitors/session", "DELETE /visitors/session", "POST /visitors/withdraw"];
 /** And Peel's link (plans/people-and-hosts.md §2.1): the challenge and the
- *  key's signature are the credential (src/people-link.test.ts). */
-const SIGN_IN_ROUTES = [...VISITOR_SIGN_IN_ROUTES, "POST /people/link", "GET /people/challenge", "POST /people/token"];
+ *  key's signature are the credential (src/people-link.test.ts). And a
+ *  device's pairing (src/devices.ts): the code an admin types and the poll
+ *  handle strut signed (src/devices.test.ts). */
+const SIGN_IN_ROUTES = [...VISITOR_SIGN_IN_ROUTES, "POST /people/link", "GET /people/challenge", "POST /people/token", "POST /devices/pair", "POST /devices/pair/token"];
 
 describe("the API key gate", () => {
   const KEY = "gate-key";
@@ -1560,7 +1562,7 @@ describe("the API key gate", () => {
     // And a person's linked accounts
     // (plans/people-and-hosts.md §2.1): a host's call with the key, for its
     // signed-in person, or an admin's own.
-    const fullOnlyReads = ["GET /people/accounts", "GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/payouts", "GET /branches", "GET /branches/x/compare"];
+    const fullOnlyReads = ["GET /people/accounts", "GET /people/accounts/lookup", "GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/payouts", "GET /branches", "GET /branches/x/compare", "GET /tests"];
     for (const r of fullOnlyReads) assert.ok(routes.includes(r), r);
     // So are anyone's launch, its cancel and a tool's call (plans/paid-runs.md §3).
     const publicPost = /^POST \/public\/(?:mcp|credit|credit\/claim|workflows\/x\/(?:run|runs\/x\/cancel)|steps\/x\/run)$/;

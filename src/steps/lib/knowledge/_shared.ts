@@ -56,9 +56,13 @@ export { isAdminPage, sealedCaller };
  * workflow, an agent's tool, a member's page or a model-written one: a
  * Concept's words are an agent's rules.
  */
-export function requireAdminPage(ctx: StepContext | undefined, step: string): void {
+export function requireAdminPage(
+  ctx: StepContext | undefined,
+  step: string,
+  what = "runs a Concept's checks or changes what it is held to",
+): void {
   if (!isAdminPage(ctx)) {
-    throw new Error(`${step} is an admin's: only strut's own page, shown to an admin of this server, runs a Concept's checks or changes what it is held to`);
+    throw new Error(`${step} is an admin's: only strut's own page, shown to an admin of this server, ${what}`);
   }
 }
 

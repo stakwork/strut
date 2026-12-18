@@ -71,7 +71,7 @@ export function logKey(archive: RunArchive, workflow: string, runId: string): st
 }
 
 /** Passes bytes through, reporting how many. */
-const counting = (add: (n: number) => void) =>
+export const counting = (add: (n: number) => void) =>
   new Transform({
     transform(chunk: Buffer, _encoding, done) {
       add(chunk.length);

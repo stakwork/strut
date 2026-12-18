@@ -25,7 +25,8 @@ launch and its cancel, buying and claiming credit): what a person put in
 the public view, and nothing when nothing is. And the sign-ins, where what
 the request carries is the credential: a visitor's (`/visitors/*`, §13.2)
 and Peel's link to a box (`GET /people/challenge`, `POST /people/link`,
-`POST /people/token`, §13.6). The examples below leave the header out for brevity; add
+`POST /people/token`, §13.6), and a device's pairing (`POST /devices/pair`,
+`POST /devices/pair/token`, §13.7). The examples below leave the header out for brevity; add
 `-H "Authorization: Bearer $STRUT_API_KEY"`.
 
 `x-strut-actor: <id>` names who a request is from — honored only alongside a
@@ -341,6 +342,16 @@ es.addEventListener("done", (m) => { console.log(JSON.parse(m.data)); es.close()
 
 ## 5. Read a run
 
+A step can make a secret for whoever started its run (`StepDef.secretOutput`:
+`channel/device-token`'s `token`). The deployment key, and the run's launcher
+(its `run.start` actor, from the same app), read it in every route below and
+in the `run/*` steps. Anyone else (a peer, a person token, another person's
+page) reads `"[secret]"` wherever it appears: in the summary, the events, the
+stream, a transcript and the list, where a later step copied it too. So does
+a visitor reading a public workflow's runs (§ the public view), and the
+graph's `StrutRun` holds it blanked. A `step.end` names such fields in
+`secretOutput` (the names, never the values).
+
 | Method | Path                                                   | Response |
 | ------ | ------------------------------------------------------ | -------- |
 | GET    | `/runs/active`                                         | every run executing in this server process, any workflow: `[{ workflow, runId, state, parentRunId?, job?, jobTitle? }]` — `state` a §5.2 live state, `parentRunId` on a nested run, `job` + `jobTitle` the job it was launched under and the launch's `title`. A `stale` run is not listed |
@@ -353,13 +364,13 @@ es.addEventListener("done", (m) => { console.log(JSON.parse(m.data)); es.close()
 | GET    | `/artifacts/:runId`                                    | `{ runId, files: ["report.md", …], token? }` — what the run's steps wrote, and the run's **file token** (present when there is a secret to sign it: `STRUT_API_KEY`, else `STRUT_SECRET_KEY`): a `GET` of this listing or of any file under it with `?t=<token>` needs no key — the link form, worth this run's files and nothing else (an HMAC of the run id under the secret: no store, rotates with it). A `?t=` strut cannot vouch for is a 401 even on an open strut, so a host's gate may hand token-bearing reads through; 501 when the deployment has no artifact store |
 | GET    | `/artifacts/:runId/<path>`                             | the file, content-typed by extension (unknown → `application/octet-stream`), with `X-Content-Type-Options: nosniff` and `Access-Control-Allow-Origin: *`; 404 for a path that is not a file (a directory: the listing is what names what is in it). A step wrote it, so everything but `video/*` and `audio/*` also carries `Content-Security-Policy: sandbox`: opened in a browser it has no origin, and only `text/html` read by its file token runs script (`sandbox allow-scripts`) — a page an agent built runs, and the one thing in its URL is that token; read with the key, or through a host's gate, it runs none. A host that frames or proxies artifacts must keep these headers |
 | GET    | `/jobs?q=&workflow=&about=&limit=`                     | `{ jobs: [{ job, title?, createdBy?, actors?, createdAt?, usedAt, busy?, repos?, workflow?, runs, holds, spentUsd?, budget?, about? }], searchedSince?, actor? }` — `about` on a row: the graph nodes the job is linked to (§9.1, "Work about a node"), and `about=<ref_id>` lists only the jobs linked to that node, read off its index and never every record; — `repos` the repositories its working copies are of, `host/owner/name`; — `workflow` is the one the job's newest TURN ran, `job` or `builder` (`JOB_WORKFLOWS`, `plans/builder-job.md` §2): what the job is, what `job/continue` launches next; — every job, newest-used first (`plans/job-index.md` §2), at most `limit`: the server reads records newest first and stops once it has `limit` (a filter reads further back to fill it, every record when nothing matches): `runs` and `holds` are counts, `busy` the run working in its directory now, `actors` everyone who launched a run under it (first seen first; `createdBy` is the head). `q` is the workflows' matcher (§2): every word must hit the title (the id, without one) or the title or summary of a current deliverable; with `limit`, the newest `limit` matches, title hits first. A search stops reading after 5 s (`JOB_SEARCH_BUDGET_MS`, src/job-index.ts) and answers with what it found: `searchedSince` is then the `usedAt` of the oldest job it read, and jobs used before it were not searched. `workflow` keeps the jobs with a recorded run of that workflow (a job from before its runs were recorded on it never matches). `mine=1` keeps the jobs whose `actors` include the request's actor — `actor` in the response is who the server took the request to be from (`resolveActor`); absent, `mine` lists nothing |
-| GET    | `/jobs/:id`                                            | the job read back: `{ job, title?, createdBy?, createdAt?, usedAt, busy?, workflow?, about?: AboutLink[] (§9.1), spentUsd?, budget?: { usd, spentUsd, leftUsd }, holds: [{ id, kind, since, note?, url?, links? }], urls, repos, files, runs: [{ workflow, runId, at, parentRunId?, status, durationMs?, error?, sealed?, concepts?, details? }], sessions: [{ id, turns, …, busy? }], artifacts: [{ id, kind, title, summary?, url?, content?, runId, path? }], text?, claims? }` — `workflow` is what the job IS: the one its newest turn ran, `job` or `builder` (a run under the job of any other workflow is not a turn), the one `job/continue` launches next; `claims` is the job's ledger (§5.5), present only where the claims layer is on; `runs` newest first, `status` from the run's summary (without one, `running` while it executes and `stale` when a restart cut it off and it was not resumed — a thread turn the same); a run with a `parentRunId` is one a turn launched, not a turn; a sealed workflow's run shows `sealed: true` and nothing past its status; `concepts` are the Concepts a run read (§ conversation turns' `RunConcept`), and `details` a settled run's `TurnDetails` (§ conversation turns: model, effort, time, tokens, cost, calls per tool), for the runs the `threads` fold reads. `holds` are what the job keeps alive beyond a run (`plans/jobs.md` §6), each with a `url` when what it holds has an address and `links`, more addresses on it by name (a pod's other frontend); `urls` is the first hold of each kind that has one, then each hold's `links` by name, a name never taking a kind's place (`{ pod: "https://…", admin: "https://…" }`). `sessions` are the threads made under the job (a turn line's `job`, §9) or named after it. `artifacts` are the job's CURRENT deliverables — its successful top-level runs' `artifacts[]`, newest first, the first of each `id` winning, resolved as `…/runs/:runId/artifacts` resolves them, each with the run that last reported it and, for a file, its `path` in the directory (what `job/read` takes); `text` is the newest such run's `output.text`. `threads` (`plans/jobs-sidebar.md`, `src/job-threads.ts`) is the job's execution as a tree: every agent execution in its runs' logs — a `step.end` carrying `messages`, or an attempt of the core `agent` step — grouped by session into `[{ id, session, label, startedAt, updatedAt, turns, totals: { turns, usage, cost, toolCalls, context? } }]`, each turn `{ runId, workflow, path, stepType, label, at, durationMs?, status, turn?, session?, usage?, cost?, context?, toolCalls, transcript?, artifacts?, nodeCount, nodes?, spawned, peer? }` — `transcript` the §5 link (`?full=1` for a session turn), `artifacts` the run's declared deliverables on its last top-level turn, `spawned` the threads the turn caused (a sub-agent under its path, a child run it launched, a `strut/run-workflow` peer run with `peer: { id, workflow, runId, status }`), a run with no agent one turn of `stepType: "run"`. Chronological at every level. `?threads=0` leaves it out, `?nodes=1` adds each turn's touched graph nodes, `?limit=N` bounds the runs the fold reads (newest first; `omittedRuns` counts the rest). 404 for an unknown job |
+| GET    | `/jobs/:id`                                            | the job read back: `{ job, title?, createdBy?, createdAt?, usedAt, busy?, workflow?, about?: AboutLink[] (§9.1), spentUsd?, budget?: { usd, spentUsd, leftUsd }, holds: [{ id, kind, since, note?, url?, links? }], urls, repos, files, runs: [{ workflow, runId, at, parentRunId?, status, durationMs?, error?, sealed?, concepts?, details? }], sessions: [{ id, turns, …, busy? }], artifacts: [{ id, kind, title, summary?, url?, content?, runId, path? }], text?, claims? }` — `workflow` is what the job IS: the one its newest turn ran, `job` or `builder` (a run under the job of any other workflow is not a turn), the one `job/continue` launches next; `claims` is the job's ledger (§5.5), present only where the claims layer is on; `runs` newest first, `status` from the run's summary (without one, `running` while it executes and `stale` when a restart cut it off and it was not resumed — a thread turn the same); a run with a `parentRunId` is one a turn launched, not a turn; a sealed workflow's run shows `sealed: true` and nothing past its status; `concepts` are the Concepts a run read (§ conversation turns' `RunConcept`), and `details` a settled run's `TurnDetails` (§ conversation turns: model, effort, time, tokens, cost, calls per tool, failed steps and retries), for the runs the `threads` fold reads. `holds` are what the job keeps alive beyond a run (`plans/jobs.md` §6), each with a `url` when what it holds has an address and `links`, more addresses on it by name (a pod's other frontend); `urls` is the first hold of each kind that has one, then each hold's `links` by name, a name never taking a kind's place (`{ pod: "https://…", admin: "https://…" }`). `sessions` are the threads made under the job (a turn line's `job`, §9) or named after it. `artifacts` are the job's CURRENT deliverables — its successful top-level runs' `artifacts[]`, newest first, the first of each `id` winning, resolved as `…/runs/:runId/artifacts` resolves them, each with the run that last reported it and, for a file, its `path` in the directory (what `job/read` takes); `text` is the newest such run's `output.text`. `threads` (`plans/jobs-sidebar.md`, `src/job-threads.ts`) is the job's execution as a tree: every agent execution in its runs' logs — a `step.end` carrying `messages`, or an attempt of the core `agent` step — grouped by session into `[{ id, session, label, startedAt, updatedAt, turns, totals: { turns, usage, cost, toolCalls, context? } }]`, each turn `{ runId, workflow, path, stepType, label, at, durationMs?, status, turn?, session?, usage?, cost?, context?, toolCalls, transcript?, artifacts?, nodeCount, nodes?, spawned, peer? }` — `transcript` the §5 link (`?full=1` for a session turn), `artifacts` the run's declared deliverables on its last top-level turn, `spawned` the threads the turn caused (a sub-agent under its path, a child run it launched, a `strut/run-workflow` peer run with `peer: { id, workflow, runId, status }`), a run with no agent one turn of `stepType: "run"`. Chronological at every level. `?threads=0` leaves it out, `?nodes=1` adds each turn's touched graph nodes, `?limit=N` bounds the runs the fold reads (newest first; `omittedRuns` counts the rest). 404 for an unknown job |
 | GET    | `/jobs/:id/claims`                                     | `{ enabled, job, claims: LedgerClaim[] }` — the job's ledger alone (§5.5): what the work must deliver and whether it does, as of its newest turn. `{ enabled: false, claims: [] }` without the claims layer; 404 for a job not on file |
 | POST   | `/jobs/:id/verify`                                     | `{ claims?: [<claim id>], detach?: boolean }` (gated) → `{ job, key, runId, subjects, checks: [{ subject, path, claimId, checkId, lastVerify }], evidence, slots, costUsd, claims: LedgerClaim[] }` — verify the job NOW against its newest turn (`runId`): every check on every claim about the job fires, `manual` ones included, and evidence on an already verified turn is appended, not skipped; the ledger comes back with each check's `lastVerify`. `claims` narrows to ids; no body is every claim. `detach: true` answers 202 `{ job, started: true }` at once instead — each check's evidence and the pass's end reach the job's `jobCallback` (`CALLBACKS.md` §5), the ledger is `GET /jobs/:id/claims` after; a detached verify while one runs joins it. 404 for a job not on file, 409 without the claims layer |
 | GET    | `/jobs/:id/updates?since=&wait=&limit=`                | `{ job, cursor, reset?, more?, updates: [{ event: "job.update", job, at, runId?, kind, url?, id?, title?, state?, detail? }] }` — the job's LIVE UPDATES (`plans/live-feeds.md` §1): the same `job.update`s a `jobCallback` receives (`CALLBACKS.md` §5), kept whether or not one is on file, for a reader that cannot be called (an app's page; the `job/updates` step is the same read). The newest state of each thing (`kind` + `url` + `id`), in the order they last changed, at most 200 per job, in memory. `since` is the `cursor` the last read returned — or `now`, only what comes after — and absent reads everything kept; `reset: true` says the cursor could not be honored (another process's: the server restarted, or the job dropped things past it) and everything kept follows — read again what you show. `wait` (ms, at most 55 000) holds the call while nothing is new; once something lands it answers a second later with whatever else landed by then, so a reader that asks again on each answer makes at most a call a second. `limit` caps `updates` (`more: true`, read again from `cursor`). Answers for a job with no record yet (a reader may start before the first run); 400 for a malformed id |
 | GET    | `/jobs/:id/urls`                                       | `{ job, urls: { <kind or name>: "https://…" } }` — `GET /jobs/:id`'s `urls` alone (the first hold of each kind with an address, then holds' named `links`): what a host's side panel frames beside an app (a pod's app, plans/jamie-app.md §4), read from the job and never taken from the app's link. A member's session reads it (§13.1); 404 for no job, 400 for a malformed id. |
-| GET    | `/jobs/:id/files`                                      | `{ job, files: ["plan.md", …], token? }` — every file in a job's directory (`job/dir`, `plans/jobs.md`), recursive, skipping the repositories checked out into it, and the job's file token, as `/artifacts/:runId` mints the run's; 404 for a job with no directory, 400 for a malformed id (percent-encode a `/`). |
-| GET    | `/jobs/:id/files/<path>`                               | the file, served exactly like `/artifacts/:runId/<path>` — same content types, same headers, the job's token as `?t=` |
+| GET    | `/jobs/:id/files`                                      | `{ job, files: ["plan.md", …], token? }` — every file in a job's directory (`job/dir`, `plans/jobs.md`), recursive, skipping the repositories checked out into it (while the archive holds them, the paths they had when they left: nothing is brought back), and the job's file token, as `/artifacts/:runId` mints the run's; 404 for a job with no directory, 400 for a malformed id (percent-encode a `/`). |
+| GET    | `/jobs/:id/files/<path>`                               | the file, served exactly like `/artifacts/:runId/<path>` — same content types, same headers, the job's token as `?t=`. A job whose files the archive took (docs/jobs.md "A job's files in the archive") has them brought back first; 503 `{ error: "job_files: …" }` when the bucket cannot give them back |
 | PUT    | `/jobs/:id/budget`                                     | `{ usd: <dollars> \| null }` → `{ job, budget: { usd, spentUsd, leftUsd } \| null }` — the job's BUDGET (stadeum plans/experiments.md, "A budget on a job"): a cap on the model calls of the job and every run it starts (a trial's samples a run of it asked for, and their checks, included). Set, raised or lowered with a positive number of dollars, removed with `null`; anything else is a 400, never "no budget". Kept twice: at the gateway, where the Mothership puts a link of the job's own (run id `job.<encoded id>`, capped at the budget) between the delegation and each run's link, and each run's link no higher than what the job has left — so a call in flight past the budget is refused there; and by strut, which starts nothing more under a job whose recorded spend (`spentUsd`: what each top-level run that spends its budget cost, written on its record when the run settles, a step that failed after calling a model included; aieo's list prices) has reached it — a launch, `job/continue` included, fails `job_budget_spent: …`, a fixed line. A person's call: the deployment key or an admin's session, or a member who launched a run under the job (403 otherwise); no step can raise it. `GET /jobs[/:id]` show `spentUsd` and `budget`. 404 for no job |
 | DELETE | `/jobs/:id`                                            | `{ ok: true, job, released: [<hold id>, …] }` — close a job (`plans/jobs.md` §6): every hold a tool registered on it (a pod) is released through its release step, then the repositories, the directory and the record are removed; runs, chats and sessions are records of their own and stay. 409 while a run holds the job; 500 and nothing removed when a hold will not release (the error names it — call again); 404 for a job with neither a directory nor a record |
 
@@ -1030,7 +1041,8 @@ in place of `runsAs`. `enabled` covers every person's runs.
 `STRUT_WORKSPACE_BACKEND`), `path` the LadybugDB file on `ladybug`, `drain`
 present while draining (`{ since, reason, until?, idle }`, §8.1); without
 the key, `{ ok: true }` and nothing else — the one route a keyless probe may
-call.
+call. `GET /health/pulse` (behind the gate) is the box's health every
+second (§8.3).
 
 ### 8.1 Drain — a quiet moment to restart (`src/drain.ts`)
 
@@ -1128,6 +1140,122 @@ One (actor, name) refreshes one at a time. Readers that come during a
 refresh wait for its answer, so two runs never spend one refresh token.
 Without `CONNECT_URL` and `CONNECT_TOKEN`, a value is handed over as it
 is. A plain `{ value }` drops any expiry and refresh token kept before.
+
+### 8.3 Pulse — the box's health every second (`src/pulse.ts`)
+
+`GET /health/pulse?since=<ms>` → `{ samples: PulseSample[] }`, oldest first:
+one sample a second, the last 10 minutes, kept in memory (a restart starts
+it empty). `since` (epoch ms) keeps only the samples after it, so a poller
+asks with the last `at` it saw; anything but a number is 400. Behind the
+gate like every route but `/health`: the key, a person's session, or a
+peer's credential. A sample (`PulseSample`; times in ms, sizes in bytes):
+
+```json
+{ "at": 1797525020319,
+  "loop": { "p50": 0.1, "p99": 3.2, "max": 12.4 },
+  "memory": { "heapUsed": 182000000, "heapLimit": 4345298944, "rss": 412000000, "gcMs": 1.8 },
+  "cpu": 23.5,
+  "http": { "inFlight": 4, "done": { "2xx": 51, "4xx": 2 }, "p95": 140 },
+  "runs": { "inFlight": 3, "public": 1, "publicMax": 10, "wakesPending": 0 },
+  "waits": { "ladybug-writes": { "count": 6, "ms": 210, "max": 80 } },
+  "graph": { "count": 120, "ms": 640,
+    "queries": [{ "query": "MATCH (n:Node {key: $k}) RETURN n.title", "count": 40, "ms": 300, "max": 22, "readsEvery": true }],
+    "slowest": [{ "query": "MATCH (n:Node {key: $k}) RETURN n.title", "ms": 22, "plan": ["RESULT_COLLECTOR", "PROJECTION", "FILTER", "SCAN_NODE_TABLE"], "readsEvery": true }] },
+  "refused": { "address.requests": 3 },
+  "models": { "inFlight": 2, "done": 5, "p95": 4100 },
+  "disk": { "free": 51000000000 } }
+```
+
+- `loop`: event-loop delay beyond its 10 ms timer; `cpu`: % of one core.
+- `http`: requests in flight at the second's end, those that ended in it
+  by status class, and their p95.
+- `runs`: runs in flight (paused ones not counted); public runs in flight
+  against their limit (`STRUT_PUBLIC_RUNS_MAX`: past it a launch is
+  refused, counted in `refused["public-runs.full"]`); conversations with a
+  wake waiting for their turn.
+- `waits`: per named queue, how many waited 1 ms or more, how long in all,
+  the longest — `package-writes`, `projector`, `public-runs`,
+  `public-tools`, `wake`, `ladybug-writes`.
+- `graph`: every statement on either backend, grouped by its Cypher with
+  literal values stripped: the 10 that took longest in the second, and
+  the 3 slowest statements in full. One over 200 ms is EXPLAINed once (on
+  a LadybugDB file, reads only), and `plan` lists its operators top down;
+  `readsEvery` marks a plan that scans a whole label (`NodeByLabelScan`,
+  `AllNodesScan`, `SCAN_NODE_TABLE`).
+- `refused`: budget refusals by kind — `address.requests`,
+  `address.launches`, `address.calls`, `file-link.requests`, `person.day`,
+  `public-runs.full`, `public-tools.full`, `public-tools.address`,
+  `item.day`. Each refusal's answer names the same kind in its `budget`
+  field (§17.2, "Budgets").
+- `models`: model calls in flight, ended in the second, and their p95
+  (a stream until its last part).
+- `disk.free`: free bytes under the data dir (`null` until first read).
+
+### 8.4 Load tests — test people, never paid, cleared after (`src/tests.ts`)
+
+A **test** is a record on the box under test (plans/scale-tests.md item 4):
+`{ id, by, address?, until, createdAt, people }`, kept in
+`<dataDir>/tests.json`. Only an ADMIN may start, list or delete one: the
+key, an admin's session, or an admin's own peer link (a person token whose
+link has `role: "admin"`). Anyone else is 403.
+
+`POST /tests { minutes, address? }` → 201 `{ id, by, address?, until,
+createdAt, people: [], token }`. `minutes` is above 0 and at most 1440;
+`until` is now plus that. `address` (the address the test's requests come
+from) defaults to the address this POST came from, read as every
+per-address budget reads a visitor's (§17.2: the socket, or
+`x-forwarded-for` through a trusted proxy). `by` is the admin's actor, or
+`key`. The **token** is told this once: only its hash is kept.
+
+The token rides in the `x-strut-test` header (src/scale/replay.ts sends it
+on every request). A sign-up carrying a live token (`POST /visitors/session`
+by any method, or a visitor's ticket at `POST /auth/session`) adds that
+person to the test's `people` only when this box has never seen them
+(docs/security.md "Load tests" says what "seen" reads). A known person, an
+expired or unknown token, or no token adds no one, and the sign-in itself
+goes on as usual. Test people are visitors and are never made members.
+
+Test people are **never paid**: every door that sends sats refuses one
+before the payer is called — `POST /earnings/withdraw`, `POST
+/visitors/withdraw`, a worker's `<package>/withdraw`, and an accepted
+`remote/buy-credit` whose proposal or run is a test person's — with `code:
+"test_person"` (403 on the routes). Their earnings are still booked. A test
+past `until` adds no one, and its people stay never-paid until it is
+deleted.
+
+**The test pass** (item 5). While the test is live, a request carrying its
+token from its `address` skips the per-address budgets: the `/public` and
+sign-in requests a minute (`address.requests`), launches a minute
+(`address.launches`), tool calls a minute (`address.calls`) and tool calls
+in flight from one address (`public-tools.address`). Its people skip the
+per-person daily caps (`person.day`). From any other address the token
+lifts nothing. The box's own limits are never lifted:
+`STRUT_PUBLIC_RUNS_MAX` (`public-runs.full`), the tool calls in flight on
+the server (`public-tools.full`), an item's daily cap (`item.day`), a file
+link's budget (`file-link.requests`). At `until`, or once deleted, the
+budgets hold again for the next request.
+
+`GET /tests` → `{ tests: Test[] }` (no tokens), live and ended: a test is
+live while `until` is ahead. The UI's banner reads it (docs/web.md).
+
+`DELETE /tests/:id` → `{ id, people, cleared: { <store>: count }, kept:
+[package…], failed?: [{ store?, package?, error }] }`, 404 for an unknown
+id. It
+removes everything strut keeps for the test's people (docs/security.md
+"Load tests" lists each store) and never anything of anyone else's. Each
+installed package whose manifest names a `cleanup` step is called with
+`{ people }` (it may answer `{ cleared: n }`); `kept` lists every
+installed package that names none (its data is kept), and
+`failed` any store or cleanup step that failed: then the answer is 502
+and the test is kept, so the same DELETE runs again (every clearing may
+run twice). A run of theirs still going is cancelled, marked `running:
+true` in `failed`, and when that is all that is left the answer is 409:
+send the DELETE again once the runs ended. A session a test person
+started before the delete is refused from then on (401); signing in
+again starts a new one.
+
+A sign-up never waits on the test: no queue, no graph read, and the
+record's write happens behind the answer (docs/security.md "Load tests").
 
 ## 9. Agent sessions
 
@@ -2078,8 +2206,9 @@ Everything else is the anonymous visitor's rule. **Limits**: each visitor's
 writes (state sets, graph writes, error reports) and launches per UTC day —
 1 000 and 100 by default, the public view's `visitors.limits` over them.
 Visitors who share an address are counted apart. Past one, the call is
-refused `visitor_limit: …`.
-Counted in memory: a restart starts the day over.
+refused `visitor_limit: …`, its error result's `structuredContent.budget`
+`person.day` (§17.2 "Budgets"). A load test's people are held to no
+limit (§8.4). Counted in memory: a restart starts the day over.
 
 ```bash
 curl -s https://moon.game/visitors/challenge
@@ -2411,6 +2540,8 @@ a peer and a member's session are `403`, as for `GET /people`. No actor is
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET    | `/people/accounts` | → `{ links: AccountLink[] }` (§13.4), the person's, newest first, without `actor`: `account/links`' shape |
+| GET    | `/people/accounts/lookup?account=<kind>:<key>` | `full` scope only (no actor required) → `{ linked: true, actor, role?, name?, address?, at }` when linked in `people.db`, or `{ linked: false }`. `400` for an invalid account, `403` without `full` scope |
+| POST   | `/people/accounts` | `{ account, role?: "admin" \| "member", name?, address? }` → `{ link: AccountLink }`. Idempotently links or updates `account` for the request's actor in `people.db` (updating `role` in place; omitted `name`/`address` keeps any existing value). `409 linked_elsewhere:` if `account` is already linked to a different actor; `400` for invalid input or missing actor |
 | POST   | `/people/accounts/challenge` | `{ role?: "admin" \| "member" }` (or no body) → `{ challenge, exp, link, qr }` (`cache-control: no-store`): `account/link`'s. `role` is the host's word for the person, as on a sign-in ticket (§13.1); none is a member's, and an admin's makes an admin's link (step 4 above). `400` for another role. `link` is `peel://strut/link?url=<STRUT_PUBLIC_URL>&challenge=<…>`, the challenge bound to `STRUT_PUBLIC_URL`, else to the request's origin (and `x-forwarded-prefix`). A host calls strut on the box network, so a box sets `STRUT_PUBLIC_URL`. Peel posts it to `POST /people/link` as above. `503 no_secret:` with nothing to sign it with |
 | DELETE | `/people/accounts/:account` | → `{ removed }`. `:account` is `<kind>:<key>` percent-encoded (`sphinx%3A<66 hex>`); `removed: false` when it is not this person's, and nothing changes. Peel's token for it stops working at once. `400` for one that is not an account |
 
@@ -2428,6 +2559,70 @@ The steps, from strut's own app alone:
 - `account/link {}` → `{ challenge, exp, link, qr }` (above).
 - `account/links {}` → `{ links: AccountLink[], jamieConnect }` (§13.4), the viewer's, newest first, without `actor`. `jamieConnect` is false where the host links Peel in its own settings (`STRUT_HOST_CONFIG`'s `"jamieConnect": false`): Jamie then draws no Connect icon.
 - `account/unlink { account }` → `{ removed }`. Peel's token for that account stops working at once.
+
+### 13.7 A device pairs with an app
+
+`src/devices.ts`, `src/auth.ts` "Paired devices"; docs/security.md "Paired
+devices". A device that is not a page (a robot) pairs with ONE app as a TV
+pairs: it shows a code on its own screen, an admin types it into the app,
+and the device's poll gets its token. Nothing is copied onto the device.
+
+1. **The device asks for a code.** `POST /devices/pair` (open, no body) →
+
+   ```ts
+   {
+     code: string;      // "KQ7M-2PXD": what it shows; 8 of A–Z 2–9, no I O 0 1
+     poll: string;      // strut-pair.<claims>.<hmac>: what it polls with
+     expiresAt: number; // ms; ten minutes from now
+     interval: number;  // seconds between polls (5)
+   }
+   ```
+
+   `429` when this address already has five codes waiting (`too many codes
+   are waiting from this address`), or past the per-address budget the
+   visitors' routes share; `503` when a thousand codes already wait.
+2. **An admin types it into the app.** The app's page calls
+   `device/pair { code, name }` → `{ device, name?, at }`: any case, dashes
+   and spaces ignored. Only an admin's own page call of the app, never a
+   preview of it; refused
+   when no device is showing the code (a typo, a code from before a
+   restart: "no device is showing …") and for an app whose `hosts:` names
+   no `device` ("… lets no device call it"). `device/list {}` →
+   `{ devices: [{ device, name?, at }] }`, the newest first;
+   `device/remove { device }` → `{ removed }` (false for another app's).
+3. **The device polls.** `POST /devices/pair/token { poll }` (open):
+
+   | Status | Body | Means |
+   | --- | --- | --- |
+   | `202` | `{ pending: true }` | the code waits; poll again after `interval` |
+   | `200` | `{ token, device, app, name?, exp }` | paired: keep `token` |
+   | `404` | `{ error: "gone: …" }` | no code waits (it ended, or strut restarted): ask for a new one |
+   | `401` | `{ error }` | a handle strut did not sign, expired, or already answered |
+
+   `token` is `strut-paired.<base64url { device, app, exp }>.<hmac>`, for
+   years: removing the device ends it.
+4. **The device calls its app.** `POST /mcp` with `Authorization: Bearer
+   <token>`, a host's call (§13.5) as host `device`: `step_run { app,
+   type, config }` where `app` is the app it paired with (another app's
+   name is refused) and `type` one the app's `hosts.device.steps` lists.
+   It runs as the device's actor, `device:<id>`; `ctx.host` is `{ name:
+   "device", account: "device:<id>", unlinked: false }`. Its `run/*` reach
+   only the runs it launched, sealed workflow or not: another device's run
+   and a person's run are "not found" to it. A run it launched is
+   cancelled (`run/cancel`) only by it, an admin, or a caller with no
+   actor (the key, an automation): a member's page gets `run "<id>" is a
+   robot's: only that robot, an admin or this server's key cancels it`. The answer is
+   synchronous JSON, as §13.5's. Every other route is `403`; a removed
+   device's token is `401` (`unauthorized: this device is no longer paired
+   with <app> here — pair it again`), and its sockets in the app's channels
+   are closed when it is removed.
+
+```bash
+curl -X POST $STRUT/devices/pair
+curl -X POST $STRUT/devices/pair/token -H 'content-type: application/json' -d '{"poll":"strut-pair.…"}'
+curl -X POST $STRUT/mcp -H "authorization: Bearer strut-paired.…" -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"step_run","arguments":{"app":"acme/robots","type":"acme/robots/hello","config":{}}}}'
+```
 
 ## 14. Apps — a front-end project over workflows
 
@@ -2553,7 +2748,7 @@ as `agentTools: ["run/*"]`, and the §3 … §7 routes' layers one more way
 | `run/events` | `{ workflow, runId, skip? }` | the log as `GET …/events` serves it (transcripts as links, long fields replaced by their size), cut at 5 000 keeping the head and the last event |
 | `run/transcript` | `{ workflow, runId, path, full? }` | `{ path, messages, full?, truncated? }` — one agent's session by step path, the bare array `GET …/transcripts/<path>` serves (a page cannot follow that link); `full` = `?full=1`, a session turn's thread (`full: true` when stitched). Cut at 2 MB of JSON: long strings to head + tail (64k, 16k, then 4k chars), then messages left out after the system prompt and the task; `truncated: { chars, strings, stringMax, messages?: { at, count } }` says what went. No transcript at the path, or a session gone, is an error with the route's 404 message |
 | `run/launch` | `{ workflow, input?, params?, job?, title?, key?, attachments?, conversation? }` | `{ runId }` at once (detached, like `POST …/run`; `params` may narrow a grant, never widen it, and may add to an `approve` list, never take from it); with `key`, the run of this workflow still in flight under the same key: `{ runId, existing: true }`. `attachments`: `POST …/run`'s (§3: `[{ name, mediaType?, data }]`, at most 10, 200 MB each and together, 5 MB an image; one over 10 MB is `{ name, mediaType?, upload }`, sent in parts first with `app/upload`; 15 MB together on a stranger's launch), saved under the run's artifacts as `attachments/<name>` and on each agent's prompt, never in `input`. `conversation`: `POST …/run`'s (§3), the conversation a JOB turn (`job`, `builder`) belongs to, so strut wakes it when the turn ends — strut's own app only, and only a conversation its viewer may continue (their own `<actor>/…`, one they took a turn in, a shared one: §9.1; else `conversation_not_yours:`) |
-| `run/cancel` | `{ workflow, runId, force? }` | `{ ok: true, runId, state }`; a run that is not live is an error. `force: true` is `POST …/cancel { force: true }` (§6.1): it abandons a step that never returns |
+| `run/cancel` | `{ workflow, runId, force? }` | `{ ok: true, runId, state }`; a run that is not live is an error. `force: true` is `POST …/cancel { force: true }` (§6.1): it abandons a step that never returns. A paired device's run is cancelled only by that device, an admin or a caller with no actor (§13.7) |
 | `run/workflow` | `{ workflow }` | `{ name, description?, category?, activeVersion?, input? (the \`input:\` block), params?, peer? }` |
 | `run/files` | `{ workflow, runId, path }` | `{ path, mediaType, bytes, text }` or `{ …, base64 }`, cut at 2 MB (`truncated: true`) — the job's directory for a job run, else the run's artifacts |
 
@@ -5834,7 +6029,8 @@ anyone may make (`/public/mcp`, a launch and its cancel, a tool's call,
 opens. Each
 answer carries `access-control-allow-origin: *` (a preflight is answered
 too) and no cookie; each visitor address may make 1200 requests a minute
-(`429` past it). The visitor address is the socket's peer; only when that
+(`429` past it; a live load test's token from its own address is not held
+to it, §8.4). The visitor address is the socket's peer; only when that
 peer is a TRUSTED proxy is `x-forwarded-for` read, from the right, and the
 first hop that is not a trusted proxy is the visitor (every hop trusted:
 the leftmost). Trusted by default: loopback, link-local and private
@@ -5845,6 +6041,20 @@ and shapes mirror the private routes, minus what a visitor never reads:
 who launched, owns or changed a thing, schedules, the job and conversation
 a run belonged to, callback and MCP origins. Anything not on the record is
 a `404`, as if it were not there.
+
+**Budgets.** Every budget's refusal names the budget in a field `budget`,
+the name the pulse counts it under (§8.3 `refused`), beside its `error`
+(and `code` where it has one): `address.requests` (`429` here, on the
+visitor sign-in routes (`/visitors/*`) and on `GET /llms.txt`; `GET
+/visitors/lnurl` answers LUD-04's `{ status: "ERROR", reason, budget }`),
+`file-link.requests`, `address.launches`, `address.calls`,
+`public-runs.full`, `item.day`, `public-tools.address`,
+`public-tools.full`, `person.day`. A refusal inside `step_run` on `POST
+/public/mcp` (a signed-in visitor's daily limit, a launch the budgets
+refused) is the tool's error result with `structuredContent: { error,
+budget }`; an agent tool's refusal (§17.8) carries `budget` in its result
+the same way. A client reads the field, never the words, which may
+change.
 
 | Route | Answer |
 | --- | --- |

@@ -826,9 +826,13 @@ async function executeRun<TServices = unknown>(
       const budget = await jobsOf(opts?.services)?.budget?.(budgetJob).catch(() => undefined);
       if (budget && budget.leftUsd <= 0) throw new Error(budgetSpentMessage(budgetJob, budget));
     }
+    // The job's files are on this disk before any step runs (src/jobs.ts
+    // `openJobFiles`): the archive may have taken an idle job's, and every
+    // run under a job — a resume, a check of it, a child — passes here.
+    if (opts?.job) await jobsOf(opts?.services)?.open?.(opts.job);
     parsedInput = workflow.input.parse(input);
   } catch (err) {
-    const branchErr = err instanceof Error && /^(branch_fixed|no_branch|job_budget_spent):/.test(err.message);
+    const branchErr = err instanceof Error && /^(branch_fixed|no_branch|job_budget_spent|job_files):/.test(err.message);
     const error = {
       message: branchErr ? (err as Error).message : `Input validation failed: ${err instanceof Error ? err.message : String(err)}`,
       stack: err instanceof Error ? err.stack : undefined,
@@ -1037,9 +1041,13 @@ async function executeRun<TServices = unknown>(
     // A sandbox that could not start is the run's error, whatever stopped it.
     const failed = sandboxFailure ?? err;
     const cancelled = !sandboxFailure && (parkedOn !== undefined || isCancelledError(err));
+    // A budget's refusal (src/pulse.ts `budgetRefusal`) keeps its name, so
+    // a single step's caller (an app's `step_run`) reads it, not the words.
+    const budget = (failed as { budget?: unknown } | undefined)?.budget;
     const error = {
       message: failed instanceof Error ? failed.message : String(failed),
       stack: failed instanceof Error ? failed.stack : undefined,
+      ...(typeof budget === "string" ? { budget } : {}),
     };
     const finishedAt = new Date().toISOString();
     // Cancellation is a DISTINCT outcome, never conflated with error
@@ -1426,6 +1434,7 @@ async function executeStep(
         path,
         stepType: baseType(step.type),
         output,
+        ...secretOutputOf(exec, step.type),
         durationMs,
         ...markers,
         ...(failedSpend ? addSpend(failedSpend, markers) : {}),
@@ -1712,6 +1721,7 @@ async function executeLoop(
       path: iterPath,
       stepType: baseType(rawBody.type),
       output: current,
+      ...secretOutputOf(exec, rawBody.type),
       durationMs: Date.now() - startTime,
       iteration: i,
       ...markersOf(current),
@@ -1853,6 +1863,7 @@ async function executeForeach(
       path: iterPath,
       stepType: baseType(rawBody.type),
       output,
+      ...secretOutputOf(exec, rawBody.type),
       durationMs: Date.now() - startTime,
       iteration: i,
       ...markersOf(output),
@@ -1927,6 +1938,13 @@ async function parkedIteration(exec: Exec, iterPath: string, body: Step, iterati
     }
     throw err;
   }
+}
+
+/** The output fields a step's type declares a secret for whoever started
+ *  the run (`StepDef.secretOutput`), for its `step.end`: by name alone. */
+function secretOutputOf(exec: Exec, type: string): { secretOutput?: readonly string[] } {
+  const fields = exec.registry[baseType(type)]?.secretOutput;
+  return fields?.length ? { secretOutput: fields } : {};
 }
 
 /** A step's input as its run events keep it: the fields its def names in

@@ -1063,8 +1063,8 @@ export class LadybugReader implements GraphReader {
   // ── ontology: the Schema rows ───────────────────────────────────────────
 
   async listSchemas(opts: { domains?: string[]; includeDeleted?: boolean } = {}): Promise<{ schemas: SchemaEnvelope[]; edges: OntologyEdge[] }> {
-    const ontology = await this.engine.schemaSource.ontology();
-    let schemas = ontology.schemas.filter((s) => s.type !== THING_TYPE).map((s) => splitSchema(s.props));
+    const ontology = await this.engine.schemaSource.ontology(opts.includeDeleted);
+    let schemas = ontology.schemas.filter((s) => opts.includeDeleted || s.type !== THING_TYPE).map((s) => splitSchema(s.props));
     // A parent link to the root is ontology structure, left out with Thing.
     let edges: OntologyEdge[] = ontology.edges
       .filter((e) => e.source !== THING_TYPE && e.target !== THING_TYPE)

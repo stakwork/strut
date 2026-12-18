@@ -5,7 +5,7 @@ import { Bolt } from "./bolt.js";
 import { seedStrutDomain, flattenSchema, STRUT_MIGRATION_ID, DOMAIN_VECTOR_INDEX, DOMAIN_FULLTEXT_INDEX_V2, GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX } from "./schema-seed.js";
 import { SchemaResolver } from "./schema-resolver.js";
 import { TESTCASE_TYPE } from "./claims.js";
-import { SEED_EDGES, SEED_TYPES, VOCABULARY_TYPES } from "./seed-types.js";
+import { PLAN_STEP_TYPE, PLAN_TYPE, SEED_EDGES, SEED_TYPES, VOCABULARY_TYPES } from "./seed-types.js";
 import { seedJarvisOntology } from "./__fixtures__/jarvis-seed.js";
 import { THING_SCHEMA, STRUT_EDGES, STRUT_SCHEMAS, assertLibraryWellFormed, searchableAttributes, vectorIndexName } from "./strut-schemas.js";
 import { graphSnapshot, schemaObjectNames, testGraphConfig, wipeGraph } from "./test-util.js";
@@ -16,7 +16,7 @@ describe("strut-schemas (pure)", () => {
   it("library is well-formed", () => {
     assertLibraryWellFormed();
     assert.equal(STRUT_SCHEMAS.length, 15);
-    assert.equal(STRUT_EDGES.length, 30);
+    assert.equal(STRUT_EDGES.length, 31, "31 since a job's ABOUT edge to what it is linked to");
     assert.deepEqual(STRUT_EDGES.filter((e) => e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ["StrutRun-[ACCESSED]->Thing"]);
     const wfStep = STRUT_SCHEMAS.find((s) => s.type === "StrutWorkflowStep")!;
     assert.equal(wfStep.key_spec, "strutworkflowstep-workflow_name-content_hash-step_path");
@@ -82,11 +82,12 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // Neo4j the type tree's own CHILD_OF links (Concept to Thing) already
     // allow it, through the ancestor walk. 21 since an app's claims
     // (plans/journey-claims.md): ABOUT StrutApp, and ABOUT and HAS_SOURCE
-    // StrutAppVersion; 23 since a Person's LAUNCHED and STARTED. A package
+    // StrutAppVersion; 23 since a Person's LAUNCHED and STARTED; 27 since a
+    // plan's IN_JOB, HAS_STEP and AFTER and a step's IN_JOB. A package
     // node's two rules are registered when its first claim is, never seeded
     // (plans/workspace-journey-claims.md).
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
-    assert.equal(seedRows.length, 23);
+    assert.equal(seedRows.length, 27);
     assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), "Person-[SENT]->StrutAgentSession", ...seedRows]);
     assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));
@@ -274,21 +275,23 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // A swarm: jarvis's library, and its About node (its migrations make one).
     await seedJarvisOntology(bolt);
     await bolt.run(`CREATE (:About {hidden_domains: []})`);
-    // jarvis's own: every seed type but TestCase, which is strut's and which a
-    // swarm lacks, and Person, whose rules to strut's own types strut has
-    // always added (PUBLISHED_BY, SENT); checked on its own below.
-    const jarvis = new Set(SEED_TYPES.map((t) => t.type).filter((t) => t !== TESTCASE_TYPE && t !== "Person"));
+    // jarvis's own: every seed type but strut's (TestCase, Plan, PlanStep),
+    // which a swarm lacks, and Person, whose rules to strut's own types strut
+    // has always added (PUBLISHED_BY, SENT); checked on its own below.
+    const ours = new Set([TESTCASE_TYPE, PLAN_TYPE, PLAN_STEP_TYPE]);
+    const jarvis = new Set(SEED_TYPES.map((t) => t.type).filter((t) => !ours.has(t) && t !== "Person"));
     const typeOf = (end: unknown) => String((end as { type?: string }).type);
     const touching = (snap: Awaited<ReturnType<typeof graphSnapshot>>) => ({
       nodes: snap.nodes.filter((n) => n.labels.includes("Schema") && jarvis.has(String(n.properties["type"]))),
-      rels: snap.rels.filter((r) => (jarvis.has(typeOf(r.from)) || jarvis.has(typeOf(r.to))) && typeOf(r.from) !== TESTCASE_TYPE && typeOf(r.to) !== TESTCASE_TYPE),
+      rels: snap.rels.filter((r) => (jarvis.has(typeOf(r.from)) || jarvis.has(typeOf(r.to))) && !ours.has(typeOf(r.from)) && !ours.has(typeOf(r.to))),
     });
     const before = touching(await graphSnapshot(bolt));
     assert.equal(before.nodes.length, jarvis.size);
     const r = await seedStrutDomain(bolt);
     for (const t of jarvis) assert.ok(!r.createdSchemas.includes(t), t);
-    assert.ok(r.createdSchemas.includes(TESTCASE_TYPE), "strut's own type, which a swarm lacks, is made");
-    const seedRows = new Set(SEED_EDGES.filter((e) => e.source !== TESTCASE_TYPE).map((e) => `${e.source}-[${e.edge}]->${e.target}`));
+    for (const t of ours) assert.ok(r.createdSchemas.includes(t), `strut's own type, which a swarm lacks, is made: ${t}`);
+    assert.ok(r.createdEdgeSchemas.includes(`${PLAN_TYPE}-[HAS_STEP]->${PLAN_STEP_TYPE}`), "and a plan's rules with it");
+    const seedRows = new Set(SEED_EDGES.filter((e) => !ours.has(e.source)).map((e) => `${e.source}-[${e.edge}]->${e.target}`));
     assert.deepEqual(r.createdEdgeSchemas.filter((e) => seedRows.has(e)), [], "jarvis's rules already allow every seed edge between its types");
     assert.ok(!r.createdEdgeSchemas.includes(`${TESTCASE_TYPE}-[TESTS]->Claim`), "TESTS is on jarvis's allowlist: a test case needs no rule of its own there");
     assert.deepEqual(touching(await graphSnapshot(bolt)), before);

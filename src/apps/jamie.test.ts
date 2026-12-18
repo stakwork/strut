@@ -25,17 +25,20 @@ import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, detailParts, toolCalls, newestJobCards } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, effortLockedTooltip, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
+import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
+import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
-import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
+import { canFix, canMerge, checksLine, fixLabel, fixPrompt, isPermanentPrError, prExternalLabel, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
-import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
+import { acceptLook, conceptGraphConfig, conceptProposalTarget, isUnifiedDiffText, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
-import { conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, foldEarlier, groupDeliverables, planConcepts } from "./jamie/src/lib/trace.js";
+import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
+import { FOR_YOU_INITIAL_CAP, NEW_CHAT_PLACEHOLDER, buildForYouItems, candidateInboxPrs, deliverableVisualKind, firstNameOf, greetingLine, greetingParts, nextTriageSelection, prRowDetail, timeOfDayGreeting } from "./jamie/src/lib/inbox.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -86,21 +89,6 @@ describe("strut/jamie — the pure parts", () => {
       output: "3.1k",
       title: "Input: 12,340 · Cache: 184,700 (180,200 read, 4,500 write) · Output: 3,120",
     });
-  });
-
-  it("detailParts: a turn's time in the viewer's zone, model without its provider, effort, duration, tokens, cost", () => {
-    const d = { startedAt: "2026-11-04T14:02:00.000Z", finishedAt: "2026-11-04T14:02:09.000Z", durationMs: 8992, model: "anthropic/claude-opus-5-5", reasoning: "medium", modelCalls: 2, tokens: 32274, cost: 0.0309 };
-    assert.deepEqual(detailParts(d, "Europe/London"), ["14:02", "claude-opus-5-5", "medium", "9.0s", "32.3k tokens", "$0.03"]);
-    assert.deepEqual(detailParts({ ...d, durationMs: 187_000, tokens: 900, cost: 0.004 }, "Not/AZone"), ["14:02", "claude-opus-5-5", "medium", "3m 07s", "900 tokens", "<$0.01"]);
-    // A turn that called no model: its time and duration alone.
-    assert.deepEqual(detailParts({ startedAt: d.startedAt, finishedAt: d.finishedAt, durationMs: 120 }, "UTC"), ["14:02", "0.1s"]);
-  });
-
-  it("toolCalls: the count, and by tool, most first, for the hover", () => {
-    assert.deepEqual(toolCalls({ job_start: 1, graph_search: 3, bash: 0 }), { label: "4 tool calls", byTool: "graph_search ×3\njob_start ×1" });
-    assert.equal(toolCalls({ job_start: 1 })?.label, "1 tool call");
-    assert.equal(toolCalls(undefined), undefined);
-    assert.equal(toolCalls({}), undefined);
   });
 
   it("relativeTime & relativeTimeLong: full and compact labels across seconds, minutes, hours, calendar days, weeks, months, years", () => {
@@ -346,6 +334,189 @@ describe("strut/jamie — the pure parts", () => {
     );
     assert.equal(conversationRuns(turns as never, jobsById as never).find((r) => r.runId === "1010")?.jobTitle, "Fix login bug");
     assert.deepEqual(conversationRuns([]), []);
+  });
+
+  it("conversationTraceTree: nests spawned jobs under their Jamie turn, child runs under their job turn, and attaches deliverables, claims, proposals, and summary", () => {
+    const turn = (n: number, runId: string, at: string, extra: Record<string, unknown> = {}) => ({
+      turn: n,
+      runId,
+      workflow: "orchestrator",
+      at,
+      status: "success",
+      proposals: [],
+      jobs: [],
+      ...extra,
+    });
+    const prArt = { id: "pr", kind: "pull_request", title: "Fix login", url: "https://github.com/stakwork/strut/pull/99", runId: "1010" };
+    const ownArt = { id: "note", kind: "markdown", title: "Summary note" };
+    const claim = { id: "cl-1", text: "Login works", status: "supported", assertedOnly: false, unverified: 0, checks: [] };
+    const proposal = { id: "p-1", step: "knowledge/edit-page", title: "Edit Concept", status: "pending", url: "/p/1", createdAt: "2026-12-07T10:00:02Z" };
+    // Passed newest-first (as conversation/get returns them) to verify chronological sorting.
+    const turns = [
+      turn(2, "4000", "2026-12-07T10:40:00Z", {
+        prompt: "Also signup",
+        jobs: [
+          { job: "j1", runId: "4010", workflow: "job" },
+          { job: "j2", runId: "4020", workflow: "builder" },
+        ],
+        details: { startedAt: "2026-12-07T10:40:00Z", finishedAt: "2026-12-07T10:40:04Z", durationMs: 4000, tokens: 500, cost: 0.01, modelCalls: 1 },
+      }),
+      turn(1, "3000", "2026-12-07T10:30:00Z", {
+        wake: { job: "j1", runId: "1010" },
+        delivered: [{ job: "j1", runId: "1010", workflow: "job", artifacts: [prArt] }],
+        details: { startedAt: "2026-12-07T10:30:00Z", finishedAt: "2026-12-07T10:30:02Z", durationMs: 2000, tokens: 300, cost: 0.005, modelCalls: 1 },
+      }),
+      turn(0, "1000", "2026-12-07T10:00:00Z", {
+        prompt: "Fix login",
+        jobs: [{ job: "j1", runId: "1010", workflow: "job" }],
+        artifacts: [ownArt],
+        proposals: [proposal],
+        details: { startedAt: "2026-12-07T10:00:00Z", finishedAt: "2026-12-07T10:00:03Z", durationMs: 3000, tokens: 400, cost: 0.008, modelCalls: 1 },
+      }),
+    ];
+    const jobsById = new Map([
+      [
+        "j1",
+        {
+          job: "j1",
+          title: "Fix login bug",
+          runs: [
+            { workflow: "job", runId: "4010", status: "running", at: "2026-12-07T10:40:05Z" },
+            { workflow: "browser-explore", runId: "1020", status: "error", at: "2026-12-07T10:05:00Z", parentRunId: "1010", durationMs: 5000 },
+            {
+              workflow: "job",
+              runId: "1010",
+              status: "success",
+              at: "2026-12-07T10:00:05Z",
+              details: { startedAt: "2026-12-07T10:00:05Z", finishedAt: "2026-12-07T10:00:25Z", durationMs: 20000, tokens: 2000, cost: 0.05, modelCalls: 4 },
+            },
+          ],
+          artifacts: [prArt],
+          claims: [claim],
+        },
+      ],
+    ]);
+
+    const tree = conversationTraceTree(turns as never, jobsById as never);
+    // 3 top-level Jamie turns, chronologically ordered.
+    assert.deepEqual(
+      tree.map((n) => [n.run.runId, n.run.turn, n.children.map((c) => c.run.runId)]),
+      [
+        ["1000", 1, ["1010"]],
+        ["3000", 2, []],
+        ["4000", 3, ["4020", "4010"]],
+      ],
+    );
+    // Turn 1 carries its own deliverables, proposals, and turnData.
+    assert.equal(tree[0]!.turnData?.runId, "1000");
+    assert.deepEqual(tree[0]!.deliverables.map((a) => a.id), ["note"]);
+    assert.deepEqual(tree[0]!.proposals.map((p) => p.id), ["p-1"]);
+
+    // Job j1 turn 1 (1010) is nested under Jamie turn 1, with browser-explore (1020) nested under it.
+    const j1t1 = tree[0]!.children[0]!;
+    assert.equal(j1t1.run.jobTitle, "Fix login bug");
+    assert.equal(j1t1.jobView?.job, "j1");
+    assert.deepEqual(j1t1.deliverables.map((a) => a.id), ["pr"]);
+    assert.deepEqual(j1t1.claims, []); // Claims attach to the newest own run of the job (4010).
+    assert.deepEqual(j1t1.children.map((c) => [c.run.runId, c.run.workflow, !!c.run.child]), [["1020", "browser-explore", true]]);
+
+    // Job j1 turn 2 (4010) carries the job's current claims; j2 (4020) is nested under Jamie turn 3 even before job/get loads.
+    const j1t2 = tree[2]!.children.find((c) => c.run.runId === "4010")!;
+    assert.deepEqual(j1t2.claims.map((c) => c.id), ["cl-1"]);
+    const j2t1 = tree[2]!.children.find((c) => c.run.runId === "4020")!;
+    assert.equal(j2t1.run.job, "j2");
+    assert.equal(j2t1.jobView, undefined);
+
+    // Summary totals roll up across the whole causal tree.
+    const sum = conversationTraceSummary(tree);
+    assert.deepEqual(sum, {
+      turns: 3,
+      jobs: 2,
+      runs: 7,
+      durationMs: 34000,
+      tokens: 3200,
+      cost: 0.073,
+      modelCalls: 7,
+      errors: 1,
+      retries: 0,
+      live: true,
+    });
+    assert.deepEqual(conversationTraceTree([]), []);
+
+    // Filter pills & search matching across the causal tree.
+    assert.equal(matchesTraceNode(tree[0]!, "all", ""), true);
+    assert.equal(matchesTraceNode(tree[0]!, "jobs", ""), true, "parent matches Jobs filter via nested job child");
+    assert.equal(matchesTraceNode(tree[1]!, "jobs", ""), false, "turn with no nested job excluded by Jobs filter");
+    assert.equal(matchesTraceNode(tree[0]!, "errors", ""), true, "matches error via nested child browser-explore");
+    assert.equal(matchesTraceNode(tree[1]!, "errors", ""), false, "turn with no errors excluded by Errors filter");
+    assert.equal(matchesTraceNode(tree[0]!, "all", "login bug"), true, "search matches nested job title");
+    assert.equal(matchesTraceNode(tree[1]!, "all", "login bug"), false);
+  });
+
+  it("conversationTraceTree preserves turn details.compactions and merges earlier paged turns in chronological order", () => {
+    const makeTurn = (turn: number, runId: string, compactions?: number): ConversationTurn => ({
+      turn,
+      workflow: "orchestrator",
+      runId,
+      at: new Date(Date.UTC(2026, 11, 17, 10, turn)).toISOString(),
+      status: "success",
+      prompt: `Prompt ${turn + 1}`,
+      proposals: [],
+      jobs: [],
+      details: {
+        startedAt: new Date(Date.UTC(2026, 11, 17, 10, turn)).toISOString(),
+        finishedAt: new Date(Date.UTC(2026, 11, 17, 10, turn, 5)).toISOString(),
+        durationMs: 5000,
+        tokens: 1000,
+        cost: 0.01,
+        ...(compactions ? { compactions } : {}),
+      },
+    });
+    const latestWindow = [makeTurn(30, "r31", 1), makeTurn(31, "r32")];
+    const initialTree = conversationTraceTree(latestWindow);
+    assert.equal(conversationTraceSummary(initialTree).turns, 2);
+    assert.equal(initialTree[0]!.turnData?.details?.compactions, 1);
+    assert.equal(initialTree[1]!.turnData?.details?.compactions, undefined);
+
+    // Prepending an earlier page keeps chronological turn ordering and updates summary totals.
+    const withOlder = conversationTraceTree([makeTurn(28, "r29"), makeTurn(29, "r30", 2), ...latestWindow]);
+    assert.deepEqual(withOlder.map((n) => n.run.turn), [29, 30, 31, 32]);
+    assert.equal(conversationTraceSummary(withOlder).turns, 4);
+    assert.equal(withOlder[1]!.turnData?.details?.compactions, 2);
+  });
+
+  it("runErrors: a settled run's failed steps and retries count before its card is opened", () => {
+    const at = "2026-12-07T10:00:00Z";
+    const details = (extra: Record<string, unknown> = {}) => ({ startedAt: at, finishedAt: at, durationMs: 1000, ...extra });
+    const turn = (n: number, runId: string, extra: Record<string, unknown>) =>
+      ({ turn: n, runId, workflow: "orchestrator", at, status: "success", proposals: [], jobs: [], ...extra });
+    const tree = conversationTraceTree([
+      // Succeeded, but a tool call failed and a step retried: nothing opened.
+      turn(0, "1000", { details: details({ errors: 2, retries: 1 }) }),
+      // Succeeded cleanly.
+      turn(1, "2000", { details: details() }),
+      // Failed with no counted step (cut off): still one error.
+      turn(2, "3000", { status: "error", error: "stopped", details: details() }),
+      // Still going: no details yet.
+      turn(3, "4000", { status: "running" }),
+    ] as never);
+    const [failedTools, clean, failedRun, running] = tree;
+
+    assert.deepEqual(runErrors(failedTools!), { errors: 2, retries: 1 });
+    assert.deepEqual(runErrors(clean!), { errors: 0, retries: 0 });
+    assert.deepEqual(runErrors(failedRun!), { errors: 1, retries: 0 });
+    assert.equal(matchesTraceNode(failedTools!, "errors", ""), true, "in the Errors filter unopened");
+    assert.equal(matchesTraceNode(clean!, "errors", ""), false);
+
+    // A settled run keeps its details' counts once opened; a running one takes its loaded timeline's.
+    const meta = { "1000": { errors: 5, retries: 0 }, "4000": { errors: 1, retries: 2 } };
+    assert.deepEqual(runErrors(failedTools!, meta["1000"]), { errors: 2, retries: 1 });
+    assert.deepEqual(runErrors(running!), { errors: 0, retries: 0 });
+    assert.deepEqual(runErrors(running!, meta["4000"]), { errors: 1, retries: 2 });
+
+    const sum = conversationTraceSummary(tree, meta);
+    assert.equal(sum.errors, 4);
+    assert.equal(sum.retries, 3);
   });
 
   it("groupDeliverables: the artifacts index, a section per job under its title and one for Jamie's own, ordered by their newest", () => {
@@ -668,17 +839,21 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low", override: "high" }), "high", "cache-expired conversation takes an explicit pick");
   });
 
-  it("the prompt cache: expired once its time came, and a countdown to it", () => {
+  it("the prompt cache: expired once its time came, countdown, and locked effort tooltip", () => {
     const at = Date.parse("2026-12-06T14:00:00.000Z");
     const expires = new Date(at).toISOString();
     assert.equal(cacheExpired(undefined, at), false, "a conversation that keeps none never expires");
     assert.equal(cacheExpired(expires, at - 1), false);
     assert.equal(cacheExpired(expires, at), true);
-    assert.equal(cacheCountdown(expires, at - 3_600_000), "Cache 1:00:00");
-    assert.equal(cacheCountdown(expires, at - 2_527_000), "Cache 42:07");
-    assert.equal(cacheCountdown(expires, at - 9_400), "Cache 0:10", "a part second counts as left");
-    assert.equal(cacheCountdown(expires, at), "Cache expired");
-    assert.equal(cacheCountdown(expires, at + 60_000), "Cache expired");
+    assert.equal(cacheCountdown(undefined, at), undefined);
+    assert.equal(cacheCountdown(expires, at - 3_600_000), "1:00:00");
+    assert.equal(cacheCountdown(expires, at - 2_527_000), "42:07");
+    assert.equal(cacheCountdown(expires, at - 9_400), "0:10", "a part second counts as left");
+    assert.equal(cacheCountdown(expires, at), undefined);
+    assert.equal(cacheCountdown(expires, at + 60_000), undefined);
+    assert.equal(effortLockedTooltip(expires, at - 2_527_000), "Effort is held while the prompt cache is warm (expires in 42:07)");
+    assert.equal(effortLockedTooltip(expires, at), "Effort is held while the conversation's prompt cache is warm");
+    assert.equal(effortLockedTooltip(undefined, at), "Effort is held while the conversation's prompt cache is warm");
   });
 
   it("where a deliverable shows: what draws better in the thread in place, the rest handed to the host on the first click", () => {
@@ -937,6 +1112,124 @@ describe("strut/jamie — the pure parts", () => {
       "falls back to the turn's runId when job/get omits the artifact",
     );
     assert.equal(artifactAnswered(undefined, prdUrl, "1793900000000"), false);
+  });
+
+  it("prd-sent: persists Go in storage and keeps re-delivered unfinished cards Sent unless a brand-new ask appears", () => {
+    const basePrd: Prd = {
+      v: 1,
+      title: "Custom cake orders",
+      why: "Take orders online",
+      requirements: [
+        { id: "r1", text: "Order form", status: "accepted" },
+        { id: "r2", text: "SMS alerts", status: "proposed" },
+      ],
+      decisions: [
+        {
+          id: "d1",
+          question: "Payment?",
+          reversible: true,
+          options: [
+            { id: "a", text: "Pickup", pros: [], cons: [] },
+            { id: "b", text: "Card", pros: [], cons: [] },
+          ],
+          suggested: "a",
+          chosen: null,
+        },
+      ],
+      questions: [{ id: "q1", text: "Notice?", type: "number", default: "3", unit: "days", answer: null }],
+      out: [],
+    };
+
+    // Browser storage round-trip + rollback
+    const map = new Map<string, string>();
+    const storage: MinimalStorage = {
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => void map.set(k, v),
+      removeItem: (k) => void map.delete(k),
+    };
+    assert.equal(readSentPrd("j1", "prd.json", storage), null);
+    const rec1 = makeSentPrdRecord(basePrd, 1, "r1", 1_000);
+    writeSentPrd("j1", "prd.json", rec1, storage);
+    assert.deepEqual(readSentPrd("j1", "prd.json", storage), rec1);
+
+    // Part 1: leaving and returning before job/get reflects the Go turn
+    assert.equal(sentPrdCovers(basePrd, 1, "r1", rec1), true, "same version and runId stays Sent");
+    assert.equal(sentPrdCovers(basePrd, 1, undefined, rec1), true, "same version with unknown runId stays Sent");
+    assert.equal(sentPrdCovers(basePrd, 1, "r1", null), false, "no record -> not Sent");
+
+    // Part 3: later turn re-delivers prd.json with unsettled items already submitted -> stays Sent
+    assert.equal(sentPrdCovers(basePrd, 2, "r2", rec1), true, "unedited re-delivery stays Sent");
+    const partiallySettled: Prd = {
+      ...basePrd,
+      requirements: [
+        { id: "r1", text: "Order form", status: "accepted" },
+        { id: "r2", text: "SMS alerts", status: "proposed" }, // still proposed
+      ],
+      decisions: [{ ...basePrd.decisions[0]!, chosen: "a" }],
+    };
+    assert.equal(sentPrdCovers(partiallySettled, 2, "r2", rec1), true, "partially settled re-delivery stays Sent");
+
+    // Part 3: later turn introduces a brand-new unanswered requirement, decision, or question -> Go active again
+    const withNewReq: Prd = {
+      ...basePrd,
+      requirements: [...basePrd.requirements, { id: "r3", text: "Delivery radius", status: "proposed" }],
+    };
+    assert.equal(prdHasNewAsk(withNewReq, rec1.submitted), true);
+    assert.equal(sentPrdCovers(withNewReq, 2, "r2", rec1), false, "brand-new proposed requirement re-enables Go");
+
+    const withNewAcceptedReq: Prd = {
+      ...basePrd,
+      requirements: [...basePrd.requirements, { id: "r3", text: "Delivery radius", status: "accepted" }],
+    };
+    assert.equal(sentPrdCovers(withNewAcceptedReq, 2, "r2", rec1), true, "brand-new already-accepted requirement stays Sent");
+
+    const withNewDecision: Prd = {
+      ...basePrd,
+      decisions: [
+        ...basePrd.decisions,
+        {
+          id: "d2",
+          question: "Theme?",
+          reversible: true,
+          options: [
+            { id: "a", text: "Light", pros: [], cons: [] },
+            { id: "b", text: "Dark", pros: [], cons: [] },
+          ],
+          suggested: "a",
+          chosen: null,
+        },
+      ],
+    };
+    assert.equal(sentPrdCovers(withNewDecision, 2, "r2", rec1), false, "brand-new open decision re-enables Go");
+
+    const withNewQuestion: Prd = {
+      ...basePrd,
+      questions: [...basePrd.questions, { id: "q2", text: "Store name?", type: "text", default: "Bakery", answer: null }],
+    };
+    assert.equal(sentPrdCovers(withNewQuestion, 2, "r2", rec1), false, "brand-new unanswered question re-enables Go");
+
+    // Rollback clears storage
+    writeSentPrd("j1", "prd.json", null, storage);
+    assert.equal(readSentPrd("j1", "prd.json", storage), null);
+
+    // newerSentPrdRecord + parseSentPrdRecord + staleSentPrds
+    const rec2 = makeSentPrdRecord(withNewDecision, 2, "r2", 2_000);
+    assert.deepEqual(newerSentPrdRecord(rec1, rec2), rec2);
+    assert.deepEqual(newerSentPrdRecord(rec2, rec1), rec2);
+    assert.equal(parseSentPrdRecord({ version: "bad" }), null);
+    const now = 100_000 + PRD_SENT_TTL_MS;
+    assert.deepEqual(
+      staleSentPrds(
+        {
+          chatsHidden: true,
+          [prdSentStateKey("j1", "prd.json")]: { ...rec1, at: 1_000 },
+          [prdSentStateKey("j2", "prd.json")]: { ...rec2, at: now - 1_000 },
+          [prdSentStateKey("j3", "prd.json")]: "corrupt",
+        },
+        now,
+      ),
+      [prdSentStateKey("j1", "prd.json"), prdSentStateKey("j3", "prd.json")],
+    );
   });
 
   it("a job's card: a row for each hold with an address, opened beside the chat by the job and kind — never the address", () => {
@@ -1230,6 +1523,9 @@ describe("strut/jamie — the pure parts", () => {
     // conflicts alone offer Fix, with words of their own.
     assert.equal(canFix({ state: "open", mergeable: false, checks: [] }), true, "conflicts alone: Fix");
     assert.equal(canFix({ state: "open", mergeable: true, checks: lintFailed }), true, "failed checks: Fix");
+    assert.equal(fixLabel({ mergeable: false, checks: [] }), "Fix conflicts");
+    assert.equal(fixLabel({ mergeable: true, checks: lintFailed }), "Fix failing checks");
+    assert.equal(fixLabel({ mergeable: false, checks: lintFailed }), "Fix conflicts & checks");
     assert.equal(canFix({ state: "open", mergeable: null, checks: [] }), false, "nothing wrong yet: no Fix");
     assert.equal(canFix({ state: "open", mergeable: true, checks: [{ name: "test", status: "running" }] }), false);
     assert.equal(canFix({ state: "draft", mergeable: false, checks: lintFailed }), false, "only an open PR");
@@ -1426,6 +1722,142 @@ describe("strut/jamie — the pure parts", () => {
       assert.doesNotMatch(text, /stadeum\/canvas|Initiative|Milestone|"Feature"/, `${f} names no app's node types`);
     }
   });
+
+  it("greetingLine & firstNameOf: personalized first name when stored, clean time-of-day fallback for Peel/owner/raw actor IDs", () => {
+    const morning = new Date("2026-12-18T09:15:00.000Z");
+    const afternoon = new Date("2026-12-18T14:30:00.000Z");
+    const evening = new Date("2026-12-18T20:45:00.000Z");
+    assert.equal(timeOfDayGreeting(morning, "UTC"), "Good morning");
+    assert.equal(timeOfDayGreeting(afternoon, "UTC"), "Good afternoon");
+    assert.equal(timeOfDayGreeting(evening, "UTC"), "Good evening");
+    assert.equal(timeOfDayGreeting(morning, "Bad/Zone"), "Good morning");
+
+    assert.equal(firstNameOf("Tom Smith"), "Tom");
+    assert.equal(firstNameOf("  Evan  "), "Evan");
+    assert.equal(firstNameOf("owner"), undefined, "never greet local Peel owner placeholder");
+    assert.equal(firstNameOf("OWNER"), undefined);
+    assert.equal(firstNameOf("tomsmith-fa66b19bc00d9a6ebb8b"), undefined, "never greet raw actor ID");
+    assert.equal(firstNameOf("secp:02deadbeef"), undefined);
+    assert.equal(firstNameOf("sphinx:03abcdef"), undefined);
+    assert.equal(firstNameOf("0123456789abcdef0123"), undefined);
+    assert.equal(firstNameOf(undefined), undefined);
+
+    assert.deepEqual(greetingParts(morning, "Tom Smith", "UTC"), { greeting: "Good morning", name: "Tom" });
+    assert.deepEqual(greetingParts(afternoon, "owner", "UTC"), { greeting: "Good afternoon" });
+    assert.equal(greetingLine(morning, "Tom Smith", "UTC"), "Good morning Tom");
+    assert.equal(greetingLine(afternoon, "owner", "UTC"), "Good afternoon");
+    assert.equal(greetingLine(evening, undefined, "UTC"), "Good evening");
+    assert.equal(FOR_YOU_INITIAL_CAP, 3);
+    assert.equal(prExternalLabel("https://github.com/stakwork/strut/pull/1371"), "Open on GitHub");
+    assert.equal(prExternalLabel("https://gitlab.com/acme/app/-/merge_requests/4"), "Open on GitLab");
+    assert.equal(prExternalLabel("https://git.internal.example/acme/app/pulls/9"), "Open pull request");
+    assert.equal(deliverableVisualKind({ id: "w", kind: "walkthrough", title: "Recording", path: "walkthroughs/001/walkthrough.json", at: "" }), "walkthrough");
+    assert.equal(deliverableVisualKind({ id: "s", kind: "image", title: "Shot", path: "shots/001.png", at: "" }), "image");
+    assert.equal(deliverableVisualKind({ id: "h", kind: "html", title: "Proto", path: "index.html", at: "" }), "html");
+    assert.equal(nextTriageSelection(["a", "b", "c"], "a"), "b");
+    assert.equal(nextTriageSelection(["a", "b", "c"], "c"), "b");
+    assert.equal(nextTriageSelection(["a"], "a"), null);
+    assert.equal(isUnifiedDiffText("@@ -1,2 +1,2 @@\n-old\n+new"), true);
+    assert.equal(isUnifiedDiffText("plain code snippet"), false);
+  });
+
+  it("For you inbox: surfaces only pending approvals, unreviewed deliverables, open PRs, and paused questions — never generic recent chats", () => {
+    const now = Date.parse("2026-12-18T10:00:00.000Z");
+    const proposals = [
+      { id: "p-pending", step: "stadeum/code/promote", title: "Promote strut to prod", status: "pending" as const, url: "/proposals/p-pending", createdAt: "2026-12-18T09:56:00.000Z", session: "tom/c1" },
+      { id: "p-replaced", step: "stadeum/code/promote", title: "Old proposal", status: "pending" as const, url: "/proposals/p-replaced", createdAt: "2026-12-18T09:50:00.000Z", replacedBy: "p-pending" },
+      { id: "p-applied", step: "stadeum/code/promote", title: "Done proposal", status: "applied" as const, url: "/proposals/p-applied", createdAt: "2026-12-18T09:40:00.000Z" },
+    ];
+    const conversations = [
+      {
+        id: "tom/plain",
+        title: "Just a normal recent chat",
+        createdAt: "2026-12-18T09:00:00.000Z",
+        updatedAt: "2026-12-18T09:59:00.000Z",
+        turns: 2,
+        unread: true,
+      },
+      {
+        id: "tom/proto",
+        title: "Prototype Jamie screen",
+        createdAt: "2026-12-18T09:00:00.000Z",
+        updatedAt: "2026-12-18T09:55:00.000Z",
+        turns: 2,
+        unread: true,
+        deliverable: { id: "d1", kind: "html", label: "Prototype", title: "Jamie Options", url: "/jobs/j1/files/index.html", job: "j1", path: "index.html", at: "2026-12-18T09:55:00.000Z" },
+      },
+      {
+        id: "tom/read-proto",
+        title: "Already read prototype",
+        createdAt: "2026-12-18T08:00:00.000Z",
+        updatedAt: "2026-12-18T08:30:00.000Z",
+        seenAt: "2026-12-18T08:35:00.000Z",
+        turns: 2,
+        unread: false,
+        deliverable: { id: "d2", kind: "html", title: "Old Mockup", url: "/jobs/j2/files/index.html", at: "2026-12-18T08:30:00.000Z" },
+      },
+      {
+        id: "tom/pr-chat",
+        title: "Fix header",
+        createdAt: "2026-12-18T07:00:00.000Z",
+        updatedAt: "2026-12-18T09:54:00.000Z",
+        turns: 2,
+        unread: false,
+        jobs: [
+          {
+            job: "j-pr",
+            prs: [
+              { url: "https://github.com/stakwork/strut/pull/1395", repo: "stakwork/strut", number: 1395, title: "PR freshness", state: "open" },
+              { url: "https://github.com/stakwork/strut/pull/1388", repo: "stakwork/strut", number: 1388, title: "Already merged", state: "merged" },
+            ],
+          },
+        ],
+      },
+      {
+        id: "tom/question",
+        title: "Canvas brainstorm",
+        createdAt: "2026-12-18T06:00:00.000Z",
+        updatedAt: "2026-12-18T09:53:00.000Z",
+        turns: 2,
+        unread: true,
+        asking: { text: "Ship both themes?", at: "2026-12-18T09:53:00.000Z", job: "j-q", jobTitle: "Canvas design" },
+      },
+    ];
+    const prStatuses = new Map([
+      [
+        "https://github.com/stakwork/strut/pull/1395",
+        {
+          url: "https://github.com/stakwork/strut/pull/1395",
+          repo: "stakwork/strut",
+          number: 1395,
+          title: "PR freshness",
+          state: "open" as const,
+          head: "feat/pr",
+          base: "main",
+          headSha: "abc123",
+          mergeable: true,
+          checks: [{ name: "ci", status: "passed" as const }],
+          counts: { passed: 1, failed: 0, running: 0, skipped: 0, total: 1 },
+        },
+      ],
+    ]);
+    assert.deepEqual(candidateInboxPrs(conversations).map((p) => p.number), [1395]);
+    assert.deepEqual(prRowDetail(prStatuses.get("https://github.com/stakwork/strut/pull/1395")), { detail: "All checks passing", mergeable: true });
+
+    const items = buildForYouItems({ proposals, conversations, prStatuses, now, timeZone: "UTC" });
+    assert.deepEqual(
+      items.map((i) => [i.kind, i.title]),
+      [
+        ["approval", "Promote strut to prod"],
+        ["deliverable", "Jamie Options"],
+        ["pr", "PR freshness"],
+        ["question", "Ship both themes?"],
+      ],
+    );
+    assert.equal(items[2]?.kind === "pr" ? items[2].mergeable : false, true);
+    // Plain recent chats and read prototypes never appear
+    assert.deepEqual(buildForYouItems({ proposals: [], conversations: [conversations[0]!, conversations[2]!], now, timeZone: "UTC" }), []);
+  });
 });
 
 describe("strut/jamie — seeded at boot beside strut/views", () => {
@@ -1458,7 +1890,9 @@ describe("strut/jamie — seeded at boot beside strut/views", () => {
     assert.deepEqual(info.imports, [{ name: VIEWS_APP, version: views.version, hash: views.hash }], "strut/views compiled in");
     assert.deepEqual(info.warnings, [], "no global fetch, nothing the build warns about");
     const html = await readFile(join(app.dir, "dist", "index.html"), "utf8");
-    assert.match(html, /What should we work on\?/);
+    assert.match(html, new RegExp(NEW_CHAT_PLACEHOLDER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.ok(app.manifest.grants.steps.includes("people/names"), "grants people/names for personalized greeting");
+    assert.ok(app.manifest.grants.steps.includes("proposal/list"), "grants proposal/list for For you approvals");
     assert.doesNotMatch(html, /SPRINT-AF/, "the views gallery's fixtures stay out");
     assert.ok(info.bytes < 2_000_000, `${info.bytes} bytes`);
 
@@ -1832,5 +2266,90 @@ describe("strut/jamie — its steps, as its viewer", () => {
     const alice = page(JAMIE_APP, "alice");
     assert.match((await alice.call("job/verify", { job: "alice-jobs", detach: true })).error!, /Claims need a graph/);
     assert.match((await page(JAMIE_APP, "bob").call("job/verify", { job: "alice-jobs" })).error!, /not one you started/);
+  });
+
+  it("collectReplayRuns, pickDefaultReplayRun, and ancestorsOfRun select and expand the right run for Graph Replay", () => {
+    const tree = conversationTraceTree(
+      [
+        {
+          turn: 0,
+          workflow: "orchestrator",
+          runId: "r-turn-1",
+          at: "2026-12-17T10:00:00Z",
+          status: "success",
+          prompt: "Ship trace redesign",
+          jobs: [{ job: "job-1", workflow: "job", runId: "r-job-1" }],
+          artifacts: [],
+          proposals: [],
+        },
+        {
+          turn: 1,
+          workflow: "orchestrator",
+          runId: "r-turn-2",
+          at: "2026-12-17T10:05:00Z",
+          status: "success",
+          prompt: "Check status",
+          jobs: [],
+          artifacts: [],
+          proposals: [],
+          concepts: [{ ref_id: "c-1", name: "Job", uses: ["read"] }],
+        },
+      ],
+      new Map([
+        [
+          "job-1",
+          {
+            job: "job-1",
+            title: "Build Graph Replay",
+            runs: [
+              {
+                workflow: "job",
+                runId: "r-job-1",
+                at: "2026-12-17T10:00:05Z",
+                status: "success",
+                concepts: [{ ref_id: "c-2", name: "Code Change", uses: ["read"] }],
+              },
+            ],
+            artifacts: [],
+            claims: [],
+            holds: [],
+            urls: {},
+            files: [],
+            repos: [],
+            sessions: [],
+          },
+        ],
+      ]),
+    );
+
+    const runs = collectReplayRuns(tree);
+    assert.deepEqual(
+      runs.map((r) => ({ runId: r.runId, label: r.label, hasGraphActivity: r.hasGraphActivity })),
+      [
+        { runId: "r-turn-1", label: "Jamie · Turn 1", hasGraphActivity: false },
+        { runId: "r-job-1", label: "Build Graph Replay", hasGraphActivity: true },
+        { runId: "r-turn-2", label: "Jamie · Turn 2", hasGraphActivity: true },
+      ],
+    );
+
+    // Default picks the first run with graph activity when nothing is selected
+    assert.equal(pickDefaultReplayRun(runs)?.runId, "r-job-1");
+    // Selected span's run wins over default
+    assert.equal(pickDefaultReplayRun(runs, "r-turn-1")?.runId, "r-turn-1");
+    // Manual selector wins over selected span
+    assert.equal(pickDefaultReplayRun(runs, "r-turn-1", "r-turn-2")?.runId, "r-turn-2");
+    // Ancestors for nested job run include its parent Jamie turn
+    assert.deepEqual(ancestorsOfRun(tree, "r-job-1"), ["r-turn-1"]);
+    assert.deepEqual(ancestorsOfRun(tree, "r-turn-1"), []);
+  });
+
+  it("people/names and proposal/list are granted to strut/jamie and scoped to the viewer", async () => {
+    await strut.people.setName("alice", "Alice Rivera", "self");
+    const alice = page(JAMIE_APP, "alice");
+    const named = await alice.ok("people/names", { actors: ["alice", "owner"] });
+    assert.deepEqual(named, { people: { alice: { name: "Alice Rivera" }, owner: {} } });
+
+    const pending = await alice.ok("proposal/list", { status: "pending", limit: 10 });
+    assert.ok(Array.isArray(pending.proposals));
   });
 });

@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { AlertTriangle, ArrowLeft, ArrowUpRight, BookOpen, Briefcase, Camera, Check, ChevronDown, ChevronRight, Clock, FileText, ImagePlus, Info, Loader2, Lock, LogIn, MessageSquare, Plus, RotateCcw, Send, X, Zap } from "lucide-react";
 import {
-  appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, useWorkerLive, useWorkerSteps, withdrawState,
+  appLink, fieldsOf, fiatOfMsat, fiatText, formats, satsWithFiat, formProblem, localText, taskErrorCode, useAccountWidget, useApp, useAppState, useCamera, useFormats, useHost, useLocale, useOwnAccessScreen, useStep, useTask, useTaskFileUrl, useTaskHistory, useToolInput, useVisitor, useWithdraw, useWorker, useWorkerLive, useWorkerSteps, withdrawState,
   type FormSchema, type Formats, type LocalText, type PracticeFeedback, type SubmitTaskResult, type TaskReply, type TaskReplyFile, type UseTask, type WorkerHistoryItem, type WorkerInfo, type WorkerTask as Task, type WorkerTaskGroup, type WorkerType, type WithdrawState,
 } from "@strut/kit";
 import { Button } from "@/components/ui/button";
@@ -489,6 +489,9 @@ interface OnboardingState {
  * and works and earns as themselves.
  */
 export function WorkerPage({ type, title: named, subtitle: line, icon, intro, everyApp = false, header = true, home: added, view, className }: WorkerPageProps) {
+  // This page says itself why a viewer may take nothing here, beside their
+  // balance and Withdraw: the kit's gate (worker-gate.ts) stands down.
+  useOwnAccessScreen();
   const locale = useLocale();
   const w = useWorkerWords();
   const visitor = useVisitor();

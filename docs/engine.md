@@ -356,7 +356,11 @@ edited and run again in real sandboxes, as uid 1000).
   touches: a run with no summary (in flight), a `waiting` (parked) run, a run
   marked `kept`, or a run whose artifacts another run references.
   `step:<type>` / `check:<id>` buckets (kept `run_step` / paid check runs) are
-  not workflows and are never walked. Claim evidence does NOT hold a run
+  not workflows and are never walked. With the archive bucket, the same sweep
+  then sends idle jobs' files there (its `jobs` dep, src/jobs.ts
+  `archiveIdleJobs`; docs/jobs.md "A job's files in the archive"), and the
+  runner brings a job's files back before any run under it runs a step
+  (`JobsCapability.open`; `job_files:` when the bucket cannot). Claim evidence does NOT hold a run
   (2026-11-15: swarm38's checked workflows write evidence on every run, so the
   skip kept every log): the Evidence nodes keep their verdict and content,
   and a re-verify of an evicted run skips it (`runPass`: no `run.start` →
@@ -902,7 +906,11 @@ runSingleStep (one step, in memory, optional cassette; under a job, never a line
 
 ### `src/runs.ts`
 
-RUNS as a capability (plans/apps.md §5): the contract (`RunsCapability`: list / get { wait } / events { skip } / launch { key } / cancel / workflow / files / transcript { full }) the `run/*` lib steps are thin over, built by createStrut into `ctx.services.runs` over the same layers the run routes call (the store, the controllers, `launchDetached`, `controlLiveRun`, `artifactRefs`, `readTranscript` — the transcript route's own read), and `provenance` (optional on the interface: an embedder's own may lack it) over the RAW log; here the pure parts — the list filter (`matchesRunFilter`: status, since, automation, job), the event cap (`capEvents`: 5 000, the head + the terminal event, `slimEvent`), the file result (`fileResult`: text or base64, 2 MB), the transcript cap (`capTranscript`: 2 MB of JSON — long strings cut to head + tail at 64k, then 16k, then 4k chars, then the middle left out after the system prompt and the task, never a tool result without its call; `truncated` says what went). Every method refuses a sealed workflow by name: a model's door, like the meta/* twins
+RUNS as a capability (plans/apps.md §5): the contract (`RunsCapability`: list / get { wait } / events { skip } / launch { key } / cancel / workflow / files / transcript { full }) the `run/*` lib steps are thin over, built by createStrut into `ctx.services.runs` over the same layers the run routes call (the store, the controllers, `launchDetached`, `controlLiveRun`, `artifactRefs`, `readTranscript` — the transcript route's own read), and `provenance` (optional on the interface: an embedder's own may lack it) over the RAW log; here the pure parts — the list filter (`matchesRunFilter`: status, since, automation, job), the event cap (`capEvents`: 5 000, the head + the terminal event, `slimEvent`), the file result (`fileResult`: text or base64, 2 MB), the transcript cap (`capTranscript`: 2 MB of JSON — long strings cut to head + tail at 64k, then 16k, then 4k chars, then the middle left out after the system prompt and the task, never a tool result without its call; `truncated` says what went). Every method refuses a sealed workflow by name: a model's door, like the meta/* twins. The secrets a step makes for a run's launcher are read off the log by src/run-secrets.ts, below
+
+### `src/run-secrets.ts`
+
+A RUN'S SECRETS (`StepDef.secretOutput`, core.ts): output fields a step's type declares a secret it made for whoever started the run (`channel/device-token`'s `token`; a package's camera token, stakwork/teleop's `livekit-token`). The log keeps them, since the launcher reads them there. The runner names them, never their values, on the step's `step.end` (`RunEvent.secretOutput`, runner.ts `secretOutputOf`), so any reader of a log can blank them with no registry; a log from before that falls back to the registry's declaration. `secretsReader` / `runSecrets` read the values off each `step.end` (a value under 16 chars is never one), `blankSecrets` puts `"[secret]"` wherever one appears, inside a longer string too (a link, a copied config, a task's payload), and `launchedBy` says whether a reader started the run (its `run.start` actor, from the same app). Who blanks them for anyone but the launcher: createStrut's `asReadBy` (the runs capability's get / events / transcript / provenance) and `httpReader` (the HTTP run reads — summary, events, live stream, transcript, list — where the deployment key's equal reads them whole); the public view's run reads (src/public-routes.ts) for a visitor who did not start the run; and the graph's projection of a run (src/graph/projector.ts `projectRun`), which every graph reader reads. Not covered: a subflow that returns one (the parent's log does not know it is one), an agent's tool call of such a step (its `step.end` is the tool's), the events sink, a run's callback and a job's record, which go to the box's own integrations. `src/run-secrets.test.ts`.
 
 ### `src/provenance.ts`
 

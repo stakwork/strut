@@ -1,20 +1,9 @@
 // A change the assistant proposed (Hive's `StrutProposalCard`): what step
 // it would run and with what — the card, computed at proposal time
 // (src/proposal-card.ts) — and the person's decision on it
-// (`proposal/decide`): accept runs it, reject records why, and an applied
-// one says what it did when its step has a line for it (`result.outcome`:
-// a commit's pull request still to merge). Read live
-// (`proposal/get`), since a decision made elsewhere moves it too. One only
-// an admin accepts (installing a package) says so to anyone else, in place
-// of an Accept the decision would refuse (lib/proposals.ts). Someone else's
-// card in a shared conversation says whose it is (`viewer.decides` false). In
-// a thread its viewer only reads (an admin reading someone else's), it
-// decides nothing.
-//
-// Minimal by default: the headline (the card's title), its one line (the
-// summary), what really goes wrong (a `danger` field), what it did once
-// settled, and the buttons. Everything else — the card's other fields and
-// the model's rationale — is behind Details, a click away.
+// (`proposal/decide`). Read live (`proposal/get`), since a decision made
+// elsewhere moves it too. Reused directly in both conversation threads and
+// For you triage.
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, Lightbulb, Loader2, Pencil, RotateCcw, ShieldCheck, X } from "lucide-react";
@@ -27,7 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { Tone } from "../lib/jobs";
 import type { CardField, EditableField, Proposal, ProposalBrief, ProposalStatus } from "../lib/types";
-import { ADMIN_MUST_APPROVE, acceptLook, conceptProposalTarget, stepLabel, waitingFor } from "../lib/proposals";
+import { ADMIN_MUST_APPROVE, acceptLook, conceptProposalTarget, isUnifiedDiffText, stepLabel, waitingFor } from "../lib/proposals";
 import { useReadOnly } from "../viewer";
 import { ConceptTreePreview } from "./ConceptTreePreview";
 import { DiffPreview } from "./DiffPreview";
@@ -47,18 +36,42 @@ const STATUS: Record<ProposalStatus, { label: string; tone: Tone }> = {
 };
 
 const WAITING_ON_ADMIN: { label: string; tone: Tone } = { label: "Waiting on an admin", tone: "attention" };
-/** Pending, in a thread its viewer only reads: not theirs to decide. */
 const WAITING: { label: string; tone: Tone } = { label: "Waiting", tone: "attention" };
+
+function CodeValue({ value }: { value: string }) {
+  if (!isUnifiedDiffText(value)) return <code className="whitespace-pre-wrap font-mono text-[11px]">{value}</code>;
+  return (
+    <div className="max-h-56 overflow-auto rounded-md border border-border/70 bg-muted/25 py-1.5 font-mono text-[11px] leading-relaxed">
+      {value.split("\n").map((line, i) => (
+        <div
+          key={i}
+          className={cn(
+            "whitespace-pre-wrap break-words px-2.5 py-px",
+            line.startsWith("+") && !line.startsWith("+++")
+              ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+              : line.startsWith("-") && !line.startsWith("---")
+                ? "bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                : line.startsWith("@@")
+                  ? "text-sky-700 dark:text-sky-300"
+                  : "text-muted-foreground",
+          )}
+        >
+          {line || " "}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /** A card's fields, label beside value; a danger's label in the colour of an error. */
 function Fields({ fields }: { fields: CardField[] }) {
   return (
-    <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-xs">
+    <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1.5 text-xs">
       {fields.map((f, i) => (
         <div key={i} className="contents">
           <dt className={cn("text-muted-foreground", f.danger && "text-rose-600")}>{f.label}</dt>
           <dd className="min-w-0 whitespace-pre-wrap break-words">
-            {f.kind === "markdown" ? <Markdown text={f.value} className="text-xs" /> : f.kind === "code" || f.kind === "diff" ? <code className="whitespace-pre-wrap font-mono text-[11px]">{f.value}</code> : f.value}
+            {f.kind === "markdown" ? <Markdown text={f.value} className="text-xs" /> : f.kind === "code" || f.kind === "diff" ? <CodeValue value={f.value} /> : f.value}
           </dd>
         </div>
       ))}
@@ -145,34 +158,46 @@ function fullTextsFor(step: string, input: unknown, editable?: EditableField[]):
   return Object.keys(out).length ? out : undefined;
 }
 
-export function ProposalCard({ brief }: { brief: ProposalBrief }) {
+export function ProposalCard({
+  brief,
+  isAdmin,
+  defaultOpen = false,
+  onDecided,
+}: {
+  brief: ProposalBrief;
+  isAdmin?: boolean;
+  defaultOpen?: boolean;
+  onDecided?: (action: "accept" | "reject", out: Proposal) => void;
+}) {
   const client = useStrutClient();
   const qc = useQueryClient();
   const readOnly = useReadOnly();
-  const key = ["assistant", "proposal", brief.id];
-  const live = useQuery({ queryKey: key, queryFn: () => client.run<Proposal>("proposal/get", { id: brief.id }), staleTime: 10_000, refetchInterval: (q) => (q.state.data?.status === "accepted" ? 2_000 : false) });
+  const key = ["assistant", "proposal", brief.id] as const;
+  const live = useQuery({
+    queryKey: key,
+    queryFn: () => client.run<Proposal>("proposal/get", { id: brief.id }),
+    staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data?.status === "accepted" ? 2_000 : false),
+  });
   const [deciding, setDeciding] = useState<"accept" | "reject" | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const p = live.data;
   const status: ProposalStatus = p?.status ?? brief.status;
   const card = p?.card ?? brief.card;
-  // Replaced by a newer card while it waited (the turn's brief may predate it).
   const replaced = !!(p?.replacedBy ?? brief.replacedBy);
-  // In place: the title, the summary, the dangers. The rest, and why the
-  // model asked, is behind Details. A summary longer than its two lines opens
-  // whole there too.
+  const step = p?.step ?? brief.step;
+  const title = card?.title ?? p?.title ?? brief.title;
   const summary = card?.summary ?? brief.summary;
   const rationale = p?.rationale ?? brief.rationale;
   const dangers = card?.fields.filter((f) => f.danger) ?? [];
   const diffs = card?.fields.filter((f) => !f.danger && f.kind === "diff") ?? [];
   const details: CardField[] = [...(card?.fields.filter((f) => !f.danger && f.kind !== "diff") ?? []), ...(rationale ? [{ label: "Why", value: rationale }] : [])];
   const hasDetails = details.length > 0 || (summary?.length ?? 0) > SUMMARY_CLAMP;
-  // Someone else's card (a shared conversation): not this viewer's to decide.
   const others = p?.viewer?.decides === false;
   const canDecide = !readOnly && !others && (status === "pending" || status === "failed");
-  const accept = acceptLook(p?.approver ?? brief.approver, p?.viewer);
+  const accept = acceptLook(p?.approver ?? brief.approver, p?.viewer ?? (isAdmin ? { admin: true } : undefined));
   const editable = card?.editable;
   const canEdit = canDecide && accept === "accept" && !!editable?.length;
   const edited = status === "applied" && !!(p?.decision?.edits || p?.decision?.input);
@@ -185,12 +210,18 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
     try {
       const out = await client.run<Proposal>("proposal/decide", { id: brief.id, action, ...(edits ? { edits } : {}) });
       qc.setQueryData(key, out);
+      void qc.invalidateQueries({ queryKey: ["assistant", "proposals"] });
+      void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
       if (out.status === "applied") {
         setEditing(false);
-        if ((p?.step ?? brief.step).startsWith("knowledge/") || p?.step === "graph/create-triplet") {
+        if (step.startsWith("knowledge/") || step === "graph/create-triplet") {
           void qc.invalidateQueries({ queryKey: ["strut", "concept-tree"] });
         }
-      } else if (edits && out.status === "failed") setNote(out.result?.error ?? "Failed to apply proposal.");
+      } else if (action === "accept" && out.status === "failed") {
+        setNote(out.result?.error ?? "Failed to apply proposal.");
+        return;
+      }
+      onDecided?.(action, out);
     } catch (err) {
       setNote(errorText(err));
       void qc.invalidateQueries({ queryKey: key });
@@ -200,7 +231,7 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
   };
 
   if (replaced) return null;
-  const conceptTarget = conceptProposalTarget(p?.step ?? brief.step, p?.input, { resultOutput: p?.result?.output, edits: p?.decision?.edits });
+  const conceptTarget = conceptProposalTarget(step, p?.input, { resultOutput: p?.result?.output, edits: p?.decision?.edits });
   const showEdit = editing && canEdit;
   const reason = p?.decision?.reason && status === "rejected" ? p.decision.reason : undefined;
   const outcome = status === "applied" ? p?.result?.outcome : undefined;
@@ -212,20 +243,20 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
       data-status={status}
     >
       <div className="flex items-start gap-2 px-3 py-2.5">
-        {(p?.step ?? brief.step).startsWith("knowledge/") ? (
+        {step.startsWith("knowledge/") ? (
           <ConceptNodeIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
         ) : (
           <Lightbulb className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
         )}
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
-            <span className="font-medium">{stepLabel(p?.step ?? brief.step)}</span>
+            <span className="font-medium">{stepLabel(step)}</span>
             <span className="ml-auto flex items-center gap-1 normal-case tracking-normal">
               {edited && <Pill tone="running">Edited</Pill>}
               <Pill tone={look.tone} spin={status === "accepted"}>{look.label}</Pill>
             </span>
           </div>
-          <div className={cn("break-words text-sm font-medium", status === "rejected" && "line-through decoration-1")}>{card?.title ?? p?.title ?? brief.title}</div>
+          <div className={cn("break-words text-sm font-medium", status === "rejected" && "line-through decoration-1")}>{title}</div>
           {showEdit ? (
             <EditFieldsForm
               fields={editable!}
@@ -291,13 +322,13 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
                         </Button>
                       )}
                       {accept === "accept" && (
-                        <Button size="sm" variant="ghost" className="h-7 text-emerald-700 dark:text-emerald-300" disabled={deciding !== null} onClick={() => void decide("accept")}>
+                        <Button size="sm" variant="ghost" className="h-7 text-emerald-700 dark:text-emerald-300" disabled={deciding !== null} onClick={() => void decide("accept")} data-testid="proposal-accept-btn">
                           {deciding === "accept" ? <Loader2 className="animate-spin" /> : status === "failed" ? <RotateCcw /> : <Check />}
                           {status === "failed" ? "Accept again" : (card?.actions.accept ?? "Approve")}
                         </Button>
                       )}
                       {status === "pending" && (
-                        <Button size="sm" variant="ghost" className="h-7 text-muted-foreground hover:text-foreground" disabled={deciding !== null} onClick={() => void decide("reject")}>
+                        <Button size="sm" variant="ghost" className="h-7 text-muted-foreground hover:text-foreground" disabled={deciding !== null} onClick={() => void decide("reject")} data-testid="proposal-reject-btn">
                           {deciding === "reject" ? <Loader2 className="animate-spin" /> : <X />}
                           {card?.actions.reject ?? "Reject"}
                         </Button>

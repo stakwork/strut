@@ -207,7 +207,11 @@ export function mcpToolsFrom(tools: ToolSet, meta: McpToolMeta = {}): McpTools {
           output = last;
         }
       } catch (err) {
-        return errorResult(`${name} failed: ${err instanceof Error ? err.message : String(err)}`);
+        const text = `${name} failed: ${err instanceof Error ? err.message : String(err)}`;
+        // A budget's refusal (src/pulse.ts `budgetRefusal`) names it, so a
+        // client reads which budget said no without parsing the words.
+        const budget = (err as { budget?: unknown } | undefined)?.budget;
+        return typeof budget === "string" ? { ...errorResult(text), structuredContent: { error: text, budget } } : errorResult(text);
       }
       // The model-facing result — the cap lives in toModelOutput
       // (capToolResults); the SDK's default shape where a tool has none.

@@ -311,6 +311,9 @@ export interface RunStore {
   /** Remove every run record of a workflow (a deleted workflow's history).
    *  Nothing to remove is not an error. */
   deleteRuns(workflow: string): Promise<void>;
+  /** Remove ONE run's record, log and steps (a load test's person's run,
+   *  src/test-cleanup.ts). Nothing to remove is not an error. */
+  deleteRun(workflow: string, runId: string): Promise<void>;
   /** Where the run's result is POSTed when it settles (`POST …/run
    *  { callback }`): the host's credential, kept HERE and never in the log
    *  — the events and the summary carry its origin only, and no endpoint
@@ -664,6 +667,13 @@ export class FileRunStore implements RunStore {
     }
     await rm(this.runsDir(workflow), { recursive: true, force: true });
     if (this.archive && keys.length) void forgetLogs(this.archive, keys);
+  }
+
+  async deleteRun(workflow: string, runId: string): Promise<void> {
+    if (!runId || runId.includes("/") || runId.includes("\\") || runId === "." || runId === "..") throw new Error(`Invalid run id "${runId}"`);
+    const key = this.archive ? (await this.getRunSummary(workflow, runId))?.parts?.log?.archive?.key : undefined;
+    await this.oneAtATime(workflow, runId, () => rm(this.runDir(workflow, runId), { recursive: true, force: true }));
+    if (this.archive && key) void forgetLogs(this.archive, [key]);
   }
 
   private runDir(workflow: string, runId: string): string {
@@ -1203,6 +1213,16 @@ export class MemoryRunStore implements RunStore {
     for (const k of [...this.steps.keys()]) {
       if (k.startsWith(`${workflow}/`) && !k.slice(workflow.length + 1).includes("/")) this.steps.delete(k);
     }
+  }
+
+  async deleteRun(workflow: string, runId: string): Promise<void> {
+    const k = this.key(workflow, runId);
+    this.events.delete(k);
+    this.summaries.delete(k);
+    this.callbacks.delete(k);
+    this.mcp.delete(k);
+    this.jobCallbacks.delete(k);
+    this.steps.delete(k);
   }
 
   async setRunCallback(workflow: string, runId: string, url: string): Promise<void> {

@@ -39,6 +39,9 @@ grants:
     - knowledge/use
     - knowledge/sample
     - knowledge/cycles
+    - knowledge/query
+    - knowledge/schema-impact
+    - knowledge/delete-schema
     - proposal/list
     - proposal/get
     - proposal/decide

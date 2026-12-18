@@ -44,6 +44,7 @@ import { EDGE_TEXT_TYPE, SCHEMA_TYPE, ontologySeed } from "./registry.js";
 import { OWN_CREATED_AT } from "../strut-schemas.js";
 import { nodeTitleFor } from "../title.js";
 import { EXTENSION_NAMES, LADYBUG_EXTENSION_PINS, pinnedExtensions, type ExtensionName, type PinnedExtensions, type PinnedOptions } from "./extensions.js";
+import { graphQueried, ladybugPlan, waited } from "../../pulse.js";
 
 export type Query = (cypher: string, params?: Params) => Promise<Row[]>;
 
@@ -51,8 +52,15 @@ export interface ReadOnlyHandle {
   query: Query;
   /** One statement with its column names and a row cap: the rows are read
    *  one at a time and the rest left unfetched once `maxRows` are in —
-   *  what the model's `graph_query` needs (query.ts). */
-  run(cypher: string, params?: Params, opts?: { maxRows?: number }): Promise<{ columns: string[]; rows: Row[]; truncated: boolean }>;
+   *  what the model's `graph_query` needs (query.ts). `graphMetadata: true`
+   *  preserves node/relationship identity and endpoint metadata in Neo4j's
+   *  shape (`elementId`, `labels` / `type`, `startNodeElementId`,
+   *  `endNodeElementId`, `properties`) for downstream graph visualization. */
+  run(
+    cypher: string,
+    params?: Params,
+    opts?: { maxRows?: number; graphMetadata?: boolean },
+  ): Promise<{ columns: string[]; rows: Row[]; truncated: boolean }>;
   close(): Promise<void>;
 }
 
@@ -538,6 +546,79 @@ function plainRow(r: Record<string, unknown>): Row {
   return out;
 }
 
+function internalId(v: unknown): string | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Record<string, unknown>;
+  const t = typeof o["table"] === "bigint" ? Number(o["table"]) : o["table"];
+  const off = typeof o["offset"] === "bigint" ? Number(o["offset"]) : o["offset"];
+  return typeof t === "number" && typeof off === "number" ? `${t}:${off}` : undefined;
+}
+
+/** Like `plain`, but converts LadybugDB nodes, relationships and paths to
+ *  Neo4j's `{ elementId, labels, properties }` / `{ elementId, type,
+ *  startNodeElementId, endNodeElementId, properties }` shape so downstream
+ *  graph visualization handles both engines uniformly. */
+function plainGraphMeta(v: unknown): unknown {
+  if (typeof v === "bigint") return Number(v);
+  if (Array.isArray(v)) return v.map(plainGraphMeta);
+  if (v && typeof v === "object" && !(v instanceof Date)) {
+    const o = v as Record<string, unknown>;
+    if ("_id" in o && "_label" in o && "_src" in o && "_dst" in o) {
+      const id = internalId(o["_id"]);
+      const src = internalId(o["_src"]);
+      const dst = internalId(o["_dst"]);
+      const properties: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(o)) {
+        if (k === "_label" || k === "_id" || k === "_src" || k === "_dst") continue;
+        if (x === null || x === undefined) continue;
+        properties[k] = plainGraphMeta(x);
+      }
+      return {
+        ...(id ? { elementId: id } : {}),
+        type: String(o["_label"]),
+        ...(src ? { startNodeElementId: src } : {}),
+        ...(dst ? { endNodeElementId: dst } : {}),
+        properties,
+      };
+    }
+    if ("_id" in o && "_label" in o) {
+      const id = internalId(o["_id"]);
+      const properties: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(o)) {
+        if (k === "_label" || k === "_id" || k === "_src" || k === "_dst") continue;
+        if (x === null || x === undefined) continue;
+        properties[k] = plainGraphMeta(x);
+      }
+      const nodeType = typeof o["node_type"] === "string" && o["node_type"] ? o["node_type"] : undefined;
+      return {
+        ...(id ? { elementId: id } : {}),
+        labels: [nodeType ?? String(o["_label"])],
+        properties,
+      };
+    }
+    if ("_nodes" in o && "_rels" in o && Array.isArray(o["_nodes"]) && Array.isArray(o["_rels"])) {
+      return {
+        nodes: o["_nodes"].map(plainGraphMeta),
+        relationships: o["_rels"].map(plainGraphMeta),
+      };
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(o)) {
+      if (k === "_label" || k === "_id" || k === "_src" || k === "_dst") continue;
+      if (x === null || x === undefined) continue;
+      out[k] = plainGraphMeta(x);
+    }
+    return out;
+  }
+  return v;
+}
+
+function plainRowGraphMeta(r: Record<string, unknown>): Row {
+  const out: Row = {};
+  for (const [k, v] of Object.entries(r)) out[k] = plainGraphMeta(v);
+  return out;
+}
+
 /** The last result of a statement (a multi-statement string yields one per
  *  statement; the earlier ones are closed here). The caller closes the one
  *  it gets.
@@ -570,6 +651,23 @@ function queryOn(conn: Conn): Query {
   };
 }
 
+/** Statements the pulse never EXPLAINs: a write's EXPLAIN on the read
+ *  connection takes a write transaction, refused beside an open one. */
+const NOT_EXPLAINED = /\b(CREATE|MERGE|SET|DELETE|REMOVE|DROP|ALTER|COPY|INSTALL|LOAD|CHECKPOINT|BEGIN|COMMIT|ROLLBACK|EXPLAIN|PROFILE)\b/i;
+
+/** `q`'s statements timed for the pulse (src/pulse.ts); a slow read is
+ *  EXPLAINed on `explainOn`, which is not timed. */
+function timed(q: Query, explainOn: Query): Query {
+  return async (cypher, params = {}) => {
+    const t0 = performance.now();
+    try {
+      return await q(cypher, params);
+    } finally {
+      graphQueried(cypher, performance.now() - t0, NOT_EXPLAINED.test(cypher) ? undefined : () => explainOn(`EXPLAIN ${cypher}`, params).then(ladybugPlan));
+    }
+  };
+}
+
 function extensionPath(dir: string, name: string): string {
   const file = `lib${name}.lbug_extension`;
   for (const candidate of [join(dir, file), join(dir, name, file)]) if (existsSync(candidate)) return candidate;
@@ -592,8 +690,9 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
   const db = new lbug.Database(path, 0, true, false, ladybugMaxDbSize());
   const readConn = new lbug.Connection(db);
   const writeConn = new lbug.Connection(db);
-  const read = queryOn(readConn);
-  const write = queryOn(writeConn);
+  const plain = queryOn(readConn);
+  const read = timed(plain, plain);
+  const write = timed(queryOn(writeConn), plain);
   const closeAll = async () => {
     await readConn.close().catch(() => undefined);
     await writeConn.close().catch(() => undefined);
@@ -644,7 +743,12 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
     let closed = false;
     const exclusive = <T>(fn: (w: Query) => Promise<T>): Promise<T> => {
       if (closed) return Promise.reject(new Error("the graph is closing"));
-      const run = () => fn(write);
+      const queued = performance.now();
+      const run = () => {
+        // How long it waited behind the writes before it (src/pulse.ts).
+        waited("ladybug-writes", performance.now() - queued);
+        return fn(write);
+      };
       const next = queue.then(run, run);
       queue = next.catch(() => undefined);
       return next;
@@ -685,7 +789,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         // other reads; the extensions are the Database's, already loaded.
         const conn = new lbug.Connection(db);
         if (ro_opts.queryTimeoutMs) conn.setQueryTimeout(ro_opts.queryTimeoutMs);
-        const raw = queryOn(conn);
+        const raw = timed(queryOn(conn), plain);
         const readOnlyTx = async <T>(fn: () => Promise<T>): Promise<T> => {
           await raw("BEGIN TRANSACTION READ ONLY");
           try {
@@ -700,13 +804,17 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         };
         return {
           query: (cypher, params) => readOnlyTx(() => raw(cypher, params)),
-          run: (cypher, params = {}, { maxRows = Infinity } = {}) =>
+          run: (cypher, params = {}, { maxRows = Infinity, graphMetadata = false } = {}) =>
             readOnlyTx(async () => {
-              const result = await execute(conn, cypher, params);
+              const t0 = performance.now();
+              const result = await execute(conn, cypher, params).finally(() =>
+                graphQueried(cypher, performance.now() - t0, NOT_EXPLAINED.test(cypher) ? undefined : () => plain(`EXPLAIN ${cypher}`, params).then(ladybugPlan)),
+              );
               try {
                 const columns = await result.getColumnNames();
                 const rows: Row[] = [];
                 let truncated = false;
+                const format = graphMetadata ? plainRowGraphMeta : plainRow;
                 while (result.hasNext()) {
                   if (rows.length >= maxRows) {
                     truncated = true;
@@ -714,7 +822,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
                   }
                   const r = await result.getNext();
                   if (!r) break;
-                  rows.push(plainRow(r));
+                  rows.push(format(r));
                 }
                 return { columns, rows, truncated };
               } finally {
