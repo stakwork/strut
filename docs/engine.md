@@ -356,7 +356,11 @@ edited and run again in real sandboxes, as uid 1000).
   touches: a run with no summary (in flight), a `waiting` (parked) run, a run
   marked `kept`, or a run whose artifacts another run references.
   `step:<type>` / `check:<id>` buckets (kept `run_step` / paid check runs) are
-  not workflows and are never walked. Claim evidence does NOT hold a run
+  not workflows and are never walked. With the archive bucket, the same sweep
+  then sends idle jobs' files there (its `jobs` dep, src/jobs.ts
+  `archiveIdleJobs`; docs/jobs.md "A job's files in the archive"), and the
+  runner brings a job's files back before any run under it runs a step
+  (`JobsCapability.open`; `job_files:` when the bucket cannot). Claim evidence does NOT hold a run
   (2026-11-15: swarm38's checked workflows write evidence on every run, so the
   skip kept every log): the Evidence nodes keep their verdict and content,
   and a re-verify of an evicted run skips it (`runPass`: no `run.start` →

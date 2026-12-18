@@ -330,6 +330,20 @@ describe("concept files (pure)", () => {
     );
   });
 
+  it("ships the rules not every turn needs as pages under Orchestrator, each with a description that says when to open it", async () => {
+    const read = async (file: string) => parseConceptFile(file, await readFile(join(STRUT_CONCEPTS.dir, file), "utf-8"), STRUT_CONCEPTS.prefix);
+    const files = (await readdir(STRUT_CONCEPTS.dir)).filter((f) => f.endsWith(".md"));
+    const under = (await Promise.all(files.map(read))).filter((c) => c.parents.includes("Orchestrator")).map((c) => c.name).sort();
+    assert.deepEqual(under, ["App Grants", "Asking About Needs", "Installing Packages", "Peers and Lookups", "Public View", "Secrets", "Work for People"]);
+    for (const name of under) {
+      const page = await read(`${name}.md`);
+      assert.match(page.description ?? "", /^Open (when|before) /, `${name}: a trigger, so the turn knows when to open it`);
+      assert.ok(page.docs?.trim(), name);
+    }
+    // The rules themselves stay one page every turn reads in full: these are listed after them, name + description.
+    assert.match((await read("Orchestrator.md")).docs!, /Those are listed right after these rules; when one applies, open it and\s+follow it\./);
+  });
+
   it("ships Dream as a root with a page per kind of source under it: the dream's rules, general, none of them naming a kind of task", async () => {
     const read = async (file: string) => parseConceptFile(file, await readFile(join(STRUT_CONCEPTS.dir, file), "utf-8"), STRUT_CONCEPTS.prefix);
     const dream = await read("Dream.md");
@@ -940,7 +954,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     await make({ concepts: false });
     assert.deepEqual(await names(), []);
     const strut = await make();
-    assert.deepEqual(await names(), ["App", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Journey Tests", "Orchestrator", "Packages", "Plan", "Problems Found", "Product Development", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "User Story Mappings", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "App Grants", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
     // Each Recent Work page keeps the read step it names (`Concept.step`),
     // and context/recent renders the pages under the root from the graph.
     for (const [page, step] of [["Recent Apps", "app/recent"], ["Recent Jobs", "job/recent"], ["Recent Packages", "package/recent"], ["Recent Workflows", "meta/recent-workflows"]] as const) {
@@ -955,7 +969,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
   it("concepts: { personal: true } seeds Personal; an agent walks it with context/concept and graph_get, and the run records both reads", async () => {
     const store = new MemoryRunStore();
     const strut = await make({ concepts: { personal: true }, store });
-    assert.deepEqual(await names(), ["App", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Job", "Journey Tests", "Orchestrator", "Packages", "Personal", "Plan", "Problems Found", "Product Development", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "User Story Mappings", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "App Grants", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Personal", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
     const root = (await b.reader.namesLike("Concept", "Personal", 1))[0]!.ref_id;
     // A page the person taught, under the root.
     const cooking = (await b.nodes.write({ type: "Concept", data: { name: "Cooking", description: "How meals are planned", docs: "Plan on Sundays." } })).ref_id;

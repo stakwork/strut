@@ -72,7 +72,7 @@ import { guardedHttp as sharedGuardedHttp, type HostLookup } from "./guarded-htt
 import { assertRawQuery, carryScope } from "./graph/scope.js";
 import type { GraphBackend } from "./graph/backend.js";
 import type { Params, Row } from "./graph/engine.js";
-import { refused as budgetRefused, waited } from "./pulse.js";
+import { budgetRefusal, waited } from "./pulse.js";
 
 /** Public tool calls in flight on this server at once, by default. */
 export const PUBLIC_TOOL_CALLS_MAX_IN_FLIGHT = 20;
@@ -105,7 +105,8 @@ export type ToolAnswer =
   | { status: 402; body: Challenge["body"]; headers: Record<string, string> }
   | {
       status: 400 | 401 | 403 | 404 | 429 | 500 | 503 | 504;
-      body: { error: string; code?: string; credit?: ToolCredit };
+      /** `budget`: the budget that said no, as the pulse counts it. */
+      body: { error: string; code?: string; credit?: ToolCredit; budget?: string };
       headers?: Record<string, string>;
     };
 
@@ -118,6 +119,9 @@ export interface ToolCall {
   presented?: Presented;
   /** Who is asking: the address's share of calls in flight, its invoices. */
   address: string;
+  /** A live load test's token from its own address (src/tests.ts
+   *  `passes`): the address's share of calls in flight does not hold. */
+  pass?: boolean;
 }
 
 export interface PublicToolsOptions {
@@ -206,18 +210,16 @@ export function createPublicTools(o: PublicToolsOptions): PublicTools {
   };
 
   type Admitted = { ok: true; callId: string; capUsd?: number } | { ok: false; answer: ToolAnswer };
-  const admit = (item: PublicRunnable, address: string): Promise<Admitted> =>
+  const admit = (item: PublicRunnable, address: string, pass?: boolean): Promise<Admitted> =>
     oneAtATime(async (): Promise<Admitted> => {
       const subject = runnableSubject(item);
       let mine = 0;
-      for (const f of flights.values()) if (f.address === address) mine++;
-      if (mine >= perAddress) {
-        budgetRefused("public-tools.address");
-        return { ok: false, answer: { status: 429, body: { error: `too many public tool calls in flight from this address (${perAddress}) — try again when one answers` }, headers: { "retry-after": "5" } } };
+      if (!pass) for (const f of flights.values()) if (f.address === address) mine++;
+      if (!pass && mine >= perAddress) {
+        return { ok: false, answer: { status: 429, body: budgetRefusal("public-tools.address", `too many public tool calls in flight from this address (${perAddress}) — try again when one answers`), headers: { "retry-after": "5" } } };
       }
       if (flights.size >= max) {
-        budgetRefused("public-tools.full");
-        return { ok: false, answer: { status: 429, body: { error: `too many public tool calls in flight on this server (${max}) — try again shortly` }, headers: { "retry-after": "5" } } };
+        return { ok: false, answer: { status: 429, body: budgetRefusal("public-tools.full", `too many public tool calls in flight on this server (${max}) — try again shortly`), headers: { "retry-after": "5" } } };
       }
       // The call's cap, as a run's (§7): its `capUsd` and what is left of
       // the day, the smaller.
@@ -233,12 +235,11 @@ export function createPublicTools(o: PublicToolsOptions): PublicTools {
           return { ok: false, answer: { status: 503, body: { error: "the ledger cannot be read just now — try again shortly" }, headers: { "retry-after": "30" } } };
         }
         if (today >= daily) {
-          budgetRefused("item.day");
           return {
             ok: false,
             answer: {
               status: 429,
-              body: { error: `step "${item.name}" has spent its daily cap (${usd(daily)}) — try again tomorrow (UTC)` },
+              body: budgetRefusal("item.day", `step "${item.name}" has spent its daily cap (${usd(daily)}) — try again tomorrow (UTC)`),
               headers: { "retry-after": String(secondsToUtcMidnight(now())) },
             },
           };
@@ -337,7 +338,7 @@ export function createPublicTools(o: PublicToolsOptions): PublicTools {
       }
     }
 
-    const admitted = await admit(item, c.address);
+    const admitted = await admit(item, c.address, c.pass);
     if (!admitted.ok) return admitted.answer;
     const { callId } = admitted;
     const subject = runnableSubject(item);

@@ -1185,6 +1185,109 @@ instead of baked into env at deploy time.
   (mcp) should own the OAuth dance and deposit/refresh tokens *into* this store;
   strut's `secrets` capability stays generic and provider-agnostic.
 
+## Load tests
+
+A box is load-tested before it goes live (plans/scale-tests.md, rulings 5
+to 7): a **test** is a record on the box (`src/tests.ts`, `POST /tests`,
+specs/API.md §8.4), started by an ADMIN alone — the key, an admin's
+session, or an admin's own peer link (the gate lets a person token through
+to `/tests`; the route asks `linkedAdmins` or full scope). Its token is
+told once and kept only as a hash.
+
+**Who becomes a test person.** A sign-up (`POST /visitors/session`, or a
+visitor's ticket at `POST /auth/session`) carrying a live token in
+`x-strut-test` adds that person only when this box has NEVER SEEN them:
+no sign-in recorded (people.db's `seen`, written at every visitor sign-in
+from this release on), no name, no linked account, and no earnings on the
+books. Indexed lookups alone, never the graph: a test token only signs up
+fresh keys, and a sign-up under load must not scan. Cleanup deletes what a
+test person did, so a real person's data must never be in its reach:
+someone already known who signs in with the token is not added. An
+expired token adds no one, and the sign-in itself never fails over a test.
+Test people are visitors and are never made members.
+
+**No queue at the sign-up.** `known` is asked first; then the test's
+people are checked and the person added in one synchronous step, so many
+sign-ups at once never add anyone twice and none waits on another.
+`tests.json` is written whole, at most one write in flight and one more
+behind it with the latest state, and a sign-up never waits on it: a burst
+of sign-ups is a write or two, never one each.
+
+**Never paid** (docs/payments.md "Test people"). Every door that sends sats
+refuses a test person before the payer is called. A test past `until`
+adds no one, and its people stay never-paid until it is deleted.
+
+**Cleared after.** `DELETE /tests/:id` (admin only) clears, for the
+test's people alone (`src/test-cleanup.ts`; each store's count comes back
+in `cleared`):
+
+| Store | Where | How |
+|---|---|---|
+| Sessions | signed tokens, kept nowhere | each person is `cleared` in `tests.json` for 30 days (a visitor session's life); the gate refuses a session of theirs started before the delete (401), on every route but the sign-in |
+| Runs they launched, and their files | the run store (every workflow, `__run_step__`, each `step:<type>`): `RunSummary.actor` / `run.start.actor`; `artifacts/<runId>/`, `artifacts-index/<runId>.jsonl`, `worktrees/<runId>/`, `works/<runId>.jsonl`, the parking index | `RunStore.deleteRun`; a run still going is cancelled and the DELETE answers 409 until it ended |
+| Agent sessions | `sessions/`: `<actor>`, `<actor>/…`, `app/<app>/<actor>/…`, or `createdBy` them | `SessionStore.delete` |
+| Graph nodes and edges they created | recorded AS THEY ARE WRITTEN: the node and edge writers tell a listener of each node or edge a write creates for a caller (`src/graph/written.ts`), and the test APPENDS a test person's, one JSON line each, to `<dataDir>/tests-wrote.jsonl` (never `tests.json`, which is rewritten whole: a test's graph writes would be a growing rewrite each), read only at DELETE, which then drops that test's people's lines; on both engines whatever the type — Neo4j keeps `created_by` only on `OWN_CREATED_BY` types; also any node with `created_by` them, their `Person` node, `StrutRun.actor` | nodes erased with their edges (`NodeEngine.erase`) and the files kept on each (`nodes/<ref_id>/`); recorded edges deleted, and on LadybugDB (whose delete hides) erased with their search row. A node they only found or updated (an upsert onto someone else's) is never recorded |
+| Ledger and earnings | `payments/ledger.db`: `pay`, `pay_restores`, `adjustments`, `payees`, and their part of `pay_daily` | `LedgerStore.forgetWorkers`: the one delete the books take — the `*_kept` triggers stand down inside its transaction and are put back before it commits |
+| App state keyed by them | `apps/<app>/.state/<sha256(actor)>.json`, every app | removed |
+| The app monitor's call log | in memory, per app per viewer | `AppMonitor.forgetViewers` |
+| Daily visitor counts | in memory, `writes` / `launches` per actor | `VisitorBudget.forget` |
+| People | `people.db`: `seen`, `people` (names), `accounts` and their `places` | `People.forget` |
+| A package's own data | its SQLite, its files | the package's `provides.cleanup` step, called with `{ people }`; a package that names none is listed in `kept` |
+
+Stores keyed by a person that the delete leaves. A visitor's session
+opens the public apps and nothing else, so a test person reaches none of
+Jamie's conversations and wakes, builder chats, actor secrets, invites,
+remote identities or app grants. Proposals and jobs a run of theirs made
+(only a workflow an admin made runnable that proposes, or starts a job,
+makes one) are left too: the run is gone, the record names it. Pending
+withdrawals and payouts (refused before anything is on file); deposits
+(an admin's); an owner account's charges for a test person's answers
+(the owner's books); and an app's own SQLite (a visitor's page cannot
+call `sqlite/*`). The admin's own apps, workflows and pages are never
+touched: every store above is cleared by person.
+
+**The test pass** (item 5). While a test is live, a request carrying its
+token FROM THE TEST'S ADDRESS skips the per-address budgets, so a load test
+from one Mac is not stopped by limits meant for one person:
+
+- the `/public` and sign-in requests a minute (`address.requests`: the
+  `/public` prefix, `/visitors/challenge`, `/visitors/session`,
+  `/visitors/withdraw`, `/visitors/lnurl`, Peel's link routes
+  (`/people/link`, its challenge, `/people/token`), `/devices/pair*`,
+  `llms.txt`), launches a minute (`address.launches`), tool calls a minute
+  (`address.calls`), and tool calls in flight from one address
+  (`public-tools.address`);
+- and its people skip the per-person daily caps (`person.day`: writes and
+  launches) while the test is live (`inLiveTest`); past `until` the caps
+  hold again, though its people stay never-paid until it is deleted.
+
+The address is the one `POST /tests` names (as `plainAddress` reads it),
+else the address the POST came from, read as every budget reads a
+visitor's (`visitorAddress`: the socket, or `x-forwarded-for` through a
+trusted proxy). From any other address the token lifts nothing, so a
+leaked token is worth nothing elsewhere. `tests.passes(token, address)`
+reads the live state on every request, never cached: at `until`, or once
+DELETE forgets the test, the budgets hold again for the next request. A
+test with no address (made before item 5) passes nobody.
+
+NEVER lifted, whatever the token: the box's own limits, which are its real
+capacity and the wall a load test is looking for. `STRUT_PUBLIC_RUNS_MAX`
+(`public-runs.full`), the tool calls in flight on the whole server
+(`public-tools.full`), an item's daily cap (`item.day`), a file link's own
+budget (`file-link.requests`, which counts by run, not by address), and
+every other route's budget (the index's, the reports').
+
+An owner account's charges for a test person's answers are not changed by
+the pass: a runnable item a test launches is charged as any launch is.
+
+**Limits.** The writers record what a write names as its `created_by`:
+the graph steps stamp the caller's actor, but an agent's tool call stamps
+its workflow's name (agent-tools.ts `writerOf`), so a node an agent in a
+test person's run wrote is not theirs to erase. A write the box made before
+this release is found only by `created_by` (Neo4j: `OWN_CREATED_BY` types).
+The burst and volume counters in the app monitor (a minute's, an hour's)
+are left to expire.
+
 ## Links
 
 In container mode, code in a run's sandbox writes into the run's folder
@@ -1281,7 +1384,7 @@ the static check on a custom step's SOURCE — imports of child_process / fs / n
 
 ### `src/steps/lib/account/`
 
-`account/link`, `account/links`, `account/unlink` (plans/people-and-hosts.md §2.1): the viewer's linked accounts and the link challenge that links one (`{ challenge, exp, link, qr }`: Peel's `peel://strut/link?url=&challenge=` link, and it as a QR), over `ctx.services.accounts` (src/people.ts `accountsCapability`). `account/links` also answers `jamieConnect`: false when `STRUT_HOST_CONFIG` says `"jamieConnect": false` (`StrutOptions.jamieConnect`), the host linking Peel in its own settings, or when `STRUT_JAMIE_CONNECT=0` (the desktop's default: Peel cannot reach a strut on loopback), and Jamie then draws no Connect icon. A host reaches the same capability for its signed-in person through `GET /people/accounts`, `POST /people/accounts/challenge` and `DELETE /people/accounts/:account` (createStrut's People block, `requestAccounts`, the app door's bag too): `full` scope only (`403`), the request's actor (`resolveActor`: `x-strut-actor` beside the key, or an admin's own session; none `400`), a challenge bound to `STRUT_PUBLIC_URL`, else the request's origin; `503` when nothing signs it (the capability's `no_secret:`). `_shared.ts`'s `requireAccounts`: only a FIRST-PARTY page's own call for its viewer (`RUN_STEP_FLOW`), never an agent's tool or another app's — the Jamie app's Connect panel
+`account/link`, `account/links`, `account/unlink` (plans/people-and-hosts.md §2.1): the viewer's linked accounts and the link challenge that links one (`{ challenge, exp, link, qr }`: Peel's `peel://strut/link?url=&challenge=` link, and it as a QR), over `ctx.services.accounts` (src/people.ts `accountsCapability`). `account/links` also answers `jamieConnect`: false when `STRUT_HOST_CONFIG` says `"jamieConnect": false` (`StrutOptions.jamieConnect`), the host linking Peel in its own settings, or when `STRUT_JAMIE_CONNECT=0` (the desktop's default: Peel cannot reach a strut on loopback), and Jamie then draws no Connect icon. A host reaches the same capability for its signed-in person through `GET /people/accounts`, `GET /people/accounts/lookup`, `POST /people/accounts`, `POST /people/accounts/challenge` and `DELETE /people/accounts/:account` (createStrut's People block, `requestAccounts`, the app door's bag too): `full` scope only (`403`), the request's actor (`resolveActor`: `x-strut-actor` beside the key, or an admin's own session; none `400`; `lookup` needs no actor), a challenge bound to `STRUT_PUBLIC_URL`, else the request's origin; `503` when nothing signs it (the capability's `no_secret:`). `GET /people/accounts/lookup?account=<kind>:<key>` resolves a linked account to its actor and metadata (`{ linked: true, actor, role?, name?, address?, at }` or `{ linked: false }`), and `POST /people/accounts` idempotently links or updates `{ account, role?, name?, address? }` for the request's actor (`409 linked_elsewhere:` if linked to another actor). `_shared.ts`'s `requireAccounts`: only a FIRST-PARTY page's own call for its viewer (`RUN_STEP_FLOW`), never an agent's tool or another app's — the Jamie app's Connect panel
 
 ### `src/devices.ts`
 
@@ -1294,3 +1397,11 @@ PAIRED DEVICES ("Paired devices" above): `createDevices(people)` — `start()` (
 ### `src/steps/lib/secret/`
 
 secret/add { name, value } (plans/member-rights.md "Adding a secret"): a secret a PERSON types into strut's own app — a job's or the assistant's reply names it in `ask.secret` (`replyOf`, src/wake.ts, puts the name on the conversation's turn), Jamie's SecretBox stores it — FILLING A BLANK through `ctx.services.secretBlanks` (src/secret-store.ts `secretBlanks`, set by createStrut when strut owns the store): refused (`secret_set:`) when the name has a value in the store or the environment, so a member never replaces the team's model or GitHub key; never lists, reads, changes or deletes one. `fill(name, value, actor)` fills that ACTOR's blank instead (refused only when the actor has a value of their own; `secret_actor:` on a server with no actor store) — `ssh/keygen`'s door, never `secret/add`'s. Answers `{ name }` alone. Runs only as a first-party page's own call (a one-step run, for its viewer), never an agent's tool or a model-written page's; its `value` is `redact`ed from the run's events (`StepDef.redact`, runner.ts), so no log, sink or kept run holds it
+
+### `src/tests.ts`
+
+LOAD TESTS (plans/scale-tests.md items 4 and 5; "Load tests" above): the record `{ id, by, address?, until, createdAt, people }` in `<dataDir>/tests.json` (memory where the run store is), its token's hash alone; `signUp` (a live token adds a person `known` says this box never saw, once: `known` first, then one synchronous check-and-add, no queue), the file written at most one in flight and one behind (`saved` answers when the state is on disk), `wrote` (one line appended to `tests-wrote.jsonl` for each node or edge a test person creates, from the writers' listeners) / `wroteBy` (read at DELETE alone; `remove` drops the deleted test's people's lines, the file's one rewrite), `isTestPerson` (what every sats door asks), `inLiveTest` (a LIVE test's people: the per-person caps skip them, item 5), `passes(token, address)` (item 5: a live test's token from its own address, read synchronously on each request; createStrut's `testPass` asks it), `remove` (the test forgotten after its cleanup, its people `cleared`), `clearedSession` (a session started before the clearing). `TEST_HEADER` is `x-strut-test`.
+
+### `src/test-cleanup.ts`
+
+`clearTestPeople(people, deps)`: every store strut keeps by person, one after another, then each installed package's `provides.cleanup` step with `{ people }`; answers `cleared` (counts by store), `kept` (packages that name none) and `failed`. And the stores' clearers createStrut hands it: `runsOf` (a run still going is `StillRunning`, the DELETE's 409), `sessionOfPeople`, `appStateOf`, `graphOf` (what was recorded as written, and `created_by`).

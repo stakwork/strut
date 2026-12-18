@@ -369,8 +369,8 @@ graph's `StrutRun` holds it blanked. A `step.end` names such fields in
 | POST   | `/jobs/:id/verify`                                     | `{ claims?: [<claim id>], detach?: boolean }` (gated) → `{ job, key, runId, subjects, checks: [{ subject, path, claimId, checkId, lastVerify }], evidence, slots, costUsd, claims: LedgerClaim[] }` — verify the job NOW against its newest turn (`runId`): every check on every claim about the job fires, `manual` ones included, and evidence on an already verified turn is appended, not skipped; the ledger comes back with each check's `lastVerify`. `claims` narrows to ids; no body is every claim. `detach: true` answers 202 `{ job, started: true }` at once instead — each check's evidence and the pass's end reach the job's `jobCallback` (`CALLBACKS.md` §5), the ledger is `GET /jobs/:id/claims` after; a detached verify while one runs joins it. 404 for a job not on file, 409 without the claims layer |
 | GET    | `/jobs/:id/updates?since=&wait=&limit=`                | `{ job, cursor, reset?, more?, updates: [{ event: "job.update", job, at, runId?, kind, url?, id?, title?, state?, detail? }] }` — the job's LIVE UPDATES (`plans/live-feeds.md` §1): the same `job.update`s a `jobCallback` receives (`CALLBACKS.md` §5), kept whether or not one is on file, for a reader that cannot be called (an app's page; the `job/updates` step is the same read). The newest state of each thing (`kind` + `url` + `id`), in the order they last changed, at most 200 per job, in memory. `since` is the `cursor` the last read returned — or `now`, only what comes after — and absent reads everything kept; `reset: true` says the cursor could not be honored (another process's: the server restarted, or the job dropped things past it) and everything kept follows — read again what you show. `wait` (ms, at most 55 000) holds the call while nothing is new; once something lands it answers a second later with whatever else landed by then, so a reader that asks again on each answer makes at most a call a second. `limit` caps `updates` (`more: true`, read again from `cursor`). Answers for a job with no record yet (a reader may start before the first run); 400 for a malformed id |
 | GET    | `/jobs/:id/urls`                                       | `{ job, urls: { <kind or name>: "https://…" } }` — `GET /jobs/:id`'s `urls` alone (the first hold of each kind with an address, then holds' named `links`): what a host's side panel frames beside an app (a pod's app, plans/jamie-app.md §4), read from the job and never taken from the app's link. A member's session reads it (§13.1); 404 for no job, 400 for a malformed id. |
-| GET    | `/jobs/:id/files`                                      | `{ job, files: ["plan.md", …], token? }` — every file in a job's directory (`job/dir`, `plans/jobs.md`), recursive, skipping the repositories checked out into it, and the job's file token, as `/artifacts/:runId` mints the run's; 404 for a job with no directory, 400 for a malformed id (percent-encode a `/`). |
-| GET    | `/jobs/:id/files/<path>`                               | the file, served exactly like `/artifacts/:runId/<path>` — same content types, same headers, the job's token as `?t=` |
+| GET    | `/jobs/:id/files`                                      | `{ job, files: ["plan.md", …], token? }` — every file in a job's directory (`job/dir`, `plans/jobs.md`), recursive, skipping the repositories checked out into it (while the archive holds them, the paths they had when they left: nothing is brought back), and the job's file token, as `/artifacts/:runId` mints the run's; 404 for a job with no directory, 400 for a malformed id (percent-encode a `/`). |
+| GET    | `/jobs/:id/files/<path>`                               | the file, served exactly like `/artifacts/:runId/<path>` — same content types, same headers, the job's token as `?t=`. A job whose files the archive took (docs/jobs.md "A job's files in the archive") has them brought back first; 503 `{ error: "job_files: …" }` when the bucket cannot give them back |
 | PUT    | `/jobs/:id/budget`                                     | `{ usd: <dollars> \| null }` → `{ job, budget: { usd, spentUsd, leftUsd } \| null }` — the job's BUDGET (stadeum plans/experiments.md, "A budget on a job"): a cap on the model calls of the job and every run it starts (a trial's samples a run of it asked for, and their checks, included). Set, raised or lowered with a positive number of dollars, removed with `null`; anything else is a 400, never "no budget". Kept twice: at the gateway, where the Mothership puts a link of the job's own (run id `job.<encoded id>`, capped at the budget) between the delegation and each run's link, and each run's link no higher than what the job has left — so a call in flight past the budget is refused there; and by strut, which starts nothing more under a job whose recorded spend (`spentUsd`: what each top-level run that spends its budget cost, written on its record when the run settles, a step that failed after calling a model included; aieo's list prices) has reached it — a launch, `job/continue` included, fails `job_budget_spent: …`, a fixed line. A person's call: the deployment key or an admin's session, or a member who launched a run under the job (403 otherwise); no step can raise it. `GET /jobs[/:id]` show `spentUsd` and `budget`. 404 for no job |
 | DELETE | `/jobs/:id`                                            | `{ ok: true, job, released: [<hold id>, …] }` — close a job (`plans/jobs.md` §6): every hold a tool registered on it (a pod) is released through its release step, then the repositories, the directory and the record are removed; runs, chats and sessions are records of their own and stay. 409 while a run holds the job; 500 and nothing removed when a hold will not release (the error names it — call again); 404 for a job with neither a directory nor a record |
 
@@ -1185,10 +1185,77 @@ peer's credential. A sample (`PulseSample`; times in ms, sizes in bytes):
 - `refused`: budget refusals by kind — `address.requests`,
   `address.launches`, `address.calls`, `file-link.requests`, `person.day`,
   `public-runs.full`, `public-tools.full`, `public-tools.address`,
-  `item.day`.
+  `item.day`. Each refusal's answer names the same kind in its `budget`
+  field (§17.2, "Budgets").
 - `models`: model calls in flight, ended in the second, and their p95
   (a stream until its last part).
 - `disk.free`: free bytes under the data dir (`null` until first read).
+
+### 8.4 Load tests — test people, never paid, cleared after (`src/tests.ts`)
+
+A **test** is a record on the box under test (plans/scale-tests.md item 4):
+`{ id, by, address?, until, createdAt, people }`, kept in
+`<dataDir>/tests.json`. Only an ADMIN may start, list or delete one: the
+key, an admin's session, or an admin's own peer link (a person token whose
+link has `role: "admin"`). Anyone else is 403.
+
+`POST /tests { minutes, address? }` → 201 `{ id, by, address?, until,
+createdAt, people: [], token }`. `minutes` is above 0 and at most 1440;
+`until` is now plus that. `address` (the address the test's requests come
+from) defaults to the address this POST came from, read as every
+per-address budget reads a visitor's (§17.2: the socket, or
+`x-forwarded-for` through a trusted proxy). `by` is the admin's actor, or
+`key`. The **token** is told this once: only its hash is kept.
+
+The token rides in the `x-strut-test` header (src/scale/replay.ts sends it
+on every request). A sign-up carrying a live token (`POST /visitors/session`
+by any method, or a visitor's ticket at `POST /auth/session`) adds that
+person to the test's `people` only when this box has never seen them
+(docs/security.md "Load tests" says what "seen" reads). A known person, an
+expired or unknown token, or no token adds no one, and the sign-in itself
+goes on as usual. Test people are visitors and are never made members.
+
+Test people are **never paid**: every door that sends sats refuses one
+before the payer is called — `POST /earnings/withdraw`, `POST
+/visitors/withdraw`, a worker's `<package>/withdraw`, and an accepted
+`remote/buy-credit` whose proposal or run is a test person's — with `code:
+"test_person"` (403 on the routes). Their earnings are still booked. A test
+past `until` adds no one, and its people stay never-paid until it is
+deleted.
+
+**The test pass** (item 5). While the test is live, a request carrying its
+token from its `address` skips the per-address budgets: the `/public` and
+sign-in requests a minute (`address.requests`), launches a minute
+(`address.launches`), tool calls a minute (`address.calls`) and tool calls
+in flight from one address (`public-tools.address`). Its people skip the
+per-person daily caps (`person.day`). From any other address the token
+lifts nothing. The box's own limits are never lifted:
+`STRUT_PUBLIC_RUNS_MAX` (`public-runs.full`), the tool calls in flight on
+the server (`public-tools.full`), an item's daily cap (`item.day`), a file
+link's budget (`file-link.requests`). At `until`, or once deleted, the
+budgets hold again for the next request.
+
+`GET /tests` → `{ tests: Test[] }` (no tokens), live and ended: a test is
+live while `until` is ahead. The UI's banner reads it (docs/web.md).
+
+`DELETE /tests/:id` → `{ id, people, cleared: { <store>: count }, kept:
+[package…], failed?: [{ store?, package?, error }] }`, 404 for an unknown
+id. It
+removes everything strut keeps for the test's people (docs/security.md
+"Load tests" lists each store) and never anything of anyone else's. Each
+installed package whose manifest names a `cleanup` step is called with
+`{ people }` (it may answer `{ cleared: n }`); `kept` lists every
+installed package that names none (its data is kept), and
+`failed` any store or cleanup step that failed: then the answer is 502
+and the test is kept, so the same DELETE runs again (every clearing may
+run twice). A run of theirs still going is cancelled, marked `running:
+true` in `failed`, and when that is all that is left the answer is 409:
+send the DELETE again once the runs ended. A session a test person
+started before the delete is refused from then on (401); signing in
+again starts a new one.
+
+A sign-up never waits on the test: no queue, no graph read, and the
+record's write happens behind the answer (docs/security.md "Load tests").
 
 ## 9. Agent sessions
 
@@ -2139,8 +2206,9 @@ Everything else is the anonymous visitor's rule. **Limits**: each visitor's
 writes (state sets, graph writes, error reports) and launches per UTC day —
 1 000 and 100 by default, the public view's `visitors.limits` over them.
 Visitors who share an address are counted apart. Past one, the call is
-refused `visitor_limit: …`.
-Counted in memory: a restart starts the day over.
+refused `visitor_limit: …`, its error result's `structuredContent.budget`
+`person.day` (§17.2 "Budgets"). A load test's people are held to no
+limit (§8.4). Counted in memory: a restart starts the day over.
 
 ```bash
 curl -s https://moon.game/visitors/challenge
@@ -2472,6 +2540,8 @@ a peer and a member's session are `403`, as for `GET /people`. No actor is
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | GET    | `/people/accounts` | → `{ links: AccountLink[] }` (§13.4), the person's, newest first, without `actor`: `account/links`' shape |
+| GET    | `/people/accounts/lookup?account=<kind>:<key>` | `full` scope only (no actor required) → `{ linked: true, actor, role?, name?, address?, at }` when linked in `people.db`, or `{ linked: false }`. `400` for an invalid account, `403` without `full` scope |
+| POST   | `/people/accounts` | `{ account, role?: "admin" \| "member", name?, address? }` → `{ link: AccountLink }`. Idempotently links or updates `account` for the request's actor in `people.db` (updating `role` in place; omitted `name`/`address` keeps any existing value). `409 linked_elsewhere:` if `account` is already linked to a different actor; `400` for invalid input or missing actor |
 | POST   | `/people/accounts/challenge` | `{ role?: "admin" \| "member" }` (or no body) → `{ challenge, exp, link, qr }` (`cache-control: no-store`): `account/link`'s. `role` is the host's word for the person, as on a sign-in ticket (§13.1); none is a member's, and an admin's makes an admin's link (step 4 above). `400` for another role. `link` is `peel://strut/link?url=<STRUT_PUBLIC_URL>&challenge=<…>`, the challenge bound to `STRUT_PUBLIC_URL`, else to the request's origin (and `x-forwarded-prefix`). A host calls strut on the box network, so a box sets `STRUT_PUBLIC_URL`. Peel posts it to `POST /people/link` as above. `503 no_secret:` with nothing to sign it with |
 | DELETE | `/people/accounts/:account` | → `{ removed }`. `:account` is `<kind>:<key>` percent-encoded (`sphinx%3A<66 hex>`); `removed: false` when it is not this person's, and nothing changes. Peel's token for it stops working at once. `400` for one that is not an account |
 
@@ -5959,7 +6029,8 @@ anyone may make (`/public/mcp`, a launch and its cancel, a tool's call,
 opens. Each
 answer carries `access-control-allow-origin: *` (a preflight is answered
 too) and no cookie; each visitor address may make 1200 requests a minute
-(`429` past it). The visitor address is the socket's peer; only when that
+(`429` past it; a live load test's token from its own address is not held
+to it, §8.4). The visitor address is the socket's peer; only when that
 peer is a TRUSTED proxy is `x-forwarded-for` read, from the right, and the
 first hop that is not a trusted proxy is the visitor (every hop trusted:
 the leftmost). Trusted by default: loopback, link-local and private
@@ -5970,6 +6041,20 @@ and shapes mirror the private routes, minus what a visitor never reads:
 who launched, owns or changed a thing, schedules, the job and conversation
 a run belonged to, callback and MCP origins. Anything not on the record is
 a `404`, as if it were not there.
+
+**Budgets.** Every budget's refusal names the budget in a field `budget`,
+the name the pulse counts it under (§8.3 `refused`), beside its `error`
+(and `code` where it has one): `address.requests` (`429` here, on the
+visitor sign-in routes (`/visitors/*`) and on `GET /llms.txt`; `GET
+/visitors/lnurl` answers LUD-04's `{ status: "ERROR", reason, budget }`),
+`file-link.requests`, `address.launches`, `address.calls`,
+`public-runs.full`, `item.day`, `public-tools.address`,
+`public-tools.full`, `person.day`. A refusal inside `step_run` on `POST
+/public/mcp` (a signed-in visitor's daily limit, a launch the budgets
+refused) is the tool's error result with `structuredContent: { error,
+budget }`; an agent tool's refusal (§17.8) carries `budget` in its result
+the same way. A client reads the field, never the words, which may
+change.
 
 | Route | Answer |
 | --- | --- |

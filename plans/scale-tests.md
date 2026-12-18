@@ -1,6 +1,6 @@
 # Scale tests: Jamie hammers a box and fixes what breaks
 
-Status: **plan, 2026-12-16; items 1–3 built 2026-12-17** (see Progress). Written against strut `main` @
+Status: **plan, 2026-12-16; items 1–5 built 2026-12-17** (see Progress). Written against strut `main` @
 c8692ec0. Companion to `app-journeys.md` and `journey-claims.md` (the journey
 file, its runner, its claims), which this reuses.
 
@@ -350,6 +350,122 @@ Where: `src/concepts/`; docs/knowledge.md.
     signed up with a key is a visitor, not a member, so the target refuses
     it and the call ends `step`. Recordings of member journeys need test
     people who are members (item 4) before they can be replayed.
+- **Item 4, test people: built** (job 5d5936d6, branch
+  `feature/test-people`). `src/tests.ts`, `src/test-cleanup.ts`,
+  `POST /tests`, `GET /tests`, `DELETE /tests/:id` (specs/API.md §8.4);
+  docs/security.md "Load tests", docs/payments.md "Test people are never
+  paid"; tests in `src/tests.test.ts` and `src/test-people.test.ts`.
+  Different from the plan:
+  - The record is a file (`<dataDir>/tests.json`), not the graph: nothing
+    reads it but strut, and the payer's doors ask it synchronously. The
+    token is kept only as its hash.
+  - Only a person this box has NEVER SEEN becomes a test person (the plan
+    said anyone who signs in with the token). "Seen" is a new `seen` table
+    in people.db, written at every visitor sign-in from this release on,
+    plus a name, a linked account or earnings: indexed lookups, never the
+    graph (a test token only signs up fresh keys). A visitor who signed in
+    before this release and left nothing in those is not known.
+  - A sign-up never queues (review, 2026-12-17): `known` first, then one
+    synchronous check-and-add, so 200 at once all land, none twice.
+    `tests.json` is written at most one write in flight and one behind it
+    with the latest state, and the sign-in does not wait on it.
+  - The payer has more callers than the plan's three doors: `/visitors/
+    withdraw` (a browser key's payout, into `payouts.pay`), the payout's
+    own sends (`withdrawals.keysend` / `payout`) and the staff's Sphinx
+    invites. docs/payments.md lists each and why it is covered.
+  - Sessions are signed tokens, so "removing" them is refusing them: a
+    cleared person's sessions started before the delete get 401 for 30
+    days (a visitor session's life). Signing in again works.
+  - The ledger's tables refuse deletes by trigger. `forgetWorkers` is the
+    one delete it takes: the triggers stand down inside its transaction and
+    are restored before it commits. An owner account's charges for a test
+    person's answers stay (the owner's books): item 5 decides whether a
+    test's answers should charge an owner at all.
+  - A package's cleanup step is `provides.cleanup: <step>` in `strut.yaml`,
+    called with `{ people }`; it may answer `{ cleared: n }`. DELETE answers
+    `kept`: every installed package that names none. A cleanup step that
+    fails answers 502 and keeps the test, so the same DELETE runs again; a
+    run still going is cancelled and the DELETE answers 409 until it ended.
+  - What a test person creates in the graph is RECORDED AS IT IS WRITTEN
+    (review, 2026-12-17): the node and edge writers tell a listener of each
+    node or edge a write creates for a caller (`src/graph/written.ts`), and
+    the test appends its people's, one line each, to
+    `<dataDir>/tests-wrote.jsonl` (re-review: never in `tests.json`, whose
+    whole rewrite on every graph write would be event-loop delay the test
+    made itself). The file is read only at DELETE, which drops the deleted
+    test's people's lines. DELETE erases
+    those nodes with their edges and deletes those edges, on Neo4j as on
+    LadybugDB, whatever the type: Neo4j keeps `created_by` only on
+    `OWN_CREATED_BY` types. No schema change. An upsert onto someone
+    else's node finds it and is never recorded.
+  - Not cleared (docs/security.md lists why): a run's proposals and jobs, an
+    app made here's own SQLite (closed to visitors), and a node an AGENT in
+    a test person's run wrote (an agent's tool call stamps its workflow's
+    name, not the person).
+  - Item 3's open point stands: test people are visitors (ruled for v1), so
+    a recording of a member's journey still cannot be replayed.
+- **Item 5, the test pass: built** (job 13081cd9, branch
+  `feature/test-pass`). `tests.passes(token, address)` in `src/tests.ts`;
+  createStrut's `testPass(c)`, handed to `publicRoutes` (`passes`) and
+  asked once per request at each door (the `/public` middleware, the
+  launch and call routes, `overBudget` for the sign-in routes, `/visitors/
+  lnurl` and `llms.txt`, the `/public/mcp` door and its agent tools);
+  `pass?` on `PublicLaunchRequest`, `PublicCallRequest`, `ToolCall` and
+  `PublicAgentOptions`; `createVisitorBudget(now, exempt)` with
+  `inLiveTest` (a LIVE test's people: `isTestPerson` stays true after
+  `until` for the payer, so the caps read their own); `budgetRefusal` in `src/pulse.ts`; the banner
+  (`web/src/test-banner.ts`, `web/src/components/TestBanner.tsx`,
+  `api.listTests`, `/tests` in the Vite proxy). Docs: docs/security.md
+  "Load tests" (what the pass lifts, from which address, what it never
+  lifts), docs/public.md (every budget names itself; the test pass),
+  docs/web.md (the banner), docs/apps.md "JOURNEY REPLAY", specs/API.md
+  §8.3, §8.4, §17.2 "Budgets" and the visitor limits. Tests:
+  `src/test-pass.test.ts` (an in-process strut: each per-address budget
+  passed from the test's address and met from another, with the pulse's
+  counts equal to the answers' `budget` fields; DELETE restoring the
+  budget; `public-runs.full` during a test; a visitor meeting `person.day`
+  inside `step_run` and a test person not, through a replay; the name's
+  way back from a step), `src/tests.test.ts` (`passes`: address, token,
+  `until`, delete), `src/scale/replay.test.ts` (`sortHttp` by the field; a
+  budget met, then lifted by a token), `src/visitors.test.ts`,
+  `src/public-runs.test.ts`, `src/public-tools.test.ts` (`budget` on each
+  refusal; a pass lifts the share in flight, not the server's limit nor
+  the daily cap), `web/src/test-banner.test.ts`. Different from the plan
+  or the brief:
+  - `POST /tests` with no `address` takes the POST's own (`visitorAddress`);
+    one given is stored as `plainAddress` reads it. A test made before
+    this release has no address and passes nobody.
+  - A request that passes is not counted against its address's budget at
+    all, so the address's own requests without the token still have
+    their whole minute. Tool calls in flight under the pass are still
+    recorded with the address, so they count against a call from the same
+    address WITHOUT the token.
+  - Refusals carry `budget` beside `error` (and `code`). Inside `step_run`
+    the name rides the error result's `structuredContent.budget`. For a
+    launch refused by the doors, that meant the runner keeping a thrown
+    error's `budget` on the run's `error` (`RunResult.error.budget`, and
+    `RunStepResult`'s): a step's error was only `{ message, stack }`
+    before. `visitor.refusal` may answer a `BudgetRefusal`, and
+    `peerPages.refusal` answers one.
+  - `REFUSALS` and `refusalOf` are gone from `src/scale/replay.ts`: it reads
+    the JSON body's `budget`, or the JSON-RPC result's
+    `structuredContent.budget`; a 429 naming none is `refused`, and words
+    name nothing.
+  - The sign-in routes' 429 keeps its words (`too many requests from this
+    address: try again in a minute`) and adds `budget`; `llms.txt`'s is
+    the door's `{ error, budget }`; `/visitors/lnurl` keeps LUD-04's
+    `{ status, reason }` and adds `budget`. `PublicDoors.overBudget` now
+    answers the refusal (counted) or null, not a boolean.
+  - The banner is in the shell's topbar, between the title and the
+    actions; it is not on the apps page (`?apps=1`) or a solo page. It
+    reads `GET /tests` (unchanged: every test, live or ended) and shows
+    the LATEST live `until`; on 403 it stops asking. There is no web
+    component test harness here, so `testBannerLine(tests, now)` is
+    tested and the component is not.
+  - Item 4's open point (whether a test's answers should charge an owner
+    at all) was not changed: an owner account's charges for a test
+    person's answers stand, as any launch's. docs/security.md says so.
+  - Item 3's open point stands (test people are visitors).
 
 ## Not in v1
 

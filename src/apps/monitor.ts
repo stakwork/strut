@@ -353,6 +353,9 @@ export interface AppMonitor {
   calls(app: string, viewer: string | undefined, q?: { since?: string; limit?: number }): AppCallLog;
   /** Drop an app's counts, its files too (the app was deleted). */
   forget(app: string): void;
+  /** Drop these viewers' logged calls on every app (a deleted load test's
+   *  people, src/test-cleanup.ts). The calls dropped. */
+  forgetViewers(viewers: readonly string[]): number;
   /** Write everything counted since the last write, and wait for it. */
   flush(): Promise<void>;
   /** Stop the timer and flush. */
@@ -802,6 +805,17 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
         calls: shown.map(({ at, ...c }) => ({ at: iso(at), t: at - first, ...c })),
         ...(window.length > shown.length ? { more: window.length - shown.length } : {}),
       };
+    },
+
+    forgetViewers(viewers) {
+      let n = 0;
+      for (const byViewer of logs.values()) {
+        for (const v of viewers) {
+          n += byViewer.get(v)?.length ?? 0;
+          byViewer.delete(v);
+        }
+      }
+      return n;
     },
 
     forget(app) {

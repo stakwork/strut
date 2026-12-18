@@ -123,7 +123,7 @@ export function appScoped(app: string, id: string): string {
 
 /** An actor as one id segment: as it is when it is one (and short), else a
  *  digest of it. */
-function actorSegment(actor: string): string {
+export function actorSegment(actor: string): string {
   return actor.length <= 40 && SEGMENT_RE.test(actor) ? actor : `u${createHash("sha256").update(actor).digest("hex").slice(0, 16)}`;
 }
 

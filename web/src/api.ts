@@ -2577,6 +2577,26 @@ export interface PublisherInfo {
   publicChannels: string[];
 }
 
+/** A load test on this box (src/tests.ts `TestRecord`, specs/API.md §8.4). */
+export interface LoadTest {
+  id: string;
+  by: string;
+  address?: string;
+  /** ISO time it ends. */
+  until: string;
+  createdAt: string;
+  people: string[];
+}
+
+/** `GET /tests`: the load tests on this box, live or ended; null when it is
+ *  refused (an admin's read). Any other failure throws. */
+export async function listTests(): Promise<LoadTest[] | null> {
+  const res = await apiFetch("/tests");
+  if (res.status === 401 || res.status === 403) return null;
+  if (!res.ok) throw new Error(`GET /tests: ${res.status}`);
+  return ((await res.json()) as { tests: LoadTest[] }).tests;
+}
+
 export async function getPublisher(): Promise<PublisherInfo | null> {
   const res = await apiFetch("/publisher");
   if (res.status === 404) return null;

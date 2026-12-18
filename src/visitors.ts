@@ -32,7 +32,7 @@ import { bech32Encode } from "./payments/bolt11.js";
 import { GRAPH_WRITES } from "./apps/tools.js";
 import { visitorRefusal, VISITOR_METHOD_NAMES, VISITOR_RUN_READS, runnableWorkflow, type PublicSurface } from "./public-surface.js";
 import type { VisitorKeyMode } from "./auth.js";
-import { refused } from "./pulse.js";
+import { budgetRefusal, type BudgetRefusal } from "./pulse.js";
 
 // ── Verifiers ────────────────────────────────────────────────────────────
 
@@ -313,14 +313,18 @@ export function visitorLimits(surface: Pick<PublicSurface, "visitors">): Visitor
 export type BudgetKind = "write" | "launch";
 
 export interface VisitorBudget {
-  /** Why one more `kind` by this actor is refused today, or null. */
-  check(kind: BudgetKind, actor: string, limits: VisitorLimits): string | null;
+  /** Why one more `kind` by this actor is refused today (`person.day`), or
+   *  null. */
+  check(kind: BudgetKind, actor: string, limits: VisitorLimits): BudgetRefusal | null;
   /** Count one. */
   spend(kind: BudgetKind, actor: string): void;
+  /** Drop these actors' counts (a deleted load test's people). */
+  forget(actors: readonly string[]): number;
 }
 
-/** The counts, in memory: a restart forgets the day's. */
-export function createVisitorBudget(now: () => number = Date.now): VisitorBudget {
+/** The counts, in memory: a restart forgets the day's. `exempt`: who no
+ *  cap holds (a live load test's people, src/tests.ts). */
+export function createVisitorBudget(now: () => number = Date.now, exempt?: (actor: string) => boolean): VisitorBudget {
   let day = "";
   const counts = new Map<string, number>();
   const today = () => {
@@ -334,11 +338,11 @@ export function createVisitorBudget(now: () => number = Date.now): VisitorBudget
   const words = (kind: BudgetKind) => (kind === "write" ? "writes" : "launches");
   return {
     check(kind, actor, limits) {
+      if (exempt?.(actor)) return null;
       today();
       const mine = counts.get(`${kind}|${actor}`) ?? 0;
       if (mine >= limits[field(kind)]) {
-        refused("person.day");
-        return `visitor_limit: ${limits[field(kind)]} ${words(kind)} a day for one visitor — this one has used them; try again tomorrow (UTC)`;
+        return budgetRefusal("person.day", `visitor_limit: ${limits[field(kind)]} ${words(kind)} a day for one visitor — this one has used them; try again tomorrow (UTC)`);
       }
       return null;
     },
@@ -346,6 +350,11 @@ export function createVisitorBudget(now: () => number = Date.now): VisitorBudget
       today();
       const k = `${kind}|${actor}`;
       counts.set(k, (counts.get(k) ?? 0) + 1);
+    },
+    forget(actors) {
+      let n = 0;
+      for (const a of actors) for (const kind of ["write", "launch"] as const) if (counts.delete(`${kind}|${a}`)) n++;
+      return n;
     },
   };
 }
