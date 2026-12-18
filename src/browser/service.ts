@@ -440,6 +440,8 @@ export const SCALE_PAGES_MAX = 24;
 export interface Screencast {
   ended: Promise<string>;
   close(): Promise<void>;
+  /** Frames at another size from now on (a scale wall's focused tile). */
+  resize(size: Viewport, quality?: number): Promise<void>;
 }
 
 /** At most `fps` frames a second reach `send`: one too soon waits, and a
@@ -1600,6 +1602,7 @@ export class BrowserService {
    *  second handed on. */
   private async castPage(page: Page, onFrame: (jpeg: Buffer) => void, size: Viewport, quality: number): Promise<Screencast> {
     let closed = false;
+    let cur = { size, quality };
     let endWith!: (why: string) => void;
     const ended = new Promise<string>((r) => (endWith = r));
     const throttle = frameThrottle(onFrame);
@@ -1619,8 +1622,8 @@ export class BrowserService {
     /** The page as it is now, at the frames' size. */
     const shot = async (): Promise<Buffer> => {
       const shown = page.viewportSize();
-      const scale = shown ? Math.min(1, size.width / shown.width, size.height / shown.height) : 1;
-      const { data } = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality, ...(shown ? { clip: { x: 0, y: 0, width: shown.width, height: shown.height, scale } } : {}) });
+      const scale = shown ? Math.min(1, cur.size.width / shown.width, cur.size.height / shown.height) : 1;
+      const { data } = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: cur.quality, ...(shown ? { clip: { x: 0, y: 0, width: shown.width, height: shown.height, scale } } : {}) });
       return Buffer.from(data, "base64");
     };
     const stop = async () => {
@@ -1637,12 +1640,23 @@ export class BrowserService {
       void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
       if (!closed) throttle.push(Buffer.from(data, "base64"));
     });
-    await cdp.send("Page.startScreencast", { format: "jpeg", quality, maxWidth: size.width, maxHeight: size.height });
+    const start = () => cdp.send("Page.startScreencast", { format: "jpeg", quality: cur.quality, maxWidth: cur.size.width, maxHeight: cur.size.height });
+    await start();
     // Chrome sends a frame when the page paints, and a page already drawn
     // may not paint again for a while: the page as it is goes first.
     void shot().then((jpeg) => !closed && throttle.push(jpeg), () => undefined);
     return {
       ended,
+      async resize(size, quality = cur.quality) {
+        if (closed || (size.width === cur.size.width && size.height === cur.size.height && quality === cur.quality)) return;
+        cur = { size, quality };
+        await cdp.send("Page.stopScreencast").catch(() => undefined);
+        if (closed) return;
+        await start().catch(() => undefined);
+        // At the new size at once, not at the next paint.
+        const jpeg = await shot().catch(() => undefined);
+        if (jpeg && !closed) throttle.push(jpeg);
+      },
       // The page's last look goes before it stops: a page that never
       // painted while it was cast still shows where it ended.
       async close() {

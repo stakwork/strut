@@ -107,6 +107,7 @@ test("a phone plays the target's public page in Chrome as a test person, records
   // The wall, read while the run goes: the run's id from the wall's own step once it is known.
   let runId: string | undefined;
   const frames: number[] = [];
+  const widths: number[] = [];
   const reading = (async () => {
     const seen: number[] = [];
     let since = -1;
@@ -119,7 +120,9 @@ test("a phone plays the target's public page in Chrome as a test person, records
           continue;
         }
       }
-      const res = await local.app.request("/steps/app/scale-wall/run", { method: "POST", headers: auth, body: JSON.stringify({ config: { run: runId, seen, since, wait: 1000 } }) });
+      // Once the tile has shown, a wall page focuses it: full phone size from then on.
+      const focus = frames.length ? { viewer: "page-1", focus: 0 } : {};
+      const res = await local.app.request("/steps/app/scale-wall/run", { method: "POST", headers: auth, body: JSON.stringify({ config: { run: runId, seen, since, wait: 1000, ...focus } }) });
       const w = ((await res.json()) as { output?: any }).output;
       if (!w?.found) {
         await new Promise((r) => setTimeout(r, 200));
@@ -129,6 +132,7 @@ test("a phone plays the target's public page in Chrome as a test person, records
       if (t?.frame) {
         seen[0] = t.seq;
         frames.push(Buffer.from(t.frame.split(",")[1], "base64").length);
+        widths.push(jpegWidth(Buffer.from(t.frame.split(",")[1], "base64")) ?? 0);
         if (process.env["STRUT_TEST_SCALE_FRAME"]) await writeFile(process.env["STRUT_TEST_SCALE_FRAME"], Buffer.from(t.frame.split(",")[1], "base64"));
       }
       if (w.pulse.length) since = w.pulse[w.pulse.length - 1].t;
@@ -138,6 +142,8 @@ test("a phone plays the target's public page in Chrome as a test person, records
   const r = await running;
   await reading;
   assert.equal(r.status, "success", JSON.stringify(r.error));
+  assert.ok(widths[0]! > 0 && widths[0]! <= 195, `a tile's frames at half the phone's width: ${widths.join(",")}`);
+  assert.ok(widths.some((w) => w === 390), `focused, at the phone's full width: ${widths.join(",")}`);
   const out = r.output as ScaleResult;
   const j = out.journeys[0]!;
   assert.equal(j.failed, undefined, j.failed);
@@ -156,3 +162,14 @@ test("a phone plays the target's public page in Chrome as a test person, records
   assert.ok(kept.calls.length >= 1 && kept.calls.every((c) => c.public), JSON.stringify(kept.calls));
   assert.deepEqual(((await (await target.app.request("/tests", { headers: auth })).json()) as { tests: unknown[] }).tests, []);
 });
+
+/** A JPEG's width, from its start-of-frame segment. */
+function jpegWidth(b: Buffer): number | undefined {
+  for (let i = 2; i + 9 < b.length; ) {
+    if (b[i] !== 0xff) return undefined;
+    const m = b[i + 1]!;
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return b.readUInt16BE(i + 7);
+    i += 2 + b.readUInt16BE(i + 2);
+  }
+  return undefined;
+}

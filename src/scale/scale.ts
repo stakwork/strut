@@ -19,7 +19,7 @@ export interface ScaleCapability {
   /** A scale run, or with `estimate` what it would run (nothing started). */
   run(input: ScaleInput, step: StepContext<unknown>): Promise<ScaleResult | ScaleEstimate>;
   /** A run's wall as it stands (`app/scale-wall`). */
-  wall(q: { run: string; seen?: number[]; since?: number; wait?: number }): Promise<WallAnswer>;
+  wall(q: { run: string; seen?: number[]; since?: number; wait?: number; viewer?: string; focus?: number }): Promise<WallAnswer>;
 }
 
 export function createScale(o: {

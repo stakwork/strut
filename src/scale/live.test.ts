@@ -7,7 +7,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { frameThrottle, STREAM_FPS } from "../browser/service.js";
-import { createWalls, ENDED_KEPT } from "./live.js";
+import { createWalls, ENDED_KEPT, VIEWER_GONE_MS } from "./live.js";
 
 describe("a tile's frames reach the wall (plans/scale-tests.md item 6)", () => {
   it("at most STREAM_FPS a second: one too soon waits, a newer one takes its place, the last of a burst goes", async () => {
@@ -71,5 +71,28 @@ describe("a tile's frames reach the wall (plans/scale-tests.md item 6)", () => {
     assert.equal((await walls.read("r0")).found, false);
     assert.equal((await walls.read("r1")).found, false);
     assert.equal((await walls.read(`r${ENDED_KEPT + 1}`)).found, true);
+  });
+
+  it("a page's focus makes its tile focused until it unfocuses, switches or stops reading; each change told", async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+    const walls = createWalls();
+    const tiles = [0, 1, 2].map((i) => ({ app: "a", journey: `j${i}` }));
+    const live = walls.open("r", { tiles, ramp: 0, hold: 60 });
+    const told: string[] = [];
+    for (const i of [0, 1, 2]) live.onFocus(i, (on) => told.push(`${i}:${on ? "on" : "off"}`));
+
+    await walls.read("r", { viewer: "a", focus: 1 });
+    assert.deepEqual([0, 1, 2].map((i) => live.focused(i)), [false, true, false]);
+    await walls.read("r", { viewer: "a", focus: 2 });
+    assert.deepEqual(told, ["1:on", "2:on", "1:off"], "switching");
+    await walls.read("r", { viewer: "b", focus: 2 });
+    await walls.read("r", { viewer: "a" });
+    assert.equal(live.focused(2), true, "another page still has it");
+    t.mock.timers.tick(VIEWER_GONE_MS + 1);
+    live.second({ t: 0, people: 0, calls: 0, p95: 0, errors: 0 });
+    assert.equal(live.focused(2), false, "a page that stopped reading holds no focus");
+    assert.deepEqual(told, ["1:on", "2:on", "1:off", "2:off"]);
+    await walls.read("r", { viewer: "c", focus: 9 });
+    assert.deepEqual([0, 1, 2].map((i) => live.focused(i)), [false, false, false], "no such tile");
   });
 });

@@ -48,10 +48,16 @@ export interface PhoneBrowser {
   driver(o: Omit<DriverOptions, "browser">): JourneyDriver & { close(): Promise<void>; keys(): string[] };
   /** Hold `key` as a scale page (its own cap, no budget). */
   hold(key: string): void;
-  /** The page under `key`'s paints, as JPEG. */
-  cast(key: string, onFrame: (jpeg: Buffer) => void): Promise<{ close(): Promise<void> }>;
+  /** The page under `key`'s paints, as JPEG: at full phone size while
+   *  `focused` (`resize` switches), else at a tile's. */
+  cast(key: string, onFrame: (jpeg: Buffer) => void, focused: boolean): Promise<PhoneCast>;
   /** Let the page under `key` go. */
   release(key: string): Promise<void>;
+}
+
+export interface PhoneCast {
+  close(): Promise<void>;
+  resize(focused: boolean): Promise<void>;
 }
 
 /** The persona names a journey switches to, as written (`worker@2` too). */
@@ -177,6 +183,8 @@ export interface PhoneOptions {
   photos: string[];
   /** Each frame the tile's page paints. */
   onFrame(jpeg: Buffer): void;
+  /** The tile is focused on a wall page (live.ts): its frames at full size. */
+  focus?: { focused(): boolean; onFocus(fn: (focused: boolean) => void): () => void };
   /** Each `step_run` the page makes, as it ends. */
   onCall?(c: Omit<CallEnded, "copy">): void;
   /** Told each person as they sign up. */
@@ -200,7 +208,8 @@ export async function playPhone(o: PhoneOptions): Promise<PhonePlay> {
   let fetch = targetFetch({ base: o.base, testToken: o.testToken, people: byActor });
   if (o.onCall) fetch = observed(fetch, o.onCall, (a) => (a && asOf.get(a)) || "");
   const keys = names.map((n) => `${o.key}/${n}`);
-  const casts: Array<{ close(): Promise<void> }> = [];
+  const casts: PhoneCast[] = [];
+  const unwatch = o.focus?.onFocus((on) => void Promise.all(casts.map((c) => c.resize(on).catch(() => undefined))));
   for (const k of keys) o.browser.hold(k);
   const fakes = hostFakesScript(o.journey.fakes);
   const driver = o.browser.driver({
@@ -213,7 +222,7 @@ export async function playPhone(o: PhoneOptions): Promise<PhonePlay> {
     visitor: true,
     ...(o.recorder ? { calls: o.recorder } : {}),
     onOpen: async (k) => {
-      casts.push(await o.browser.cast(k, o.onFrame).catch(() => ({ close: async () => {} })));
+      casts.push(await o.browser.cast(k, o.onFrame, !!o.focus?.focused()).catch(() => ({ close: async () => {}, resize: async () => {} })));
     },
   });
   try {
@@ -230,6 +239,7 @@ export async function playPhone(o: PhoneOptions): Promise<PhonePlay> {
     });
     return { pass: played.pass, ...(played.failed ? { failed: played.failed } : {}), people: signedUp.map((v) => v.actor), ms: Date.now() - started };
   } finally {
+    unwatch?.();
     await Promise.all(casts.map((c) => c.close().catch(() => undefined)));
     await driver.close().catch(() => undefined);
     await Promise.all(keys.map((k) => o.browser.release(k).catch(() => undefined)));
@@ -238,13 +248,19 @@ export async function playPhone(o: PhoneOptions): Promise<PhonePlay> {
 
 /** A tile's frames' JPEG quality: small, many at once. */
 const TILE_QUALITY = 60;
+/** A focused tile's: one at a time, read closely. */
+const FOCUS_QUALITY = 80;
 
 /** A phone in strut's own browser: hosted pages held as scale pages. */
 export function phoneBrowser(b: BrowserService): PhoneBrowser {
   return {
     driver: (o) => journeyDriver({ ...o, browser: b }),
     hold: (k) => b.holdScalePage(k),
-    cast: (k, f) => b.screencast(k, f, TILE_FRAME, TILE_QUALITY),
+    cast: async (k, f, focused) => {
+      const size = (on: boolean) => [on ? PHONE : TILE_FRAME, on ? FOCUS_QUALITY : TILE_QUALITY] as const;
+      const c = await b.screencast(k, f, ...size(focused));
+      return { close: () => c.close(), resize: (on) => c.resize(...size(on)) };
+    },
     release: (k) => b.dispose(k),
   };
 }

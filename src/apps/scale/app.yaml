@@ -2,9 +2,10 @@ title: Scale
 description: >-
   A scale run's wall (plans/scale-tests.md item 6): each journey's phone,
   live, in an 8×3 grid, with its people, p95 and errors; the box's pulse
-  second by second under it; and the walls the run hit. Opened from a job's
-  card with the run (`input: { run }`). Strut ships it and seeds it on
-  every server; it is an admin's.
+  second by second under it; and the walls the run hit. A tile clicked is
+  shown full height beside the grid. Opened with the run (`input: { run }`).
+  Seeded where scale runs are on (`STRUT_SCALE=1`, the desktop's default);
+  an admin's.
 icon: gauge
 admin: true
 grants:

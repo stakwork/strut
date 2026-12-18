@@ -82,11 +82,13 @@ async function openTarget(root: string, perMinute: number) {
  *  document, then makes two `step_run` calls through the fetch it is
  *  answered by — a write with the person's id, a page-made UUID and a note,
  *  then one carrying the note back from the first answer — and paints. */
-function fakePhones(o: { failExpect?: () => boolean; keys?: string[] } = {}): PhoneBrowser & { held: Set<string>; max: number } {
+function fakePhones(o: { failExpect?: () => boolean; keys?: string[] } = {}): PhoneBrowser & { held: Set<string>; max: number; big: string[] } {
   const held = new Set<string>();
   const phones = {
     held,
     max: 0,
+    /** Each cast that started, or turned, full size. */
+    big: [] as string[],
     hold(k: string) {
       held.add(k);
       phones.max = Math.max(phones.max, held.size);
@@ -94,14 +96,18 @@ function fakePhones(o: { failExpect?: () => boolean; keys?: string[] } = {}): Ph
     async release(k: string) {
       held.delete(k);
     },
-    async cast(k: string, onFrame: (jpeg: Buffer) => void) {
+    async cast(k: string, onFrame: (jpeg: Buffer) => void, focused: boolean) {
       const throttle = frameThrottle(onFrame);
       let n = 0;
+      if (focused) phones.big.push(k);
       const timer = setInterval(() => throttle.push(Buffer.from(`jpeg:${k}:${++n}`)), 20);
       return {
         close: async () => {
           clearInterval(timer);
           throttle.stop();
+        },
+        resize: async (on: boolean) => {
+          if (on) phones.big.push(k);
         },
       };
     },
@@ -273,7 +279,8 @@ describe("the scale run (plans/scale-tests.md item 6): two struts in one process
     let since = -1;
     let points = 0;
     for (;;) {
-      const res = await local.app.request("/steps/app/scale-wall/run", { method: "POST", headers: auth, body: JSON.stringify({ config: { run: runId, seen, since, wait: 1000 } }) });
+      // A wall page with the tile focused: its phone streams at full size.
+      const res = await local.app.request("/steps/app/scale-wall/run", { method: "POST", headers: auth, body: JSON.stringify({ config: { run: runId, seen, since, wait: 1000, viewer: "page-1", focus: 0 } }) });
       const w = ((await res.json()) as { output: any }).output;
       assert.equal(w.found, true);
       const t = w.tiles[0];
@@ -292,6 +299,7 @@ describe("the scale run (plans/scale-tests.md item 6): two struts in one process
     const span = (frames.at(-1)!.at - frames[0]!.at) / 1000;
     assert.ok(frames.length <= 6 * Math.max(1, span) + 2, `at most 5 a second: ${frames.length} in ${span} s`);
     assert.ok(points >= 5, "the seconds came too");
+    assert.ok(phones.big.length >= 1, "the focused tile's phone was cast at full size");
 
     const r = await running;
     assert.equal(r.status, "success", JSON.stringify(r.error));

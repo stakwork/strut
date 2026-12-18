@@ -171,8 +171,10 @@ the same steps are an agent's tools (`agentTools: ["browser/*"]`), and
   goes (`castPage`, which `streamApp` uses too): the page as it is first
   (Chrome sends a frame only when the page paints, and one already drawn
   may not paint again), and its last look as `close` is called, so a
-  page that closes within a second still shows where it ended. Not over
-  CDP. `npm run test:scale` plays a phone in a real browser.
+  page that closes within a second still shows where it ended.
+  `resize(size, quality?)` restarts it at another size, the page as it is
+  first (a wall's focused tile, at full phone size). Not over CDP.
+  `npm run test:scale` plays a phone in a real browser.
 - **Credentials:** a logged-in session is a Playwright storage state saved
   under Secrets (`browser/state` writes one for a human to paste) and loaded
   by `browser/open { storageStateSecret }` — the value never reaches a model.

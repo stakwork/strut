@@ -29,6 +29,8 @@ export const SCALE_COPIES_MAX = 40;
 export const ENDED_KEPT = 5;
 /** The longest a read waits for a new frame or second. */
 export const WALL_WAIT_MAX_MS = 5_000;
+/** A wall page that has not read for this long holds no focus any more. */
+export const VIEWER_GONE_MS = 10_000;
 
 export type TileState = "waiting" | "recording" | "playing" | "done" | "failed";
 
@@ -82,6 +84,10 @@ interface Kept {
   held?: boolean;
   stopped?: string;
   waiters: Set<() => void>;
+  /** Each wall page reading (`viewer`) and the tile it has focused. */
+  viewers: Map<string, { tile?: number; at: number }>;
+  focused: Set<number>;
+  watchers: Map<number, Set<(focused: boolean) => void>>;
 }
 
 /** One run's wall, as the run writes it. */
@@ -91,13 +97,18 @@ export interface LiveWall {
   second(p: PulsePoint): void;
   walls(walls: Wall[]): void;
   end(o: { held: boolean; stopped?: string; walls: Wall[] }): void;
+  /** A wall page has the tile focused: its phone streams at full size. */
+  focused(tile: number): boolean;
+  /** Told each time `focused(tile)` changes; answers how to stop. */
+  onFocus(tile: number, fn: (focused: boolean) => void): () => void;
 }
 
 export interface ScaleWalls {
   open(run: string, o: { tiles: Array<{ app: string; journey: string }>; ramp: number; hold: number; goal?: { p95Ms: number; errors: number } }): LiveWall;
   /** The wall as it stands: tiles with frames newer than `seen`, seconds
-   *  after `since`; with `wait`, once something is newer (at most `wait` ms). */
-  read(run: string, q?: { seen?: readonly number[]; since?: number; wait?: number }): Promise<WallAnswer>;
+   *  after `since`; with `wait`, once something is newer (at most `wait` ms).
+   *  `viewer` (a page's own id) has `focus` focused, or none. */
+  read(run: string, q?: { seen?: readonly number[]; since?: number; wait?: number; viewer?: string; focus?: number }): Promise<WallAnswer>;
 }
 
 export function createWalls(): ScaleWalls {
@@ -105,6 +116,17 @@ export function createWalls(): ScaleWalls {
   const wake = (k: Kept) => {
     for (const w of k.waiters) w();
     k.waiters.clear();
+  };
+  /** The tiles any page still reading has focused; each change told. */
+  const refocus = (k: Kept, now: number) => {
+    for (const [v, r] of k.viewers) if (now - r.at > VIEWER_GONE_MS) k.viewers.delete(v);
+    const want = new Set<number>();
+    for (const r of k.viewers.values()) if (r.tile !== undefined && k.tiles[r.tile]) want.add(r.tile);
+    const tell = (i: number, on: boolean) => {
+      for (const fn of k.watchers.get(i) ?? []) fn(on);
+    };
+    for (const i of want) if (!k.focused.has(i)) (k.focused.add(i), tell(i, true));
+    for (const i of [...k.focused]) if (!want.has(i)) (k.focused.delete(i), tell(i, false));
   };
   const fresh = (k: Kept, seen: readonly number[], since: number) =>
     !!k.ended || k.tiles.some((t, i) => t.seq > (seen[i] ?? 0)) || k.pulse.some((p) => p.t > since);
@@ -140,6 +162,9 @@ export function createWalls(): ScaleWalls {
         pulse: [],
         walls: [],
         waiters: new Set(),
+        viewers: new Map(),
+        focused: new Set(),
+        watchers: new Map(),
       };
       runs.set(run, k);
       return {
@@ -155,6 +180,7 @@ export function createWalls(): ScaleWalls {
         },
         second(p) {
           k.pulse.push(p);
+          refocus(k, Date.now());
           wake(k);
         },
         walls(w) {
@@ -167,14 +193,25 @@ export function createWalls(): ScaleWalls {
           k.walls = r.walls;
           if (r.stopped) k.stopped = r.stopped;
           wake(k);
+          k.watchers.clear();
           const ended = [...runs.values()].filter((x) => x.ended).sort((a, b) => a.ended! - b.ended!);
           for (const x of ended.slice(0, Math.max(0, ended.length - ENDED_KEPT))) runs.delete(x.run);
+        },
+        focused: (i) => k.focused.has(i),
+        onFocus(i, fn) {
+          const set = k.watchers.get(i) ?? new Set();
+          k.watchers.set(i, set.add(fn));
+          return () => void set.delete(fn);
         },
       };
     },
     async read(run, q = {}) {
       const k = runs.get(run);
       if (!k) return { run, found: false, live: false, tiles: [], pulse: [], walls: [] };
+      if (q.viewer && !k.ended) {
+        k.viewers.set(q.viewer, { ...(q.focus !== undefined ? { tile: q.focus } : {}), at: Date.now() });
+        refocus(k, Date.now());
+      }
       const seen = q.seen ?? [];
       const since = q.since ?? -1;
       const wait = Math.min(Math.max(0, q.wait ?? 0), WALL_WAIT_MAX_MS);

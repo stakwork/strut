@@ -494,6 +494,15 @@ Where: `src/concepts/`; docs/knowledge.md.
     within the first 5 s. Evenly spaced and on the recorded clock, every
     journey's copies started together and stayed in lockstep: bursts no
     real crowd makes.
+  - A tile clicked is FOCUSED: full height on the left of the grid,
+    clicked again it is not, another clicked takes its place. The page
+    says so in its reads (`viewer`, `focus`), and the tile's phone streams
+    at full size while any page reading has it focused (`resize` on the
+    screencast), so the big one is sharp, not a half-size frame blown up.
+  - The wall is opened with the run's id (`input: { run }`), known the
+    moment the run starts. Nothing hands it to a job's card yet: the run's
+    `wall` comes in its output, at the end. Item 7's page is where Jamie
+    learns to open it as soon as it starts a run.
   - Scale runs are OFF by default (`STRUT_SCALE=1`, `createStrut({ scale
     })`), and desktop.js turns them on: the ruling's "start local". A box
     seeds neither the workflow nor the wall, and `app/scale` refuses
