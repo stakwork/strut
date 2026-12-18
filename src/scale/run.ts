@@ -165,8 +165,20 @@ export interface ScaleResult {
   cost: { usd: number; unknown: string[] };
   test: { id: string; kept?: true; deleted?: true; error?: string };
   /** The wall, as a job hands it on: `{ kind: "app", app: "strut/scale", input: { run } }`. */
-  wall: { kind: "app"; app: string; input: { run: string } };
+  wall: ScaleWall;
+  /** The wall as the run's deliverable (artifact-refs.ts), so a job's card
+   *  keeps it once the run has ended. */
+  artifacts: Array<ScaleWall & { id: string; title: string }>;
 }
+
+export interface ScaleWall {
+  kind: "app";
+  app: string;
+  input: { run: string };
+}
+
+/** What a job's card calls the wall. */
+export const WALL_TITLE = "Scale run";
 
 /** A journey a scale run refuses, and why. */
 export class ScaleRefused extends Error {
@@ -194,6 +206,9 @@ export interface ScaleDeps {
    *  is still deleted, and `checkpoint` then ends the step as cancelled. */
   cancelled?: () => boolean;
   checkpoint?: () => Promise<void>;
+  /** Told the wall once the run has started (the test is up and the wall
+   *  readable): createScale puts it on the run's job's card. */
+  onWall?(wall: ScaleWall): void;
   /** Tests shorten these. */
   timing?: { tickMs?: number; coolMs?: number; windowS?: number; brokenS?: number; deleteTriesMs?: number };
   /** The jitter's random numbers in [0, 1); tests fix them. */
@@ -368,7 +383,13 @@ export async function runScale(input: ScaleInput, deps: ScaleDeps): Promise<Scal
     hold: input.hold,
     ...(input.goal ? { goal: input.goal } : {}),
   });
-  let out: Omit<ScaleResult, "test" | "wall"> | undefined;
+  const wall: ScaleWall = { kind: "app", app: deps.wallApp, input: { run: deps.run } };
+  try {
+    deps.onWall?.(wall);
+  } catch {
+    // The card is a courtesy: the run goes on without it.
+  }
+  let out: Omit<ScaleResult, "test" | "wall" | "artifacts"> | undefined;
   let testOut: ScaleResult["test"] = { id: test.id };
   try {
     out = await load(t, test.token, input, tiles, deps, live);
@@ -387,11 +408,11 @@ export async function runScale(input: ScaleInput, deps: ScaleDeps): Promise<Scal
     live.end({ held: out?.held ?? false, ...(out?.stopped ? { stopped: out.stopped } : out ? {} : { stopped: "the run failed" }), walls: out?.walls ?? [] });
   }
   if (deps.cancelled?.()) await deps.checkpoint?.();
-  return { ...out, test: testOut, wall: { kind: "app", app: deps.wallApp, input: { run: deps.run } } };
+  return { ...out, test: testOut, wall, artifacts: [{ id: "wall", title: WALL_TITLE, ...wall }] };
 }
 
 /** The load itself: recordings first, then phones and copies across the ramp and the hold. */
-async function load(t: Target, token: string, input: ScaleInput, tiles: Tile[], deps: ScaleDeps, live: LiveWall): Promise<Omit<ScaleResult, "test" | "wall">> {
+async function load(t: Target, token: string, input: ScaleInput, tiles: Tile[], deps: ScaleDeps, live: LiveWall): Promise<Omit<ScaleResult, "test" | "wall" | "artifacts">> {
   const tickMs = deps.timing?.tickMs ?? 1000;
   const rand = deps.rand ?? Math.random;
   const coolMs = deps.timing?.coolMs ?? COOL_MS;

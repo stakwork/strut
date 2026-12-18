@@ -499,10 +499,14 @@ Where: `src/concepts/`; docs/knowledge.md.
     says so in its reads (`viewer`, `focus`), and the tile's phone streams
     at full size while any page reading has it focused (`resize` on the
     screencast), so the big one is sharp, not a half-size frame blown up.
-  - The wall is opened with the run's id (`input: { run }`), known the
-    moment the run starts. Nothing hands it to a job's card yet: the run's
-    `wall` comes in its output, at the end. Item 7's page is where Jamie
-    learns to open it as soon as it starts a run.
+  - The wall is on the JOB's card from the moment the test is up: a run
+    under a job sends it `job.update { kind: "app" }` with the wall's app
+    and input, and Jamie's card draws a live page as a row that opens it.
+    The run's answer lists the wall among its deliverables (`artifacts`),
+    so the card keeps it once the run has ended. It is code, not item 7's
+    page: opening the wall is not something Jamie should have to
+    remember. With no job, the wall opens with the run's id (`input:
+    { run }`), known when the run starts.
   - Scale runs are OFF by default (`STRUT_SCALE=1`, `createStrut({ scale
     })`), and desktop.js turns them on: the ruling's "start local". A box
     seeds neither the workflow nor the wall, and `app/scale` refuses

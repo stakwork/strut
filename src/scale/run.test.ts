@@ -348,6 +348,30 @@ describe("the scale run (plans/scale-tests.md item 6): two struts in one process
     assert.deepEqual((await target.get("/tests")).tests, []);
   });
 
+  it("under a job, the run puts its wall on the job's card as it starts, and keeps it among its deliverables once it ends", async () => {
+    phones = fakePhones();
+    const job = `scale-job-${randomUUID()}`;
+    const res = await local.app.request("/workflows/scale/run", { method: "POST", headers: auth, body: JSON.stringify({ job, input: { peer: "target", journeys: [{ app: "game", journey: "play", copies: 1 }], ramp: 0, hold: 1 } }) });
+    assert.equal(res.status, 202, await res.clone().text());
+    const { runId } = (await res.json()) as { runId: string };
+    let run: { status: string; artifacts?: Array<{ kind: string; title: string; app?: { name: string; input?: Record<string, string> } }> } = { status: "" };
+    // The run's record and, once it has ended, its deliverables (artifact-refs.ts).
+    for (let i = 0; i < 400 && !["success", "error", "cancelled"].includes(run.status); i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      run = (await (await local.app.request(`/workflows/scale/runs/${runId}`, { headers: auth })).json()) as typeof run;
+    }
+    assert.equal(run.status, "success", JSON.stringify(run));
+    const { updates } = (await (await local.app.request(`/jobs/${encodeURIComponent(job)}/updates`, { headers: auth })).json()) as { updates: Array<{ kind: string; runId?: string; title?: string; detail?: Record<string, unknown> }> };
+    const wall = updates.find((u) => u.kind === "app");
+    assert.deepEqual(wall && { runId: wall.runId, title: wall.title, detail: wall.detail }, { runId, title: "Scale run", detail: { app: SCALE_APP, input: { run: runId } } }, JSON.stringify(updates));
+    const delivered = (await (await local.app.request(`/workflows/scale/runs/${runId}/artifacts`, { headers: auth })).json()) as { artifacts?: typeof run.artifacts } | NonNullable<typeof run.artifacts>;
+    const list = Array.isArray(delivered) ? delivered : delivered.artifacts ?? [];
+    const kept = list.find((a) => a.kind === "app");
+    assert.equal(kept?.title, "Scale run", JSON.stringify(delivered));
+    assert.equal(kept?.app?.name, SCALE_APP);
+    assert.deepEqual(kept?.app?.input, { run: runId });
+  });
+
   it("a cancelled run stops its load and deletes its test", async () => {
     phones = fakePhones();
     const res = await local.app.request("/workflows/scale/run", { method: "POST", headers: auth, body: JSON.stringify({ input: { peer: "target", journeys: [{ app: "game", journey: "play", copies: 2 }], ramp: 0, hold: 60 } }) });

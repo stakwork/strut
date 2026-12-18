@@ -10,7 +10,8 @@ import type { BrowserService } from "../browser/service.js";
 import type { PeersCapability } from "../peers.js";
 import { phoneBrowser, type PhoneBrowser } from "./phone.js";
 import { createWalls, type WallAnswer } from "./live.js";
-import { runScale, type ScaleDeps, type ScaleEstimate, type ScaleInput, type ScaleResult } from "./run.js";
+import { runScale, WALL_TITLE, type ScaleDeps, type ScaleEstimate, type ScaleInput, type ScaleResult, type ScaleWall } from "./run.js";
+import type { JobsCapability } from "../jobs.js";
 
 /** The page a scale run is watched on: a seeded app (src/apps/scale/). */
 export const SCALE_APP = "strut/scale";
@@ -37,6 +38,7 @@ export function createScale(o: {
       const services = ctx.services as StrutCapabilities & { peers?: PeersCapability };
       if (!services?.peers) throw new Error("app/scale reaches the box under test through a peer link (ctx.services.peers): there are none here");
       if (!services.http) throw new Error("app/scale needs ctx.services.http");
+      const jobs = (services as { jobs?: JobsCapability }).jobs;
       const browser = o.browser();
       const phones = o.phones ? o.phones() : browser && !browser.cdp ? phoneBrowser(browser) : undefined;
       return runScale(input, {
@@ -48,6 +50,11 @@ export function createScale(o: {
         dataDir: o.dataDir,
         wallApp: SCALE_APP,
         log: (line) => console.log(line),
+        // The wall on the run's job's card while it runs (`job.update`, kind
+        // "app"); its `artifacts` keep it there once it has ended.
+        ...(ctx.job && jobs?.notify
+          ? { onWall: (w: ScaleWall) => jobs.notify!(ctx.job!, { kind: "app", ...(ctx.runId ? { runId: ctx.runId } : {}), id: `scale:${w.input.run}`, title: WALL_TITLE, state: "live", detail: { app: w.app, input: w.input } }) }
+          : {}),
         ...(ctx.control ? { cancelled: () => ctx.control!.state === "cancelling", checkpoint: () => ctx.control!.checkpoint() } : {}),
         ...(o.timing ? { timing: o.timing } : {}),
       });

@@ -19,7 +19,7 @@ export default defineStep({
     "The box's pulse is read every second; the run stops early once `goal` ({ p95Ms, errors }) is clearly broken. The test is deleted at the end (its people cleared) unless `keep`. " +
     "`estimate: true` starts nothing and answers what would run: the journeys, the people, and the apps' model cost from each journey's last play — say it and ask before a real run. " +
     "A journey of an app not in the box's public view, or played as a member (admin, reviewer), is refused up front. " +
-    "Returns { held, stopped?, peak, journeys: [{ app, journey, people, plays, p50, p95, errors: { <kind>: n } }], walls: [{ t, kind, what, people, pulse, slowest }], pulse: [per second], cost, test, wall } — `wall` is the live page, `{ kind: \"app\", app: \"strut/scale\", input: { run } }`, to hand on.",
+    "Returns { held, stopped?, peak, journeys: [{ app, journey, people, plays, p50, p95, errors: { <kind>: n } }], walls: [{ t, kind, what, people, pulse, slowest }], pulse: [per second], cost, test, wall } — `wall` is the live page, `{ kind: \"app\", app: \"strut/scale\", input: { run } }`, also in `artifacts`; under a job it is on the job's card from the start.",
   input: z.object({
     peer: z.string().min(1).describe("The peer link to the box under test: an admin's own."),
     journeys: z
