@@ -32,6 +32,8 @@ grants:
     - job/verify
     - app/claims
     - journeys/claims
+    - people/names
+    - proposal/list
     - proposal/get
     - proposal/decide
     - sheets/get-values

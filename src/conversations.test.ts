@@ -11,7 +11,7 @@ import { MemoryRunStore } from "./store.js";
 import { ORCHESTRATOR_WORKFLOW } from "./orchestrator-seed.js";
 import type { Scope } from "./auth.js";
 import type { RunEvent, RunSummary } from "./core.js";
-import { cacheExpiresAt, createConversations, isConversationFlow, pullRequestsOf, titleOf, turnDetails, turnJobs, withJobs, type ConversationRecord } from "./conversations.js";
+import { askLineOf, cacheExpiresAt, createConversations, deliverableOf, isConversationFlow, pullRequestsOf, titleOf, turnDetails, turnJobs, withJobs, type ConversationRecord } from "./conversations.js";
 import { countReads } from "./test-util/count-reads.js";
 import { encodeId } from "./session-store.js";
 import listStep from "./steps/lib/conversation/list.js";
@@ -71,6 +71,47 @@ describe("conversations: the pure parts", () => {
       ],
     );
     assert.deepEqual(pullRequestsOf(undefined), []);
+  });
+
+  it("askLineOf & deliverableOf: one-line question summary and primary deliverable extraction", () => {
+    assert.equal(askLineOf("  Keep   dark-only\nor ship both?  "), "Keep dark-only or ship both?");
+    assert.equal(askLineOf("a".repeat(250), 40).length, 40);
+    assert.ok(askLineOf("a".repeat(250), 40).endsWith("…"));
+
+    const at = "2026-12-18T10:00:00.000Z";
+    assert.deepEqual(
+      deliverableOf(
+        {
+          artifacts: [
+            { id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/5" },
+            { id: "log", kind: "log", title: "Build log", path: "build.log" },
+            { id: "shot", kind: "image", title: "Shot", path: "shots/001.png" },
+            { id: "proto", kind: "html", label: "Prototype", title: "Jamie New Chat", path: "index.html", summary: "Interactive prototype" },
+          ],
+        },
+        { runId: "r1", job: "j-1", at },
+      ),
+      {
+        id: "proto",
+        kind: "html",
+        title: "Jamie New Chat",
+        label: "Prototype",
+        summary: "Interactive prototype",
+        url: "/jobs/j-1/files/index.html",
+        job: "j-1",
+        path: "index.html",
+        at,
+      },
+    );
+    assert.equal(
+      deliverableOf({ artifacts: [{ id: "bad", path: "../secret.txt" }, { id: "shot", path: "shots/001.png", title: "Preview" }] }, { runId: "r2", at })?.url,
+      "/artifacts/r2/shots/001.png",
+    );
+    assert.deepEqual(
+      deliverableOf({ artifacts: [{ id: "app", kind: "app", title: "Tracker", app: "acme/tracker", version: "v2", input: { tab: "open" } }] }, { runId: "r3", at }),
+      { id: "app", kind: "app", title: "Tracker", app: { name: "acme/tracker", version: "v2", input: { tab: "open" } }, at },
+    );
+    assert.equal(deliverableOf({ artifacts: [{ id: "pr", kind: "pull_request", url: "https://github.com/a/b/pull/5" }] }, { runId: "r4", at }), undefined);
   });
 
   it("turnDetails: timing and spend from the summary, model and effort from the first agent, calls per tool", () => {
@@ -423,6 +464,82 @@ describe("conversations: reads bounded by what is returned", () => {
     await turn(c, "alice/b");
     const file = JSON.parse(await readFile(join(dir, "conversations", "shared.json"), "utf-8"));
     assert.deepEqual([file.ids, Object.keys(file.conversations).sort()], [undefined, ["alice/a", "alice/b"]]);
+  });
+
+  it("list carries turn-level and job-level asking & deliverable summaries without opening records, and clears asking on the person's next turn", async () => {
+    const store = new MemoryRunStore();
+    const c = createConversations({
+      dataDir: dir,
+      store,
+      sessions: { turns: async () => [], list: async () => [] } as never,
+      getWorkflow: async () => ({ params: { wake: "w" } }) as never,
+      running: () => false,
+      liveState: () => undefined,
+      artifactRefs: async () => undefined,
+    });
+    const ev = (runId: string, e: Partial<RunEvent>) => ({ ts: "2026-12-18T10:00:00.000Z", workflow: "orchestrator", runId, ...e }) as RunEvent;
+
+    // 1. Direct orchestrator ask + deliverable on ended()
+    await c.launched("alice/q1", { runId: "r-q1", workflow: "orchestrator", actor: "alice", prompt: "Build prototype" });
+    store.events.set("orchestrator/r-q1", [
+      ev("r-q1", { type: "run.start", input: { prompt: "Build prototype" } }),
+      ev("r-q1", {
+        type: "run.end",
+        output: {
+          text: "Ready.",
+          ask: "Keep dark-only or ship both?",
+          artifacts: [{ id: "p1", kind: "html", title: "Prototype", path: "index.html" }],
+        },
+      }),
+    ]);
+    await c.ended("alice/q1", "r-q1", "success");
+
+    const { value: listed1, reads } = await countReads(dir, () => c.list({}, { actor: "alice" }));
+    assert.equal(reads.filter((f) => f.startsWith(sessions())).length, 0, "list never opens session records");
+    assert.equal(listed1.conversations[0]?.asking?.text, "Keep dark-only or ship both?");
+    assert.equal(listed1.conversations[0]?.deliverable?.title, "Prototype");
+    assert.equal(listed1.conversations[0]?.deliverable?.url, "/artifacts/r-q1/index.html");
+
+    // 2. Person replies -> asking clears immediately
+    await c.launched("alice/q1", { runId: "r-q2", workflow: "orchestrator", actor: "alice", prompt: "Ship both" });
+    const listed2 = await c.list({}, { actor: "alice" });
+    assert.equal(listed2.conversations[0]?.asking, undefined);
+
+    // 3. Job stopped on an ask + delivered a prototype
+    await c.launched("alice/j1", { runId: "r-o1", workflow: "orchestrator", actor: "alice", prompt: "Start job" });
+    store.events.set("orchestrator/r-o1", [
+      ev("r-o1", { type: "step.end", path: "o/agent/001-job_start", stepType: "tool:job_start", output: { job: "job-ask", runId: "rj-1", workflow: "job" } }),
+      ev("r-o1", { type: "run.end", output: { text: "Started." } }),
+    ]);
+    await c.ended("alice/j1", "r-o1", "success");
+    const jobAt = new Date(Date.now() + 5_000).toISOString();
+    await mkdir(join(dir, "jobs"), { recursive: true });
+    await writeFile(
+      join(dir, "jobs", "job-ask.json"),
+      JSON.stringify({ name: "job-ask", title: "Design pass", usedAt: jobAt, repos: {}, runs: [{ runId: "rj-1", workflow: "job", at: jobAt }] }),
+    );
+    await store.finalize("job", "rj-1", {
+      runId: "rj-1",
+      workflow: "job",
+      startedAt: jobAt,
+      finishedAt: jobAt,
+      durationMs: 100,
+      status: "success",
+      input: {},
+      output: {
+        text: "Done.",
+        ask: { message: "Include light theme too?" },
+        artifacts: [{ id: "mock", kind: "html", title: "Mockup", path: "index.html" }],
+      },
+      stepCounts: {},
+    });
+    const listed3 = await c.list({}, { actor: "alice" });
+    const row = listed3.conversations.find((r) => r.id === "alice/j1")!;
+    assert.equal(row.asking?.text, "Include light theme too?");
+    assert.equal(row.asking?.job, "job-ask");
+    assert.equal(row.asking?.jobTitle, "Design pass");
+    assert.equal(row.deliverable?.title, "Mockup");
+    assert.equal(row.deliverable?.url, "/jobs/job-ask/files/index.html");
   });
 });
 

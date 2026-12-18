@@ -193,6 +193,29 @@ export function mergeBlock(s: Pick<PrStatus, "state" | "mergeable" | "mergeableS
 export const canFix = (s: Pick<PrStatus, "state" | "mergeable" | "checks">) =>
   s.state === "open" && (s.mergeable === false || s.checks.some((c) => c.status === "failed"));
 
+/** Context-specific label for the Fix action: "Fix conflicts", "Fix failing checks",
+ *  or "Fix conflicts & checks". Shared by PullRequestCard and ForYouTriagePanel. */
+export function fixLabel(s: Pick<PrStatus, "mergeable" | "checks">): string {
+  const conflicts = s.mergeable === false;
+  const failed = s.checks.some((c) => c.status === "failed");
+  if (conflicts && failed) return "Fix conflicts & checks";
+  if (conflicts) return "Fix conflicts";
+  if (failed) return "Fix failing checks";
+  return "Fix";
+}
+
+/** Label for opening a pull request externally in a new tab. */
+export function prExternalLabel(url: string): string {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host === "github.com" || host.endsWith(".github.com")) return "Open on GitHub";
+    if (host === "gitlab.com" || host.endsWith(".gitlab.com")) return "Open on GitLab";
+  } catch {
+    // fall through
+  }
+  return "Open pull request";
+}
+
 /** Fix: the job's next turn, told which checks failed and whether it
  *  conflicts. The checks' sentence stays first and word for word strut's
  *  own (`checksFixPrompt`), which reads a turn holding it as a Fix click. */

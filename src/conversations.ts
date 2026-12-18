@@ -51,7 +51,7 @@ import { randomBytes } from "node:crypto";
 import { appendFile, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { aboutNodes, changeLinks, liveLinks, type AboutBy, type AboutChange, type AboutLink } from "./about.js";
-import type { ArtifactRef } from "./artifact-refs.js";
+import { artifactKind, type ArtifactRef } from "./artifact-refs.js";
 import type { Flow, PreparedJob, RunAttachment, RunEvent, RunSummary, WakeMark } from "./core.js";
 import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
 import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrief } from "./proposals.js";
@@ -228,6 +228,15 @@ export interface ConversationRecord {
    *  (createStrut's launcher), since another agent cannot continue the
    *  agent's own thread. Absent: its first turn named none. */
   agent?: string;
+  /** Latest waiting question from a conversation turn, cleared on the next
+   *  person turn (and merged with waiting job questions in `list`). */
+  asking?: ConversationAsk;
+  /** Latest ready deliverable from a conversation turn (merged with job
+   *  deliverables in `list`). */
+  deliverable?: ConversationDeliverable;
+  /** When a person last launched a turn (non-wake), so older job asks from
+   *  before the person's reply are not resurfaced. */
+  lastUserAt?: string;
 }
 
 /** One person's row for a conversation: the record's facts and their own
@@ -260,10 +269,16 @@ export interface ConversationEntry {
   /** When its prompt cache runs out (`cacheExpiresAt`): its effort may be
    *  chosen again from then. */
   cacheExpiresAt?: string;
+  /** Waiting question recorded on the conversation's own turn. */
+  asking?: ConversationAsk;
+  /** Ready deliverable recorded on the conversation's own turn. */
+  deliverable?: ConversationDeliverable;
+  /** When a person last launched a turn in this conversation. */
+  lastUserAt?: string;
 }
 
 /** A row of `conversation/list`. */
-export interface ConversationListItem extends Omit<ConversationEntry, "jobs" | "about"> {
+export interface ConversationListItem extends Omit<ConversationEntry, "jobs" | "about" | "lastUserAt"> {
   /** The nodes it is about, by ref_id. */
   about?: string[];
   /** Something happened since `seenAt`. */
@@ -292,6 +307,43 @@ export interface ConversationJob {
   running?: true;
   /** The pull requests its turns delivered, the newest first, each once. */
   prs?: ConversationPr[];
+  /** A question the job's newest settled turn stopped on. */
+  asking?: ConversationAsk;
+  /** The newest ready deliverable the job's settled turns produced. */
+  deliverable?: ConversationDeliverable;
+}
+
+/** A question a conversation (or one of its jobs) is waiting on the person to answer. */
+export interface ConversationAsk {
+  /** One-line question text (whitespace collapsed, capped for list rows). */
+  text: string;
+  /** When it was asked (ISO timestamp). */
+  at: string;
+  /** When a job stopped on the question: its id and title. */
+  job?: string;
+  jobTitle?: string;
+  /** When the question asks for a secret (`ask.secret`): its NAME. */
+  secret?: string;
+}
+
+/** A ready deliverable a conversation (or one of its jobs) produced. */
+export interface ConversationDeliverable {
+  id: string;
+  kind: string;
+  title: string;
+  label?: string;
+  summary?: string;
+  /** Resolved strut path (`/jobs/<job>/files/…`, `/artifacts/<runId>/…`) or URL. */
+  url?: string;
+  /** Published app reference (`kind: "app"`). */
+  app?: { name: string; version?: string; input?: Record<string, string> };
+  /** Another strut's deliverable. */
+  peer?: string;
+  via?: string;
+  job?: string;
+  path?: string;
+  /** When it was delivered (ISO timestamp). */
+  at: string;
 }
 
 /** A pull request a job delivered (an artifact of kind `pull_request`), as
@@ -330,6 +382,106 @@ export function pullRequestsOf(output: unknown): ConversationPr[] {
     });
   }
   return out;
+}
+
+const SKIP_DELIVERABLE_KINDS = new Set(["pull_request", "claims", "log", "json", "code", "diff", "yaml"]);
+const MEDIA_DELIVERABLE_KINDS = new Set(["image", "walkthrough", "video", "audio"]);
+
+/** One-line summary of a waiting question for list rows. */
+export function askLineOf(raw: string, max = 200): string {
+  const text = raw.replace(/\s+/g, " ").trim();
+  return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
+}
+
+function safeRelPath(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^\.?\//, "");
+  if (!cleaned || cleaned.split("/").some((seg) => seg === ".." || seg === "")) return null;
+  return cleaned;
+}
+
+/** The primary ready deliverable among a run output's `artifacts` (excluding
+ *  pull requests, claims and reference logs/diffs/JSON), preferring primary
+ *  user-facing artifacts (pages, docs, reports, apps, requirements) over
+ *  verification screenshots/media. Pure — no filesystem reads. */
+export function deliverableOf(output: unknown, opts: { runId: string; job?: string; at: string }): ConversationDeliverable | undefined {
+  const list = (output as { artifacts?: unknown } | null | undefined)?.artifacts;
+  if (!Array.isArray(list)) return undefined;
+  let primary: ConversationDeliverable | undefined;
+  let secondary: ConversationDeliverable | undefined;
+  for (const a of list as Array<Record<string, unknown>>) {
+    if (!a || typeof a !== "object") continue;
+    const rawPath = typeof a["path"] === "string" ? a["path"].trim() : "";
+    const rawUrl = typeof a["url"] === "string" ? a["url"].trim() : "";
+    const rawApp = a["app"];
+    const appName = typeof rawApp === "string" ? rawApp.trim() : typeof objectOf(rawApp)?.["name"] === "string" ? String(objectOf(rawApp)!["name"]).trim() : "";
+    const peer = typeof a["peer"] === "string" && a["peer"].trim() ? a["peer"].trim() : undefined;
+    const rawKind = typeof a["kind"] === "string" && a["kind"].trim() ? a["kind"].trim() : "";
+    const kind = appName ? "app" : rawKind || (rawPath ? artifactKind(rawPath) : rawUrl ? "url" : "");
+    if (!kind || SKIP_DELIVERABLE_KINDS.has(kind)) continue;
+
+    let url: string | undefined;
+    let app: ConversationDeliverable["app"];
+    let path: string | undefined;
+    let peerJob: string | undefined;
+    let via: string | undefined;
+
+    if (peer) {
+      if (rawPath) path = rawPath;
+      if (rawUrl) url = rawUrl;
+      if (typeof a["job"] === "string" && a["job"].trim()) peerJob = a["job"].trim();
+      if (typeof a["via"] === "string" && a["via"].trim()) via = a["via"].trim();
+      if (!path && !url) continue;
+    } else if (appName) {
+      const appObj = objectOf(rawApp);
+      const version = typeof a["version"] === "string" && a["version"].trim()
+        ? a["version"].trim()
+        : typeof appObj?.["version"] === "string" && String(appObj["version"]).trim()
+          ? String(appObj["version"]).trim()
+          : undefined;
+      const rawInput = objectOf(a["input"]) ?? objectOf(appObj?.["input"]);
+      const input = rawInput
+        ? Object.fromEntries(Object.entries(rawInput).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)]))
+        : undefined;
+      app = { name: appName, ...(version ? { version } : {}), ...(input && Object.keys(input).length ? { input } : {}) };
+    } else if (rawUrl) {
+      url = rawUrl;
+    } else if (rawPath) {
+      const rel = safeRelPath(rawPath);
+      if (!rel) continue;
+      url = opts.job ? `/jobs/${encodeURIComponent(opts.job)}/files/${rel}` : `/artifacts/${encodeURIComponent(opts.runId)}/${rel}`;
+      path = rel;
+    } else {
+      continue;
+    }
+
+    const title = typeof a["title"] === "string" && a["title"].trim()
+      ? a["title"].trim()
+      : app?.name ?? (path ? path.split("/").pop() || path : url || kind);
+    const id = typeof a["id"] === "string" && a["id"].trim() ? a["id"].trim() : path || url || app?.name || title;
+    const label = typeof a["label"] === "string" && a["label"].trim() ? a["label"].trim() : undefined;
+    const summary = typeof a["summary"] === "string" && a["summary"].trim() ? askLineOf(a["summary"], 160) : undefined;
+    const item: ConversationDeliverable = {
+      id,
+      kind,
+      title,
+      ...(label ? { label } : {}),
+      ...(summary ? { summary } : {}),
+      ...(url ? { url } : {}),
+      ...(app ? { app } : {}),
+      ...(peer ? { peer } : {}),
+      ...(via ? { via } : {}),
+      ...(peerJob ? { job: peerJob } : opts.job ? { job: opts.job } : {}),
+      ...(path ? { path } : {}),
+      at: opts.at,
+    };
+    if (MEDIA_DELIVERABLE_KINDS.has(kind)) {
+      if (!secondary) secondary = item;
+    } else {
+      primary = item;
+      break;
+    }
+  }
+  return primary ?? secondary;
 }
 
 /** A conversation's jobs after more turns: each turn's jobs, a job seen
@@ -607,6 +759,9 @@ function factsOf(rec: ConversationRecord): Facts {
     ...(rec.reasoning ? { reasoning: rec.reasoning } : {}),
     ...(rec.agent ? { agent: rec.agent } : {}),
     ...(cacheExpiresAt(rec) ? { cacheExpiresAt: cacheExpiresAt(rec)! } : {}),
+    ...(rec.asking ? { asking: rec.asking } : {}),
+    ...(rec.deliverable ? { deliverable: rec.deliverable } : {}),
+    ...(rec.lastUserAt ? { lastUserAt: rec.lastUserAt } : {}),
   };
 }
 
@@ -854,13 +1009,15 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     return itemOf(idx?.conversations[rec.id] ?? factsOf(rec));
   };
 
-  const itemOf = ({ jobs: _jobs, about, ...e }: ConversationEntry): ConversationListItem => {
+  const itemOf = ({ jobs: _jobs, about, lastUserAt: _lastUserAt, asking, ...e }: ConversationEntry): ConversationListItem => {
     const host = hostOfSession(e.id);
+    const isRunning = deps.running(e.id);
     return {
       ...e,
       ...(nodesOf(about).length ? { about: nodesOf(about) } : {}),
       unread: !e.seenAt || e.seenAt < e.updatedAt,
-      ...(deps.running(e.id) ? { running: true as const } : {}),
+      ...(isRunning ? { running: true as const } : {}),
+      ...(!isRunning && asking ? { asking } : {}),
       ...(host ? { host } : {}),
     };
   };
@@ -899,39 +1056,90 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       .finally(() => backfilling.delete(id));
   };
 
-  /** A settled job run's pull requests, read once. */
-  const prsByRun = new Map<string, ConversationPr[]>();
-  const prsOfRun = async (r: JobRun): Promise<ConversationPr[]> => {
-    const hit = prsByRun.get(r.runId);
+  /** A settled job run's pull requests, ask and ready deliverable, read once. */
+  interface JobRunBrief {
+    prs: ConversationPr[];
+    ask?: { text: string; at: string; secret?: string };
+    deliverable?: ConversationDeliverable;
+  }
+  const runBriefs = new Map<string, JobRunBrief>();
+  const briefOfRun = async (r: JobRun, job: string): Promise<JobRunBrief> => {
+    const hit = runBriefs.get(r.runId);
     if (hit) return hit;
     const summary = await deps.store.getRunSummary(r.workflow, r.runId).catch(() => null);
-    if (!summary) return [];
+    if (!summary) return { prs: [] };
+    const at = summary.finishedAt ?? r.at ?? new Date().toISOString();
     const prs = summary.status === "success" ? pullRequestsOf(summary.output) : [];
-    if (prsByRun.size >= PR_CACHE_MAX) prsByRun.delete(prsByRun.keys().next().value!);
-    prsByRun.set(r.runId, prs);
-    return prs;
+    const reply = summary.status === "success" ? replyOf(summary.output) : {};
+    const ask = reply.ask ? { text: askLineOf(reply.ask), at, ...(reply.secret ? { secret: reply.secret } : {}) } : undefined;
+    const deliverable = summary.status === "success" ? deliverableOf(summary.output, { runId: r.runId, job, at }) : undefined;
+    const brief: JobRunBrief = { prs, ...(ask ? { ask } : {}), ...(deliverable ? { deliverable } : {}) };
+    if (runBriefs.size >= PR_CACHE_MAX) runBriefs.delete(runBriefs.keys().next().value!);
+    runBriefs.set(r.runId, brief);
+    return brief;
   };
 
   /** A job as a row shows it: its record's title, whether a turn of it is
-   *  live here, and the pull requests its turns delivered. */
+   *  live here, the pull requests its turns delivered, any active question
+   *  from its newest settled turn, and its newest ready deliverable. */
   const jobBrief = async (job: string): Promise<ConversationJob> => {
     const rec = await readJobRecord(jobRoot(deps.dataDir, job)).catch(() => null);
     const turns = (rec?.runs ?? []).filter((r) => !r.parentRunId);
     const running = turns.slice(-3).some((r) => deps.liveState(r.workflow, r.runId) !== undefined);
     const prs: ConversationPr[] = [];
+    let asking: ConversationAsk | undefined;
+    let deliverable: ConversationDeliverable | undefined;
     for (let i = turns.length - 1; i >= 0; i--) {
-      for (const p of await prsOfRun(turns[i]!)) if (!prs.some((q) => q.url === p.url)) prs.push(p);
+      const b = await briefOfRun(turns[i]!, job);
+      for (const p of b.prs) if (!prs.some((q) => q.url === p.url)) prs.push(p);
+      if (i === turns.length - 1 && !running && b.ask) {
+        asking = {
+          text: b.ask.text,
+          at: b.ask.at,
+          job,
+          ...(rec?.title ? { jobTitle: rec.title } : {}),
+          ...(b.ask.secret ? { secret: b.ask.secret } : {}),
+        };
+      }
+      if (!deliverable && b.deliverable) deliverable = b.deliverable;
     }
-    return { job, ...(rec?.title ? { title: rec.title } : {}), ...(running ? { running: true as const } : {}), ...(prs.length ? { prs } : {}) };
+    return {
+      job,
+      ...(rec?.title ? { title: rec.title } : {}),
+      ...(running ? { running: true as const } : {}),
+      ...(prs.length ? { prs } : {}),
+      ...(asking ? { asking } : {}),
+      ...(deliverable ? { deliverable } : {}),
+    };
   };
 
-  const withJobBriefs = async (item: ConversationListItem, ids: readonly string[] | undefined): Promise<ConversationListItem> => {
+  const withJobBriefs = async (
+    item: ConversationListItem,
+    ids: readonly string[] | undefined,
+    lastUserAt?: string,
+  ): Promise<ConversationListItem> => {
     if (!ids?.length) return item;
     const newest = ids.slice(-CONVERSATION_ROW_JOBS).reverse();
+    const jobs = await Promise.all(newest.map(jobBrief));
+    let asking = item.running ? undefined : item.asking;
+    if (!item.running) {
+      for (const j of jobs) {
+        if (!j.asking || j.running) continue;
+        if (lastUserAt && j.asking.at < lastUserAt) continue;
+        if (!asking || j.asking.at > asking.at) asking = j.asking;
+      }
+    }
+    let deliverable = item.deliverable;
+    for (const j of jobs) {
+      if (!j.deliverable) continue;
+      if (!deliverable || j.deliverable.at > deliverable.at) deliverable = j.deliverable;
+    }
     return {
       ...item,
-      jobs: await Promise.all(newest.map(jobBrief)),
+      jobs,
       ...(ids.length > newest.length ? { moreJobs: ids.length - newest.length } : {}),
+      ...(asking ? { asking } : {}),
+      ...(deliverable ? { deliverable } : {}),
     };
   };
 
@@ -1056,6 +1264,10 @@ export function createConversations(deps: ConversationsDeps): Conversations {
           const agent = !next.turns.length && typeof t.agent === "string" ? t.agent.trim() : "";
           if (agent) next.agent = agent;
           next.turns.push({ runId: t.runId, workflow: t.workflow, at: now, ...(by ? { by } : {}), ...(t.wake ? { wake: true as const } : {}) });
+          if (!t.wake) {
+            next.lastUserAt = now;
+            delete next.asking;
+          }
           if (!t.wake && typeof t.prompt === "string") {
             const key = `${t.workflow}/${t.runId}`;
             if (launchedPrompts.size >= TURN_CACHE_MAX) launchedPrompts.delete(launchedPrompts.keys().next().value!);
@@ -1073,17 +1285,40 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     },
 
     async ended(id, runId, status) {
-      // The jobs it started, read from its log before the lock (a record
-      // from before they were kept reads every turn's).
+      // The jobs it started and its terminal output, read from its log before
+      // the lock (a record from before jobs were kept reads every turn's).
       const before = await readRecord(id);
       const turn = before?.turns.find((r) => r.runId === runId);
-      const jobs = turn ? (before!.jobs ? await jobsOfTurns([turn]) : await jobsOfTurns(before!.turns)) : [];
+      const runs = localRuns(deps.store);
+      let jobs: TurnJob[] = [];
+      let turnOutput: unknown;
+      if (turn) {
+        const turnEvents = await runs.getRunEvents(turn.workflow, turn.runId).catch(() => [] as RunEvent[]);
+        jobs = before!.jobs ? turnJobs(turnEvents) : await jobsOfTurns(before!.turns);
+        if (status === "success") {
+          const endEv = turnEvents.find((e) => e.type === "run.end");
+          turnOutput = endEv ? endEv["output"] : (await runs.getRunSummary(turn.workflow, turn.runId).catch(() => null))?.output;
+        }
+      }
       await mutate(id, (rec) => {
         const turn = rec?.turns.find((r) => r.runId === runId);
         if (!rec || !turn) return false;
+        const now = new Date().toISOString();
         turn.status = status;
-        rec.updatedAt = new Date().toISOString();
+        rec.updatedAt = now;
         rec.jobs = withJobs(rec.jobs ?? [], [jobs]);
+        if (status === "success" && turnOutput !== undefined) {
+          const reply = replyOf(turnOutput);
+          if (reply.ask) {
+            rec.asking = { text: askLineOf(reply.ask), at: now, ...(reply.secret ? { secret: reply.secret } : {}) };
+          } else if (!turn.wake) {
+            delete rec.asking;
+          }
+          const deliv = deliverableOf(turnOutput, { runId, at: now });
+          if (deliv) rec.deliverable = deliv;
+        } else if (!turn.wake) {
+          delete rec.asking;
+        }
         return rec;
       });
     },
@@ -1143,7 +1378,11 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       for (const e of page) if (!e.jobs) backfillJobs(e.id);
       const conversations = await Promise.all(
         page.map(async (e) =>
-          withJobBriefs(by.everyone ? everyoneItem(e) : isTeam.has(e.id) ? { ...itemOf(e), unread: false, team: true as const } : itemOf(e), e.jobs),
+          withJobBriefs(
+            by.everyone ? everyoneItem(e) : isTeam.has(e.id) ? { ...itemOf(e), unread: false, team: true as const } : itemOf(e),
+            e.jobs,
+            e.lastUserAt,
+          ),
         ),
       );
       return { conversations, ...(rows.length > limit ? { next: cursor(page[page.length - 1]!) } : {}) };

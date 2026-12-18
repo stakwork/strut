@@ -5,7 +5,7 @@ seed:
   files: { journey/prd.json: fixtures/prd.json }
 steps:
   - open: strut/jamie
-  - fill: { placeholder: Message Jamie, value: "I run a small bakery. I'd like customers to order a custom cake on my website, and I get a text when they do." }
+  - fill: { placeholder: "Ask Jamie to build, check, or explain something", value: "I run a small bakery. I'd like customers to order a custom cake on my website, and I get a text when they do." }
   - press: Enter
   - expect: { text: [Custom cake orders, A deposit when ordering] }
   - tap: { text: Drop, near: You see every upcoming order in one place }

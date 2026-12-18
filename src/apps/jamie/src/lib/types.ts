@@ -34,6 +34,35 @@ export interface ConversationListItem {
   agent?: string;
   /** When its prompt cache runs out: its effort may be chosen again from then. */
   cacheExpiresAt?: string;
+  /** Latest waiting question from the conversation or one of its jobs. */
+  asking?: ConversationAsk;
+  /** Latest ready deliverable from the conversation or one of its jobs. */
+  deliverable?: ConversationDeliverable;
+}
+
+/** A question a conversation (or one of its jobs) is waiting on the person to answer. */
+export interface ConversationAsk {
+  text: string;
+  at: string;
+  job?: string;
+  jobTitle?: string;
+  secret?: string;
+}
+
+/** A ready deliverable a conversation (or one of its jobs) produced. */
+export interface ConversationDeliverable {
+  id: string;
+  kind: string;
+  title: string;
+  label?: string;
+  summary?: string;
+  url?: string;
+  app?: { name: string; version?: string; input?: Record<string, string> };
+  peer?: string;
+  via?: string;
+  job?: string;
+  path?: string;
+  at: string;
 }
 
 /** An account on another medium linked to the viewer (`account/links`). */
@@ -73,6 +102,10 @@ export interface ConversationJob {
   running?: true;
   /** The pull requests it delivered, newest first. */
   prs?: ConversationPr[];
+  /** A question the job's newest settled turn stopped on. */
+  asking?: ConversationAsk;
+  /** The newest ready deliverable the job's settled turns produced. */
+  deliverable?: ConversationDeliverable;
 }
 
 /** A pull request a job delivered, as it reported it. */
@@ -163,6 +196,16 @@ export interface ProposalBrief {
   decidedAt?: string;
   /** A newer card replaced it while it waited (strut closed it): left out of the thread. */
   replacedBy?: string;
+  /** The conversation thread this proposal belongs to, when any. */
+  session?: string;
+  /** The job whose run made this proposal, when any. */
+  job?: string;
+}
+
+/** `proposal/list`. */
+export interface ProposalList {
+  proposals: ProposalBrief[];
+  more?: true;
 }
 
 /** `proposal/get`: the whole record. */

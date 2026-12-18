@@ -164,3 +164,17 @@ export function otherEdges(edges: Record<string, number> | undefined): EdgeCount
   }
   return items.sort((a, b) => b.count - a.count || a.type.localeCompare(b.type) || a.direction.localeCompare(b.direction));
 }
+
+/** True when a proposal code field carries unified diff lines (`+`/`-`/`@@`). */
+export function isUnifiedDiffText(value: string): boolean {
+  const lines = value.split("\n");
+  if (lines.length < 2) return false;
+  let hasAdd = false;
+  let hasDel = false;
+  for (const l of lines) {
+    if (l.startsWith("@@ ")) return true;
+    if (l.startsWith("+") && !l.startsWith("+++")) hasAdd = true;
+    else if (l.startsWith("-") && !l.startsWith("---")) hasDel = true;
+  }
+  return hasAdd && hasDel;
+}
