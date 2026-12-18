@@ -254,7 +254,7 @@ steps:
               peer: { type: string, description: "Only for a build (a workflow or an app) published on another server: that server's id (@acme-web → acme-web). The build happens there. Never for code in a repository." }
               repos: { type: array, items: { type: string }, description: "Repository URLs the job works on, checked out before it starts (a private one only this way). Not with peer." }
               attachments: { type: array, items: { type: string }, description: "Files attached to THIS message that the job needs, by name as the message shows them. A file from an earlier message: call job/start instead." }
-              budgetUsd: { type: number, description: "The job's budget in dollars, a cap on its model calls that the server keeps: only the amount the PERSON gave (\"$100\"), never one you chose. Leave it out when they named none." }
+              budgetUsd: { type: number, description: "The job's budget in dollars, a cap on its model calls that the server keeps: only the amount the PERSON gave (\"$100\"), never one you chose, except the default a kind's page names for a person who said to go without one. Leave it out when they named none." }
           artifacts:
             type: array
             description: "Usually none: what a job just delivered reaches the person on its own. An earlier deliverable you point the person to — by the url job/get gave it, or an app by its name — or a small piece of inline content. Only a host that renders deliverables shows them beside the reply, so never refer to them as 'below' or 'under this message'. You write no files: anything that is one is a job's."

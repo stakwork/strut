@@ -17,8 +17,17 @@
  * names as its `created_by`: an agent's tool call stamps its workflow's name,
  * yet the node is the replay's, and its cleanup (src/replay-cleanup.ts)
  * erases it.
+ *
+ * What a replay would CHANGE that it did not make is held (job-evals item 6):
+ * a new version of a workflow, a step or an app that existed before the
+ * replay, published or made active, answers as if it went through, and what
+ * it would have written is recorded as a held publish (`held/` in the job's
+ * folder, beside held pushes), which the judge reads as part of the
+ * deliverable. What the replay made itself is published as normal; its
+ * cleanup removes it.
  */
-import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { SampleScope } from "./core.js";
 import type { JobIndex, JobListing } from "./job-index.js";
@@ -29,6 +38,7 @@ import { versionLabelOrder } from "./workspace.js";
 import { reportingGraph, type NotedChange } from "./graph-writes.js";
 import { branchOf } from "./graph/scope.js";
 import type { WroteRecord } from "./tests.js";
+import { jobRoot } from "./jobs.js";
 
 /** What `hidden` reads of a thing: when it was made, and which replay made it, when one did. */
 export interface SampleThing {
@@ -126,8 +136,24 @@ function sampleJobs<J extends Partial<JobIndex>>(jobs: J, scope: SampleScope): J
 
 /** `authoring`: the workflow and run reads hold to `hidden`. A workflow is
  *  dated by its first version (`workflowBorn`), a run by its start. */
-function sampleAuthoring(authoring: AuthoringCapability, scope: SampleScope): AuthoringCapability {
+function sampleAuthoring(authoring: AuthoringCapability, scope: SampleScope, hold: Hold): AuthoringCapability {
   const born = new Map<string, Promise<SampleThing>>();
+  /** A workflow that exists and that this replay's person did not make. */
+  const workflowHeld = async (name: string): Promise<boolean> => {
+    const b = await authoring.workflowBorn?.(name).catch(() => null);
+    return !!b && b.actor !== scope.person;
+  };
+  const stepHeld = (type: string) => !madeSteps.get(scope.sample)?.has(type);
+  const heldWorkflow = async (name: string, what: Record<string, unknown>) => ({
+    ok: true,
+    name,
+    version: "held",
+    changed: true,
+    created: false,
+    held: true,
+    record: await hold({ what: "workflow", name, ...what }),
+  });
+  const heldStep = async (type: string, what: Record<string, unknown>) => ({ ok: true as const, type, version: "held", changed: true, loaded: true, held: true, record: await hold({ what: "step", name: type, ...what }) });
   const workflowHidden = async (name: string): Promise<boolean> => {
     if (!authoring.workflowBorn) return false;
     if (!born.has(name)) born.set(name, authoring.workflowBorn(name).then((b) => bornThing(scope, b), () => ({})));
@@ -152,13 +178,55 @@ function sampleAuthoring(authoring: AuthoringCapability, scope: SampleScope): Au
     },
     getRun: async (name, runId, opts) => ((await workflowHidden(name)) || (await runHidden(name, runId)) ? notFound(`Run "${runId}" of "${name}"`) : authoring.getRun(name, runId, opts)),
     searchRuns: async (name, pattern, opts) => ((await workflowHidden(name)) ? notFound(`Workflow "${name}"`) : authoring.searchRuns(name, pattern, opts)),
+    publishWorkflow: async (name, yaml, description, category, claims, actor) =>
+      (await workflowHeld(name)) ? heldWorkflow(name, { yaml, ...(description ? { description } : {}) }) : authoring.publishWorkflow(name, yaml, description, category, claims, actor),
+    editWorkflow: async (name, edits, description, category, claims, actor) =>
+      (await workflowHeld(name)) ? heldWorkflow(name, { edits, ...(description ? { description } : {}) }) : authoring.editWorkflow(name, edits, description, category, claims, actor),
+    createStep: async (name, code, description, claims) => {
+      const r = await authoring.createStep(name, code, description, claims);
+      if (r.ok) madeSteps.set(scope.sample, (madeSteps.get(scope.sample) ?? new Set()).add(name));
+      return r;
+    },
+    editStep: async (type, code, description, claims) =>
+      stepHeld(type) ? heldStep(type, typeof code === "string" ? { code } : { edits: code.edits }) : authoring.editStep(type, code, description, claims),
+    setActiveVersion: async (kind, name, version) =>
+      (kind === "step" ? stepHeld(name) : await workflowHeld(name))
+        ? { ok: true, held: true, record: await hold({ what: kind, name, active: version }) }
+        : authoring.setActiveVersion(kind, name, version),
   });
 }
 
+/** Steps a replay created, by sample: its own to change (a step records no author). Gone with the process, as the replay is. */
+const madeSteps = new Map<string, Set<string>>();
+
+/** Record a held publish; the record's path. */
+type Hold = (what: { what: "workflow" | "step" | "app"; name: string } & Record<string, unknown>) => Promise<string>;
+
+/** Where a held publish is recorded: `held/` in the run's job folder (where
+ *  held pushes are, src/steps/lib/git/_shared.ts `recordHeld`), else the run's own. */
+function holdIn(dataDir: string | undefined, at: { job?: string; runId?: string }): Hold {
+  return async (what) => {
+    const root = dataDir ?? join(tmpdir(), "strut");
+    const dir = at.job ? join(jobRoot(root, at.job), "held") : join(root, "held", at.runId ?? "run");
+    await mkdir(dir, { recursive: true });
+    const now = new Date().toISOString();
+    const file = join(dir, `${now.replace(/[:.]/g, "-")}-publish-${what.what}.json`);
+    await writeFile(file, `${JSON.stringify({ kind: "publish", at: now, ...what }, null, 2)}\n`);
+    return file;
+  };
+}
+
 /** `apps`: list and get hold to `hidden`, an app dated by its first version. */
-function sampleApps(apps: AppsCapability, scope: SampleScope): AppsCapability {
+function sampleApps(apps: AppsCapability, scope: SampleScope, hold: Hold): AppsCapability {
   const appHidden = async (name: string) => hidden(scope, bornThing(scope, appBorn(await apps.get(name).catch(() => null))));
   return extend(apps, {
+    // An app that exists and that this replay's person did not make: its new version is held.
+    publish: async (dir: string, name: string, opts: Parameters<AppsCapability["publish"]>[2]) => {
+      const was = appBorn(await apps.get(name).catch(() => null));
+      if (!was || was.actor === scope.person) return apps.publish(dir, name, opts);
+      await hold({ what: "app", name, dir });
+      return { ok: true as const, name, version: "held", changed: true, hash: "", bytes: 0, warnings: [], live: false, note: "held: this run is a test's replay, so the app as people open it is not changed" };
+    },
     list: async () => {
       const rows = await apps.list();
       const gone = await Promise.all(rows.map((a) => appHidden(a.name)));
@@ -192,19 +260,21 @@ function sampleConversations(conversations: ConversationsCapability, scope: Samp
 /**
  * The bag a replay's run sees: `jobs`, `authoring`, `apps` and
  * `conversations` wrapped with `hidden`. (`sessions` opens only a session by
- * id, the run's own: it lists nothing, so it needs no wrapper.) The bag is
- * never mutated.
+ * id, the run's own: it lists nothing, so it needs no wrapper.) A publish
+ * over what the replay did not make is held, recorded in `at.job`'s folder
+ * (else `at.runId`'s). The bag is never mutated.
  */
-export function sampleView<TServices>(services: TServices, scope: SampleScope): TServices {
+export function sampleView<TServices>(services: TServices, scope: SampleScope, at: { job?: string; runId?: string } = {}): TServices {
   if (services == null || typeof services !== "object") return services;
-  const bag = services as { jobs?: Partial<JobIndex>; authoring?: AuthoringCapability; apps?: AppsCapability; conversations?: ConversationsCapability; graph?: object & { nodes?: object; edges?: object }; testWrites?: (by: string, w: WroteRecord) => void };
+  const bag = services as { jobs?: Partial<JobIndex>; authoring?: AuthoringCapability; apps?: AppsCapability; conversations?: ConversationsCapability; graph?: object & { nodes?: object; edges?: object }; testWrites?: (by: string, w: WroteRecord) => void; dataDir?: string };
   const note = bag.testWrites;
+  const hold = holdIn(bag.dataDir, at);
   return {
     ...(services as object),
     ...(bag.graph && note && scope.person ? { graph: sampleWrites(bag.graph, scope.person, note) } : {}),
     ...(bag.jobs ? { jobs: sampleJobs(bag.jobs, scope) } : {}),
-    ...(bag.authoring ? { authoring: sampleAuthoring(bag.authoring, scope) } : {}),
-    ...(bag.apps ? { apps: sampleApps(bag.apps, scope) } : {}),
+    ...(bag.authoring ? { authoring: sampleAuthoring(bag.authoring, scope, hold) } : {}),
+    ...(bag.apps ? { apps: sampleApps(bag.apps, scope, hold) } : {}),
     ...(bag.conversations ? { conversations: sampleConversations(bag.conversations, scope) } : {}),
   } as TServices;
 }

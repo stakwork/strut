@@ -212,7 +212,7 @@ import type { CassetteMode } from "./cassette.js";
 // Type-only: the graph backend stays a lazy, opt-in dependency.
 import type { GraphBackend } from "./graph/backend.js";
 import { BranchError, branchNameProblem, createBranches, type BranchesCapability } from "./branches.js";
-import { createTrials, SEED_SPEAKER, type TrialsCapability } from "./trials.js";
+import { createTrials, SEED_SPEAKER, testDonePrompt, type TestDone, type TrialsCapability } from "./trials.js";
 import type { PageClaim } from "./claims-schemas.js";
 import { MergeConflict, MergeRefused } from "./branch-merge.js";
 import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSources } from "./concept-sources.js";
@@ -1901,6 +1901,43 @@ export async function createStrut<TServices = unknown>(
       { ...(o.actor ? { actor: o.actor } : {}), ...(o.principal ? { principal: o.principal } : {}) },
     );
   };
+  /** A test on a job's budget ended, its last pair judged (plans/job-evals.md
+   *  item 6): the job that asked gets one turn, `[test-done]` and the tally,
+   *  as the person of its newest turn and naming that turn's conversation,
+   *  so its end wakes the chat. A turn of the job still in flight is waited
+   *  on (2 s at a time, an hour at most). A job whose budget is spent gets
+   *  none: every door refuses it (`job_budget_spent:`). */
+  const wakeTestJob = async (done: TestDone): Promise<void> => {
+    const deadline = Date.now() + 60 * 60_000;
+    while (Date.now() < deadline) {
+      const rec = await readJobRecord(jobRoot(dataDir, done.job));
+      const last = turnOf(rec?.runs);
+      if (!rec || !last) return;
+      if (!jobBusy(done.job)) {
+        const who = await turnPerson(rec, last.runId);
+        try {
+          await launchJobTurn({
+            job: done.job,
+            workflow: last.workflow,
+            prompt: testDonePrompt(done),
+            ...(who?.conversation ? { conversation: who.conversation } : {}),
+            ...(who?.actor ? { actor: who.actor } : {}),
+            ...(who?.principal ? { principal: who.principal } : {}),
+            ...(who?.model ? { model: who.model } : {}),
+          });
+          return;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (!message.startsWith("job_busy:")) {
+            console.warn(`[trials] test ${done.test}: job ${done.job} was not woken: ${message}`);
+            return;
+          }
+        }
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    console.warn(`[trials] test ${done.test}: job ${done.job} stayed busy for an hour and was not woken`);
+  };
   // A job's pull request fails its checks (src/pr-checks.ts,
   // plans/pr-checks.md): one turn to fix it, as the person whose turn
   // delivered it, naming that turn's conversation so its end wakes it — the
@@ -3260,6 +3297,7 @@ export async function createStrut<TServices = unknown>(
       budget: async (job) => (services as { jobs?: Pick<JobsCapability, "budget"> }).jobs?.budget?.(job),
       replay,
       clearReplays: (samples) => clearReplays(samples),
+      testDone: (done) => wakeTestJob(done),
       // A test's replays judged in pairs (src/pair-judge.ts), by the verifier's judge;
       // a judged pair's two replays cleared (src/replay-cleanup.ts).
       pairs: createPairJudge({

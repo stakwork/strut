@@ -36,9 +36,14 @@ import { deliveredOf, membersOf, workDone, type RunRef } from "./work.js";
 export const REPLAY_MAX_MS = 4 * 60 * 60_000;
 const POLL_MS = 1000;
 
-/** What a held `git/push` or `git/pull-request` would have sent, as its record says (the diff stays in `file`). */
+/** What a held `git/push` or `git/pull-request` would have sent, or a held
+ *  publish over a workflow, step or app the replay did not make
+ *  (src/sample.ts), as its record says (the diff, YAML or code stays in `file`). */
 export interface HeldRecord {
-  kind: "push" | "pull-request";
+  kind: "push" | "pull-request" | "publish";
+  /** A publish's: what it would have changed, and its name. */
+  what?: string;
+  name?: string;
   file: string;
   branch?: string;
   sha?: string;
@@ -191,9 +196,9 @@ async function heldOf(dir: string): Promise<HeldRecord[]> {
   for (const name of names) {
     const file = join(dir, name);
     const r = JSON.parse(await readFile(file, "utf-8").catch(() => "{}")) as Record<string, unknown>;
-    if (r["kind"] !== "push" && r["kind"] !== "pull-request") continue;
+    if (r["kind"] !== "push" && r["kind"] !== "pull-request" && r["kind"] !== "publish") continue;
     const str = (k: string) => (typeof r[k] === "string" && r[k] ? { [k]: r[k] as string } : {});
-    out.push({ kind: r["kind"], file, ...str("branch"), ...str("sha"), ...str("message"), ...str("url"), ...str("head"), ...str("base"), ...str("title"), ...str("body") });
+    out.push({ kind: r["kind"], file, ...str("what"), ...str("name"), ...str("branch"), ...str("sha"), ...str("message"), ...str("url"), ...str("head"), ...str("base"), ...str("title"), ...str("body") });
   }
   return out;
 }

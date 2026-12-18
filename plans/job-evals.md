@@ -606,4 +606,71 @@ Go given 2026-12-18.
     from `trials/pairs/<test>.json`.
   (Job 4e125872.)
 
-Next: item 6 (`jamie-runs-it`).
+- **Item 6, `jamie-runs-it`: built** on `feature/job-evals`.
+  - **Held publishes** (src/sample.ts). In a replay, a new version of a
+    workflow, step or app the replay did not make is held: `publishWorkflow`,
+    `editWorkflow`, `editStep`, `setActiveVersion` and `apps.publish` answer
+    as done (`held: true`) and record `{ kind: "publish", what, name, … }`
+    under `held/` in the job's folder, beside held pushes. The deliverable
+    carries it, and the judge reads it as delivered. What the replay made
+    itself publishes as normal (a step counts as its own when it created
+    it). This settles item 5's note on newer versions.
+  - **The judge's words** are the `Judging Deliverables` page under
+    `Experiment`. `judge-pair` reads it with `context/concept` (`frame:
+    false`). The verifier runs that outside any trial, so it is always
+    main's.
+  - **`Experiment`** (src/concepts/Experiment.md, under `Job`). Its line
+    is what Jamie routes by, and it carries the budget rule: the amount
+    named; $100 for a go with none; otherwise ask, offering $100. The
+    orchestrator's `budgetUsd` now allows a kind page's default for a
+    plain go. The page says how to run a test: checks, cases from past
+    jobs, the estimate, the test, the report and Use it.
+  - **The job's tools** (job.yaml): `knowledge/checks`, `cases`, `test`,
+    `sample` and `use`, with `knowledge/use` on `approve:`. The test steps
+    still refuse a job with no budget.
+  - **`knowledge/test { pr }`** reads a GitHub pull request's
+    `src/concepts/` files at its head as the change (src/concept-ref.ts,
+    GITHUB_TOKEN). `{ estimate: true }` starts nothing. Every answer
+    carries `estimate` (`estimateTest`) and `started`. The estimate is each
+    past job's case at its original's cost and time per replay, plus two
+    judge calls a pair at `JUDGE_CALL_USD` (a guess: $0.05 and 60 s a
+    call), with time in waves of 4. A past job's case now runs `n` on the
+    base side as well, so its replays always pair.
+  - **The wake.** When a test on a job's budget ends (every pair judged,
+    the batch gone), `TrialsDeps.testDone` → createStrut `wakeTestJob`
+    sends the job one turn, `[test-done] …` plus `{ kind, test, summary }`.
+    It runs as its newest turn's person and names that turn's conversation,
+    so the job's end wakes the chat. A busy job is waited on, for an hour
+    at most.
+  - **Use it only when finished.** `knowledge/use`'s `answerGated` refuses
+    while the test runs (`trials.running`), so no card is offered mid-test.
+  - **Strut's own pages.** Where the server has no checkout of them,
+    `trials.use` hands back their files (`pullRequest`, `ownPagePath` →
+    `src/concepts/…`) instead of refusing. The accepted card starts a job
+    that opens the pull request to the repository.
+
+  Tested in src/graph/experiment.test.ts, a whole strut on LadybugDB with
+  the seeded orchestrator and a stand-in model. Two past jobs come first.
+  Then a chat turn asks for a test for $5, and Jamie starts an `Experiment`
+  job with `budgetUsd: 5`. The job makes the two jobs cases, gets the
+  estimate (4 replays, 2 pairs, not started), starts the test, and is
+  refused Use it while it runs. The 4 judge calls pick the changed
+  wording's work. The job is woken with `[test-done] … won 2, lost 0`,
+  reads the test's rows, and calls knowledge/use: a pending card for that
+  test from that job, in the chat that asked. The chat's wake turn then
+  reports it. Also tested: src/experiment-units.test.ts (the estimate, the
+  wake's prompt, `ownPagePath`, the pull request reader) and
+  src/sample.test.ts (held publishes). src/graph/trials.test.ts now
+  expects strut's own page to come back as a pull request's file.
+
+  Notes:
+  - A job whose budget the test spent to the end gets no wake turn: every
+    door refuses a spent job (`job_budget_spent:`), and the chat hears of it
+    only as the budget's fixed line. Leave headroom in the budget.
+  - The judge's cost per call is a constant guess until a judge has run;
+    `judgePair` reports its real cost, which the estimate could read later.
+  - In the stand-in test, a replay's reply is its first turn's ("On it.").
+    The judge decides on what the replay's job delivered.
+  (Job 60454791.)
+
+Next: item 7 (`first-test`), once the PR is merged and deployed.

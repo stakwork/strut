@@ -588,8 +588,8 @@ function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, 
  *  and `conversations` hide the rest (`hidden`). Inherited with the trial,
  *  so every run it starts is in the same room. The consumer's bag is never
  *  mutated. Git holds itself, from `ctx.trial.sample`. */
-function bindSample<TServices>(services: TServices, trial: RunTrial | undefined): TServices {
-  return trial?.sample ? sampleView(services, trial.sample) : services;
+function bindSample<TServices>(services: TServices, trial: RunTrial | undefined, at: { job?: string; runId: string }): TServices {
+  return trial?.sample ? sampleView(services, trial.sample, at) : services;
 }
 /** `ctx.park` for one run: a `ParkedError` when something here can wake
  *  the run, else an ordinary error that fails the step. */
@@ -771,7 +771,7 @@ async function executeRun<TServices = unknown>(
         opts?.continues,
       ),
       branch,
-    ), opts?.trial, opts?.job), opts?.trial), runId),
+    ), opts?.trial, opts?.job), opts?.trial, { ...(opts?.job ? { job: opts.job } : {}), runId }), runId),
     {
       runId,
       ...(opts?.job ? { job: opts.job } : {}),

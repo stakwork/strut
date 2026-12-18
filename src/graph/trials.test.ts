@@ -303,9 +303,15 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.equal(ok(await trials.test({ concept: ORCHESTRATOR_PAGE, docs: worse, n: 1 })).test, t.id);
     await settled(strut, ORCHESTRATOR_PAGE);
 
-    // Strut ships this page: on a server with no checkout for it, it is not changed.
-    const used = await trials.use({ test: t.id, by: "ada", proposer: { workflow: "__run_step__", runId: "r1", path: "" } });
-    assert.match((used as { error: string }).error, /ships/);
+    // Strut ships this page: on a server with no checkout for it, it is not
+    // changed here. Its file as the test left it is handed back, for a pull
+    // request to strut's repository (plans/job-evals.md item 6).
+    const used = ok(await trials.use({ test: t.id, by: "ada", proposer: { workflow: "__run_step__", runId: "r1", path: "" } }));
+    assert.match(used.pullRequest!.repository, /stakwork\/strut/);
+    assert.equal(used.pullRequest!.files.length, 1);
+    assert.equal(used.pullRequest!.files[0]!.path, `src/concepts/${ORCHESTRATOR_PAGE}.md`);
+    assert.ok(used.pullRequest!.files[0]!.text!.includes(worse.trim()));
+    assert.equal(used.landed, undefined);
     assert.equal((await trials.checks(ORCHESTRATOR_PAGE))!.docs, before.docs);
   });
 

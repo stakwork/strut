@@ -229,6 +229,16 @@ params:
     # accepts on a card (below), since a page is what an agent here is told.
     - knowledge/edit-page
     - knowledge/add-page
+    # An EXPERIMENT (the `Experiment` page, plans/job-evals.md item 6): a
+    # page's checks read, past jobs made its cases, a change tested on them
+    # and one replay opened. Each refuses a job with no budget (the person's
+    # yes to the spending, plans/experiments.md question 1). knowledge/use
+    # puts the winning wording on the page: a card the person accepts (below).
+    - knowledge/checks
+    - knowledge/cases
+    - knowledge/test
+    - knowledge/sample
+    - knowledge/use
     # Nodes and edges by type, with the totals, on either backend: the
     # count an agent otherwise writes raw Cypher for.
     - graph/count
@@ -314,6 +324,7 @@ params:
     - app/grant
     - knowledge/edit-page
     - knowledge/add-page
+    - knowledge/use
     - graph/create-schema
   # The MECHANICS of a turn: the directory, the checkouts, the reply's
   # fields. How to work — the kinds of work, running a workflow, looking at

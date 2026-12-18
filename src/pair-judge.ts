@@ -183,7 +183,9 @@ export function requestText(input: unknown): string {
 }
 
 const heldLine = (h: HeldRecord) =>
-  h.kind === "pull-request"
+  h.kind === "publish"
+    ? `- a new version of the existing ${h.what ?? "thing"} "${h.name ?? "?"}" (held, never published)${h.file ? `: ${h.file.split("/held/")[1] ? `held/${h.file.split("/held/")[1]}` : ""}` : ""}`
+    : h.kind === "pull-request"
     ? `- a pull request (held, never sent)${h.title ? `: "${h.title}"` : ""}${h.head ? ` from ${h.head}` : ""}${h.base ? ` into ${h.base}` : ""}${h.body ? `\n  ${h.body.slice(0, 2000).replace(/\n/g, "\n  ")}` : ""}`
     : `- a push (held, never sent)${h.branch ? ` to ${h.branch}` : ""}${h.message ? `: ${h.message}` : ""}`;
 
@@ -200,7 +202,7 @@ export function renderDeliverable(label: "X" | "Y", r: PairReplay): string {
     );
   } else parts.push("WHAT IT DELIVERED: nothing declared");
   if (r.shots && Object.keys(r.shots).length) parts.push(`SCREENSHOTS OF ITS APPS:\n${Object.entries(r.shots).map(([app, p]) => `- "${app}": ${label}.shots/${p}`).join("\n")}`);
-  if (d.held.length) parts.push(`PUSHES AND PULL REQUESTS:\n${d.held.map(heldLine).join("\n")}`);
+  if (d.held.length) parts.push(`PUSHES, PULL REQUESTS AND PUBLISHES:\n${d.held.map(heldLine).join("\n")}`);
   if (d.notes.length) {
     parts.push(
       `QUESTIONS IT ASKED AND PROPOSALS IT MADE (answered by a stand-in for the person):\n${d.notes

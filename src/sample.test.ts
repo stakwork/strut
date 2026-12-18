@@ -217,6 +217,50 @@ describe("a replay in a clean room (bindSample)", () => {
     assert.ok(pr.record && existsSync(pr.record));
   });
 
+  it("holds a new version of a workflow or step it did not make, and records it; its own publishes as normal", async () => {
+    const seen: Record<string, unknown> = {};
+    const probe = defineStep({
+      type: "test/publish",
+      input: z.object({}),
+      output: z.any(),
+      async run(_cfg, ctx: StepContext) {
+        const authoring = (ctx.services as { authoring: AuthoringCapability }).authoring;
+        const yaml = (n: string) => `name: ${n}\nsteps:\n  - id: b\n    type: pack\n    config: { y: 2 }\n`;
+        seen.earlier = await authoring.publishWorkflow("wf-earlier", yaml("wf-earlier"), undefined, undefined, undefined, "test:p1");
+        seen.mine = await authoring.publishWorkflow("wf-mine", yaml("wf-mine"), undefined, undefined, undefined, "test:p1");
+        seen.fresh = await authoring.publishWorkflow("wf-fresh", yaml("wf-fresh"), undefined, undefined, undefined, "test:p1");
+        seen.step = await authoring.editStep("someone/else", "export default {}");
+        return { ok: true };
+      },
+    });
+    const before = await (strut.services as { authoring: AuthoringCapability }).authoring.getWorkflow("wf-earlier");
+    const res = await runWorkflow(flow("publishes", { input: z.object({}), steps: [step("probe", "test/publish", {})] }), {}, await createRegistry([probe]), {
+      services: strut.services,
+      actor: "test:p1",
+      job: "trial-b1-s1-own",
+      trial: { case: "case-1", claims: [], sample: scope() },
+    });
+    assert.equal(res.status, "success", JSON.stringify(res.error));
+    const authoring = (strut.services as { authoring: AuthoringCapability }).authoring;
+
+    // Over what was there before: answered as done, held, and recorded in the job's held/.
+    const held = seen.earlier as { ok?: boolean; held?: boolean; record?: string };
+    assert.equal(held.ok, true);
+    assert.equal(held.held, true);
+    assert.deepEqual(await authoring.getWorkflow("wf-earlier"), before);
+    assert.ok(held.record!.includes(join("trial-b1-s1-own", "held")), held.record);
+    const record = JSON.parse(await readFile(held.record!, "utf8")) as { kind: string; what: string; name: string; yaml: string };
+    assert.deepEqual([record.kind, record.what, record.name], ["publish", "workflow", "wf-earlier"]);
+    assert.match(record.yaml, /y: 2/);
+    const stepHeld = seen.step as { held?: boolean; record?: string };
+    assert.equal(stepHeld.held, true);
+
+    // Its own, and a new one: published.
+    assert.equal((seen.mine as { held?: boolean }).held, undefined);
+    assert.match(JSON.stringify(await authoring.getWorkflow("wf-mine")), /y: 2/);
+    assert.equal((seen.fresh as { created?: boolean }).created, true);
+  });
+
   it("a run outside a replay still sees everything", async () => {
     const seen: string[] = [];
     const probe = defineStep({
