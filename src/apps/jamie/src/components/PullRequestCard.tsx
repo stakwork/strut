@@ -5,12 +5,13 @@
 // folded, and its real actions — Merge (`git/merge-pull-request`), Fix
 // conflicts / Fix failing checks (the job's next turn), and Open on GitHub
 // (new tab). Reused directly in both conversation threads and For you triage.
-import { createContext, useState } from "react";
+import { createContext, useEffect, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, ExternalLink, GitMerge, GitPullRequest, RefreshCw, Wrench } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, ExternalLink, GitMerge, GitPullRequest, Loader2, RefreshCw, Wrench } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { canFix, canMerge, checksLine, fixLabel, fixPrompt, mergeBlock, prExternalLabel, prIconColor, prKey, prLive, prPill, prRefetchInterval, type PrRef, type PrStatus } from "../lib/pr";
+import { isJobRunning } from "../lib/jobs";
+import { canFix, canMerge, checksLine, fixLabel, fixPrompt, mergeBlock, prExternalLabel, prFixState, prIconColor, prKey, prLive, prPill, prRefetchInterval, type PrRef, type PrStatus } from "../lib/pr";
 import { modelParams, sendRefusal } from "../lib/chat";
 import { jobViewQuery, useModelPick } from "../hooks";
 import type { ConversationPr } from "../lib/types";
@@ -105,7 +106,19 @@ export function PullRequestCard({
     ...jobViewQuery(client, job ?? ""),
     enabled: !!job,
     staleTime: 10_000,
+    refetchInterval: (q) => (isJobRunning(q.state.data) || fixSent ? 5_000 : false),
   });
+  const jobRunning = isJobRunning(jobView.data);
+  const key = prKey(pr);
+  const wasJobRunning = useRef(jobRunning);
+  useEffect(() => {
+    if (jobRunning && fixSent) setFixSent(false);
+    if (wasJobRunning.current !== jobRunning) {
+      if (!jobRunning) void qc.invalidateQueries({ queryKey: ["jamie", "pr", key] });
+      void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
+    }
+    wasJobRunning.current = jobRunning;
+  }, [jobRunning, fixSent, qc, key]);
   const merge = useMutation({
     mutationFn: () => client.run("git/merge-pull-request", { url: pr.url, ...(s?.headSha ? { sha: s.headSha } : {}) }),
     onSuccess: () => {
@@ -129,10 +142,14 @@ export function PullRequestCard({
       void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
       onFixed?.(s ? fixLabel(s) : "Fix");
     },
+    onError: () => {
+      if (job) void qc.invalidateQueries({ queryKey: jobViewQuery(client, job).queryKey });
+    },
   });
   const pill = prPill(s?.state);
   const line = s ? checksLine(s.counts) : "";
   const block = s ? mergeBlock(s) : null;
+  const fixState = s ? prFixState(s, { pending: fix.isPending, sent: fixSent, jobRunning }) : null;
   const externalLabel = prExternalLabel(pr.url);
   const openExternal = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -247,17 +264,17 @@ export function PullRequestCard({
             {merge.isPending ? "Merging…" : block ? `Merge · ${block}` : "Merge"}
           </button>
         )}
-        {s && job && canFix(s) && (
+        {s && job && canFix(s) && fixState && (
           <button
             type="button"
-            disabled={fix.isPending || fixSent}
+            disabled={fixState.disabled}
             onClick={() => fix.mutate()}
             data-testid="pr-fix"
             className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50"
-            title="Ask the job to fix it"
+            title={fixState.title}
           >
-            <Wrench className="size-3.5" />
-            {fixSent ? "Asked the job to fix it" : fix.isPending ? "Asking…" : fixLabel(s)}
+            {fix.isPending || jobRunning ? <Loader2 className="size-3.5 animate-spin" /> : <Wrench className="size-3.5" />}
+            {fixState.label}
           </button>
         )}
         <a

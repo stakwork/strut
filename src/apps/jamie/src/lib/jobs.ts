@@ -6,6 +6,7 @@
 
 import { parseWalkthrough, type WalkthroughFrame } from "@strut/kit/folds";
 import { servedFile } from "./artifacts";
+import { inFlight } from "./chat";
 import type { JobHold, JobView, LastVerify, LedgerClaim, TokenUsage } from "./types";
 
 export type Tone = "running" | "ok" | "attention" | "failed" | "muted" | "merged";
@@ -40,7 +41,13 @@ export function jobLook(status: string | undefined, ask?: unknown): Look {
 /** Whether the Stop action shows on a job card: the run is in flight, its
  *  workflow is known (for `run/cancel`), and the thread is not read-only. */
 export function canStopJob(status: string | undefined, workflow: string | undefined, readOnly: boolean): boolean {
-  return !readOnly && !!workflow && (status === "running" || status === "paused" || status === "pending" || status === "cancelling");
+  return !readOnly && !!workflow && inFlight(status);
+}
+
+/** Whether a job currently holds a live turn or workdir lock (`job/get`). */
+export function isJobRunning(view: Pick<JobView, "busy" | "runs"> | null | undefined): boolean {
+  if (!view) return false;
+  return Boolean(view.busy) || !!view.runs?.some((r) => inFlight(r.status));
 }
 
 /**

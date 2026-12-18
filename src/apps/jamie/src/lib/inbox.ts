@@ -185,13 +185,39 @@ export function prRowDetail(status: PrStatus | undefined, reportedState?: string
   return { detail: block ?? "Open pull request", mergeable: false };
 }
 
-export function candidateInboxPrs(conversations: readonly ConversationListItem[] | undefined): ConversationPr[] {
+/** Keep only temporarily suppressed item IDs that are still present in the
+ *  current server-backed set. Once the server reflects an acted-on item leaving
+ *  the list (e.g. a PR's job starts running, a proposal is decided, or a
+ *  deliverable is marked seen), local suppression clears so it can reappear
+ *  automatically when it becomes actionable again. */
+export function pruneSuppressed(
+  suppressed: ReadonlySet<string>,
+  presentIds: ReadonlySet<string>,
+): ReadonlySet<string> {
+  if (suppressed.size === 0) return suppressed;
+  let changed = false;
+  const next = new Set<string>();
+  for (const id of suppressed) {
+    if (presentIds.has(id)) next.add(id);
+    else changed = true;
+  }
+  return changed ? next : suppressed;
+}
+
+/** Conversations excluded from the viewer's "For you" inbox: archived chats,
+ *  unopened team-shared chats, and shared chats started by someone else. */
+function skipConversation(c: ConversationListItem, viewer?: string): boolean {
+  return Boolean(c.archived || c.team || (c.startedBy && viewer && c.startedBy !== viewer));
+}
+
+export function candidateInboxPrs(conversations: readonly ConversationListItem[] | undefined, viewer?: string): ConversationPr[] {
   if (!conversations?.length) return [];
   const out: ConversationPr[] = [];
   const seen = new Set<string>();
   for (const c of conversations) {
-    if (c.archived || c.team) continue;
+    if (skipConversation(c, viewer) || c.running) continue;
     for (const j of c.jobs ?? []) {
+      if (j.running) continue;
       for (const p of j.prs ?? []) {
         if (p.state === "merged" || p.state === "closed") continue;
         const k = prKey(p);
@@ -210,11 +236,12 @@ export function buildForYouItems(opts: {
   proposals?: readonly ProposalBrief[];
   conversations?: readonly ConversationListItem[];
   prStatuses?: ReadonlyMap<string, PrStatus | undefined>;
+  viewer?: string;
   now: number;
   timeZone?: string;
 }): ForYouItem[] {
   const items: ForYouItem[] = [];
-  const { now, timeZone } = opts;
+  const { now, timeZone, viewer } = opts;
 
   for (const p of opts.proposals ?? []) {
     if (p.status !== "pending" || p.replacedBy) continue;
@@ -234,9 +261,10 @@ export function buildForYouItems(opts: {
 
   const seenPrs = new Set<string>();
   for (const c of opts.conversations ?? []) {
-    if (c.archived || c.team) continue;
+    if (skipConversation(c, viewer)) continue;
+    const runningJobs = new Set((c.jobs ?? []).filter((j) => j.running).map((j) => j.job));
 
-    if (!c.host && !c.running && c.asking) {
+    if (!c.host && !c.running && c.asking && !(c.asking.job && runningJobs.has(c.asking.job))) {
       const source = c.asking.jobTitle || c.title || "Chat";
       items.push({
         id: `question:${c.id}:${c.asking.at}`,
@@ -251,7 +279,7 @@ export function buildForYouItems(opts: {
       });
     }
 
-    if (!c.host && !c.running && c.deliverable && c.unread) {
+    if (!c.host && !c.running && c.deliverable && c.unread && !(c.deliverable.job && runningJobs.has(c.deliverable.job))) {
       const d = c.deliverable;
       if (!c.seenAt || d.at >= c.seenAt || d.kind === "prd" || d.kind === "captcha") {
         const kindLabel = deliverableKindLabel(d);
@@ -271,28 +299,30 @@ export function buildForYouItems(opts: {
       }
     }
 
-    for (const j of c.jobs ?? []) {
-      for (const p of j.prs ?? []) {
-        const k = prKey(p);
-        if (seenPrs.has(k)) continue;
-        seenPrs.add(k);
-        const live = opts.prStatuses?.get(k);
-        const state = live?.state ?? p.state;
-        if (state === "merged" || state === "closed") continue;
-        const { detail, mergeable } = prRowDetail(live, p.state);
-        items.push({
-          id: `pr:${k}`,
-          kind: "pr",
-          session: c.id,
-          job: j.job,
-          pr: p,
-          ...(live ? { status: live } : {}),
-          title: live?.title || p.title || "Pull request",
-          repoRef: `${p.repo}#${p.number}`,
-          detail,
-          mergeable,
-          at: c.updatedAt,
-        });
+    if (!c.running) {
+      for (const j of c.jobs ?? []) {
+        if (j.running) continue;
+        for (const p of j.prs ?? []) {
+          const k = prKey(p);
+          if (seenPrs.has(k)) continue;
+          seenPrs.add(k);
+          const live = opts.prStatuses?.get(k);
+          if (!live || (live.state !== "open" && live.state !== "draft")) continue;
+          const { detail, mergeable } = prRowDetail(live, p.state);
+          items.push({
+            id: `pr:${k}`,
+            kind: "pr",
+            session: c.id,
+            job: j.job,
+            pr: p,
+            status: live,
+            title: live.title || p.title || "Pull request",
+            repoRef: `${p.repo}#${p.number}`,
+            detail,
+            mergeable,
+            at: c.updatedAt,
+          });
+        }
       }
     }
   }
