@@ -12,9 +12,11 @@
 // again it is not; another clicked takes its place.
 import { useEffect, useRef, useState } from "react";
 import { useStrutClient, useToolInput } from "@strut/kit";
-import { COLUMNS, TILES, clock, errorCount, linePoints, ms, type Point, type Tile, type WallAnswer } from "./lib/wall";
+import { COLUMNS, clock, errorCount, linePoints, ms, type Point, type Tile, type WallAnswer } from "./lib/wall";
 
 const WAIT_MS = 1000;
+/** A tile is never narrower than this: fewer columns instead. */
+const TILE_MIN = "96px";
 
 export default function App() {
   const run = useToolInput<{ run?: string }>()?.run;
@@ -74,7 +76,6 @@ export default function App() {
   const last = points[points.length - 1];
   const elapsed = wall.started ? ((wall.ended ?? Date.now()) - wall.started) / 1000 : 0;
   const status = wall.live ? "Live" : wall.held ? "Held" : "Stopped";
-  const cells = [...tiles, ...Array.from({ length: Math.max(0, TILES - tiles.length) }, () => undefined)];
   const focused = focus !== undefined ? tiles[focus] : undefined;
   const toggle = (i: number) => setFocus((f) => (f === i ? undefined : i));
   return (
@@ -95,8 +96,11 @@ export default function App() {
         {wall.stopped && <span className="text-sm text-destructive">{wall.stopped}</span>}
       </header>
 
-      <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(${COLUMNS}, minmax(0, 1fr))` }} data-testid="wall-grid">
-        {cells.map((t, i) => (t ? <TileView key={i} tile={t} active={i === focus} onClick={() => toggle(i)} /> : <div key={i} className="aspect-[390/844] rounded-md border border-dashed opacity-30" />))}
+      {/* Up to 8 columns, fewer where a tile would be narrower than TILE_MIN (beside a chat). */}
+      <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(max(${TILE_MIN}, calc((100% - ${COLUMNS - 1} * 0.5rem) / ${COLUMNS})), 1fr))` }} data-testid="wall-grid">
+        {tiles.map((t, i) => (
+          <TileView key={i} tile={t} active={i === focus} onClick={() => toggle(i)} />
+        ))}
       </div>
 
       <section className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6" data-testid="wall-pulse">
@@ -123,11 +127,12 @@ export default function App() {
   );
 }
 
-/** A focused tile: full height on the left, as long as the window is tall. */
+/** A focused tile: full height on the left, as long as the window is tall,
+ *  and at most half its width, so the grid keeps room beside a chat. */
 function FocusView({ tile, onClick }: { tile: Tile; onClick: () => void }) {
   return (
-    <button type="button" onClick={onClick} className="sticky top-4 flex shrink-0 flex-col gap-1 self-start text-left" style={{ width: "calc((100vh - 4.5rem) * 390 / 844)" }} data-testid="wall-focus">
-      <Screen tile={tile} style={{ height: "calc(100vh - 4.5rem)" }} />
+    <button type="button" onClick={onClick} className="sticky top-4 flex shrink-0 flex-col gap-1 self-start text-left" style={{ width: "min(calc((100vh - 4.5rem) * 390 / 844), 50vw)" }} data-testid="wall-focus">
+      <Screen tile={tile} className="aspect-[390/844]" />
       <Numbers tile={tile} big />
     </button>
   );

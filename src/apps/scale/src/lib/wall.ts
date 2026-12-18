@@ -49,9 +49,8 @@ export interface WallAnswer {
   stopped?: string;
 }
 
-/** The 8×3 grid. */
+/** The grid's columns, at most: 8, as 24 tiles are 8×3. */
 export const COLUMNS = 8;
-export const TILES = 24;
 
 /** "180 ms", "2.4 s". */
 export function ms(n: number): string {
