@@ -27,7 +27,7 @@ import { friendlyError } from "@strut/kit/folds";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
 import { NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, turnEffort, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
-import { NEW_CHAT_PLACEHOLDER, REPLY_PLACEHOLDER, greetingLine } from "../lib/inbox";
+import { NEW_CHAT_PLACEHOLDER, REPLY_PLACEHOLDER, greetingParts } from "../lib/inbox";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
 import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree } from "../lib/trace";
@@ -37,7 +37,8 @@ import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
-import { ForYouInbox } from "./ForYouInbox";
+import { ForYouList, useForYouState } from "./ForYouInbox";
+import { ForYouTriagePanel } from "./ForYouTriagePanel";
 import { NodePill } from "./NodePill";
 import { nodesOnce } from "../lib/about";
 import { ThreadCards } from "./PullRequestCard";
@@ -77,6 +78,9 @@ export interface ThreadProps {
   onStarted: (id: string) => void;
   /** Open another conversation (a fork of this one, or a "For you" item). */
   onOpen: (id: string, job?: string) => void;
+  /** Fires when the split-pane "For you" triage panel opens or closes so the
+   *  chat sidebar can smoothly collapse and restore. */
+  onTriageChange?: (open: boolean) => void;
   onShowList?: () => void;
   /** Show this job's newest card (a click on it in the list). */
   focusJob?: { job: string; at: number };
@@ -86,7 +90,7 @@ function prefersReducedMotion(): boolean {
   return typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 }
 
-function spawnExitGhost(el: HTMLElement | null, pane: HTMLElement | null, dirClass: "fade-up" | "fade-down") {
+function spawnExitGhost(el: HTMLElement | null, pane: HTMLElement | null, dirClass: "fade-up" | "fade-down" | "fade-right") {
   if (!el || !pane || prefersReducedMotion()) return;
   const rect = el.getBoundingClientRect();
   const paneRect = pane.getBoundingClientRect();
@@ -109,7 +113,7 @@ function spawnExitGhost(el: HTMLElement | null, pane: HTMLElement | null, dirCla
   setTimeout(() => ghost.remove(), 300);
 }
 
-export function Thread({ session, draft, conversations = [], isAdmin = false, everyone = false, onReadAsAdmin, solo = false, about, onStarted, onOpen, onShowList, focusJob }: ThreadProps) {
+export function Thread({ session, draft, conversations = [], isAdmin = false, everyone = false, onReadAsAdmin, solo = false, about, onStarted, onOpen, onTriageChange, onShowList, focusJob }: ThreadProps) {
   const host = useHost();
   const qc = useQueryClient();
   const viewer = useViewer();
@@ -124,12 +128,15 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
   const [restore, setRestore] = useState<{ id: string; text: string; force?: boolean } | null>(null);
   const [optimisticFirst, setOptimisticFirst] = useState<{ session: string; prompt: string; title: string } | null>(null);
   const [sendGlide, setSendGlide] = useState(false);
-  const [inboxState, setInboxState] = useState<{ visible: boolean; collapsing: boolean }>({ visible: false, collapsing: false });
+  const [triageMotion, setTriageMotion] = useState(false);
+  const triageMotionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevTriageOpen = useRef(false);
   const paneRef = useRef<HTMLDivElement>(null);
   const emptyTopRef = useRef<HTMLDivElement>(null);
   const emptyBottomRef = useRef<HTMLDivElement>(null);
+  const triagePanelRef = useRef<HTMLElement>(null);
   const dockRef = useRef<HTMLDivElement>(null);
-  const pendingFlip = useRef<{ top: number; width: number } | null>(null);
+  const pendingFlip = useRef<{ left: number; top: number; width: number } | null>(null);
   const flipTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const update = useUpdateConversation();
   const rename = useUpdateConversation();
@@ -292,8 +299,9 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
 
   const showingOptimistic = !!optimisticFirst && optimisticFirst.session === session && turns.length === 0;
   const isEmptyMode = (!session || draft) && !showingOptimistic;
+  const inbox = useForYouState({ conversations, enabled: isEmptyMode });
   const greeting = useMemo(
-    () => greetingLine(new Date(now), viewer ? viewerNames.data?.[viewer] : undefined, host.timeZone),
+    () => greetingParts(new Date(now), viewer ? viewerNames.data?.[viewer] : undefined, host.timeZone),
     [now, viewer, viewerNames.data, host.timeZone],
   );
 
@@ -301,6 +309,58 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
   useEffect(() => {
     if (turns.length > 0 && optimisticFirst) setOptimisticFirst(null);
   }, [turns.length, optimisticFirst]);
+
+  // Animate split-pane triage & sidebar ONLY when triage actually opens/closes —
+  // never on first load or when switching from an existing chat -> New chat.
+  useLayoutEffect(() => {
+    const openNow = isEmptyMode && inbox.triageOpen;
+    if (prevTriageOpen.current === openNow) return;
+    prevTriageOpen.current = openNow;
+    onTriageChange?.(openNow);
+    if (!isEmptyMode) {
+      if (triageMotionTimer.current) {
+        clearTimeout(triageMotionTimer.current);
+        triageMotionTimer.current = null;
+      }
+      setTriageMotion(false);
+      return;
+    }
+    if (prefersReducedMotion()) return;
+    setTriageMotion(true);
+    if (triageMotionTimer.current) clearTimeout(triageMotionTimer.current);
+    triageMotionTimer.current = setTimeout(() => {
+      setTriageMotion(false);
+      triageMotionTimer.current = null;
+    }, 420);
+  }, [isEmptyMode, inbox.triageOpen, onTriageChange]);
+
+  // Keyboard navigation while split-pane triage is open: Esc closes, ↑/↓ step items.
+  useEffect(() => {
+    if (!isEmptyMode || !inbox.triageOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        if (document.querySelector("[data-radix-popper-content-wrapper]")) return;
+        const tag = (document.activeElement as HTMLElement | null)?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA") {
+          (document.activeElement as HTMLElement).blur();
+        }
+        e.preventDefault();
+        inbox.closeTriage();
+        return;
+      }
+      const tag = (document.activeElement as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        inbox.stepSelection(1);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        inbox.stepSelection(-1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isEmptyMode, inbox.triageOpen, inbox.closeTriage, inbox.stepSelection]);
 
   // FLIP glide on the single persistent composer ONLY when leaving empty New chat on first send.
   useLayoutEffect(() => {
@@ -318,7 +378,6 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
       }
       return;
     }
-    setInboxState((cur) => (cur.collapsing ? { ...cur, collapsing: false } : cur));
     const first = pendingFlip.current;
     const dock = dockRef.current;
     if (!first || !dock) return;
@@ -327,11 +386,12 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
       setSendGlide(false);
       return;
     }
-    const last = dock.getBoundingClientRect();
-    const dy = first.top - last.top;
     dock.style.transition = "none";
-    dock.style.maxWidth = `${first.width}px`;
-    dock.style.transform = `translate3d(0, ${dy}px, 0)`;
+    dock.style.maxWidth = `${first.width + 32}px`;
+    const start = dock.getBoundingClientRect();
+    const dx = first.left - (start.left + 16);
+    const dy = first.top - start.top;
+    dock.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
     void dock.offsetHeight;
     const frame = requestAnimationFrame(() => {
       dock.style.transition = "transform 460ms cubic-bezier(0.22, 1, 0.36, 1), max-width 460ms cubic-bezier(0.22, 1, 0.36, 1)";
@@ -352,6 +412,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
   useEffect(
     () => () => {
       if (flipTimer.current) clearTimeout(flipTimer.current);
+      if (triageMotionTimer.current) clearTimeout(triageMotionTimer.current);
     },
     [],
   );
@@ -367,11 +428,15 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     if (isFirstFromEmpty) {
       const rect = dockRef.current?.getBoundingClientRect();
       if (rect && !prefersReducedMotion()) {
-        pendingFlip.current = { top: rect.top, width: rect.width };
+        pendingFlip.current = { left: rect.left, top: rect.top, width: rect.width };
         setSendGlide(true);
       }
       spawnExitGhost(emptyTopRef.current, paneRef.current, "fade-up");
       spawnExitGhost(emptyBottomRef.current, paneRef.current, "fade-down");
+      if (inbox.triageOpen) {
+        spawnExitGhost(triagePanelRef.current, paneRef.current, "fade-right");
+        inbox.closeTriage();
+      }
       setOptimisticFirst({ session, prompt: promptText, title: promptText.slice(0, 80) || "New conversation" });
     }
     try {
@@ -501,150 +566,195 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
           className={cn(
-            "relative flex min-w-0 flex-1 flex-col",
-            isEmptyMode && "jamie-empty-stage items-center overflow-y-auto overscroll-contain",
+            "jamie-workspace",
             panelExpanded && panel === "trace" && !panelNarrow && "hidden",
           )}
-          data-has-inbox={isEmptyMode && inboxState.visible ? "true" : undefined}
-          data-inbox-collapsing={isEmptyMode && inboxState.collapsing ? "true" : undefined}
+          data-triage={isEmptyMode && inbox.triageOpen ? "true" : undefined}
+          data-triage-motion={isEmptyMode && triageMotion ? "true" : undefined}
         >
-          <div
-            ref={emptyTopRef}
-            className={cn("mt-auto w-full max-w-[712px] shrink-0 px-4 text-center", !isEmptyMode && "hidden")}
-          >
-            <h1
-              className="mb-[22px] text-[28px] font-medium leading-[1.2] tracking-[-0.025em] text-foreground"
-              data-testid="new-chat-greeting"
-            >
-              {greeting}
-            </h1>
-          </div>
+          <div className="jamie-ws-left-spacer" aria-hidden="true" />
 
           <div
-            ref={scroller}
-            onScroll={(e) => {
-              const el = e.currentTarget;
-              setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
-            }}
-            className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4", isEmptyMode && "hidden")}
-            data-testid="thread"
+            className="jamie-inbox-left"
+            data-has-inbox={isEmptyMode && inbox.hasVisible ? "true" : undefined}
+            data-inbox-collapsing={isEmptyMode && inbox.sectionCollapsing ? "true" : undefined}
           >
-            <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
-              {unreadable && !asAdmin && <Notice tone={refused ? "warn" : "error"}>{refused ?? errorText(conv.error)}</Notice>}
-              {showingOptimistic && (
-                <div className="flex flex-col gap-3" data-testid="optimistic-turn">
-                  <div className="jamie-msg-enter flex flex-col items-end gap-1">
-                    <div data-chat-bubble="you" className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-primary px-3.5 py-2 text-sm text-primary-foreground shadow-sm">
-                      {optimisticFirst.prompt}
-                    </div>
-                    <span className="px-1 text-[11px] text-muted-foreground">Just now</span>
-                  </div>
-                  <div className="jamie-working-enter flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5" data-testid="working-card">
-                    <Loader2 className="size-3.5 animate-spin text-sky-600" />
-                    <span className="text-sm font-medium">Jamie is working on it</span>
-                  </div>
-                </div>
-              )}
-              {session && !draft && !conv.view && !conv.error && !showingOptimistic && <p className="text-sm text-muted-foreground">Loading…</p>}
-              {conv.hasOlder && (
-                <button
-                  type="button"
-                  disabled={conv.loadingOlder}
-                  onClick={() => void conv.loadOlder()}
-                  className="self-center text-xs text-muted-foreground hover:text-foreground disabled:opacity-60"
-                >
-                  {conv.loadingOlder ? "Loading earlier turns…" : "Earlier turns"}
-                </button>
-              )}
-              <ReadOnlyContext.Provider value={reading}>
-                <ThreadCards.Provider value={cards}>
-                  {turns.map((t, i) => {
-                    const marker = markers[i];
-                    return (
-                      <Fragment key={t.runId}>
-                        {marker?.day && <DayDivider at={marker.day.at} label={marker.day.label} exact={marker.day.exact} sub={marker.day.relative} />}
-                        {marker?.gap && <GapHeader at={marker.gap.at} label={marker.gap.label} exact={marker.gap.exact} sub={marker.gap.relative} />}
-                        <Turn
-                          turn={t}
-                          conversation={session!}
-                          carded={carded}
-                          jobCards={jobCards}
-                          newest={t.runId === newest?.runId}
-                          now={now}
-                          timeZone={host.timeZone}
-                          stopping={stopping && t.runId === running?.runId}
-                          onSecretStored={reading || hosted ? undefined : onSecretStored}
-                          onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
-                          onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent ? (pickedAgent(remembered) === startedAgent ? remembered : "") : (pickedAgent(remembered) ? "" : remembered))}
-                        />
-                      </Fragment>
-                    );
-                  })}
-                </ThreadCards.Provider>
-              </ReadOnlyContext.Provider>
+            <div className="jamie-v-spacer-top" aria-hidden="true" />
+
+            <div ref={emptyTopRef} className="jamie-empty-top">
+              <div className="jamie-h-pad-left" aria-hidden="true" />
+              <h1 className="jamie-greeting" data-testid="new-chat-greeting">
+                {greeting.greeting}
+                {greeting.name ? (
+                  <>
+                    {" "}
+                    <span className="text-muted-foreground">{greeting.name}</span>
+                  </>
+                ) : null}
+              </h1>
+              <div className="jamie-h-pad-right" aria-hidden="true" />
             </div>
-          </div>
 
-          <div ref={dockRef} className="jamie-composer-dock">
-            <div className="space-y-2">
-              {rename.isError && <Notice tone="error">{errorText(rename.error)}</Notice>}
-              {stop.isError && <Notice tone="error">{errorText(stop.error)}</Notice>}
-              {refusal && <Notice tone={refusal.kind === "error" ? "error" : "warn"}>{refusal.text}</Notice>}
-              {unreadable ? null : hosted ? (
-                <>
-                  {fork.isError && <Notice tone="error">{errorText(fork.error)}</Notice>}
-                  <div className="flex items-center gap-3 rounded-lg border bg-muted/40 px-3 py-2.5" data-testid="hosted-bar">
-                    <Hash className="size-4 shrink-0 text-muted-foreground" />
-                    <p className="min-w-0 flex-1 text-sm">In {hostPlace(hosted)}: reply there.</p>
-                    <Button size="sm" variant="outline" onClick={() => void continueHere()} disabled={fork.isPending}>
-                      {fork.isPending && <Loader2 className="animate-spin" />}
-                      Continue here
-                    </Button>
+            <div
+              ref={scroller}
+              onScroll={(e) => {
+                const el = e.currentTarget;
+                setPinned(el.scrollHeight - el.scrollTop - el.clientHeight < 80);
+              }}
+              className={cn("min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4", isEmptyMode && "hidden")}
+              data-testid="thread"
+            >
+              <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+                {unreadable && !asAdmin && <Notice tone={refused ? "warn" : "error"}>{refused ?? errorText(conv.error)}</Notice>}
+                {showingOptimistic && (
+                  <div className="flex flex-col gap-3" data-testid="optimistic-turn">
+                    <div className="jamie-msg-enter flex flex-col items-end gap-1">
+                      <div data-chat-bubble="you" className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl bg-primary px-3.5 py-2 text-sm text-primary-foreground shadow-sm">
+                        {optimisticFirst.prompt}
+                      </div>
+                      <span className="px-1 text-[11px] text-muted-foreground">Just now</span>
+                    </div>
+                    <div className="jamie-working-enter flex items-center gap-2 rounded-lg border bg-card px-3 py-2.5" data-testid="working-card">
+                      <Loader2 className="size-3.5 animate-spin text-sky-600" />
+                      <span className="text-sm font-medium">Jamie is working on it</span>
+                    </div>
                   </div>
-                </>
-              ) : reading ? (
-                <>
-                  {fork.isError && <Notice tone="error">{errorText(fork.error)}</Notice>}
-                  <div className="flex items-center gap-3 rounded-lg border bg-muted/40 px-3 py-2.5" data-testid="reader-bar">
-                    <Eye className="size-4 shrink-0 text-muted-foreground" />
-                    <p className="min-w-0 flex-1 text-sm">{owner ? `${owner}'s conversation` : "Someone else's conversation"}: you are reading it as an admin.</p>
-                    <Button size="sm" variant="outline" onClick={() => void continueHere()} disabled={fork.isPending}>
-                      {fork.isPending && <Loader2 className="animate-spin" />}
-                      Continue here
-                    </Button>
-                  </div>
-                </>
-              ) : (
-                <Composer
-                  placeholder={isEmptyMode ? NEW_CHAT_PLACEHOLDER : REPLY_PLACEHOLDER}
-                  variant={isEmptyMode ? "centered" : "docked"}
-                  popoverSide={isEmptyMode ? "bottom" : "top"}
-                  draft={draft || !session ? NEW_CHAT : session}
-                  focusKey={session}
-                  disabled={!session}
-                  sending={send.isPending}
-                  onSend={onSend}
-                  effort={{ value: effort, onChange: effortFixed ? undefined : onEffortChange, ...(cacheExpiresAt && !running ? { cacheExpiresAt } : {}) }}
-                  started={started}
-                  running={running ? { stopping, onStop } : null}
-                  restore={restore}
+                )}
+                {session && !draft && !conv.view && !conv.error && !showingOptimistic && <p className="text-sm text-muted-foreground">Loading…</p>}
+                {conv.hasOlder && (
+                  <button
+                    type="button"
+                    disabled={conv.loadingOlder}
+                    onClick={() => void conv.loadOlder()}
+                    className="self-center text-xs text-muted-foreground hover:text-foreground disabled:opacity-60"
+                  >
+                    {conv.loadingOlder ? "Loading earlier turns…" : "Earlier turns"}
+                  </button>
+                )}
+                <ReadOnlyContext.Provider value={reading}>
+                  <ThreadCards.Provider value={cards}>
+                    {turns.map((t, i) => {
+                      const marker = markers[i];
+                      return (
+                        <Fragment key={t.runId}>
+                          {marker?.day && <DayDivider at={marker.day.at} label={marker.day.label} exact={marker.day.exact} sub={marker.day.relative} />}
+                          {marker?.gap && <GapHeader at={marker.gap.at} label={marker.gap.label} exact={marker.gap.exact} sub={marker.gap.relative} />}
+                          <Turn
+                            turn={t}
+                            conversation={session!}
+                            carded={carded}
+                            jobCards={jobCards}
+                            newest={t.runId === newest?.runId}
+                            now={now}
+                            timeZone={host.timeZone}
+                            stopping={stopping && t.runId === running?.runId}
+                            onSecretStored={reading || hosted ? undefined : onSecretStored}
+                            onEditPrompt={reading || hosted || running ? undefined : (prompt) => setRestore({ id: `${t.runId}:${Date.now()}`, text: prompt, force: true })}
+                            onRetry={reading || hosted || running ? undefined : (prompt) => onSend(prompt, [], startedAgent ? (pickedAgent(remembered) === startedAgent ? remembered : "") : (pickedAgent(remembered) ? "" : remembered))}
+                          />
+                        </Fragment>
+                      );
+                    })}
+                  </ThreadCards.Provider>
+                </ReadOnlyContext.Provider>
+              </div>
+            </div>
+
+            <div ref={dockRef} className="jamie-composer-dock">
+              <div className="space-y-2">
+                {rename.isError && <Notice tone="error">{errorText(rename.error)}</Notice>}
+                {stop.isError && <Notice tone="error">{errorText(stop.error)}</Notice>}
+                {refusal && <Notice tone={refusal.kind === "error" ? "error" : "warn"}>{refusal.text}</Notice>}
+                {unreadable ? null : hosted ? (
+                  <>
+                    {fork.isError && <Notice tone="error">{errorText(fork.error)}</Notice>}
+                    <div className="flex items-center gap-3 rounded-lg border bg-muted/40 px-3 py-2.5" data-testid="hosted-bar">
+                      <Hash className="size-4 shrink-0 text-muted-foreground" />
+                      <p className="min-w-0 flex-1 text-sm">In {hostPlace(hosted)}: reply there.</p>
+                      <Button size="sm" variant="outline" onClick={() => void continueHere()} disabled={fork.isPending}>
+                        {fork.isPending && <Loader2 className="animate-spin" />}
+                        Continue here
+                      </Button>
+                    </div>
+                  </>
+                ) : reading ? (
+                  <>
+                    {fork.isError && <Notice tone="error">{errorText(fork.error)}</Notice>}
+                    <div className="flex items-center gap-3 rounded-lg border bg-muted/40 px-3 py-2.5" data-testid="reader-bar">
+                      <Eye className="size-4 shrink-0 text-muted-foreground" />
+                      <p className="min-w-0 flex-1 text-sm">{owner ? `${owner}'s conversation` : "Someone else's conversation"}: you are reading it as an admin.</p>
+                      <Button size="sm" variant="outline" onClick={() => void continueHere()} disabled={fork.isPending}>
+                        {fork.isPending && <Loader2 className="animate-spin" />}
+                        Continue here
+                      </Button>
+                    </div>
+                  </>
+                ) : (
+                  <Composer
+                    placeholder={isEmptyMode ? NEW_CHAT_PLACEHOLDER : REPLY_PLACEHOLDER}
+                    variant={isEmptyMode ? "centered" : "docked"}
+                    popoverSide={isEmptyMode ? "bottom" : "top"}
+                    draft={draft || !session ? NEW_CHAT : session}
+                    focusKey={session}
+                    disabled={!session}
+                    sending={send.isPending}
+                    onSend={onSend}
+                    effort={{ value: effort, onChange: effortFixed ? undefined : onEffortChange, ...(cacheExpiresAt && !running ? { cacheExpiresAt } : {}) }}
+                    started={started}
+                    running={running ? { stopping, onStop } : null}
+                    restore={restore}
+                  />
+                )}
+              </div>
+            </div>
+
+            <div ref={emptyBottomRef} className="jamie-empty-bottom">
+              {isEmptyMode && (
+                <ForYouList
+                  rows={inbox.allRows}
+                  pendingCount={inbox.pendingCount}
+                  selectedId={inbox.selectedId}
+                  triageOpen={inbox.triageOpen}
+                  expandedAll={inbox.expandedAll}
+                  sectionCollapsing={inbox.sectionCollapsing}
+                  onToggleExpand={() => inbox.setExpandedAll((v) => !v)}
+                  onSelect={inbox.selectItem}
                 />
               )}
             </div>
+
+            <div className="jamie-v-spacer-bottom" aria-hidden="true" />
           </div>
 
-          <div
-            ref={emptyBottomRef}
-            className={cn("mb-auto w-full max-w-[712px] shrink-0 px-4", !isEmptyMode && "hidden")}
-          >
-            {isEmptyMode && (
-              <ForYouInbox
+          <aside ref={triagePanelRef} className="jamie-triage-panel" aria-label="Item details" aria-hidden={!inbox.triageOpen || undefined}>
+            {isEmptyMode && inbox.renderedItem && (
+              <ForYouTriagePanel
+                item={inbox.renderedItem}
                 conversations={conversations}
                 isAdmin={isAdmin}
-                onOpenChat={onOpen}
-                onStateChange={setInboxState}
+                position={inbox.selectedPosition}
+                pendingCount={inbox.pendingCount}
+                switching={inbox.switching}
+                onPrev={() => inbox.stepSelection(-1)}
+                onNext={() => inbox.stepSelection(1)}
+                onClose={inbox.closeTriage}
+                onOpenChat={(id, job) => {
+                  inbox.closeTriage();
+                  onOpen(id, job);
+                }}
+                onResolved={inbox.resolveAndAdvance}
               />
             )}
+          </aside>
+
+          <div
+            className="jamie-triage-toast"
+            data-visible={isEmptyMode && !!inbox.toast ? "true" : undefined}
+            role="status"
+            aria-live="polite"
+            data-testid="for-you-toast"
+          >
+            <span className="truncate">{inbox.toast ?? ""}</span>
           </div>
         </div>
         {panel && session && turns.length > 0 && (

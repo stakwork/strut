@@ -1,4 +1,4 @@
-/* Jamie New chat screen, persistent composer glide, and smooth "For you" inbox motion. */
+/* Jamie New chat screen, split-pane "For you" triage, persistent composer FLIP glide, and smooth motion. */
 
 :root {
   --jamie-ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -8,6 +8,8 @@
   --jamie-composer-focus-border: rgba(0, 0, 0, 0.28);
   --jamie-composer-focus-shadow: 0 6px 20px rgba(0, 0, 0, 0.07), 0 0 0 3px rgba(0, 0, 0, 0.04);
   --jamie-composer-dock-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --jamie-triage-card: #fafafa;
+  --jamie-triage-inner: #ffffff;
 }
 
 .dark,
@@ -18,6 +20,29 @@
   --jamie-composer-focus-border: rgba(255, 255, 255, 0.26);
   --jamie-composer-focus-shadow: 0 8px 28px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --jamie-composer-dock-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --jamie-triage-card: #111316;
+  --jamie-triage-inner: #15181c;
+}
+
+/* Sidebar smooth collapse & restore ONLY during triage transitions */
+.jamie-sidebar {
+  width: 288px;
+  overflow: hidden;
+}
+.jamie-sidebar[data-triage-motion="true"] {
+  transition:
+    width 340ms var(--jamie-ease),
+    opacity 220ms ease;
+}
+.jamie-sidebar[data-triage-collapsed="true"] {
+  width: 0;
+  border-right-width: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.jamie-sidebar-inner {
+  width: 288px;
+  height: 100%;
 }
 
 /* Header fades border & title cleanly ONLY during the first-send glide from New chat */
@@ -42,32 +67,175 @@
   pointer-events: none;
 }
 
-/* Empty body shifts vertical breathing room smoothly ONLY when "For you" collapses into Centered */
-.jamie-empty-stage {
-  padding-top: 12px;
-  padding-bottom: 11vh;
-}
-.jamie-empty-stage[data-has-inbox="true"] {
-  padding-top: 20px;
-  padding-bottom: 6vh;
-}
-.jamie-empty-stage[data-inbox-collapsing="true"] {
-  transition: padding-top 420ms var(--jamie-ease), padding-bottom 420ms var(--jamie-ease);
+/* =========================================================================
+   Master-detail flex workspace for New chat & "For you" triage:
+   Resting: [ws-left-spacer flex:1] [inbox-left 712px] [triage-panel flex:1 invisible]
+   Triage:  [ws-left-spacer flex:0] [inbox-left 448px] [triage-panel flex:1 visible]
+   All layout transitions are gated on [data-triage-motion="true"] or
+   [data-inbox-collapsing="true"] so first load and chat -> New chat stay 100% still.
+   ========================================================================= */
+.jamie-workspace {
+  position: relative;
+  display: flex;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  overflow: hidden;
 }
 
-/* Elevated, calm composer surface (no loud focus ring on load; morphs ONLY during first-send glide) */
+.jamie-ws-left-spacer {
+  flex: 1 1 0px;
+  min-width: 0;
+}
+.jamie-workspace[data-triage="true"] .jamie-ws-left-spacer {
+  flex: 0 0 0px;
+}
+.jamie-workspace[data-triage-motion="true"] .jamie-ws-left-spacer {
+  transition: flex-grow 380ms var(--jamie-ease);
+}
+.jamie-shell[data-mode="thread"] .jamie-ws-left-spacer {
+  display: none;
+}
+
+.jamie-inbox-left {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  flex: 0 1 712px;
+  padding: 0 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.jamie-inbox-left::-webkit-scrollbar {
+  display: none;
+}
+.jamie-workspace[data-triage="true"] .jamie-inbox-left {
+  flex: 0 1 448px;
+  min-width: 310px;
+  padding: 0 18px 28px 28px;
+}
+.jamie-workspace[data-triage-motion="true"] .jamie-inbox-left {
+  transition:
+    flex-basis 380ms var(--jamie-ease),
+    padding 380ms var(--jamie-ease);
+}
+.jamie-shell[data-mode="thread"] .jamie-inbox-left {
+  flex: 1 1 auto;
+  max-width: none;
+  padding: 0;
+  overflow: hidden;
+  transition: none;
+}
+
+/* Vertical spacers: optical center at rest, top-left in triage */
+.jamie-v-spacer-top {
+  flex: 1 1 0px;
+  min-height: 12px;
+}
+.jamie-v-spacer-bottom {
+  flex: 1.35 1 0px;
+  min-height: 20px;
+}
+.jamie-inbox-left[data-has-inbox="true"] .jamie-v-spacer-top {
+  flex: 0.65 1 0px;
+}
+.jamie-inbox-left[data-has-inbox="true"] .jamie-v-spacer-bottom {
+  flex: 1.1 1 0px;
+}
+.jamie-workspace[data-triage="true"] .jamie-v-spacer-top {
+  flex: 0 0 0px;
+  min-height: 4px;
+}
+.jamie-workspace[data-triage="true"] .jamie-v-spacer-bottom {
+  flex: 1 1 0px;
+}
+.jamie-workspace[data-triage-motion="true"] .jamie-v-spacer-top,
+.jamie-workspace[data-triage-motion="true"] .jamie-v-spacer-bottom,
+.jamie-inbox-left[data-inbox-collapsing="true"] .jamie-v-spacer-top,
+.jamie-inbox-left[data-inbox-collapsing="true"] .jamie-v-spacer-bottom {
+  transition:
+    flex-grow 380ms var(--jamie-ease),
+    min-height 380ms var(--jamie-ease);
+}
+.jamie-shell[data-mode="thread"] .jamie-v-spacer-top,
+.jamie-shell[data-mode="thread"] .jamie-v-spacer-bottom {
+  display: none;
+}
+
+/* Greeting glides smoothly from centered to left-aligned ONLY during triage motion */
+.jamie-empty-top {
+  display: flex;
+  align-items: baseline;
+  width: 100%;
+  margin-bottom: 22px;
+  flex-shrink: 0;
+}
+.jamie-workspace[data-triage="true"] .jamie-empty-top {
+  margin-bottom: 16px;
+}
+.jamie-workspace[data-triage-motion="true"] .jamie-empty-top {
+  transition: margin-bottom 340ms var(--jamie-ease);
+}
+.jamie-shell[data-mode="thread"] .jamie-empty-top {
+  display: none;
+}
+
+.jamie-h-pad-left {
+  flex: 1 1 0px;
+}
+.jamie-h-pad-right {
+  flex: 1 1 0px;
+}
+.jamie-workspace[data-triage="true"] .jamie-h-pad-left {
+  flex: 0 0 0px;
+}
+.jamie-workspace[data-triage-motion="true"] .jamie-h-pad-left {
+  transition: flex-grow 380ms var(--jamie-ease);
+}
+
+.jamie-greeting {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+.jamie-workspace[data-triage="true"] .jamie-greeting {
+  font-size: 25px;
+}
+.jamie-workspace[data-triage-motion="true"] .jamie-greeting {
+  transition: font-size 340ms var(--jamie-ease);
+}
+
+.jamie-empty-bottom {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+}
+.jamie-shell[data-mode="thread"] .jamie-empty-bottom {
+  display: none;
+}
+
+/* Elevated, calm composer surface (morphs ONLY during first-send glide or triage motion) */
 .jamie-composer {
   border-radius: 14px;
   border: 1px solid var(--border);
   background: var(--background);
   box-shadow: var(--jamie-composer-dock-shadow);
 }
-.jamie-shell[data-send-glide="true"] .jamie-composer {
+.jamie-shell[data-send-glide="true"] .jamie-composer,
+.jamie-workspace[data-triage-motion="true"] .jamie-composer {
   transition:
     border-color 220ms ease,
     box-shadow 260ms ease,
     background-color 220ms ease,
-    border-radius 420ms var(--jamie-ease);
+    border-radius 380ms var(--jamie-ease);
 }
 .jamie-composer[data-variant="centered"] {
   border-radius: 16px;
@@ -75,11 +243,16 @@
   background: var(--jamie-composer-bg);
   box-shadow: var(--jamie-composer-shadow);
 }
+.jamie-workspace[data-triage="true"] .jamie-composer[data-variant="centered"] {
+  border-radius: 14px;
+  box-shadow: var(--jamie-composer-dock-shadow);
+}
 .jamie-composer:focus-within {
   border-color: var(--jamie-composer-focus-border);
   box-shadow: var(--jamie-composer-focus-shadow);
 }
-.jamie-composer[data-variant="docked"]:focus-within {
+.jamie-composer[data-variant="docked"]:focus-within,
+.jamie-workspace[data-triage="true"] .jamie-composer:focus-within {
   box-shadow: var(--jamie-composer-dock-shadow);
 }
 .jamie-composer[data-dragging="true"] {
@@ -87,25 +260,27 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 25%, transparent);
 }
 
-.jamie-shell[data-send-glide="true"] .jamie-composer-textarea {
+.jamie-shell[data-send-glide="true"] .jamie-composer-textarea,
+.jamie-workspace[data-triage-motion="true"] .jamie-composer-textarea {
   transition:
-    min-height 360ms var(--jamie-ease),
-    padding 360ms var(--jamie-ease),
-    font-size 360ms var(--jamie-ease);
+    min-height 340ms var(--jamie-ease),
+    padding 340ms var(--jamie-ease),
+    font-size 340ms var(--jamie-ease);
 }
 .jamie-composer[data-variant="centered"] .jamie-composer-textarea {
   min-height: 54px;
   padding: 14px 16px 8px;
   font-size: 14.5px;
 }
+.jamie-workspace[data-triage="true"] .jamie-composer[data-variant="centered"] .jamie-composer-textarea {
+  min-height: 42px;
+  padding: 10px 14px 5px;
+  font-size: 14px;
+}
 
-/* Composer dock: matching 16px horizontal padding in both modes prevents horizontal snap */
+/* Composer dock */
 .jamie-composer-dock {
   width: 100%;
-  max-width: 712px;
-  margin-left: auto;
-  margin-right: auto;
-  padding: 0 16px;
   flex-shrink: 0;
   position: relative;
   z-index: 20;
@@ -115,10 +290,106 @@
 }
 .jamie-shell[data-mode="thread"] .jamie-composer-dock {
   max-width: 800px;
+  margin-left: auto;
+  margin-right: auto;
   padding: 0 16px 16px;
 }
 
-/* Exit ghosts for greeting & "For you" dissolving in place during first send */
+/* Right-hand triage detail panel */
+.jamie-triage-panel {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  opacity: 0;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+}
+.jamie-workspace[data-triage-motion="true"] .jamie-triage-panel {
+  transition:
+    opacity 240ms ease,
+    padding 340ms var(--jamie-ease);
+}
+.jamie-workspace[data-triage="true"] .jamie-triage-panel {
+  opacity: 1;
+  pointer-events: auto;
+  padding: 4px 28px 24px 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.jamie-shell[data-mode="thread"] .jamie-triage-panel {
+  display: none;
+}
+
+.jamie-triage-panel-inner {
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto 0 0;
+  opacity: 0;
+  transform: translate3d(16px, 0, 0);
+}
+.jamie-workspace[data-triage-motion="true"] .jamie-triage-panel-inner {
+  transition:
+    opacity 280ms ease 50ms,
+    transform 340ms var(--jamie-ease) 30ms;
+}
+.jamie-workspace[data-triage="true"] .jamie-triage-panel-inner {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+}
+
+.jamie-triage-card {
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--jamie-triage-card);
+  padding: 20px 22px 18px;
+  transition: opacity 150ms ease;
+}
+
+.jamie-triage-embed {
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--jamie-triage-inner);
+  overflow: hidden;
+}
+
+/* Expandable Details inside triage card */
+.triage-details-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 240ms var(--jamie-ease),
+    opacity 180ms ease;
+}
+.triage-details-wrap[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.triage-details-inner {
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Narrow screens: full-pane triage overlay so neither column gets squeezed */
+@media (max-width: 899px) {
+  .jamie-workspace[data-triage="true"] .jamie-triage-panel {
+    position: absolute;
+    inset: 0;
+    z-index: 30;
+    background: var(--background);
+    padding: 8px 16px 24px;
+  }
+  .jamie-triage-panel-inner {
+    margin: 0 auto;
+  }
+}
+
+/* Exit ghosts for greeting, "For you", and triage panel dissolving during first send */
 .jamie-exit-ghost {
   position: absolute;
   pointer-events: none;
@@ -135,6 +406,10 @@
 .jamie-exit-ghost.fade-down {
   opacity: 0;
   transform: translate3d(0, 12px, 0);
+}
+.jamie-exit-ghost.fade-right {
+  opacity: 0;
+  transform: translate3d(16px, 0, 0);
 }
 
 /* First-send rising message & working card */
@@ -156,8 +431,7 @@
 }
 
 /* =========================================================================
-   "For you" section: fluid confirmation crossfade, row collapse, and final
-   section collapse into the quiet Centered layout with zero layout snaps.
+   "For you" list: max-3 accordion, smooth row collapse, and section collapse
    ========================================================================= */
 .foryou-section-wrap {
   width: 100%;
@@ -165,23 +439,26 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
   opacity: 1;
-  transform: translate3d(0, 0, 0);
   transition:
-    grid-template-rows 420ms var(--jamie-ease),
-    opacity 260ms ease-out,
-    transform 360ms var(--jamie-ease);
+    grid-template-rows 340ms var(--jamie-ease),
+    opacity 240ms ease-out;
 }
 .foryou-section-wrap[data-collapsing="true"] {
   grid-template-rows: 0fr;
   opacity: 0;
-  transform: translate3d(0, 8px, 0);
   pointer-events: none;
 }
 .foryou-section-inner {
   overflow: hidden;
   min-width: 0;
   min-height: 0;
-  padding-top: 26px;
+  padding-top: 22px;
+}
+.jamie-workspace[data-triage="true"] .foryou-section-inner {
+  padding-top: 16px;
+}
+.jamie-workspace[data-triage-motion="true"] .foryou-section-inner {
+  transition: padding-top 340ms var(--jamie-ease);
 }
 
 .foryou-row-wrap {
@@ -189,20 +466,13 @@
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
   opacity: 1;
-  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
   transition:
-    grid-template-rows 340ms var(--jamie-ease),
-    opacity 220ms ease-out,
-    border-color 220ms ease-out,
-    background-color 110ms ease;
-}
-.foryou-row-wrap:last-child {
-  border-bottom-color: transparent;
+    grid-template-rows 260ms var(--jamie-ease),
+    opacity 190ms ease-out;
 }
 .foryou-row-wrap[data-exiting="true"] {
   grid-template-rows: 0fr;
   opacity: 0;
-  border-bottom-color: transparent;
   pointer-events: none;
 }
 .foryou-row-inner {
@@ -211,67 +481,88 @@
   min-height: 0;
 }
 
-/* Pending and confirmed layers share one grid cell so row height never snaps on action */
-.foryou-row-layers {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-}
-.foryou-layer-pending,
-.foryou-layer-confirmed {
-  grid-area: 1 / 1;
-  min-width: 0;
+.foryou-row {
   transition:
-    opacity 220ms ease,
-    transform 240ms var(--jamie-ease);
-}
-.foryou-row-layers[data-confirmed="true"] .foryou-layer-pending {
-  opacity: 0;
-  transform: translate3d(0, -3px, 0);
-  pointer-events: none;
-}
-.foryou-layer-confirmed {
-  opacity: 0;
-  transform: translate3d(0, 4px, 0);
-  pointer-events: none;
-}
-.foryou-row-layers[data-confirmed="true"] .foryou-layer-confirmed {
-  opacity: 1;
-  transform: translate3d(0, 0, 0);
-  pointer-events: auto;
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
-/* Inline reply box slides open and closed smoothly */
-.foryou-reply-wrap {
+/* Smooth "Show N more / Show less" accordion */
+.foryou-more-wrap {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 0fr;
   opacity: 0;
   transition:
-    grid-template-rows 240ms var(--jamie-ease),
-    opacity 180ms ease;
+    grid-template-rows 300ms var(--jamie-ease),
+    opacity 220ms ease;
 }
-.foryou-reply-wrap[data-open="true"] {
+.foryou-more-wrap[data-open="true"] {
   grid-template-rows: 1fr;
   opacity: 1;
 }
-.foryou-reply-inner {
+.foryou-more-inner {
   overflow: hidden;
   min-width: 0;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* Subtle bottom status pill on action resolution */
+.jamie-triage-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translate3d(-50%, 10px, 0);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(520px, calc(100% - 32px));
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: 12.5px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  transition:
+    opacity 180ms ease,
+    transform 240ms var(--jamie-ease);
+}
+.jamie-triage-toast[data-visible="true"] {
+  opacity: 1;
+  transform: translate3d(-50%, 0, 0);
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .jamie-sidebar,
   .jamie-header,
   .jamie-header-content,
-  .jamie-empty-stage,
+  .jamie-ws-left-spacer,
+  .jamie-inbox-left,
+  .jamie-v-spacer-top,
+  .jamie-v-spacer-bottom,
+  .jamie-empty-top,
+  .jamie-h-pad-left,
+  .jamie-greeting,
   .jamie-composer,
   .jamie-composer-textarea,
+  .jamie-triage-panel,
+  .jamie-triage-panel-inner,
+  .jamie-triage-card,
+  .triage-details-wrap,
   .jamie-exit-ghost,
   .foryou-section-wrap,
+  .foryou-section-inner,
   .foryou-row-wrap,
-  .foryou-layer-pending,
-  .foryou-layer-confirmed,
-  .foryou-reply-wrap {
+  .foryou-more-wrap,
+  .jamie-triage-toast {
     transition-duration: 1ms !important;
     transition-delay: 0ms !important;
   }

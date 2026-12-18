@@ -1,9 +1,10 @@
 // Pure helpers for Jamie's redesigned New chat screen and "For you" inbox
-// (tested by src/apps/jamie.test.ts): time-of-day greeting with Peel fallback
-// and assembling actionable items (approvals, deliverables, open PRs, paused
-// questions) from existing strut steps. Nothing here imports React.
+// (tested by src/apps/jamie.test.ts): time-of-day greeting with Peel fallback,
+// assembling actionable items (approvals, deliverables, open PRs, paused
+// questions) from existing strut steps, and split-pane triage helpers. Nothing
+// here imports React.
 
-import { peerArtifactPath } from "@strut/kit/folds";
+import { artifactKind, peerArtifactPath } from "@strut/kit/folds";
 import { appLink, artifactLink, cardWord, servedFile } from "./artifacts";
 import { canMerge, checksLine, mergeBlock, prKey, type PrStatus } from "./pr";
 import { stepLabel } from "./proposals";
@@ -12,6 +13,8 @@ import type { ConversationDeliverable, ConversationListItem, ConversationPr, Pro
 
 export const NEW_CHAT_PLACEHOLDER = "Ask Jamie to build, check, or explain something";
 export const REPLY_PLACEHOLDER = "Reply to Jamie";
+/** Items shown in "For you" before "Show N more". */
+export const FOR_YOU_INITIAL_CAP = 3;
 
 /** Reject generic local placeholders (`owner`) and raw actor identifiers so a
  *  greeting falls back cleanly to a plain time-of-day line. */
@@ -54,17 +57,29 @@ export function timeOfDayGreeting(now: Date, timeZone?: string): "Good morning" 
   return "Good evening";
 }
 
+/** Split greeting heading so the viewer's first name can render subtly muted
+ *  beside the time-of-day greeting (`Good morning Tom`), or omitted when absent. */
+export function greetingParts(
+  now: Date,
+  displayName: string | undefined,
+  timeZone?: string,
+): { greeting: "Good morning" | "Good afternoon" | "Good evening"; name?: string } {
+  const greeting = timeOfDayGreeting(now, timeZone);
+  const name = firstNameOf(displayName);
+  return name ? { greeting, name } : { greeting };
+}
+
 /** Greeting heading for Jamie's empty New chat screen: personalized with the
  *  viewer's first name when stored, or plain time-of-day when absent. */
 export function greetingLine(now: Date, displayName: string | undefined, timeZone?: string): string {
-  const part = timeOfDayGreeting(now, timeZone);
-  const first = firstNameOf(displayName);
-  return first ? `${part}, ${first}` : part;
+  const { greeting, name } = greetingParts(now, displayName, timeZone);
+  return name ? `${greeting} ${name}` : greeting;
 }
 
 // ── "For you" inbox items ──────────────────────────────────────────────────
 
 export type ForYouKind = "approval" | "deliverable" | "pr" | "question";
+export type DeliverableVisualKind = "html" | "image" | "walkthrough" | "video" | "audio" | "table" | "app" | "document";
 
 export interface ForYouApproval {
   id: string;
@@ -83,6 +98,8 @@ export interface ForYouDeliverable {
   session: string;
   job?: string;
   deliverable: ConversationDeliverable;
+  visualKind: DeliverableVisualKind;
+  kindLabel: string;
   title: string;
   subtitle: string;
   openHref?: string;
@@ -109,6 +126,7 @@ export interface ForYouQuestion {
   kind: "question";
   session: string;
   job?: string;
+  source: string;
   title: string;
   subtitle: string;
   secret?: string;
@@ -147,13 +165,40 @@ export function deliverableOpenTarget(d: ConversationDeliverable): { href: strin
   return undefined;
 }
 
-function deliverableKindLabel(d: ConversationDeliverable): string {
+/** Link that asks the host to open a deliverable in a new browser tab. */
+export function deliverableTabHref(openHref: string | undefined, external?: boolean): string | undefined {
+  if (!openHref) return undefined;
+  if (external) return openHref;
+  return `${openHref}${openHref.includes("?") ? "&" : "?"}open=tab`;
+}
+
+export function deliverableVisualKind(d: ConversationDeliverable): DeliverableVisualKind {
+  if (d.app?.name || d.kind === "app") return "app";
+  const path = d.path ?? (d.url ? servedFile(d.url)?.rel : undefined) ?? "";
+  const inferred = artifactKind(path);
+  const k = d.kind && d.kind !== "url" ? d.kind : (inferred ?? "");
+  if (k === "walkthrough" || inferred === "walkthrough") return "walkthrough";
+  if (k === "image" || inferred === "image") return "image";
+  if (k === "video" || inferred === "video") return "video";
+  if (k === "audio" || inferred === "audio") return "audio";
+  if (k === "table" || k === "sheet" || /\.(csv|tsv)$/i.test(path)) return "table";
+  if (k === "html" || inferred === "html") return "html";
+  return "document";
+}
+
+export function deliverableKindLabel(d: ConversationDeliverable): string {
   if (d.label) return d.label;
   switch (d.kind) {
     case "html":
       return "HTML page";
     case "markdown":
       return "Document";
+    case "walkthrough":
+      return "Walkthrough";
+    case "image":
+      return "Screenshot";
+    case "video":
+      return "Video";
     case "prd":
       return "Requirements";
     case "captcha":
@@ -163,6 +208,79 @@ function deliverableKindLabel(d: ConversationDeliverable): string {
       return w ? w[0]!.toUpperCase() + w.slice(1) : "File";
     }
   }
+}
+
+/** Label for opening a pull request externally in a new tab. */
+export function prExternalLabel(url: string): string {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host === "github.com" || host.endsWith(".github.com")) return "Open on GitHub";
+    if (host === "gitlab.com" || host.endsWith(".gitlab.com")) return "Open on GitLab";
+  } catch {
+    // fall through
+  }
+  return "Open pull request";
+}
+
+/** Short plain-English right-hand badge for resting "For you" rows. */
+export function forYouRowTag(item: ForYouItem): string {
+  switch (item.kind) {
+    case "pr":
+      return "Pull request";
+    case "approval":
+      return "Approval";
+    case "question":
+      return "Question";
+    case "deliverable":
+      return item.kindLabel;
+  }
+}
+
+/** Top-bar source label inside the right-hand triage panel. */
+export function forYouSourceLabel(
+  item: ForYouItem,
+  conversations: readonly ConversationListItem[],
+  now: number,
+  timeZone?: string,
+): string {
+  const rel = relativeTime(item.at, now, { timeZone });
+  const conv = item.session ? conversations.find((c) => c.id === item.session) : undefined;
+  const from =
+    item.kind === "pr"
+      ? item.repoRef
+      : item.kind === "question"
+        ? item.source
+        : conv?.title
+          ? conv.title
+          : item.kind === "approval"
+            ? stepLabel(item.proposal.step)
+            : item.kindLabel;
+  const trimmed = from.length > 52 ? `${from.slice(0, 51)}…` : from;
+  return rel ? `${trimmed} · ${rel}` : trimmed;
+}
+
+/** Next waiting item to auto-select after acting on `actedId` in triage mode. */
+export function nextTriageSelection(pendingIds: readonly string[], actedId: string): string | null {
+  const idx = pendingIds.indexOf(actedId);
+  const remaining = pendingIds.filter((id) => id !== actedId);
+  if (remaining.length === 0) return null;
+  if (idx < 0) return remaining[0] ?? null;
+  return remaining[Math.min(idx, remaining.length - 1)] ?? null;
+}
+
+/** True when a proposal code/text field carries unified diff lines (`+`/`-`/`@@`). */
+export function isUnifiedDiffText(value: string): boolean {
+  const lines = value.split("\n");
+  if (lines.length < 2) return false;
+  let hasAdd = false;
+  let hasDel = false;
+  let hasHunk = false;
+  for (const l of lines) {
+    if (l.startsWith("@@ ")) hasHunk = true;
+    else if (l.startsWith("+") && !l.startsWith("+++")) hasAdd = true;
+    else if (l.startsWith("-") && !l.startsWith("---")) hasDel = true;
+  }
+  return hasHunk || (hasAdd && hasDel);
 }
 
 /** Subtitle detail for an open PR row in "For you". */
@@ -250,6 +368,7 @@ export function buildForYouItems(opts: {
         kind: "question",
         session: c.id,
         ...(c.asking.job ? { job: c.asking.job } : {}),
+        source,
         title: c.asking.text,
         subtitle: c.asking.secret ? `${source} · Needs secret ${c.asking.secret}` : `${source} · Waiting on your answer`,
         ...(c.asking.secret ? { secret: c.asking.secret } : {}),
@@ -257,13 +376,14 @@ export function buildForYouItems(opts: {
       });
     }
 
-    // Ready deliverable (unreviewed prototype, report, app, or requirements)
+    // Ready deliverable (unreviewed prototype, screenshot, walkthrough, report, app, or requirements)
     if (!c.host && !c.running && c.deliverable && c.unread) {
       const d = c.deliverable;
       const isFresh = !c.seenAt || d.at >= c.seenAt || d.kind === "prd" || d.kind === "captcha";
       if (isFresh) {
         const target = deliverableOpenTarget(d);
         const kindLabel = deliverableKindLabel(d);
+        const visualKind = deliverableVisualKind(d);
         const actionHint = d.kind === "prd" ? "Ready for review" : d.kind === "captcha" ? "Waiting on verification" : "Ready to review";
         items.push({
           id: `deliverable:${c.id}:${d.id}`,
@@ -271,6 +391,8 @@ export function buildForYouItems(opts: {
           session: c.id,
           ...(d.job ? { job: d.job } : {}),
           deliverable: d,
+          visualKind,
+          kindLabel,
           title: d.title,
           subtitle: `${kindLabel} · ${actionHint}`,
           ...(target ? { openHref: target.href, external: target.external } : {}),

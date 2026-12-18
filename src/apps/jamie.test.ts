@@ -38,7 +38,7 @@ import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
 import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
-import { NEW_CHAT_PLACEHOLDER, buildForYouItems, candidateInboxPrs, deliverableOpenTarget, firstNameOf, greetingLine, prRowDetail, timeOfDayGreeting } from "./jamie/src/lib/inbox.js";
+import { FOR_YOU_INITIAL_CAP, NEW_CHAT_PLACEHOLDER, buildForYouItems, candidateInboxPrs, deliverableOpenTarget, deliverableTabHref, deliverableVisualKind, firstNameOf, greetingLine, greetingParts, isUnifiedDiffText, nextTriageSelection, prExternalLabel, prRowDetail, timeOfDayGreeting } from "./jamie/src/lib/inbox.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -1714,9 +1714,25 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(firstNameOf("0123456789abcdef0123"), undefined);
     assert.equal(firstNameOf(undefined), undefined);
 
-    assert.equal(greetingLine(morning, "Tom Smith", "UTC"), "Good morning, Tom");
+    assert.deepEqual(greetingParts(morning, "Tom Smith", "UTC"), { greeting: "Good morning", name: "Tom" });
+    assert.deepEqual(greetingParts(afternoon, "owner", "UTC"), { greeting: "Good afternoon" });
+    assert.equal(greetingLine(morning, "Tom Smith", "UTC"), "Good morning Tom");
     assert.equal(greetingLine(afternoon, "owner", "UTC"), "Good afternoon");
     assert.equal(greetingLine(evening, undefined, "UTC"), "Good evening");
+    assert.equal(FOR_YOU_INITIAL_CAP, 3);
+    assert.equal(prExternalLabel("https://github.com/stakwork/strut/pull/1371"), "Open on GitHub");
+    assert.equal(prExternalLabel("https://gitlab.com/acme/app/-/merge_requests/4"), "Open on GitLab");
+    assert.equal(prExternalLabel("https://git.internal.example/acme/app/pulls/9"), "Open pull request");
+    assert.equal(deliverableTabHref("?artifact=%2Fjobs%2Fj1%2Ffiles%2Findex.html", false), "?artifact=%2Fjobs%2Fj1%2Ffiles%2Findex.html&open=tab");
+    assert.equal(deliverableTabHref("https://example.com/report", true), "https://example.com/report");
+    assert.equal(deliverableVisualKind({ id: "w", kind: "walkthrough", title: "Recording", path: "walkthroughs/001/walkthrough.json", at: "" }), "walkthrough");
+    assert.equal(deliverableVisualKind({ id: "s", kind: "image", title: "Shot", path: "shots/001.png", at: "" }), "image");
+    assert.equal(deliverableVisualKind({ id: "h", kind: "html", title: "Proto", path: "index.html", at: "" }), "html");
+    assert.equal(nextTriageSelection(["a", "b", "c"], "a"), "b");
+    assert.equal(nextTriageSelection(["a", "b", "c"], "c"), "b");
+    assert.equal(nextTriageSelection(["a"], "a"), null);
+    assert.equal(isUnifiedDiffText("@@ -1,2 +1,2 @@\n-old\n+new"), true);
+    assert.equal(isUnifiedDiffText("plain code snippet"), false);
   });
 
   it("For you inbox: surfaces only pending approvals, unreviewed deliverables, open PRs, and paused questions — never generic recent chats", () => {
