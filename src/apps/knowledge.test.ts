@@ -80,7 +80,7 @@ import {
   parseQueryParams,
 } from "./knowledge/src/lib/query.js";
 import {
-  DOTS_MAX, allSamples, askOf, capped, caseFor, caseLabel, costWords, countedOn, drawnOf, durationWords, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor, type Sample,
+  DOTS_MAX, allSamples, askOf, capped, caseFor, caseLabel, costWords, countedOn, drawnOf, durationWords, firstTimeWords, heldOf, messageOf, pastJobLabel, pastJobsOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor, type Sample,
 } from "./knowledge/src/lib/checks.js";
 import { readDiff, readLog, readPage, readProposalEntry } from "./views/src/lib/history.js";
 import { foldConceptDiff } from "../../kit/src/folds/concept-diff.js";
@@ -828,6 +828,24 @@ describe("strut/knowledge: claims and the changes waiting on a person", () => {
   });
 });
 
+describe("strut/knowledge: a past job as a case", () => {
+  it("the picker lists the viewer's jobs first, then others' with whose they are, and never a test's replay jobs", () => {
+    const jobs = [
+      { job: "j-bob", title: "Bob's audit", whose: "bob's" },
+      { job: "j-mine-1", title: "Landing page", whose: "yours" },
+      { job: "trial-t1-0a0b", whose: "yours" },
+      { job: "j-anon" },
+      { job: "j-mine-2", whose: "yours" },
+    ];
+    assert.deepEqual(pastJobsOf(jobs).map((j) => j.job), ["j-mine-1", "j-mine-2", "j-bob", "j-anon"]);
+    assert.deepEqual(pastJobsOf(jobs).map(pastJobLabel), ["Landing page", "j-mine-2", "Bob's audit (bob's)", "j-anon"]);
+  });
+  it("what happened the first time, in a line", () => {
+    assert.equal(firstTimeWords({ original: { ms: 840_000, costUsd: 1.2, deliverables: ["https://github.com/acme/app/pull/4", "notes.md"] } }), "First time: 14 min · $1.20 · 2 deliverables");
+    assert.equal(firstTimeWords({ original: { deliverables: [] } }), "");
+  });
+});
+
 describe("strut/knowledge: a Concept's checks and the tests of its page", () => {
   const s = (supports: boolean, run = "1"): Sample => ({ run, supports });
   const pass = (n: number) => Array.from({ length: n }, (_, i) => s(true, `p${i}`));
@@ -1091,7 +1109,7 @@ describe("strut/knowledge — seeded at boot beside strut/views", () => {
     assert.deepEqual(app.manifest.grants.workflows, []);
     assert.deepEqual(app.manifest.grants.steps, [
       "graph/create-node", "graph/delete-node", "graph/edit-node",
-      "graph/find", "graph/get-ontology", "graph/graph-edges", "graph/graph-get-batched", "graph/graph-neighbors", "graph/graph-search", "history/read",
+      "graph/find", "graph/get-ontology", "graph/graph-edges", "graph/graph-get-batched", "graph/graph-neighbors", "graph/graph-search", "history/read", "job/list",
       // The learning loop: the Concepts that carry claims; a Concept's checks and the tests of its page, which an
       // admin runs, adds to and uses; what the dream learned (an admin's), and its changes a person decides here.
       "knowledge/claims",

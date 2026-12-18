@@ -3,7 +3,7 @@ import { mkdir, rm, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
-import { shellCapability, type StrutCapabilities } from "../../../capabilities.js";
+import { shellCapability, type ShellCapability, type StrutCapabilities } from "../../../capabilities.js";
 import { idProblem } from "../../../session-store.js";
 import { refRepository, repoAddress } from "../../../packages/origin.js";
 import { SANDBOX_CACHE_DIR, holdJob, jobRoot, jobTtlMs, readJobRecord, reholdJob, releaseWith, sweepJobs, touchJob } from "../../../jobs.js";
@@ -23,6 +23,7 @@ import {
   withLock,
   worktreeRoot,
   type GitCtx,
+  type GitOpts,
 } from "./_shared.js";
 
 const EXAMPLE = `- id: checkout
@@ -73,6 +74,7 @@ export default defineStep({
     `ref: a branch, tag or commit sha (default: the remote's default branch). ` +
     `workdir: the JOB whose directory keeps the working copy (usually "{{ $job }}") — the next run naming it finds the same path with every edit, untracked and ignored file in place (reused: true), which is how the files follow an agent's \`session\`. ` +
     `Auth: the run's token for the repository's host — the secret that serves it (GITHUB_TOKEN for github.com; a package's provides.git for another host), the person's own first — needed for private repos; it only ever reaches git's child env, for that host alone, never the log or the checkout. ` +
+    `In a test's replay it is a fresh clone of the default branch as it was when the replayed request came, with no other branches. ` +
     `Output: { path, sha, ref, branch, repo, host, url, reused?, package? } — branch is the remote's default branch. ` +
     `\`package\`: the repository is a package's on this server (opened here as a repo, or installed from it) — a change to that package is made here and committed with package/commit, not in this checkout (the \`Packages\` page).\n\n${EXAMPLE}`,
   input: z.object({
@@ -162,6 +164,28 @@ export default defineStep({
           return { path: wtDir, sha: head, ref: was, ...where, reused: true };
         }
 
+        // A test's replay: a fresh clone of the default branch as it was at
+        // the cut, with none of the cache's other refs (src/sample.ts).
+        const sample = ctx.trial?.sample;
+        if (sample) {
+          const sha = await shaAtCut(shell, cacheDir, branch, sample.cut, cfg.ref, r.url, o);
+          await rm(wtDir, { recursive: true, force: true });
+          await mkdir(wtDir, { recursive: true });
+          const tmp = `refs/strut-sample/${ctx.runId}`;
+          await gitOk(shell, ["update-ref", tmp, sha], { cwd: cacheDir, ...o });
+          try {
+            await gitOk(shell, ["init", "--quiet", "-b", branch], { cwd: wtDir, ...o });
+            await gitOk(shell, ["fetch", "--quiet", "--no-tags", cacheDir, tmp], { cwd: wtDir, ...o });
+            await gitOk(shell, ["reset", "--quiet", "--hard", "FETCH_HEAD"], { cwd: wtDir, ...o });
+            await gitOk(shell, ["remote", "add", "origin", r.url], { cwd: wtDir, ...o });
+          } finally {
+            await git(shell, ["update-ref", "-d", tmp], { cwd: cacheDir, ...o });
+          }
+          if (kept === undefined) return { path: wtDir, sha, ref: branch, ...where };
+          await touchJob(wtRoot, kept, { dir: wtDir, cache: cacheDir, ref: branch });
+          return { path: wtDir, sha, ref: branch, ...where, reused: false };
+        }
+
         const ref = cfg.ref ?? branch;
         // The remote's branch of that name first, then a tag or a sha.
         const revParse = () => commitOf(shell, cacheDir, [`refs/remotes/origin/${ref}`, ref], o);
@@ -196,6 +220,29 @@ export default defineStep({
     await reholdJob(ctx, jobRoot(dataDirOf(ctx), cfg.workdir), cfg.workdir);
   },
 });
+
+/**
+ * The commit a replay checks out: the default branch's last commit before
+ * `cut`. A `ref` is honoured only when it is that branch, or a commit already
+ * on it then; anything else (a branch made later, the original's) is "not
+ * found", as it was at the cut.
+ */
+async function shaAtCut(
+  shell: ShellCapability,
+  cacheDir: string,
+  branch: string,
+  cut: string,
+  ref: string | undefined,
+  url: string,
+  o: Omit<GitOpts, "cwd">,
+): Promise<string> {
+  const at = (await git(shell, ["rev-list", "-1", `--before=${cut}`, `refs/remotes/origin/${branch}`], { cwd: cacheDir, ...o })).stdout.trim();
+  if (!at) throw new Error(`git/checkout: ${url} had no commit on ${branch} before ${cut}`);
+  if (!ref || ref === branch) return at;
+  const sha = SHA_RE.test(ref) ? (await git(shell, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`], { cwd: cacheDir, ...o })).stdout.trim() : "";
+  if (sha && (await git(shell, ["merge-base", "--is-ancestor", sha, at], { cwd: cacheDir, ...o })).code === 0) return sha;
+  throw new Error(`git/checkout: ref "${ref}" not found in ${url}`);
+}
 
 /** The package on this server whose repository `url` is — opened here as a
  *  repo, or installed from it — with what to do instead of editing it in a

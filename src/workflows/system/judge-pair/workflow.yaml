@@ -1,0 +1,54 @@
+name: judge-pair
+description: Compares two pieces of work made for the same request and says which is better.
+# The judge of a test made from past jobs (plans/job-evals.md item 4,
+# src/pair-judge.ts): one replay on today's pages and one on the changed
+# pages, labelled X and Y in a random order, and asked again with the order
+# swapped. The verifier runs it (`judgePair`, src/verify.ts) once a pair's
+# two replays are done and neither named the original job, with the pair's
+# folders on the bag (`ctx.services.work`): its one tool,
+# `context/work-file`, opens `X.job/…`, `X.shots/…`, `Y.job/…` and nothing
+# else. It never sees which side is which, nor the original's deliverable.
+#
+# Its input: `request` (the person's message), `x` and `y` (each
+# deliverable rendered: the reply, what it delivered, held pushes and pull
+# requests, the stand-in's answers). It answers { better, reason }.
+#
+# What the judge is told is the `Judging Deliverables` page (under
+# `Experiment`), read as its rules. Always main's: the verifier runs this
+# outside any trial, so no test's branch is read, and a test of that page
+# never changes how its own replays are judged.
+#
+# No automation: the verifier runs it. No model: strut's default.
+steps:
+  - id: page
+    type: context/concept
+    config:
+      name: "{{ params.page }}"
+      tool: ""
+      frame: false
+      max: 20000
+  - id: judge
+    type: agent
+    config:
+      cwd: "."
+      toolFilter: [none]
+      agentTools: [context/work-file]
+      mcp: false
+      maxSteps: 12
+      system: "{{ page.text }}"
+      schema:
+        type: object
+        additionalProperties: false
+        required: [better, reason]
+        properties:
+          better: { type: string, enum: [X, Y, same], description: "the better deliverable; `same` when neither is clearly better" }
+          reason: { type: string, description: "one or two sentences: what makes it better, quoting the deliverables" }
+      prompt: |
+        THE REQUEST:
+        {{ input.request }}
+
+        {{ input.x }}
+
+        {{ input.y }}
+params:
+  page: Judging Deliverables

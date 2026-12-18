@@ -4,7 +4,7 @@ import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import type { ShellCapability, StrutCapabilities } from "../../../capabilities.js";
 import { SANDBOX_CACHE_DIR, jobRoot } from "../../../jobs.js";
-import { AUTH_FAIL_RE, cancelSignal, dataDirOf, git, gitAccess, gitAuth, gitOk, parseSymref, shellOf, withLock, worktreeRoot, type GitCtx } from "./_shared.js";
+import { AUTH_FAIL_RE, SAMPLE_HELD, cancelSignal, recordHeld, dataDirOf, git, gitAccess, gitAuth, gitOk, parseSymref, shellOf, withLock, worktreeRoot, type GitCtx } from "./_shared.js";
 
 const EXAMPLE = `- id: push
   type: git/push
@@ -12,6 +12,9 @@ const EXAMPLE = `- id: push
     path: "{{ checkout.path }}"
     branch: "{{ input.branch }}"
     message: "{{ input.title }}"`;
+
+/** The most of a held push's diff its record keeps. */
+const HELD_DIFF_MAX = 500_000;
 
 /** What GitHub says about the token's owner. */
 interface GithubUser {
@@ -54,6 +57,8 @@ async function notOwnWorkingCopy(path: string, ctx: GitCtx, shell: ShellCapabili
   if (!realTop || !own.some((r) => within(realTop, r))) {
     return `${path} is not in this ${ctx.job ? "job's" : "run's"} own directory — git/push pushes a working copy git/checkout made for this ${ctx.job ? "job" : "run"}`;
   }
+  // A test's replay checks out a fresh clone of its own (git/checkout), not a worktree of a cache.
+  if (ctx.trial?.sample) return realCommon && within(realCommon, realTop) ? undefined : `${path} is not a working copy git/checkout made — git/push pushes one of those alone`;
   if (!realCommon || !caches.some((c) => !!c && within(realCommon, c))) return `${path} is not a working copy git/checkout made — git/push pushes one of those alone`;
   return undefined;
 }
@@ -87,7 +92,8 @@ export default defineStep({
     `Only from a working copy git/checkout made for this run or its job: path is the absolute \`path\` it returned (another job's checkout, a path out through .. or a link, or any other repository is refused). ` +
     `Never to origin's default branch: that is "push_rejected: …", as is a push the remote refuses (non-fast-forward, protected branch, remote error); "no_push_permission: …" on 401/403 from git or GitHub; nothing staged is a plain error. ` +
     `The working copy is removed at run end (git/checkout), so afterwards the branch lives only on the remote. ` +
-    `Output: { branch, sha, login }.\n\n${EXAMPLE}`,
+    `In a test's replay nothing is pushed: the commit is made in the working copy and what would have been pushed is recorded (held: true, record). ` +
+    `Output: { branch, sha, login, held?, record? }.\n\n${EXAMPLE}`,
   input: z.object({
     path: z.string().min(1).describe("the working copy — the absolute `path` a git/checkout of this run or its job returned, with the change staged (git/apply)"),
     branch: z.string().min(1).describe("the branch to create (or fast-forward) on origin, e.g. jamie/abc12345-000123 — never origin's default branch"),
@@ -98,6 +104,8 @@ export default defineStep({
     branch: z.string(),
     sha: z.string(),
     login: z.string(),
+    held: z.boolean().optional(),
+    record: z.string().optional(),
   }),
   async run(cfg, ctx: GitCtx) {
     const services = ctx.services as Partial<StrutCapabilities> | undefined;
@@ -118,6 +126,24 @@ export default defineStep({
       const staged = await git(shell, ["diff", "--cached", "--quiet"], o);
       if (staged.code === 0) throw new Error("git/push: nothing is staged in the working copy — git/apply (or git add) stages the change to commit");
       if (staged.code !== 1) throw new Error(`git diff --cached failed: ${(staged.stderr || staged.stdout).trim().slice(-2000)}`);
+
+      // A test's replay pushes nothing: the commit is made here, and what
+      // would have been pushed is recorded as part of its deliverable.
+      if (ctx.trial?.sample) {
+        const diff = (await gitOk(shell, ["diff", "--cached"], o)).slice(0, HELD_DIFF_MAX);
+        const commit = await shell({
+          cmd: "git",
+          args: ["-c", "user.name=strut", "-c", "user.email=strut@users.noreply.github.com", "-c", "commit.gpgsign=false", "commit", "--quiet", "-F", "-"],
+          cwd: cfg.path,
+          stdin: `${message}\n`,
+          signal: cancel.signal,
+          timeoutMs: cfg.timeoutMs,
+        });
+        if (commit.code !== 0) throw new Error(`git commit failed: ${(commit.stderr || commit.stdout).trim().slice(-2000)}`);
+        const sha = (await gitOk(shell, ["rev-parse", "HEAD"], o)).trim();
+        const record = await recordHeld(ctx, "push", { branch: cfg.branch, sha, message, diff });
+        return { branch: cfg.branch, sha, login: SAMPLE_HELD, held: true, record };
+      }
 
       // The token for where the push goes: origin's host, and only there.
       const origin = (await gitOk(shell, ["remote", "get-url", "--push", "origin"], o)).trim();

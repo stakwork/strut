@@ -9,7 +9,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { serve } from "@hono/node-server";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,8 +45,10 @@ import { RunController, runLineage } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { principalRequired } from "./auth.js";
 import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, DEVICE_HOST, pairedOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
-import { createTests, testsPath, TEST_HEADER, TEST_MINUTES_MAX } from "./tests.js";
+import { createTests, testsPath, TEST_HEADER, TEST_MINUTES_MAX, type WroteRecord } from "./tests.js";
 import { appStateOf, clearTestPeople, graphOf, runsOf, sessionOfPeople, type CleanupDeps } from "./test-cleanup.js";
+import { clearReplay, publishedBy, sweepReplays, type ReplayCleanupDeps } from "./replay-cleanup.js";
+import { forgetRecentOf } from "./steps/lib/context/recent.js";
 import { VISITOR_SESSION_DAYS } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
@@ -118,6 +120,10 @@ import { WAKE_MAX, artifactsOf, createWakes, parseWakeDoor, replyOf, unmarked, t
 import { createConversations, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
 import { createVerifier, type Verifier, type VerifyResult } from "./verify.js";
 import { recordCaused } from "./work.js";
+import { noteSample, notesOf, STAND_IN_ANSWER, STAND_IN_MAX } from "./sample.js";
+import { createReplay, type Replay } from "./replay.js";
+import { caseFromJob } from "./job-case.js";
+import { createPairJudge, pairFolders, renderDeliverable } from "./pair-judge.js";
 import { CLAIMS_OFF, type ClaimsBlock } from "./claims-schemas.js";
 import { PERSON, claimsRoutes } from "./claims-routes.js";
 import { automationsRoutes } from "./automations-routes.js";
@@ -206,7 +212,7 @@ import type { CassetteMode } from "./cassette.js";
 // Type-only: the graph backend stays a lazy, opt-in dependency.
 import type { GraphBackend } from "./graph/backend.js";
 import { BranchError, branchNameProblem, createBranches, type BranchesCapability } from "./branches.js";
-import { createTrials, SEED_SPEAKER, type TrialsCapability } from "./trials.js";
+import { createTrials, SEED_SPEAKER, testDonePrompt, type TestDone, type TrialsCapability } from "./trials.js";
 import type { PageClaim } from "./claims-schemas.js";
 import { MergeConflict, MergeRefused } from "./branch-merge.js";
 import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSources } from "./concept-sources.js";
@@ -246,7 +252,7 @@ import { listServerTools, parseMcpServers } from "./mcp-servers.js";
 import { fileMcpRegistry, gatedByDefault, mcpStepDef, parseRegistration, resolveRegistration, type McpRegistration } from "./mcp-registry.js";
 import { createTurnDoors, listenBase, sandboxListenBase } from "./turn-doors.js";
 import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
-import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
+import { briefOf, decideProposal, forgetProposalsOf, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
@@ -1093,6 +1099,12 @@ export interface Strut<TServices = unknown> {
    *  `verifyRun` to wait for a run's evidence (single-flighted with the
    *  automatic pass), or `addEvidence` to report what it observed. */
   verifier: Verifier | null;
+  /** Run a test's REPLAY end to end (src/replay.ts, plans/job-evals.md item
+   *  2): as a new test person, its jobs started, until its work is done. */
+  replay: Replay;
+  /** Clear test replays (src/replay-cleanup.ts, item 5): what the pair
+   *  judge does once a pair is judged. */
+  clearReplays(samples: readonly string[]): Promise<void>;
 
   /** Boot the Hono server with `@hono/node-server`. Resolves once the
    *  socket is listening, to the *bound* port — so `listen(0)` (or
@@ -1164,6 +1176,9 @@ export interface StrutRunOptions<TServices = unknown> {
   /** The job whose budget the run spends, when not `job`
    *  (`RunOptions.budgetJob`): a trial's sample started by a job's run. */
   budgetJob?: string;
+  /** The twin of `POST …/run { wake: true }`: its jobs' ends wake its
+   *  conversation (src/wake.ts). A test's replay asks, as a person's host does. */
+  wakeAsked?: boolean;
 }
 
 // ── Run-output helpers ─────────────────────────────────────────────────────
@@ -1886,6 +1901,43 @@ export async function createStrut<TServices = unknown>(
       { ...(o.actor ? { actor: o.actor } : {}), ...(o.principal ? { principal: o.principal } : {}) },
     );
   };
+  /** A test on a job's budget ended, its last pair judged (plans/job-evals.md
+   *  item 6): the job that asked gets one turn, `[test-done]` and the tally,
+   *  as the person of its newest turn and naming that turn's conversation,
+   *  so its end wakes the chat. A turn of the job still in flight is waited
+   *  on (2 s at a time, an hour at most). A job whose budget is spent gets
+   *  none: every door refuses it (`job_budget_spent:`). */
+  const wakeTestJob = async (done: TestDone): Promise<void> => {
+    const deadline = Date.now() + 60 * 60_000;
+    while (Date.now() < deadline) {
+      const rec = await readJobRecord(jobRoot(dataDir, done.job));
+      const last = turnOf(rec?.runs);
+      if (!rec || !last) return;
+      if (!jobBusy(done.job)) {
+        const who = await turnPerson(rec, last.runId);
+        try {
+          await launchJobTurn({
+            job: done.job,
+            workflow: last.workflow,
+            prompt: testDonePrompt(done),
+            ...(who?.conversation ? { conversation: who.conversation } : {}),
+            ...(who?.actor ? { actor: who.actor } : {}),
+            ...(who?.principal ? { principal: who.principal } : {}),
+            ...(who?.model ? { model: who.model } : {}),
+          });
+          return;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          if (!message.startsWith("job_busy:")) {
+            console.warn(`[trials] test ${done.test}: job ${done.job} was not woken: ${message}`);
+            return;
+          }
+        }
+      }
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    console.warn(`[trials] test ${done.test}: job ${done.job} stayed busy for an hour and was not woken`);
+  };
   // A job's pull request fails its checks (src/pr-checks.ts,
   // plans/pr-checks.md): one turn to fix it, as the person whose turn
   // delivered it, naming that turn's conversation so its end wakes it — the
@@ -2249,6 +2301,15 @@ export async function createStrut<TServices = unknown>(
   // did is cleared when the test is deleted (`DELETE /tests/:id`).
   const tests = createTests(store instanceof MemoryRunStore ? undefined : testsPath(dataDir), opts.payments?.now ? { now: opts.payments.now } : {});
   const testPerson = (actor: string) => tests.isTestPerson(actor);
+  // A test's REPLAY (src/replay.ts): run as a new test person with the
+  // starter's rights, its jobs started, done when its work is.
+  const replay = createReplay({
+    dataDir,
+    store,
+    run: (workflow, input, o) => run(workflow, input, o),
+    person: (o) => tests.replayPerson(o),
+    isLive: (workflow, runId) => controllers.has(`${workflow}/${runId}`),
+  });
   /** THE TEST PASS (item 5): does this request carry a live test's token
    *  from the test's own address? Then the per-address budgets skip it.
    *  Read live on every request: at `until` or DELETE they hold again. */
@@ -2258,6 +2319,8 @@ export async function createStrut<TServices = unknown>(
   const stopWatching = graph
     ? [graph.nodes.created.on((w) => tests.wrote(w.by, w)), graph.edges.created.on((w) => tests.wrote(w.by, w))]
     : [];
+  // …and what a test's replay's runs create, whoever the write names (src/sample.ts).
+  (services as Record<string, unknown>)["testWrites"] = (by: string, w: WroteRecord) => tests.wrote(by, w);
   // Withdraw (§8, src/payments/withdrawals.ts): pays through the payer —
   // `payments.payer()`, never on the services bag — and keeps a payment the
   // wallet answered `pending` on file beside the ledger until it settles
@@ -3176,15 +3239,16 @@ export async function createStrut<TServices = unknown>(
   // The WORK record (src/work.ts, plans/concept-evals.md): every run another
   // run caused is noted under its cause as it starts, so the verify pass
   // finds every run of a work and judges the Concepts it opened once all of
-  // it is done. Only where the claims layer is: nothing else reads it.
-  if (verifier) {
+  // it is done. Only where the claims layer is, and in a test's replay,
+  // which is done when its work is (src/replay.ts): nothing else reads it.
+  {
     const bag = services as Record<string, unknown>;
     const prior = (bag["onRunEvent"] as ((workflow: string, event: RunEvent) => unknown) | undefined)?.bind(bag);
     bag["onRunEvent"] = async (workflow: string, event: RunEvent) => {
       try {
         await prior?.(workflow, event);
       } finally {
-        if (event.type === "run.start") await recordCaused(dataDir, workflow, event).catch((err) => console.error(`[work] ${workflow}/${event.runId} was not recorded under what caused it:`, err));
+        if (event.type === "run.start" && (verifier || event.trial?.sample)) await recordCaused(dataDir, workflow, event).catch((err) => console.error(`[work] ${workflow}/${event.runId} was not recorded under what caused it:`, err));
       }
     };
   }
@@ -3231,6 +3295,47 @@ export async function createStrut<TServices = unknown>(
         return grantWidenedBy(flow, params, registry);
       },
       budget: async (job) => (services as { jobs?: Pick<JobsCapability, "budget"> }).jobs?.budget?.(job),
+      replay,
+      clearReplays: (samples) => clearReplays(samples),
+      testDone: (done) => wakeTestJob(done),
+      // A test's replays judged in pairs (src/pair-judge.ts), by the verifier's judge;
+      // a judged pair's two replays cleared (src/replay-cleanup.ts).
+      pairs: createPairJudge({
+        dataDir,
+        judged: (samples) => clearReplays(samples),
+        judge: async (ask, o) =>
+          verifier.judgePair(
+            { request: ask.request, x: renderDeliverable("X", ask.x), y: renderDeliverable("Y", ask.y), folders: pairFolders(ask.x, ask.y) },
+            { ...(o.budgetJob ? { budgetJob: o.budgetJob } : {}), ...(o.principal ? { principal: o.principal } : {}) },
+          ),
+      }),
+      // An app a replay delivered, looked at as its person sees it, before the replay is cleared.
+      screenshot: async ({ app, actor, principal, dir }) => {
+        const looked = await runSingleStep("app/look", registry, services, { config: { name: app }, actor, ...(principal ? { principal } : {}) });
+        if (looked.status !== "success") throw new Error(looked.error?.message ?? "the look did not finish");
+        const out = looked.output as { dir: string; path: string; rendered: boolean; hostError?: string; stopped?: { message: string } };
+        const why = shotProblem(out as Parameters<typeof shotProblem>[0]);
+        if (why) throw new Error(why);
+        const name = `${app.replace(/[^A-Za-z0-9._-]/g, "_")}.png`;
+        await mkdir(dir, { recursive: true });
+        await copyFile(join(out.dir, out.path), join(dir, name));
+        if (looked.runId && out.dir.endsWith(looked.runId)) await rm(out.dir, { recursive: true, force: true });
+        return name;
+      },
+      // A past job as a case: its conversation's first turn, read as an admin reads it.
+      caseFromJob: (job) =>
+        caseFromJob(
+          {
+            dataDir,
+            store,
+            firstTurn: async (session) => {
+              const view = await conversations.get({ session, before: 1, limit: 1 }, { all: true }).catch(() => null);
+              const t = view?.turns.find((x) => x.turn === 0);
+              return t ? { workflow: t.workflow, runId: t.runId, at: t.at } : null;
+            },
+          },
+          job,
+        ),
       run: async (workflow, input, o) => {
         if (o.params && Object.keys(o.params).length) {
           const flow = await workspace.getWorkflow(workflow);
@@ -6402,15 +6507,16 @@ export async function createStrut<TServices = unknown>(
   };
   /** Every store strut keeps by person (docs/security.md "Load tests"),
    *  each cleared of a deleted test's people; and each package's own. */
+  const testRuns = {
+    store,
+    dataDir,
+    keys: async () => [...new Set([...(await workspace.listWorkflows()).map((w) => w.name), RUN_STEP_FLOW, ...Object.keys(registry).map((t) => stepRunKey(t))])],
+    live: (workflow: string, runId: string) => controllers.get(`${workflow}/${runId}`),
+    unpark: (workflow: string, runId: string) => waitingRuns.remove(workflow, runId),
+  };
   const testCleanup: CleanupDeps = {
     stores: {
-      runs: runsOf({
-        store,
-        dataDir,
-        keys: async () => [...new Set([...(await workspace.listWorkflows()).map((w) => w.name), RUN_STEP_FLOW, ...Object.keys(registry).map((t) => stepRunKey(t))])],
-        live: (workflow, runId) => controllers.get(`${workflow}/${runId}`),
-        unpark: (workflow, runId) => waitingRuns.remove(workflow, runId),
-      }),
+      runs: runsOf(testRuns),
       sessions: async (who) => {
         const set = new Set(who);
         let n = 0;
@@ -6421,6 +6527,8 @@ export async function createStrut<TServices = unknown>(
         }
         return n;
       },
+      conversations: (who) => conversations.forget(who),
+      proposals: (who) => forgetProposalsOf(proposalsRoot(dataDir), who),
       ...(graph ? { graph: graphOf(graph, { erased: (ref) => nodeFiles.remove(ref), recorded: (who) => tests.wroteBy(who) }) } : {}),
       ledger: async (who) => (await (await ledgerIfAny())?.forgetWorkers(who)) ?? 0,
       appState: appStateOf({ dataDir, apps: async () => (await apps.list()).map((a) => a.name) }),
@@ -6453,6 +6561,36 @@ export async function createStrut<TServices = unknown>(
     await tests.remove(test.id, VISITOR_SESSION_DAYS * 86_400_000);
     return c.json({ id: test.id, people: test.people.length, ...cleared });
   });
+
+  // A TEST'S REPLAY (plans/job-evals.md item 5, src/replay-cleanup.ts):
+  // cleared once its pair is judged, its `artifacts/<runId>/` and the
+  // verdict kept; at boot, the replays a restart left.
+  const replayCleanup: ReplayCleanupDeps = {
+    dataDir,
+    tests,
+    sessionMs: VISITOR_SESSION_DAYS * 86_400_000,
+    people: { ...testCleanup, stores: { ...testCleanup.stores, runs: runsOf({ ...testRuns, keepArtifacts: true }) } },
+    closeJob: async (id) => {
+      const shell = ((services as Record<string, unknown>)["shell"] as ShellCapability | undefined) ?? shellCapability();
+      await deleteJob(shell, jobRoot(dataDir, id), id, releaseWith(registry, services));
+    },
+    published: (who) => publishedBy(workspace, who),
+    unpublish: async (p) => {
+      if (p.kind === "workflow") {
+        await forgetWorkflow(p.name);
+        await store.deleteRuns(p.name);
+        publicSurface.forgetRuns(p.name);
+        await workspace.deleteWorkflow(p.name);
+      } else if (p.kind === "step") {
+        await workspace.deleteStep(p.name);
+        await rebuildRegistry();
+      } else await apps.delete(p.name);
+    },
+    forgetRecent: (sample) => void forgetRecentOf(registry, sample),
+  };
+  const clearReplays = async (samples: readonly string[]) => {
+    for (const s of samples) await clearReplay(s, replayCleanup);
+  };
 
   // ── Peel links to this strut (plans/people-and-hosts.md §2.1) ──────────
   //
@@ -10621,6 +10759,8 @@ export async function createStrut<TServices = unknown>(
       ...(extra?.origin === "public" && extra.visitor ? { visitor: extra.visitor } : {}),
     });
     const launchedAt = Date.now();
+    /** A test's replay: the stand-in's answer to the job's question, sent once the run lets go. */
+    let standIn: (() => Promise<void>) | undefined;
     const callback = extra?.callback;
     const mcp = extra?.mcp?.length ? extra.mcp : undefined;
     // The conversation it runs on: a wake waits while it is in flight.
@@ -10801,7 +10941,35 @@ export async function createStrut<TServices = unknown>(
         if (res.status === "waiting") return;
         extra?.onEnd?.(res);
         // A trial's end reaches nobody (src/trials.ts): no wake, no callback.
-        if (controller.trial) return;
+        // A test's REPLAY is a whole work (src/replay.ts): its job's end wakes
+        // its conversation inside it — unless the job asked the person: the
+        // stand-in answers, the job's next turn, in the same replay.
+        const sample = controller.trial?.sample;
+        if (controller.trial && !sample) return;
+        if (sample && body.job && res.status === "success") {
+          const asked = replyOf(res.output).ask;
+          const answered = asked ? (await notesOf(dataDir, sample.sample)).filter((n) => n.kind === "asked" && n.job === body.job).length : 0;
+          if (asked && answered < STAND_IN_MAX) {
+            const next = generateRunId();
+            // In the work NOW, before this run lets go: the work is never
+            // done between the question and its answer.
+            if (extra?.startedBy) await recordCaused(dataDir, flow.name, { runId: next, startedBy: extra.startedBy });
+            await noteSample(dataDir, sample.sample, { kind: "asked", job: body.job, runId: res.runId, question: asked, answer: STAND_IN_ANSWER });
+            const job = body.job;
+            standIn = async () => {
+              const record = await readJobRecord(jobRoot(dataDir, job));
+              const input = await carryJobInputs(turnOf(record?.runs), { prompt: STAND_IN_ANSWER });
+              launchDetached(flow, { input, job, runId: next, ...(body.params ? { params: body.params } : {}) }, {
+                ...(extra?.actor ? { actor: extra.actor } : {}),
+                ...(principal ? { principal } : {}),
+                ...(extra?.startedBy ? { startedBy: extra.startedBy } : {}),
+                trial: controller.trial!,
+                ...(extra?.budgetJob ? { budgetJob: extra.budgetJob } : {}),
+              });
+            };
+            return;
+          }
+        }
         // What strut does about the end — a job turn's wake, decided before
         // its run.end goes out, which says so; a wake turn's end — then the
         // host hears it.
@@ -10817,11 +10985,14 @@ export async function createStrut<TServices = unknown>(
           ...(session ? { session } : {}),
           ...(body.branch ? { branch: body.branch } : {}),
           ...(onWrite ? { onWrite } : {}),
+          ...(sample ? { trial: true } : {}),
         });
         if (callback) postRunCallback(callback.url, flow.name, res, launchedAt, body.job, extra?.startedBy, wake);
       })
       .finally(() => {
         untrack();
+        // The stand-in's answer, once this run of the job has let go of it.
+        if (standIn) void standIn().catch((err) => console.error(`[replay] the stand-in's answer to job ${body.job} did not start:`, err));
         // After the wake is decided and the run let go: verified where the
         // run-end hook would have, and asked whether it was the last of its work.
         const due = detachedEnds.get(`${flow.name}/${runId}`);
@@ -10885,6 +11056,8 @@ export async function createStrut<TServices = unknown>(
           ...(run.principal ? { principal: run.principal } : {}),
           ...(run.callback ? { callback: { url: run.callback } } : {}),
           ...(run.jobCallback ? { jobCallback: { url: run.jobCallback } } : {}),
+          ...(run.trial ? { trial: run.trial } : {}),
+          ...(run.budgetJob ? { budgetJob: run.budgetJob } : {}),
           wake: run.wake,
         },
       ),
@@ -11106,10 +11279,15 @@ export async function createStrut<TServices = unknown>(
     return typeof session === "string" && session ? session : undefined;
   }
   if (launchCap) {
-    launchCap.launch = async ({ job, title, input, from, actor, principal, mcp, attachments, workflow: wanted, budgetUsd }) => {
+    launchCap.launch = async ({ job, title, input, from, actor, principal, mcp, attachments, workflow: wanted, budgetUsd, budgetJob }) => {
       // A trial starts no job (src/trials.ts): job/start and job/continue
       // answer that it was held before they get here; this is the backstop.
-      if (controllersByRunId.get(from)?.trial) throw new Error(`trial_held: run ${from} is a trial, and a trial starts no job`);
+      // A test's REPLAY starts its own jobs, and only those (plans/job-evals.md
+      // item 2): the job runs in the same replay — its trial, person, budget.
+      const trial = controllersByRunId.get(from)?.trial;
+      if (trial && !trial.sample) throw new Error(`trial_held: run ${from} is a trial, and a trial starts no job`);
+      if (trial?.sample && !job.startsWith(`${trial.sample.sample}-`)) throw new Error(`trial_held: run ${from} is a test's replay, and job "${job}" is not one of its own`);
+      if (!trial) budgetJob = undefined;
       const problem = idProblem(job);
       if (problem) throw new Error(`job "${job}" ${problem}`);
       // Which job-shaped workflow runs the turn (plans/builder-job.md §2):
@@ -11186,12 +11364,14 @@ export async function createStrut<TServices = unknown>(
         // The launching turn's caller, reachable from the job's agents too.
         ...(mcp?.length ? { mcp } : {}),
         ...(attachments?.length ? { attachments } : {}),
+        ...(trial ? { trial } : {}),
+        ...(budgetJob ? { budgetJob } : {}),
       });
       // The WORK (src/work.ts): the job is recorded under the turn that
       // started it NOW, before this returns and the turn can end — never
       // only when its detached run reaches `run.start`, which can come after
       // the turn's end has found a work of one run, done, and judged it.
-      if (verifier && startedBy) await recordCaused(dataDir, flow.name, { runId, startedBy }).catch((err) => console.error(`[work] ${flow.name}/${runId} was not recorded under the turn that started it:`, err));
+      if ((verifier || trial?.sample) && startedBy) await recordCaused(dataDir, flow.name, { runId, startedBy }).catch((err) => console.error(`[work] ${flow.name}/${runId} was not recorded under the turn that started it:`, err));
       return { runId, callback: !!url, workflow };
     };
     // Stop the job's run in flight (`job/cancel`): its live top-level run,
@@ -14122,6 +14302,7 @@ export async function createStrut<TServices = unknown>(
         ...(runOpts?.mcp?.length ? { mcp: runOpts.mcp } : {}),
         ...(controller.branch ? { branch: controller.branch } : {}),
         ...(controller.trial ? { trial: controller.trial } : {}),
+        ...(runOpts?.wakeAsked ? { wakeAsked: true } : {}),
       });
     } finally {
       untrack();
@@ -14515,6 +14696,8 @@ export async function createStrut<TServices = unknown>(
   // it is the Workers app's own now, in the app's SQLite, and nothing of it
   // was copied (plans/people-and-hosts.md §5, ruling 7).
   if (!(store instanceof MemoryRunStore)) void rm(join(dataDir, "support"), { recursive: true, force: true }).catch((err) => console.warn(`[support] ${join(dataDir, "support")} could not be removed: ${err instanceof Error ? err.message : String(err)}`));
+  // The test replays a restart left behind: nothing of them is still going.
+  void sweepReplays(replayCleanup).catch((err) => console.warn(`[replays] the boot sweep failed: ${err instanceof Error ? err.message : String(err)}`));
   // Withdrawals the wallet answered `pending` (on file from a past process
   // too) are read every minute until they settle or fail.
   withdrawals.start();
@@ -14575,6 +14758,8 @@ export async function createStrut<TServices = unknown>(
     people,
     claims,
     verifier,
+    replay,
+    clearReplays,
     listen,
     close,
     markCleanStop,

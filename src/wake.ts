@@ -50,7 +50,7 @@
 
 import { mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { isFirstParty, type Flow, type RunEvent, type StartedBy, type WakeMark } from "./core.js";
+import { isFirstParty, type Flow, type RunEvent, type RunTrial, type StartedBy, type WakeMark } from "./core.js";
 import { JOB_WORKFLOWS, withLock } from "./jobs.js";
 import { peerIdProblem } from "./peers.js";
 import { encodeId, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
@@ -339,6 +339,10 @@ export interface WakeLaunch {
   /** The Concept branch the conversation is on: its first turn's
    *  (src/branches.ts). Absent: main. */
   branch?: string;
+  /** A test's REPLAY (plans/job-evals.md item 2): the wake turn runs inside
+   *  it, as the turn that started the job did — its trial, its budget. */
+  trial?: RunTrial;
+  budgetJob?: string;
 }
 
 export interface WakeDeps {
@@ -495,6 +499,7 @@ export function createWakes(deps: WakeDeps): Wakes {
         ...(anchor.callback ? { callback: anchor.callback } : {}),
         ...(anchor.jobCallback ? { jobCallback: anchor.jobCallback } : {}),
         ...(branch ? { branch } : {}),
+        ...(launching?.trial?.sample ? { trial: launching.trial, ...(launching.budgetJob ? { budgetJob: launching.budgetJob } : {}) } : {}),
         wake: wakeMarkOf(ends),
       });
       f.turn = { workflow: flow.name, runId, ends };

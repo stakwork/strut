@@ -96,7 +96,9 @@ export async function clearTestPeople(people: readonly string[], deps: CleanupDe
 
 /** The runs `people` launched, under every run-store key (`keys`): each
  *  one's record, and its files beside it — artifacts, their index, its git
- *  worktree, its causes and its parked state. A run still going is
+ *  worktree, its causes and its parked state. `keepArtifacts`: a test's
+ *  replay keeps `artifacts/<runId>/` and their index, so its pair can be
+ *  judged again (plans/job-evals.md item 5). A run still going is
  *  cancelled and refused this time (`StillRunning`, a 409): the DELETE is
  *  sent again once it ended. */
 export function runsOf(deps: {
@@ -106,6 +108,7 @@ export function runsOf(deps: {
   /** A live run's controller, to cancel it. */
   live: (workflow: string, runId: string) => { cancel(): void } | undefined;
   unpark: (workflow: string, runId: string) => Promise<void>;
+  keepArtifacts?: boolean;
 }): StoreClear {
   return async (people) => {
     const who = new Set(people);
@@ -124,7 +127,8 @@ export function runsOf(deps: {
         }
         await deps.store.deleteRun(key, runId);
         await deps.unpark(key, runId).catch(() => undefined);
-        for (const path of [join(deps.dataDir, "artifacts", runId), join(deps.dataDir, "artifacts-index", `${runId}.jsonl`), join(deps.dataDir, "worktrees", runId), join(deps.dataDir, "works", `${encodeURIComponent(runId)}.jsonl`)]) {
+        const artifacts = deps.keepArtifacts ? [] : [join(deps.dataDir, "artifacts", runId), join(deps.dataDir, "artifacts-index", `${runId}.jsonl`)];
+        for (const path of [...artifacts, join(deps.dataDir, "worktrees", runId), join(deps.dataDir, "works", `${encodeURIComponent(runId)}.jsonl`)]) {
           await rm(path, { recursive: true, force: true });
         }
         n++;
@@ -166,8 +170,10 @@ export function appStateOf(deps: { dataDir: string; apps: () => Promise<string[]
 
 /** Graph nodes and edges `people` created: what was recorded as it was
  *  written (`recorded`, src/graph/written.ts — on both engines, whatever the
- *  type), the nodes that carry `created_by` them (where it is kept), their
- *  Person nodes and the runs projected for them (`StrutRun.actor`). Nodes
+ *  type — and, for a test's replay, whatever its runs created, src/sample.ts),
+ *  the nodes that carry `created_by` them (where it is kept), their Person
+ *  nodes, the runs and proposals projected for them (`StrutRun.actor`,
+ *  `StrutProposal.proposed_by`). Nodes
  *  are erased with their edges; recorded edges are deleted. */
 export function graphOf(graph: GraphBackend, o: { erased?: (ref_id: string) => Promise<unknown>; recorded?: (people: readonly string[]) => Promise<Array<{ kind: "node" | "edge"; ref_id: string; namespace?: string }>> } = {}): StoreClear {
   return async (people) => {
@@ -186,6 +192,7 @@ export function graphOf(graph: GraphBackend, o: { erased?: (ref_id: string) => P
     add(await graph.query(`MATCH ${any} WHERE n.created_by IN $people RETURN n.ref_id AS id, n.namespace AS ns`, { people: list }));
     add(await graph.query(`MATCH ${d.node("n", PERSON_TYPE)} WHERE n.actor IN $people RETURN n.ref_id AS id, n.namespace AS ns`, { people: list }).catch(() => []));
     add(await graph.query(`MATCH ${d.node("n", "StrutRun")} WHERE n.actor IN $people RETURN n.ref_id AS id, n.namespace AS ns`, { people: list }).catch(() => []));
+    add(await graph.query(`MATCH ${d.node("n", "StrutProposal")} WHERE n.proposed_by IN $people RETURN n.ref_id AS id, n.namespace AS ns`, { people: list }).catch(() => []));
     let n = 0;
     // The edges first: one between two nodes that stay goes only this way.
     for (const ref of edges) {

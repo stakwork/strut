@@ -3,6 +3,9 @@ import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import editNode from "../graph/edit-node.js";
 import { graphCtx } from "../graph/_shared.js";
+import { randomUUID } from "node:crypto";
+import type { OwnPagesChange, TrialsCapability } from "../../../trials.js";
+import { launchOnce, requireJobLaunch } from "../job/_shared.js";
 import { isAdminPage, proposerOf, requireAdminPage, requireTree, requireTrials } from "./_shared.js";
 
 /**
@@ -18,6 +21,12 @@ import { isAdminPage, proposerOf, requireAdminPage, requireTree, requireTrials }
  * (or skipped, saying why). Restricted to an admin's Knowledge screen or an
  * accepted admin proposal (`ctx.proposal`); never called directly by a job
  * or inside a trial.
+ *
+ * A job's call (an `Experiment`, plans/job-evals.md item 6) is the person's
+ * Use it card: never offered while the test still runs. A page strut ships,
+ * on a server that cannot write it, is changed by a pull request to strut's
+ * repository: accepting starts a job that opens it with the files as the
+ * test left them.
  */
 export default defineStep({
   type: "knowledge/use",
@@ -26,7 +35,8 @@ export default defineStep({
   description:
     "Put a wording on main. `test`: apply a test's other wording (or all multi-Concept changes) (knowledge/test made the test). Ordinary Concepts land at once: { ok, landed }. Concepts whose text comes from git become proposals into their writable checkouts ({ ok, proposed }), or the whole call is refused before any write where any git-sourced Concept lacks one. " +
     "`ref_id` with `docs` and/or `description`: a Concept's text as a person wrote it, whole, in place — graph/edit-node's change and answer (a page from git becomes a proposal, or is skipped, and the answer's note says so). " +
-    "Only strut's own admin page or an accepted admin proposal may call it.",
+    "Strut's own pages, where this server cannot write them, become a job that opens a pull request with the changed files ({ ok, pullRequest: { job } }). " +
+    "Only strut's own admin page or an accepted admin proposal may call it; a job's call is a card the person accepts, offered only once every pair of the test is judged.",
   input: z.object({
     test: z.string().optional().describe("The test, by id."),
     ref_id: z.string().optional().describe("Instead of a test: the Concept to write, by ref_id."),
@@ -34,6 +44,12 @@ export default defineStep({
     description: z.string().optional().describe("With ref_id: its one line."),
   }),
   output: z.any(),
+  // No card while the test runs: Use it waits for its last pair.
+  async answerGated(cfg, ctx: StepContext) {
+    const trials = (ctx?.services as { trials?: Pick<TrialsCapability, "running"> } | undefined)?.trials;
+    if (cfg.test && trials?.running?.(cfg.test)) return `knowledge/use: test ${cfg.test} is still running; Use it is offered once every pair is judged`;
+    return undefined;
+  },
   async run(cfg, ctx: StepContext) {
     if (ctx?.trial) throw new Error("knowledge/use is refused inside a trial");
     if (!isAdminPage(ctx) && !ctx?.proposal) requireAdminPage(ctx, "knowledge/use");
@@ -41,9 +57,24 @@ export default defineStep({
     if (!cfg.test) throw new Error("knowledge/use: name a `test`, or a Concept's `ref_id` with its `docs` or `description`");
     const r = await requireTrials(ctx, "knowledge/use").use({ test: cfg.test, ...(ctx.actor ? { by: ctx.actor } : {}), proposer: proposerOf(ctx) });
     if (!("ok" in r)) throw new Error(r.error);
-    return r;
+    if (!r.pullRequest) return r;
+    const { pullRequest, ...rest } = r;
+    return { ...rest, pullRequest: await openPullRequest(cfg.test, pullRequest, ctx) };
   },
 });
+
+/** Strut's own pages, changed by a job that opens a pull request with their files. */
+async function openPullRequest(test: string, change: OwnPagesChange, ctx: StepContext): Promise<{ job: string; repository: string; files: string[] }> {
+  const url = /^https?:\/\//.test(change.repository) ? change.repository : `https://${change.repository}`;
+  const files = change.files.map((f) => (f.text === null ? `- remove \`${f.path}\`` : `- \`${f.path}\`, whole:\n\n\`\`\`\`markdown\n${f.text.trimEnd()}\n\`\`\`\``)).join("\n\n");
+  const prompt =
+    `Open a pull request to ${url} against its default branch that changes these files, exactly as given, and nothing else. ` +
+    `They are pages of strut's own that won test ${test} on this server; this server cannot write them itself. ` +
+    `Title it "Pages from test ${test}" and say in its body that the test chose this wording.\n\n${files}`;
+  const job = randomUUID();
+  await launchOnce(ctx, requireJobLaunch(ctx.services), { job, title: `Pages from test ${test}`, workflow: "job", input: { prompt, repos: [url] } });
+  return { job, repository: url, files: change.files.map((f) => f.path) };
+}
 
 /** The page's text as a person wrote it, as one graph/edit-node change: the
  *  docs it had replaced whole (an `edits` entry, as a page with docs takes

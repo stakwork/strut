@@ -12,6 +12,49 @@ export interface Case {
   id?: string;
   workflow: string;
   input: Record<string, unknown>;
+  /** A case made from a past job: passed back as it came, so the case stays that job's. */
+  source?: CaseSource;
+}
+
+/** Where a past job's case came from (src/claims-schemas.ts `caseSourceSchema`). */
+export interface CaseSource {
+  job: string;
+  cut: string;
+  repos: Array<{ url: string; commit: string }>;
+  marks: string[];
+  original: { costUsd?: number; ms?: number; deliverables: string[] };
+}
+
+/** A job as `job/list` lists it, for the past-job picker. */
+export interface PastJob {
+  job: string;
+  title?: string;
+  whose?: string;
+  usedAt?: string;
+}
+
+/** The jobs to pick a past job from: the viewer's own first, each group as listed (newest-used first). */
+export function pastJobsOf(jobs: readonly PastJob[]): PastJob[] {
+  const trial = (j: PastJob) => j.job.startsWith("trial-");
+  const mine = jobs.filter((j) => !trial(j) && j.whose === "yours");
+  return [...mine, ...jobs.filter((j) => !trial(j) && j.whose !== "yours")];
+}
+
+/** A past job in the picker: its title, and whose when it is not the viewer's. */
+export function pastJobLabel(j: PastJob): string {
+  const name = j.title?.trim() || j.job;
+  return j.whose && j.whose !== "yours" ? `${name} (${j.whose})` : name;
+}
+
+/** What happened the first time, under a past job's case: "First time: 14 min · $1.20 · 2 deliverables". */
+export function firstTimeWords(source: Pick<CaseSource, "original">): string {
+  const o = source.original;
+  const parts = [
+    ...(typeof o.ms === "number" ? [durationWords(o.ms)] : []),
+    ...(typeof o.costUsd === "number" ? [costWords(o.costUsd)] : []),
+    ...(o.deliverables.length ? [o.deliverables.length === 1 ? "1 deliverable" : `${o.deliverables.length} deliverables`] : []),
+  ];
+  return parts.length ? `First time: ${parts.join(" · ")}` : "";
 }
 
 /** One verdict: a run the check's judge read. */
@@ -57,6 +100,49 @@ export interface PageTest {
   live: boolean;
   /** The wording the test tried (the other is what it was tried against): `page` once it was used. */
   tried?: Side;
+  /** A test of past jobs: its replays judged in pairs, a row per case. */
+  pairs?: PairsView;
+}
+
+/** A replay's deliverable, as the judge saw it. */
+export interface Deliverable {
+  text?: string;
+  artifacts: Array<{ title?: string; kind?: string; path?: string; url?: string; app?: string }>;
+  held: Array<{ kind: "push" | "pull-request"; branch?: string; title?: string; message?: string }>;
+  notes: Array<{ kind: "asked" | "proposal"; question?: string; title?: string; answer: string }>;
+}
+
+/** The change's tally over some pairs: `base` is the page before, `change` after. */
+export interface PairTally {
+  wins: number;
+  losses: number;
+  same: number;
+  contaminated: number;
+  p?: number;
+  median: { costUsd: { base?: number; change?: number }; ms: { base?: number; change?: number } };
+}
+
+export interface PairVerdict {
+  pair: number;
+  better: "base" | "change" | "same";
+  reasons: [string, string];
+  contaminated?: "base" | "change" | "both";
+  cost: { base: number; change: number };
+  ms: { base: number; change: number };
+  deliverables: { base: Deliverable; change: Deliverable };
+}
+
+export interface PairsView {
+  cases: Array<{ case: string; request?: string; tally: PairTally; pairs: PairVerdict[] }>;
+  overall: PairTally;
+  waiting: number;
+}
+
+/** One side's median time and cost: "14 min · $0.66", or "—". */
+export function medianWords(t: PairTally, side: "base" | "change"): string {
+  const ms = t.median.ms[side];
+  const cost = t.median.costUsd[side];
+  return ms === undefined && cost === undefined ? "—" : [ms !== undefined ? durationWords(ms) : "", cost !== undefined ? costWords(cost) : ""].filter(Boolean).join(" · ");
 }
 
 export interface Batch {

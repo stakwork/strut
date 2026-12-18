@@ -65,6 +65,7 @@ import { isStrutType, THING_TYPE, typeValue } from "./strut-schemas.js";
 import { readConceptTreeVersion, readConceptVersion } from "./concept-version.js";
 import { claimCountOf, type ClaimCount } from "./claim-stats.js";
 import type { WorkSubject } from "../work.js";
+import { caseSourceSchema, type CaseSource } from "../claims-schemas.js";
 
 export { COMPARE_ALPHA, claimCountOf, clopperPearsonLow, compareClaimStats, fisherExactTwoSided, type ClaimCount, type CompareOutcome } from "./claim-stats.js";
 
@@ -194,9 +195,10 @@ export function canonicalParams(params?: Record<string, unknown>): string | unde
  *  the hash matches `testCaseId(workflow, input)` identically.
  *  The same case is ONE node however many claims it tests, and writing it
  *  again writes nothing. Lowercase hex, as a node key needs. */
-export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>): string {
+export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>, job?: string): string {
   const p = canonicalParams(params);
-  const payload = p !== undefined ? `${workflow}\n${canonical(input)}\n${p}` : `${workflow}\n${canonical(input)}`;
+  // A case made from a past job is that job's: the same message from two jobs is two cases, each with its own cut and marks.
+  const payload = (p !== undefined ? `${workflow}\n${canonical(input)}\n${p}` : `${workflow}\n${canonical(input)}`) + (job ? `\njob:${job}` : "");
   return createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 24);
 }
 
@@ -494,6 +496,8 @@ export interface TestCaseRow {
   workflow: string;
   input: Record<string, unknown>;
   params?: Record<string, unknown>;
+  /** A case made from a past job (src/job-case.ts): where it came from. */
+  source?: CaseSource;
   created_at: number;
 }
 
@@ -787,7 +791,7 @@ const CHECK_FIELDS = [
   "ref_id", "id", "name", "description", "step_type", "step_config", "run_when", "policy", "freshness_days",
   "sample_rate", "publisher", "created_at", "retired_at", "namespace",
 ] as const;
-const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "created_at"] as const;
+const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_source", "created_at"] as const;
 const EVIDENCE_FIELDS = [
   "ref_id", "id", "name", "description", "content", "evidence_mode", "evidence_status", "observed_at", "created_at",
 ] as const;
@@ -1577,6 +1581,15 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
       // Ignore malformed legacy params.
     }
   }
+  let source: CaseSource | undefined;
+  if (typeof t["case_source"] === "string" && t["case_source"]) {
+    try {
+      const parsed = caseSourceSchema.safeParse(JSON.parse(t["case_source"]));
+      if (parsed.success) source = parsed.data;
+    } catch {
+      // A source that does not parse is none: the case still runs, without a clean room.
+    }
+  }
   const name = typeof t["name"] === "string" && t["name"].trim() ? (t["name"] as string) : undefined;
   return {
     ref_id: String(t["ref_id"]),
@@ -1585,6 +1598,7 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
     workflow: t["case_workflow"],
     input: input as Record<string, unknown>,
     ...(params ? { params } : {}),
+    ...(source ? { source } : {}),
     created_at: typeof t["created_at"] === "number" ? (t["created_at"] as number) : 0,
   };
 }

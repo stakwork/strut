@@ -37,6 +37,7 @@ import { bindGraph } from "./graph-writes.js";
 import { bindNodeFiles } from "./node-files.js";
 import { bindBranch, branchOfServices, type BranchesCapability } from "./branches.js";
 import { withEval } from "./graph/scope.js";
+import { sampleView } from "./sample.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { outputTooBig } from "./output-cap.js";
 import { guardEscapes } from "./escaped-errors.js";
@@ -582,6 +583,14 @@ function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, 
   }
   return out as TServices;
 }
+/** A test's REPLAY (`RunTrial.sample`, src/sample.ts) sees the box as it
+ *  was at the scope's cut, plus its own work: its `jobs`, `authoring`, `apps`
+ *  and `conversations` hide the rest (`hidden`). Inherited with the trial,
+ *  so every run it starts is in the same room. The consumer's bag is never
+ *  mutated. Git holds itself, from `ctx.trial.sample`. */
+function bindSample<TServices>(services: TServices, trial: RunTrial | undefined, at: { job?: string; runId: string }): TServices {
+  return trial?.sample ? sampleView(services, trial.sample, at) : services;
+}
 /** `ctx.park` for one run: a `ParkedError` when something here can wake
  *  the run, else an ordinary error that fails the step. */
 function parkFor(refusal: (on: string) => string | undefined): (on: string) => never {
@@ -748,7 +757,7 @@ async function executeRun<TServices = unknown>(
     },
   });
   const { services, reporter: graphReports } = bindGraph(
-    bindNodeFiles(bindTrial(bindBranch(
+    bindNodeFiles(bindSample(bindTrial(bindBranch(
       bindApp(
         bindPeer(
           bindHost(bindPublic(bindAuthoring(bindProgram(bindPrincipal((opts?.services ?? ({} as TServices)) as TServices, opts?.principal, budgetJob), box?.start), callerOf(opts)), opts?.origin, opts?.credit ?? runId), opts?.origin, opts?.host),
@@ -762,7 +771,7 @@ async function executeRun<TServices = unknown>(
         opts?.continues,
       ),
       branch,
-    ), opts?.trial, opts?.job), runId),
+    ), opts?.trial, opts?.job), opts?.trial, { ...(opts?.job ? { job: opts.job } : {}), runId }), runId),
     {
       runId,
       ...(opts?.job ? { job: opts.job } : {}),

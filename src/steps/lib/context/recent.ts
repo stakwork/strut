@@ -146,6 +146,19 @@ const kept = new WeakMap<object, Map<string, { at: number; items: RecentItem[] }
  *  that comes while one runs waits on it, and starts no other. */
 const going = new WeakMap<object, Map<string, Promise<RecentItem[] | undefined>>>();
 
+/** A test's replay cleared (src/replay-cleanup.ts): what its steps
+ *  answered goes from this server's memory. How many entries went. */
+export function forgetRecentOf(registry: object, sample: string): number {
+  const m = kept.get(registry);
+  let n = 0;
+  for (const k of [...(m?.keys() ?? [])]) {
+    if (k.split("\n")[1] !== sample) continue;
+    m!.delete(k);
+    n++;
+  }
+  return n;
+}
+
 const perServer = <V>(m: WeakMap<object, Map<string, V>>, registry: object): Map<string, V> => {
   const found = m.get(registry);
   if (found) return found;
@@ -161,7 +174,10 @@ async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabil
   if (!registry) return undefined;
   const memo = perServer(kept, registry);
   const runs = perServer(going, registry);
-  const key = `${ctx.actor ?? ""}\n${step}`;
+  // A test's replay reads through its clean room (src/sample.ts): its own
+  // key, so it never gets a list kept for the person unfiltered, nor
+  // another replay's.
+  const key = `${ctx.actor ?? ""}\n${ctx.trial?.sample?.sample ?? ""}\n${step}`;
   const hit = memo.get(key);
   if (hit && Date.now() - hit.at < RECENT.keepMs) return hit.items;
   let running = runs.get(key);

@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { withoutSealed } from "./ledger.js";
 import { coerceJsonArg, foldAccessedNodes, withAccessedNodes, withUsage, type AccessedNode, type ModelUsage, type AnyStepDef, type Flow, type McpServer, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepRegistry } from "./core.js";
 import { buildRunView, type RunViewOptions } from "./run-view.js";
-import { claimsBlockOf, flowFromYaml, workflowDisabled, type WorkflowMetadata, type WorkspaceStore } from "./workspace.js";
+import { claimsBlockOf, flowFromYaml, versionLabelOrder, workflowDisabled, type WorkflowMetadata, type WorkspaceStore } from "./workspace.js";
 import type { RunStore } from "./store.js";
 import { countUsage, generateRunId, localRuns, stepRunKey, stepTypeOfRunKey } from "./store.js";
 import { runWorkflow, type RunCaller } from "./runner.js";
@@ -579,6 +579,12 @@ export interface AuthoringCapability {
    *  run first. Strut's own seeds and disabled ones are left out. */
   recentWorkflows(actor: string | undefined, limit: number): Promise<RecentWorkflow[]>;
   getWorkflow(name: string, version?: string): Promise<unknown>;
+  /** A workflow's FIRST version: when it was published and by whom — what
+   *  a replay's clean room dates it by (src/sample.ts). Null: no such workflow. */
+  workflowBorn?(name: string): Promise<{ at?: string; actor?: string } | null>;
+  /** A run's start and the replay that ran it (`trial.sample`), for the
+   *  clean room's run reads (src/sample.ts). Null: no such run. */
+  runStamp?(name: string, runId: string): Promise<{ startedAt?: string; sample?: string } | null>;
   /** Static check of workflow YAML WITHOUT publishing — the chat builder's
    *  `validate_workflow`, for in-run authors (`meta/validate-workflow`). */
   validateWorkflow(yaml: string, name?: string): Promise<ValidationResult>;
@@ -965,6 +971,20 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
 
     async getWorkflow(name, version) {
       return readWorkflow(workspace, name, version);
+    },
+
+    async workflowBorn(name) {
+      const meta = await workspace.getWorkflowMetadata(name).catch(() => null);
+      if (!meta) return null;
+      const first = Object.keys(meta.versions).sort(versionLabelOrder)[0];
+      const v = first ? meta.versions[first] : undefined;
+      return { ...(v?.createdAt ? { at: v.createdAt } : {}), ...(v?.actor ? { actor: v.actor } : {}) };
+    },
+
+    async runStamp(name, runId) {
+      const s = await store.getRunSummary(name, runId).catch(() => null);
+      if (!s) return null;
+      return { ...(s.startedAt ? { startedAt: s.startedAt } : {}), ...(s.trial?.sample ? { sample: s.trial.sample.sample } : {}) };
     },
 
     async validateWorkflow(yaml, name) {

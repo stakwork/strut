@@ -21,11 +21,11 @@
 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { StepContext } from "../../../core.js";
-import { SANDBOX_CACHE_DIR, withLock } from "../../../jobs.js";
+import { SANDBOX_CACHE_DIR, jobRoot, withLock } from "../../../jobs.js";
 import { gitLocalOf, gitTokens, gitVia, machineLoginOf, shellCapability, type HttpCapability, type SecretsCapability, type ShellCapability, type ShellResult, type StrutCapabilities } from "../../../capabilities.js";
 import { tokenHost } from "../../../git-hosts.js";
 
@@ -426,4 +426,24 @@ export const SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 export function sha256(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+/** A test's replay (`ctx.trial.sample`, src/sample.ts): its pushes and pull
+ *  requests are held, never sent. */
+export const SAMPLE_HELD = "held: this run is a test's replay, so nothing leaves for the repository";
+
+/**
+ * Record what a held `git/push` or `git/pull-request` would have sent: a
+ * JSON file under `held/` in the run's job directory (or, with no job, its
+ * own artifact directory), so the replay's deliverable carries it. Returns
+ * the file's path.
+ */
+export async function recordHeld(ctx: GitCtx, kind: "push" | "pull-request", what: Record<string, unknown>): Promise<string> {
+  const artifacts = (ctx.services as Partial<StrutCapabilities> | undefined)?.artifacts;
+  const root = ctx.job ? jobRoot(dataDirOf(ctx), ctx.job) : artifacts ? await artifacts.dir(ctx.runId) : join(dataDirOf(ctx), "held", ctx.runId);
+  const dir = join(root, "held");
+  await mkdir(dir, { recursive: true });
+  const file = join(dir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${kind}.json`);
+  await writeFile(file, `${JSON.stringify({ kind, at: new Date().toISOString(), ...what }, null, 2)}\n`);
+  return file;
 }

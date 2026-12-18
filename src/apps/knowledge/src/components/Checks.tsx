@@ -7,7 +7,7 @@
 // the page; a member reads.
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check as CheckIcon, Loader2, Minus, Pencil, Play, Plus, X } from "lucide-react";
+import { AlertTriangle, Check as CheckIcon, History, Loader2, Minus, Pencil, Play, Plus, X } from "lucide-react";
 import { foldDiffLines, lineDiff, useStrutClient } from "@strut/kit";
 import { readableText } from "strut/views";
 import { Button } from "@/components/ui/button";
@@ -17,8 +17,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useChecks } from "../lib/read";
 import {
-  allSamples, askOf, capped, caseFor, caseLabel, countedOn, drawnOf, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor,
-  type Check, type ChecksView, type PageTest, type Sample,
+  allSamples, askOf, capped, caseFor, caseLabel, costWords, countedOn, durationWords, medianWords, drawnOf, firstTimeWords, heldOf, messageOf, outcomeOf, pastJobLabel, pastJobsOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor,
+  type Check, type ChecksView, type PageTest, type PairsView, type Deliverable, type PastJob, type Sample,
 } from "../lib/checks";
 import { CLAIM_STATUS, byStatus, claimsUnavailable, evidenceLine } from "../lib/learning";
 import { SectionLabel } from "./bits";
@@ -198,6 +198,7 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
   // What a person said about it, when that is the newest word on it (a judge's verdict names nobody).
   const said = check.latest?.mode === "asserted" && check.latest.by ? evidenceLine(check.latest) : null;
   const setCases = (cases: Check["cases"]) => acts.act(async () => void (await client.run("knowledge/cases", { claim: check.id, cases })));
+  const addJob = (job: string) => acts.act(async () => void (await client.run("knowledge/cases", { claim: check.id, fromJob: job })));
   const caseOf = () => caseFor(check, message, known ?? flow, view.concept, others);
   const add = () => {
     const c = caseOf();
@@ -247,7 +248,8 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
           const spent = spendOf(ran);
           return (
             <li key={c.id ?? k} className="flex items-center gap-2" data-testid="check-case">
-              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={readableText(caseLabel(c))}>
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={c.source ? `${readableText(caseLabel(c))}\n${firstTimeWords(c.source)}` : readableText(caseLabel(c))}>
+                {c.source && <History className="mr-1 inline size-3 align-[-2px]" aria-label="From a past job" />}
                 {readableText(caseLabel(c))}
               </span>
               {(ran.length > 0 || !missed) && <Dots samples={ran} at={`${at}:${c.id ?? k}`} picked={acts.picked} onPick={acts.onPick} />}
@@ -286,11 +288,121 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
               <Plus />
               Add message
             </Button>
+            <PastJobPicker busy={acts.busy} onPick={addJob} />
           </li>
         )}
       </ul>
       {acts.picked?.at.startsWith(at) && <SamplePanel sample={acts.picked.sample} admin={acts.admin} />}
+      {test.pairs && <PairRows pairs={test.pairs} />}
     </li>
+  );
+}
+
+/** What one deliverable came to, in a few lines. */
+function DeliverableLines({ d }: { d: Deliverable }) {
+  return (
+    <div className="space-y-0.5 text-xs">
+      {d.artifacts.map((a, i) => (
+        <p key={i} className="truncate">
+          {a.title ?? a.path ?? a.url ?? a.app ?? "Untitled"}
+          {a.kind && <span className="text-muted-foreground"> · {a.kind}</span>}
+        </p>
+      ))}
+      {d.held.map((h, i) => (
+        <p key={`h${i}`} className="truncate">
+          {h.kind === "pull-request" ? `Pull request: ${h.title ?? h.branch ?? ""}` : `Push to ${h.branch ?? "a branch"}`}
+        </p>
+      ))}
+      {!d.artifacts.length && !d.held.length && <p className="line-clamp-3 text-muted-foreground">{d.text || "Nothing delivered"}</p>}
+    </div>
+  );
+}
+
+/** A test of past jobs: a row per case, each pair's deliverables and the judge's reasons. */
+function PairRows({ pairs }: { pairs: PairsView }) {
+  const words = (t: PairsView["overall"]) => [`won ${t.wins}`, `lost ${t.losses}`, `same ${t.same}`, ...(t.p !== undefined ? [`p ${t.p < 0.001 ? "< 0.001" : t.p.toFixed(3)}`] : [])].join(" · ");
+  return (
+    <div className="space-y-2 border-t pt-2" data-testid="test-pairs">
+      <p className="text-xs">
+        <span className="font-medium">After, against before:</span> <span className="tabular-nums">{words(pairs.overall)}</span>
+        {pairs.waiting > 0 && <span className="text-muted-foreground"> · {pairs.waiting} waiting</span>}
+      </p>
+      <ul className="space-y-2">
+        {pairs.cases.map((c) => (
+          <li key={c.case} className="rounded border p-2" data-testid="test-pair-case">
+            <p className="line-clamp-2 text-xs">{c.request ?? c.case}</p>
+            <p className="text-xs tabular-nums text-muted-foreground">
+              {words(c.tally)} · before {medianWords(c.tally, "base")} · after {medianWords(c.tally, "change")}
+            </p>
+            {c.pairs.map((p) => (
+              <details key={p.pair} className="mt-1">
+                <summary className="cursor-pointer text-xs">
+                  Pair {p.pair + 1}: {p.contaminated ? "not judged" : p.better === "change" ? "after is better" : p.better === "base" ? "before is better" : "same"}
+                </summary>
+                <div className="mt-1 grid grid-cols-2 gap-2">
+                  {(["base", "change"] as const).map((side) => (
+                    <div key={side} className="space-y-1">
+                      <p className="text-[11px] font-medium text-muted-foreground">
+                        {side === "base" ? "Before" : "After"} · <span className="tabular-nums">{durationWords(p.ms[side])} · {costWords(p.cost[side])}</span>
+                      </p>
+                      <DeliverableLines d={p.deliverables[side]} />
+                    </div>
+                  ))}
+                </div>
+                {!p.contaminated &&
+                  p.reasons.filter(Boolean).map((r, i) => (
+                    <p key={i} className="mt-1 text-xs text-muted-foreground">
+                      {r}
+                    </p>
+                  ))}
+              </details>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** "Add a past job": a job picker, the viewer's own jobs first. Its first message becomes a case. */
+function PastJobPicker({ busy, onPick }: { busy: boolean; onPick: (job: string) => void }) {
+  const client = useStrutClient();
+  const [open, setOpen] = useState(false);
+  const jobs = useQuery({
+    queryKey: ["past-jobs"],
+    enabled: open,
+    queryFn: async () => pastJobsOf(((await client.run("job/list", { limit: 100 })) as { jobs?: PastJob[] }).jobs ?? []),
+  });
+  if (!open)
+    return (
+      <Button size="sm" variant="ghost" className="h-7" disabled={busy} onClick={() => setOpen(true)} data-testid="check-add-job">
+        <History />
+        Add a past job
+      </Button>
+    );
+  return (
+    <select
+      autoFocus
+      aria-label="A past job"
+      className="h-7 max-w-56 rounded-md border bg-background px-1 text-xs"
+      disabled={busy || jobs.isLoading}
+      defaultValue=""
+      onChange={(e) => {
+        if (e.target.value) onPick(e.target.value);
+        setOpen(false);
+      }}
+      onBlur={() => setOpen(false)}
+      data-testid="check-job-picker"
+    >
+      <option value="" disabled>
+        {jobs.isLoading ? "Loading…" : jobs.data?.length ? "Pick a job" : "No jobs yet"}
+      </option>
+      {(jobs.data ?? []).map((j) => (
+        <option key={j.job} value={j.job}>
+          {pastJobLabel(j)}
+        </option>
+      ))}
+    </select>
   );
 }
 

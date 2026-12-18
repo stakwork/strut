@@ -1015,6 +1015,10 @@ export interface JobLaunch {
    *  launches (`job/start`, `job/continue` naming one): the person's word,
    *  passed on by their conversation. Absent: the record's stands. */
   budgetUsd?: number;
+  /** The job whose budget the launching run spends (`ctx.budgetJob`): in a
+   *  test's replay, the test's, so the jobs a replay starts spend it too
+   *  (plans/job-evals.md item 2). Honoured only from a replay. */
+  budgetJob?: string;
 }
 
 /** What `JobsCapability.cancel` takes (`job/cancel`). */

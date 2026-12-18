@@ -592,13 +592,18 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     // proposal the person accepts (2026-11-25: changing a page is the
     // assistant's to do when asked, and a job records a new kind); never
     // the claims' writers, the tender's read, or the dream's own steps.
+    // A job also holds an Experiment's steps (plans/job-evals.md item 6; the
+    // 2026-12-03 ruling, plans/experiments.md question 1): the test steps
+    // refuse a job with no budget, and knowledge/use is the person's card.
     const PAGE_TOOLS = ["knowledge/edit-page", "knowledge/add-page"];
+    const EXPERIMENT_TOOLS = ["knowledge/checks", "knowledge/cases", "knowledge/test", "knowledge/sample", "knowledge/use"];
+    const BUDGETED = new Set(["knowledge/checks", "knowledge/cases", "knowledge/test", "knowledge/sample"]);
     for (const seed of ["job", "orchestrator", "builder"]) {
       const text = await readFile(new URL(`../workflows/${seed}.yaml`, import.meta.url), "utf-8");
       const { tools, approve = [] } = (yaml.load(text) as { params: { tools: string[]; approve?: string[] } }).params;
       const held = tools.filter((t) => t.startsWith("knowledge/") || t.startsWith("dream/"));
-      assert.deepEqual(held, seed === "builder" ? [] : PAGE_TOOLS, `${seed}: the two page steps, never the Knowledge door`);
-      for (const t of held) assert.ok(approve.includes(t), `${seed} asks the person before ${t}`);
+      assert.deepEqual(held, seed === "builder" ? [] : seed === "job" ? [...PAGE_TOOLS, ...EXPERIMENT_TOOLS] : PAGE_TOOLS, `${seed}: the page steps and an Experiment's, never the claims' writers or the dream's`);
+      for (const t of held) if (!BUDGETED.has(t)) assert.ok(approve.includes(t), `${seed} asks the person before ${t}`);
     }
   });
 });

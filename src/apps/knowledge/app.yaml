@@ -30,6 +30,7 @@ grants:
     - graph/graph-neighbors
     - graph/graph-search
     - history/read
+    - job/list
     - knowledge/claims
     - knowledge/checks
     - knowledge/add-check

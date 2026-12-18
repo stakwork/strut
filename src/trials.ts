@@ -44,7 +44,10 @@ import type { CheckSpecInput, ClaimsAuthoring } from "./claims-authoring.js";
 import { caseSchema, type Case, type PageClaim } from "./claims-schemas.js";
 import { renderConceptPage } from "./concept-seed.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
-import type { RunResult, RunTrial, StepContext } from "./core.js";
+import type { RunResult, RunTrial, SampleScope, StepContext } from "./core.js";
+import { leaksIn } from "./sample.js";
+import type { Replay } from "./replay.js";
+import { requestText, spentOf, type PairJudge, type PairsView } from "./pair-judge.js";
 import { bootEnv } from "./env.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef } from "./graph/claims.js";
@@ -150,6 +153,8 @@ export interface TestView {
   page: TestSide;
   /** The other wording (or changed tree). */
   change: TestSide;
+  /** A test of cases made from past jobs: its replays judged in pairs, a row per case (src/pair-judge.ts). */
+  pairs?: PairsView;
   /** One of the two is live now (or chained off unmodified main), so it can be run again and the other used. */
   live: boolean;
   /** Which side is the wording the test tried, the other being what it was
@@ -226,11 +231,81 @@ interface TestRecord {
 type Fail = { error: string };
 
 /** One sample to run: the case, the claims that judge it, optional branch and routing-miss `root`. */
+/** Two judge calls per pair (each order), at about this much each: a
+ *  guess, since no judge has run before the test (plans/job-evals.md item 6). */
+export const JUDGE_CALL_USD = 0.05;
+export const JUDGE_CALL_MS = 60_000;
+
+/** What a test would cost and take, before it starts (`test { estimate }`). */
+export interface TestEstimate {
+  replays: number;
+  /** Pairs the judge compares: a case made from a past job, per side. */
+  pairs: number;
+  /** Each replay at its original's cost, plus two judge calls a pair. */
+  costUsd: number;
+  /** The replays in waves of `CONCURRENCY` (each wave as long as its longest), then the last pair's judge. */
+  ms: number;
+  /** Replays whose case has no original's cost and time (a written case, not a past job's): counted as nothing. */
+  unknown: number;
+  cases: Array<{ case: string; request: string; replays: number; costUsd?: number; ms?: number }>;
+}
+
+/** Pure: a test's estimate from the samples it would run, in their order. */
+export function estimateTest(samples: ReadonlyArray<{ case: string; request: string; side?: "base" | "change"; costUsd?: number; ms?: number; paired?: boolean }>, waves = CONCURRENCY): TestEstimate {
+  const cases = new Map<string, TestEstimate["cases"][number] & { base: number; change: number; paired: boolean }>();
+  let costUsd = 0;
+  let unknown = 0;
+  for (const s of samples) {
+    const c = cases.get(s.case) ?? { case: s.case, request: s.request, replays: 0, base: 0, change: 0, paired: !!s.paired, ...(s.costUsd !== undefined ? { costUsd: s.costUsd } : {}), ...(s.ms !== undefined ? { ms: s.ms } : {}) };
+    c.replays++;
+    if (s.side) c[s.side]++;
+    cases.set(s.case, c);
+    if (s.costUsd === undefined) unknown++;
+    else costUsd += s.costUsd;
+  }
+  const pairs = [...cases.values()].reduce((n, c) => n + (c.paired ? Math.min(c.base, c.change) : 0), 0);
+  let ms = 0;
+  for (let i = 0; i < samples.length; i += waves) ms += Math.max(0, ...samples.slice(i, i + waves).map((s) => s.ms ?? 0));
+  if (pairs) ms += 2 * JUDGE_CALL_MS;
+  costUsd += pairs * 2 * JUDGE_CALL_USD;
+  return {
+    replays: samples.length,
+    pairs,
+    costUsd: Math.round(costUsd * 100) / 100,
+    ms,
+    unknown,
+    cases: [...cases.values()].map(({ base: _b, change: _c, paired: _p, ...c }) => c),
+  };
+}
+
+/** A test's end, for the job that asked (its `budgetJob`): plans/job-evals.md Contracts. */
+export interface TestDone {
+  kind: "test-done";
+  test: string;
+  /** The job whose budget the test spent: the one that is woken. */
+  job: string;
+  summary: { wins: number; losses: number; same: number; p?: number; costUsd: number };
+}
+
+/** Pure: the turn a test's end sends the job that asked: a line, then the wake as data. */
+export function testDonePrompt(done: TestDone): string {
+  const s = done.summary;
+  return (
+    `[test-done] Test ${done.test} finished: every pair is judged. The change won ${s.wins}, lost ${s.losses} and tied ${s.same}` +
+    `${s.p !== undefined ? ` (sign test p = ${Math.round(s.p * 1000) / 1000})` : ""}; the test spent $${s.costUsd.toFixed(2)}.\n\n` +
+    JSON.stringify({ kind: done.kind, test: done.test, summary: s })
+  );
+}
+
 interface Sampled {
   c: TestCase;
   claims: string[];
   branch?: string;
   root?: string;
+  /** A replay of a past request, in a clean room (src/sample.ts). */
+  sample?: SampleScope;
+  /** A test's side the sample runs (none: a trial of the claim alone, the page as it is). */
+  side?: "base" | "change";
 }
 
 export interface TrialsCapability {
@@ -248,7 +323,7 @@ export interface TrialsCapability {
   ): Promise<{ ok: true; id: string; existing?: true } | Fail>;
   /** The cases a claim is tested by, replaced whole: a case already written is the same
    *  node, linked; one taken away is unlinked from this claim alone. A `budgetJob` with budget left raises `CASES_MAX` to `BUDGETED_MAX`. */
-  setCases(input: { claim: string; cases: Case[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
+  setCases(input: { claim: string; cases?: Case[]; fromJob?: string; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
   /** Run a claim's cases `n` times each on the Concept as it is. Returns at once.
    *  `budgetJob`: the job whose budget the samples spend — the job of the run
    *  that asked (`ctx.budgetJob`), so an experiment's trials are held to its
@@ -268,12 +343,16 @@ export interface TrialsCapability {
     n: number;
     by?: string;
     budgetJob?: string;
-  }): Promise<{ ok: true; test: string; batch: Batch } | Fail>;
+    /** Start nothing: answer what the test would cost and take (`estimate`). */
+    estimate?: boolean;
+  }): Promise<{ ok: true; test: string; batch: Batch; estimate: TestEstimate; started: boolean } | Fail>;
+  /** Whether a batch of the test is still running: its pairs are not all judged yet. */
+  running(test: string): boolean;
   /** Apply a test's other side onto main. For a multi-Concept test: the
    *  graph's Concepts change in one transaction (all or none); a Concept from
    *  git becomes a proposal into its checkout, made first — and the whole
    *  call is refused before any write when one has no writable checkout. */
-  use(input: { test: string; by?: string; proposer?: Proposal["by"] }): Promise<{ ok: true; landed?: true; proposed?: ProposedCheckout; proposals?: ProposedCheckout[] } | Fail>;
+  use(input: { test: string; by?: string; proposer?: Proposal["by"] }): Promise<{ ok: true; landed?: true; proposed?: ProposedCheckout; proposals?: ProposedCheckout[]; pullRequest?: OwnPagesChange } | Fail>;
   /** A trial run's message, reply, and retained artifact files (if any); null when the run was no trial. */
   sample(input: { workflow: string; run: string }): Promise<{ status: string; input: unknown; output?: unknown; error?: string; files?: string[] } | null>;
   /** The claims and cases a seeded Concept's file carries, recorded, so the Concept's checks match its file: a sentence
@@ -293,14 +372,53 @@ export interface TrialsCapability {
   markEval(job: string): Promise<void>;
 }
 
+/** Strut's own pages a test changed, on a server with no checkout of them:
+ *  the files as they would be, for a pull request to `repository`. */
+export interface OwnPagesChange {
+  repository: string;
+  files: Array<{ path: string; text: string | null }>;
+}
+
+/** Pure: a page strut ships (its set `strut/concepts/…`) → its file in strut's repository. */
+export function ownPagePath(set: string, file: string): string | null {
+  return set.startsWith("strut/concepts/") ? `src/${set.slice("strut/".length)}${file}` : null;
+}
+
+/** A page as a test's side would leave it: its docs, and its description set
+ *  (an empty one is the page with none, its attribute dropped). */
+function nextPageOf<P extends { docs?: string; description?: string; attributes: Record<string, unknown> }>(page: P, snap: { docs: string; description?: string }): P {
+  const { description: _had, ...otherAttributes } = page.attributes ?? {};
+  return {
+    ...page,
+    docs: snap.docs,
+    ...(snap.description ? { description: snap.description, attributes: { ...page.attributes, description: snap.description } } : {}),
+    ...(snap.description === "" ? { description: "", attributes: otherAttributes } : {}),
+  };
+}
+
 export interface TrialsDeps {
   dataDir: string;
   /** The backend, unscoped: main is its own namespace. */
   graph: GraphBackend;
   claims: ClaimsAuthoring;
   /** The pass over a sample's run: `subjects`, what it observed that carries claims, says whether it opened the page. */
-  verifier: { verifyRun(key: string, runId: string): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
-  store: Pick<RunStore, "getRunSummary">;
+  /** `sampled`: a replay's pass, which its sampler alone asks for, after the leak check. */
+  verifier: { verifyRun(key: string, runId: string, opts?: { sampled?: boolean }): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
+  /** A test's REPLAY end to end (src/replay.ts): a sample with a `sample` scope runs through it. */
+  replay?: Replay;
+  /** A test's replays judged in pairs (src/pair-judge.ts): each one recorded when it ends, each pair judged. */
+  pairs?: PairJudge;
+  /** Clear replays (src/replay-cleanup.ts): a batch's that no judged pair
+   *  cleared, when the batch ends — one whose other side never came. */
+  clearReplays?(samples: string[]): Promise<unknown>;
+  /** A test spending a job's budget ended, every pair judged: wake that job (createStrut). */
+  testDone?(done: TestDone): Promise<unknown>;
+  /** A screenshot of an app a replay delivered, as the replay's person sees it, written into `dir`: the file's name there. */
+  screenshot?(o: { app: string; actor: string; principal?: string; dir: string }): Promise<string | undefined>;
+  /** A past job as a case (src/job-case.ts): `setCases { fromJob }`. */
+  caseFromJob?(job: string): Promise<Case | { error: string }>;
+  /** `getRunEvents`: a replay's log, for the leak check (src/sample.ts). */
+  store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents">>;
   branches?: BranchesCapability;
   sources?: ConceptSources;
   history?: { touch(t: { cause: string; actor?: string }): void };
@@ -334,6 +452,9 @@ const labelOf = (c: Case): string => {
   const line = (strings.length === 1 ? strings[0]! : JSON.stringify(c.input)).replace(/\s+/g, " ").trim();
   return line.length > 200 ? `${line.slice(0, 199)}…` : line;
 };
+
+/** A case's node id: a case made from a past job is that job's. */
+const caseIdOf = (c: Case): string => testCaseId(c.workflow, c.input, c.params, c.source?.job);
 
 /** Pure: an evidence row as a sample, or null when it is no verdict of a check. */
 export function sampleOf(e: EvidenceRow): (Sample & { version?: string; treeVersion?: string; branch?: string }) | null {
@@ -590,14 +711,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
   const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
   const casesOf = async (claim: string): Promise<TestCase[]> =>
-    (await linkedTo(claim)).map(({ id, workflow, input, params }) => ({ id, workflow, input, ...(params ? { params } : {}) }));
+    (await linkedTo(claim)).map(({ id, workflow, input, params, source }) => ({ id, workflow, input, ...(params ? { params } : {}), ...(source ? { source } : {}) }));
   /** Each case written (in the default namespace; the same one again is the node it was)
    *  and linked to the claim; none unlinked. */
   const link = async (claim: string, cases: readonly Case[]) => {
     const row = await reader.getClaim(claim, { includeSealed: true });
     if (!row) throw new Error(`no claim "${claim}"`);
     const have = new Set((await linkedTo(claim)).map((t) => t.id));
-    const added = cases.filter((c) => !have.has(testCaseId(c.workflow, c.input, c.params)));
+    const added = cases.filter((c) => !have.has(caseIdOf(c)));
     if (!added.length) return;
     const written = await graph.nodes.writeMany(
       added.map((c) => {
@@ -605,11 +726,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         return {
           type: TESTCASE_TYPE,
           data: {
-            id: testCaseId(c.workflow, c.input, c.params),
+            id: caseIdOf(c),
             name: labelOf(c),
             case_workflow: c.workflow,
             case_input: JSON.stringify(c.input),
             ...(p ? { case_params: p } : {}),
+            ...(c.source ? { case_source: JSON.stringify(c.source) } : {}),
           },
         };
       }),
@@ -921,6 +1043,26 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const problems = new Map<string, { line: string; unopened?: Record<string, number> }>();
   /** The deliverables' bytes each batch's samples kept (`sampleRun`). */
   const retained = new Map<string, number>();
+  /** Each batch's replays: what is cleared at its end that a judged pair did not clear. */
+  const replays = new Map<string, Set<string>>();
+
+  /** Where a replay's app screenshots are kept: beside its notes, until the test is cleared. */
+  const shotsDir = (sample: string) => join(deps.dataDir, "trials", "shots", encodeURIComponent(sample));
+  /** A screenshot of each app a replay delivered, by app name; one that cannot be taken is left out. */
+  const shotsOf = async (artifacts: ReadonlyArray<{ kind?: string; app?: string }>, actor: string, sample: string): Promise<Record<string, string>> => {
+    const apps = [...new Set(artifacts.filter((a) => a.kind === "app" && a.app).map((a) => a.app!))];
+    const out: Record<string, string> = {};
+    if (!apps.length || !deps.screenshot) return out;
+    const dir = shotsDir(sample);
+    for (const app of apps) {
+      const file = await deps.screenshot({ app, actor, dir }).catch((err) => {
+        console.warn(`[trials] ${sample}: no screenshot of the app ${app}: ${errorText(err)}`);
+        return undefined;
+      });
+      if (file) out[app] = file;
+    }
+    return out;
+  };
 
   /** One sample: the case run as a trial (a job's case as a job of its own), judged,
    *  deliverables retained into `artifacts/<runId>/`, then its job closed. */
@@ -942,20 +1084,94 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // never says which sealed claims judge it (the verifier finds those
       // from the case, src/verify.ts `trialClaimsOf`).
       const open = new Set(await reader.claimsOfTestCase(s.c.id));
-      const res = await deps.run(s.c.workflow, s.c.input, {
-        ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
-        ...(s.branch ? { branch: s.branch } : {}),
-        trial: { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}) },
-        ...(s.c.params ? { params: s.c.params } : {}),
-        ...(job ? { job } : {}),
-        ...(budgetJob ? { budgetJob } : {}),
-      });
+      const trial = { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}) };
+      // A case made from a past job is a REPLAY of its first message: its
+      // clean room is cut where that message arrived, its marks are what the
+      // leak check looks for, and its person is made by the replay. Never
+      // the original's deliverables: they are the person's to see alone.
+      const scope: SampleScope | undefined =
+        s.sample ??
+        (s.c.source
+          ? {
+              test: batch.test ?? batch.id,
+              sample: `trial-${batch.id}-${randomBytes(4).toString("hex")}`,
+              side: s.side ?? "base",
+              person: "",
+              cut: s.c.source.cut,
+              source: { job: s.c.source.job, marks: s.c.source.marks },
+            }
+          : undefined);
+      const attachments = s.c.source?.attachments;
+      // A REPLAY of a past request runs as a whole work, as its own person
+      // (src/replay.ts): its output is its deliverable, its leak check reads
+      // every run of the work.
+      // A test's replay (judged in pairs) is cleared once judged; one left unpaired, at the batch's end.
+      if (scope && deps.replay && batch.test && deps.pairs) replays.get(batch.id)?.add(scope.sample);
+      const replayed =
+        scope && deps.replay
+          ? await deps.replay({
+              workflow: s.c.workflow,
+              input: s.c.input,
+              trial: { ...trial, sample: scope },
+              ...(attachments?.length ? { attachments } : {}),
+              ...(s.branch ? { branch: s.branch } : {}),
+              ...(actors.get(batch.id) ? { by: actors.get(batch.id)! } : {}),
+              ...(budgetJob ? { budgetJob } : {}),
+              ...(s.c.params ? { params: s.c.params } : {}),
+            })
+          : undefined;
+      const res: RunResult = replayed
+        ? { runId: replayed.runId, status: replayed.status, output: replayed.deliverable, ...(replayed.error ? { error: { message: replayed.error } } : {}) }
+        : await deps.run(s.c.workflow, s.c.input, {
+            ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
+            ...(s.branch ? { branch: s.branch } : {}),
+            trial: { ...trial, ...(scope ? { sample: scope } : {}) },
+            ...(s.c.params ? { params: s.c.params } : {}),
+            ...(job ? { job } : {}),
+            ...(budgetJob ? { budgetJob } : {}),
+          });
       runId = res.runId;
       output = res.output;
+      // A test's replay is judged against the other side's: its apps are
+      // looked at now, before anything clears them, and what it spent is read.
+      const pairing = replayed && scope && batch.test && deps.pairs ? { test: batch.test, scope, replayed } : undefined;
+      const shots = pairing ? await shotsOf(pairing.replayed.deliverable.artifacts, pairing.replayed.person, scope!.sample) : {};
+      const record = pairing
+        ? async (contaminated: boolean) => {
+            const spent = await spentOf(deps.store, pairing.replayed.runs);
+            const job = pairing.replayed.deliverable.job;
+            await deps.pairs!.record({
+              test: pairing.test,
+              case: s.c.id,
+              side: pairing.scope.side,
+              request: requestText(s.c.input),
+              run: pairing.replayed.runId,
+              sample: pairing.scope.sample,
+              deliverable: pairing.replayed.deliverable,
+              dirs: { ...(job ? { job: jobRoot(deps.dataDir, job) } : {}), ...(Object.keys(shots).length ? { shots: shotsDir(scope!.sample) } : {}) },
+              shots,
+              ...spent,
+              ...(contaminated ? { contaminated: true } : {}),
+              ...(budgetJob ? { budgetJob } : {}),
+              ...(actors.get(batch.id) ? { principal: actors.get(batch.id)! } : {}),
+            });
+          }
+        : undefined;
       if (res.status !== "success") batch.errors.push(res.error?.message ?? `the run ended ${res.status}`);
+      if (replayed && !replayed.done) batch.errors.push(`run ${res.runId}: its work was still going when the replay gave up on it`);
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
       ran.get(batch.id)?.push(sample);
-      const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId);
+      // A replay that named the original job is contaminated: no verdict.
+      const marks = scope?.source?.marks ?? [];
+      const leaked = replayed ? replayed.leaks : marks.length && deps.store.getRunEvents ? leaksIn(await deps.store.getRunEvents(s.c.workflow, res.runId), marks) : [];
+      if (leaked.length) {
+        batch.errors.push(`contaminated: run ${res.runId} named the original job (${leaked.slice(0, 3).join(", ")})`);
+        await record?.(true);
+        return;
+      }
+      const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId, scope ? { sampled: true } : undefined);
+      // Through the same door, after the leak check: the pair this replay completes is judged.
+      await record?.(false);
       // A run that ended well and whose pass observed no such page never opened it: nothing judged it on the page.
       if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => x.kind === "concept" && x.name === batch.concept);
     } catch (err) {
@@ -1005,16 +1221,62 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     await writeJson(join(deps.dataDir, "trials"), "eval-jobs.json", [...evalJobs]);
   };
 
+  /** A test's samples, estimated (`estimateTest`): a case made from a past job at its original's cost and time. */
+  const estimateOf = (samples: Sampled[]) =>
+    estimateTest(
+      samples.map((s) => ({
+        case: s.c.id,
+        request: requestText(s.c.input),
+        ...(s.side ? { side: s.side } : {}),
+        ...(typeof s.c.source?.original.costUsd === "number" ? { costUsd: s.c.source.original.costUsd } : {}),
+        ...(typeof s.c.source?.original.ms === "number" ? { ms: s.c.source.original.ms } : {}),
+        paired: !!s.c.source && !!deps.replay && !!deps.pairs,
+      })),
+    );
+
+  /** A test's batch: estimated, then started unless only the estimate was asked
+   *  (`after` then runs at once: the branches go). */
+  const launchTest = async (rec: { id: string }, batch: Batch, input: { by?: string; budgetJob?: string; estimate?: boolean }, samples: Sampled[], after: () => Promise<void>) => {
+    const estimate = estimateOf(samples);
+    if (input.estimate) {
+      await after();
+      return { ok: true as const, test: rec.id, batch: { ...batch, total: samples.length }, estimate, started: false };
+    }
+    await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, after);
+    return { ok: true as const, test: rec.id, batch, estimate, started: true };
+  };
+
+  /** A test on a job's budget whose last pair is judged: that job is woken
+   *  with the tally and what the test spent (plans/job-evals.md item 6). */
+  const finished = async (batch: Batch, job: string, spentBefore: number | undefined) => {
+    if (!batch.test || !deps.testDone || !deps.pairs) return;
+    const tally = await deps.pairs.summary(batch.test).catch(() => null);
+    const spent = (await deps.budget?.(job).catch(() => undefined))?.spentUsd;
+    const costUsd = spent !== undefined && spentBefore !== undefined ? Math.max(0, Math.round((spent - spentBefore) * 100) / 100) : 0;
+    await deps.testDone({
+      kind: "test-done",
+      test: batch.test,
+      job,
+      summary: { wins: tally?.wins ?? 0, losses: tally?.losses ?? 0, same: tally?.same ?? 0, ...(tally?.p !== undefined ? { p: tally.p } : {}), costUsd },
+    });
+  };
+
   const start = async (batch: Batch, from: { by?: string; budgetJob?: string }, samples: Sampled[], after?: () => Promise<void>) => {
     await markEval(from.budgetJob);
+    const spentBefore = from.budgetJob ? (await deps.budget?.(from.budgetJob).catch(() => undefined))?.spentUsd : undefined;
     batch.total = samples.length;
     batches.set(batch.id, batch);
     ran.set(batch.id, []);
+    replays.set(batch.id, new Set());
     problems.delete(batch.concept);
     if (from.by) actors.set(batch.id, from.by);
     if (from.budgetJob) budgets.set(batch.id, from.budgetJob);
     void Promise.all(samples.map((s) => limit(() => sampleRun(batch, s))))
       .then(() => after?.())
+      .then(async () => {
+        const left = [...(replays.get(batch.id) ?? [])];
+        if (left.length && deps.clearReplays) await deps.clearReplays(left).catch((err) => console.warn(`[trials] ${batch.id}: its replays were not cleared: ${errorText(err)}`));
+      })
       .then(() => unjudged(batch))
       .catch((err) => console.error(`[trials] ${batch.id}:`, err))
       .finally(() => {
@@ -1022,7 +1284,10 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         actors.delete(batch.id);
         budgets.delete(batch.id);
         ran.delete(batch.id);
+        replays.delete(batch.id);
         retained.delete(batch.id);
+        // Once the test no longer runs, so the woken job's Use it is offered.
+        if (from.budgetJob) void finished(batch, from.budgetJob, spentBefore).catch((err) => console.warn(`[trials] ${batch.id}: the asking job was not told: ${errorText(err)}`));
       });
   };
 
@@ -1133,8 +1398,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           cases: cases.get(c.id) ?? [],
           samples: (byTree ? treeVerdicts.get(c.id)?.get(treeVersion!) : verdicts.get(c.id)?.get(page.version)) ?? [],
         })),
-        tests: tests.map((t) => {
+        tests: await Promise.all(tests.map(async (t) => {
           const multi = isMultiTest(t);
+          const pairs = await deps.pairs?.view(t.id).catch(() => null);
           const o = orientTest(t, page.version, treeVersion);
           return {
             id: t.id,
@@ -1147,8 +1413,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
             change: side(t.sides[o.page === 0 ? 1 : 0], multi),
             live: o.live,
             tried: o.page === 1 ? "page" : "change",
-          };
-        }),
+            ...(pairs ? { pairs } : {}),
+          } satisfies TestView;
+        })),
         running,
         ...(problem ? { problem: problem.line, ...(problem.unopened ? { unopened: problem.unopened } : {}) } : {}),
       };
@@ -1178,17 +1445,25 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       return "ok" in made ? { ok: true, id: made.id } : { error: made.error };
     },
 
-    async setCases({ claim, cases, budgetJob }) {
+    async setCases({ claim, cases, fromJob, budgetJob }) {
       if (!(await conceptOf(claim))) return { error: `claim "${claim}" is not about a Concept: cases test a claim on a Concept` };
-      const parsed = caseSchema.array().safeParse(cases);
-      if (!parsed.success) return { error: "cases is a list of { workflow, input, params? }" };
+      // A past job's case is added to the cases given, or to the ones the claim has.
+      let given: unknown[] = cases ?? (await casesOf(claim)).map(({ id: _id, ...c }) => c);
+      if (fromJob) {
+        if (!deps.caseFromJob) return { error: "this server cannot make a case from a job" };
+        const made = await deps.caseFromJob(fromJob);
+        if ("error" in made) return made;
+        given = [...given, made];
+      }
+      const parsed = caseSchema.array().safeParse(given);
+      if (!parsed.success) return { error: "cases is a list of { workflow, input, params?, source? }" };
       const kept = parsed.data.filter(
-        (c, i, all) => all.findIndex((x) => testCaseId(x.workflow, x.input, x.params) === testCaseId(c.workflow, c.input, c.params)) === i,
+        (c, i, all) => all.findIndex((x) => caseIdOf(x) === caseIdOf(c)) === i,
       );
       const problem = await validCases(kept, budgetJob);
       if (problem) return { error: problem };
       // Taken away: this claim's edge alone. The case, its other claims and every verdict on it stay.
-      const wanted = new Set(kept.map((c) => testCaseId(c.workflow, c.input, c.params)));
+      const wanted = new Set(kept.map(caseIdOf));
       for (const t of await linkedTo(claim)) if (!wanted.has(t.id)) await graph.edges.delete({ ref_id: t.edge_ref_id, edge: CLAIM_EDGES.TESTS });
       await link(claim, kept);
       return { ok: true, cases: await casesOf(claim) };
@@ -1296,13 +1571,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         const samples: Sampled[] = [];
         for (const c of cases.values()) {
           const judges = await claimsOfCase(c.id);
-          const missing = both ? each : Math.max(0, each - (have.get(c.id)?.size ?? 0));
-          for (let i = 0; i < missing; i++) samples.push({ c, claims: judges });
-          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch });
+          // A past job's case runs `each` a side: its replays are judged in pairs, and earlier ones are gone.
+          const missing = both || c.source ? each : Math.max(0, each - (have.get(c.id)?.size ?? 0));
+          for (let i = 0; i < missing; i++) samples.push({ c, claims: judges, side: "base" });
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch, side: "change" });
         }
         const batch: Batch = { id: newId(), concept, test: rec.id, total: 0, done: 0, errors: [] };
-        await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => dropBranch(branch));
-        return { ok: true, test: rec.id, batch };
+        return launchTest(rec, batch, input, samples, () => dropBranch(branch));
       }
 
       // ── Multi-Concept path (`root?`, `changes`, `from?`, or existing multi-Concept `test`) ──
@@ -1361,12 +1636,11 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         const samples: Sampled[] = [];
         for (const c of cases.values()) {
           const judges = await claimsOfCase(c.id);
-          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root });
-          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root });
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root, side: "base" });
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root, side: "change" });
         }
         const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
-        await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
-        return { ok: true, test: rec.id, batch };
+        return launchTest(rec, batch, input, samples, () => cleanup(createdBranches));
       }
 
       // New multi-Concept test (`changes` or single-Concept `{ concept, docs }` with `from`/`root`).
@@ -1567,13 +1841,16 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const samples: Sampled[] = [];
       for (const c of cases.values()) {
         const judges = await claimsOfCase(c.id);
-        const missing = Math.max(0, each - (have.get(c.id)?.size ?? 0));
-        for (let i = 0; i < missing; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root });
-        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root });
+        const missing = c.source ? each : Math.max(0, each - (have.get(c.id)?.size ?? 0));
+        for (let i = 0; i < missing; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root, side: "base" });
+        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root, side: "change" });
       }
       const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
-      await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
-      return { ok: true, test: rec.id, batch };
+      return launchTest(rec, batch, input, samples, () => cleanup(createdBranches));
+    },
+
+    running(test) {
+      return [...batches.values()].some((b) => b.test === test);
     },
 
     async use({ test, by, proposer }) {
@@ -1590,6 +1867,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         if (!o.live) return { error: "neither wording of this test is the Concept now: test the change again against the Concept as it is" };
         const change = rec.sides[o.page === 0 ? 1 : 0];
         const source = (await deps.sources?.fromGit([rec.concept]))?.get(rec.concept);
+        const ownPath = source && !source.checkout && source.repository ? ownPagePath(source.set, source.file) : null;
+        if (source && ownPath) {
+          // Strut's own page, on a server that cannot write it: the file as it would be, for a pull request.
+          const now = await deps.sources!.pageOf(rec.concept);
+          if (!now) return { error: `"${rec.concept}" is a Concept strut ships, and its current file could not be read` };
+          return { ok: true, pullRequest: { repository: source.repository!, files: [{ path: ownPath, text: renderConceptPage({ ...now.page, docs: change.docs }) }] } };
+        }
         if (source) {
           // A Concept from git is never changed in the graph (src/concept-sources.ts): its file is, on a person's yes.
           const now = await deps.sources!.pageOf(rec.concept);
@@ -1616,6 +1900,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const gitMap = (await deps.sources?.fromGit(names)) ?? new Map();
       const effective = new Map<string, SideSnapshot>();
       const gitPages: Array<{ name: string; source: NonNullable<ReturnType<typeof gitMap.get>>; snap: SideSnapshot; currentPage?: Awaited<ReturnType<ConceptSources["pageOf"]>> }> = [];
+      const ownPages: Array<{ repository: string; path: string; text: string | null }> = [];
       const ordinary = new Map<string, SideSnapshot>();
 
       for (const name of names) {
@@ -1625,7 +1910,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         if (snap !== null && cur && cur.docs === snap.docs && (snap.description === undefined || cur.description === snap.description)) continue;
         effective.set(name, snap);
         const source = gitMap.get(name);
-        if (source) {
+        const ownPath = source && !source.checkout && source.repository ? ownPagePath(source.set, source.file) : null;
+        if (source && ownPath) {
+          const currentPage = snap !== null ? await deps.sources!.pageOf(name) : undefined;
+          if (snap !== null && !currentPage) return { error: `"${name}" is a Concept strut ships, and its current file could not be read (nothing was changed)` };
+          ownPages.push({ repository: source.repository!, path: ownPath, text: snap === null ? null : renderConceptPage(nextPageOf(currentPage!.page, snap)) });
+        } else if (source) {
           if (!source.checkout) {
             return {
               error: `"${name}" is a Concept ${source.set} ships, and it is not changed here: ${source.why ?? "this strut server has no checkout to write it to"} (nothing was changed)`,
@@ -1663,18 +1953,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       let proposed: ProposedCheckout[] = [];
       if (gitPages.length > 0) {
         const r = await deps.sources!.propose(
-          gitPages.map(({ source, snap, currentPage }) => {
-            if (snap === null) return { source };
-            // An empty description is the page with none: its attribute dropped.
-            const { description: _had, ...otherAttributes } = currentPage!.page.attributes ?? {};
-            const nextPage = {
-              ...currentPage!.page,
-              docs: snap.docs,
-              ...(snap.description ? { description: snap.description, attributes: { ...currentPage!.page.attributes, description: snap.description } } : {}),
-              ...(snap.description === "" ? { description: "", attributes: otherAttributes } : {}),
-            };
-            return { source, text: renderConceptPage(nextPage) };
-          }),
+          gitPages.map(({ source, snap, currentPage }) => (snap === null ? { source } : { source, text: renderConceptPage(nextPageOf(currentPage!.page, snap)) })),
           { by: proposer!, cause: `test ${rec.id}` },
         );
         if (r.skipped.length > 0) {
@@ -1699,6 +1978,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         ok: true,
         ...(ordinary.size > 0 ? { landed: true as const } : {}),
         ...(proposed.length > 0 ? { proposed: proposed[0], ...(proposed.length > 1 ? { proposals: proposed } : {}) } : {}),
+        ...(ownPages.length ? { pullRequest: { repository: ownPages[0]!.repository, files: ownPages.map(({ path, text }) => ({ path, text })) } } : {}),
       };
     },
 
@@ -1746,7 +2026,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
             }
             // The file's cases are added to whatever the claim has; none is taken away.
             const linked = new Set((await linkedTo(id)).map((t) => t.id));
-            const added = c.cases.filter((x) => !linked.has(testCaseId(x.workflow, x.input, x.params)));
+            const added = c.cases.filter((x) => !linked.has(caseIdOf(x)));
             if (added.length) await link(id, added.slice(0, Math.max(0, CASES_MAX - linked.size)));
           }
         } catch (err) {

@@ -98,6 +98,7 @@ import { budgetSpentMessage, jobRoot, type JobsCapability } from "./jobs.js";
 import { buildLedger, withoutSealed, type Ledger, type LedgerClaim } from "./ledger.js";
 import { runRef } from "./graph/projector.js";
 import { PREVIEW_MAX_CHARS } from "./graph/strut-schemas.js";
+import { PAIR_JUDGE_WORKFLOW } from "./pair-judge.js";
 import { RUN_STEP_FLOW, persistRunUnder, runSingleStep, type RunStepResult } from "./run-step.js";
 import { RunLogUnreadableError, checkRunKey, generateRunId, localRuns, stepRunKey, stepTypeOfRunKey, type RunStore } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
@@ -481,7 +482,7 @@ export interface VerifyResult {
   key: string;
   runId: string;
   /** The whole pass was a no-op, and why. */
-  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job" | "unknown-node" | "log-unreadable";
+  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job" | "unknown-node" | "log-unreadable" | "replay";
   /** Why, for `log-unreadable` or `unknown-node`. */
   reason?: string;
   /** Subjects the run observed that carry claims. */
@@ -1402,7 +1403,7 @@ export function createVerifier(deps: VerifierDeps) {
    *  members cannot page their logs back in at every turn's end. */
   const runsFor = (explicit: boolean): RunStore => (explicit ? store : localRuns(store));
 
-  async function runPass(key: string, runId: string, explicit: boolean): Promise<VerifyResult> {
+  async function runPass(key: string, runId: string, explicit: boolean, sampled = false): Promise<VerifyResult> {
     const pass = newPass(key, runId, explicit);
     let events: RunEvent[];
     try {
@@ -1415,6 +1416,10 @@ export function createVerifier(deps: VerifierDeps) {
     const launch = events.find((e) => e.type === "run.start");
     if (!launch) return { ...pass.result, skipped: "unknown-run" };
     if (launch.origin === "verify" || key.startsWith("check:")) return { ...pass.result, skipped: "verify-origin" };
+    // A test's REPLAY (src/replay.ts) is judged only when its sampler asks
+    // (`sampled`), after the leak check: a contaminated replay gets no
+    // verdict, so no pass of its own when one of its runs ends.
+    if (!explicit && !sampled && launch.trial?.sample) return { ...pass.result, skipped: "replay" };
     pass.principal = launch.principal;
     pass.budgetJob = launch.budgetJob ?? launch.job;
     setBranch(pass, launch.branch);
@@ -1597,19 +1602,55 @@ export function createVerifier(deps: VerifierDeps) {
    * yet — exactly what "re-verify after adding a check" needs. Two passes on
    * one run are single-flighted: the second awaits the first.
    */
-  async function verifyRun(key: string, runId: string, opts: { explicit?: boolean } = {}): Promise<VerifyResult> {
+  async function verifyRun(key: string, runId: string, opts: { explicit?: boolean; sampled?: boolean } = {}): Promise<VerifyResult> {
     const explicit = opts.explicit === true;
+    const sampled = opts.sampled === true;
     const running = inflight.get(runId);
     if (running) {
       const first = await running.promise;
-      // `manual` checks fire only for an explicit caller — go again for them.
-      if (!explicit || running.explicit) return first;
+      // `manual` checks fire only for an explicit caller — go again for them;
+      // a replay's sampler goes again past the automatic pass that skipped it.
+      if ((!explicit || running.explicit) && !(sampled && first.skipped === "replay")) return first;
     }
-    const promise = runPass(key, runId, explicit).finally(() => {
+    const promise = runPass(key, runId, explicit, sampled).finally(() => {
       if (inflight.get(runId)?.promise === promise) inflight.delete(runId);
     });
     inflight.set(runId, { explicit, promise });
     return promise;
+  }
+
+  /**
+   * Ask the pair judge once (plans/job-evals.md item 4, src/pair-judge.ts):
+   * the `judge-pair` workflow over two replays' deliverables, X and Y, with
+   * the pair's folders on its bag (`ctx.services.work`, `pairWork`), so its
+   * one tool reads them and nothing else. The other half of the sampled
+   * door: a test's sampler calls it after the leak check, for a pair whose
+   * replays both came through it, as it calls `verifyRun(…, { sampled })`.
+   * Spends the test's budget; refused once that is spent.
+   */
+  async function judgePair(
+    ask: { request: string; x: string; y: string; folders: Record<string, string> },
+    o: { budgetJob?: string; principal?: string } = {},
+  ): Promise<{ better: "X" | "Y" | "same"; reason: string; costUsd: number }> {
+    if (o.budgetJob) {
+      const b = await deps.jobs?.budget?.(o.budgetJob).catch(() => undefined);
+      if (b && b.leftUsd <= 0) throw new Error(budgetSpentMessage(o.budgetJob, b));
+    }
+    const work = { root: { workflow: PAIR_JUDGE_WORKFLOW, runId: "pair" }, runs: [], concepts: [], files: ask.folders };
+    const run = await runSingleStep("subflow", await deps.getRegistry(), { ...(deps.services() as object), work: workCapability(work) }, {
+      config: { workflow: PAIR_JUDGE_WORKFLOW, input: { request: ask.request, x: ask.x, y: ask.y } },
+      literalConfig: true,
+      workspace,
+      origin: "verify",
+      ...(o.budgetJob ? { budgetJob: o.budgetJob } : {}),
+      ...(o.principal ? { principal: o.principal } : {}),
+    });
+    if (run.status !== "success") throw new Error(`the pair judge did not answer: ${run.error?.message ?? run.status}`);
+    const out = (run.output ?? {}) as { better?: unknown; reason?: unknown; object?: { better?: unknown; reason?: unknown } };
+    const v = out.object ?? out;
+    const better = v.better === "X" || v.better === "Y" || v.better === "same" ? v.better : null;
+    if (!better) throw new Error("the pair judge answered no { better, reason }");
+    return { better, reason: typeof v.reason === "string" ? v.reason : "", costUsd: reportedCost(run.events) };
   }
 
   /**
@@ -2098,7 +2139,7 @@ export function createVerifier(deps: VerifierDeps) {
   /** The contract of what a launch can execute, every runnable check `pending`. */
   const pendingLedger = (subjects: readonly SubjectRef[]): Promise<Ledger> => buildLedger(reader, subjects, { pending: true });
 
-  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, verifyNode, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
+  return { reader, verifyRun, judgePair, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, verifyNode, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
 }
 
 /** `step:<type>` for a step subject's kept runs; the workflow name otherwise. */
