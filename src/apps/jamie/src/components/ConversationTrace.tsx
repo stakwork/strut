@@ -11,6 +11,7 @@ import {
 } from "strut/views";
 import { parseQualifiedRef, type AgentTraceModel } from "@strut/kit";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { cn } from "@/lib/utils";
 import { inFlight } from "../lib/chat";
 import {
@@ -538,6 +539,33 @@ export function ConversationTrace({
     );
   };
 
+  const timelinePane = (
+    <div
+      ref={scrollRef}
+      className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain px-3.5 py-3 pb-10"
+      data-testid="trace-scroll"
+    >
+      {hasOlder && loadOlder && (
+        <button
+          type="button"
+          data-snapshot="omit"
+          data-testid="trace-load-older"
+          disabled={loadingOlder}
+          onClick={() => void loadOlder()}
+          className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 self-center rounded-full border border-border/70 bg-background/80 px-3 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground disabled:cursor-default disabled:opacity-60"
+        >
+          {loadingOlder && <Loader2 className="size-3 animate-spin" />}
+          <span>{loadingOlder ? "Loading earlier turns…" : "Earlier turns"}</span>
+        </button>
+      )}
+      {visibleTree.length === 0 ? (
+        <p className="py-10 text-center text-xs text-muted-foreground">No trace items match the current filter.</p>
+      ) : (
+        visibleTree.map((node) => renderNode(node, 0, []))
+      )}
+    </div>
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="panel-trace">
       {/* Top summary strip + top-right actions (Expand/Collapse all & global Export) */}
@@ -677,151 +705,139 @@ export function ConversationTrace({
         </div>
       </div>
 
-      {/* Timeline + Span Inspector / Graph Replay (Expanded View has right-pane toggle; narrow sidebar is sheet-only) */}
-      <div
-        className={cn(
-          "relative min-h-0 flex-1 overflow-hidden",
-          expanded ? "grid grid-cols-[minmax(420px,1.15fr)_minmax(340px,0.85fr)]" : "flex flex-col",
-        )}
-      >
-        <div
-          ref={scrollRef}
-          className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-auto overscroll-contain px-3.5 py-3 pb-10"
-          data-testid="trace-scroll"
-        >
-          {hasOlder && loadOlder && (
-            <button
-              type="button"
-              data-snapshot="omit"
-              data-testid="trace-load-older"
-              disabled={loadingOlder}
-              onClick={() => void loadOlder()}
-              className="inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 self-center rounded-full border border-border/70 bg-background/80 px-3 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:border-border hover:bg-muted/70 hover:text-foreground disabled:cursor-default disabled:opacity-60"
-            >
-              {loadingOlder && <Loader2 className="size-3 animate-spin" />}
-              <span>{loadingOlder ? "Loading earlier turns…" : "Earlier turns"}</span>
-            </button>
-          )}
-          {visibleTree.length === 0 ? (
-            <p className="py-10 text-center text-xs text-muted-foreground">No trace items match the current filter.</p>
-          ) : (
-            visibleTree.map((node) => renderNode(node, 0, []))
-          )}
-        </div>
-
+      {/* Timeline + Span Inspector / Graph Replay (Expanded View has resizable split with right-pane toggle; narrow sidebar is sheet-only) */}
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {expanded ? (
-          <div className="flex min-h-0 flex-col border-l border-border/60 bg-background" data-testid="trace-right-pane">
-            <div
+          <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1" data-testid="trace-split-group">
+            <ResizablePanel id="trace-timeline" defaultSize="58%" minSize="20%" className="flex h-full min-h-0 flex-col">
+              {timelinePane}
+            </ResizablePanel>
+
+            <ResizableHandle
+              withHandle
               data-snapshot="omit"
-              data-testid="trace-side-mode-bar"
-              className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-3 py-1.5"
-            >
-              <div
-                className="inline-flex rounded-full bg-muted p-0.5"
-                role="tablist"
-                aria-label="Trace right pane view"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={sideMode === "inspector"}
-                  data-testid="trace-mode-inspector"
-                  onClick={() => switchSideMode("inspector")}
-                  className={cn(
-                    "cursor-pointer rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors",
-                    sideMode === "inspector"
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  Inspector
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={sideMode === "replay"}
-                  data-testid="trace-mode-replay"
-                  onClick={() => switchSideMode("replay")}
-                  className={cn(
-                    "cursor-pointer rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors",
-                    sideMode === "replay"
-                      ? "bg-background text-foreground shadow-xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  Graph Replay
-                </button>
-              </div>
+              data-testid="trace-resize-handle"
+              className="cursor-col-resize bg-border/60 transition-colors hover:bg-primary/40 data-[separator=active]:bg-primary/60 after:w-3"
+            />
 
-              {sideMode === "replay" && replayRuns.length > 1 && activeReplayRun && (
-                <select
-                  aria-label="Replay run"
-                  data-testid="trace-replay-run-select"
-                  value={activeReplayRun.runId}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    setManualReplayRunId(nextId);
-                    setReplayCursor(null);
-                    replayClock.set(null);
-                    const ancestors = ancestorsOfRun(tree, nextId);
-                    setOpenRuns((prev) => {
-                      const next = new Set(prev);
-                      for (const id of ancestors) next.add(id);
-                      next.add(nextId);
-                      return next;
-                    });
-                  }}
-                  className="h-7 max-w-[200px] truncate rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-sky-500"
+            <ResizablePanel id="trace-right" defaultSize="42%" minSize="20%" className="flex h-full min-h-0 flex-col">
+              <div className="flex min-h-0 flex-1 flex-col bg-background" data-testid="trace-right-pane">
+                <div
+                  data-snapshot="omit"
+                  data-testid="trace-side-mode-bar"
+                  className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 bg-muted/25 px-3 py-1.5"
                 >
-                  {replayRuns.map((r) => (
-                    <option key={r.runId} value={r.runId}>
-                      {r.label}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </div>
+                  <div
+                    className="inline-flex rounded-full bg-muted p-0.5"
+                    role="tablist"
+                    aria-label="Trace right pane view"
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sideMode === "inspector"}
+                      data-testid="trace-mode-inspector"
+                      onClick={() => switchSideMode("inspector")}
+                      className={cn(
+                        "cursor-pointer rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors",
+                        sideMode === "inspector"
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      Inspector
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={sideMode === "replay"}
+                      data-testid="trace-mode-replay"
+                      onClick={() => switchSideMode("replay")}
+                      className={cn(
+                        "cursor-pointer rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors",
+                        sideMode === "replay"
+                          ? "bg-background text-foreground shadow-xs"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      Graph Replay
+                    </button>
+                  </div>
 
-            {sideMode === "replay" ? (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="trace-graph-replay">
-                {activeReplayRun ? (
-                  <RunGraph
-                    key={`${activeReplayRun.workflow}:${activeReplayRun.runId}`}
-                    workflow={activeReplayRun.workflow}
-                    runId={activeReplayRun.runId}
-                    live={activeReplayRun.live}
-                    fill
-                    details={false}
-                    calls={false}
-                    clock={replayClock}
-                    onReplay={handleReplayCursor}
-                    onSelectNode={handleReplaySelectNode}
-                  />
+                  {sideMode === "replay" && replayRuns.length > 1 && activeReplayRun && (
+                    <select
+                      aria-label="Replay run"
+                      data-testid="trace-replay-run-select"
+                      value={activeReplayRun.runId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        setManualReplayRunId(nextId);
+                        setReplayCursor(null);
+                        replayClock.set(null);
+                        const ancestors = ancestorsOfRun(tree, nextId);
+                        setOpenRuns((prev) => {
+                          const next = new Set(prev);
+                          for (const id of ancestors) next.add(id);
+                          next.add(nextId);
+                          return next;
+                        });
+                      }}
+                      className="h-7 max-w-[200px] truncate rounded-md border border-border bg-background px-2 text-xs text-foreground outline-none focus:border-sky-500"
+                    >
+                      {replayRuns.map((r) => (
+                        <option key={r.runId} value={r.runId}>
+                          {r.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                {sideMode === "replay" ? (
+                  <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="trace-graph-replay">
+                    {activeReplayRun ? (
+                      <RunGraph
+                        key={`${activeReplayRun.workflow}:${activeReplayRun.runId}`}
+                        workflow={activeReplayRun.workflow}
+                        runId={activeReplayRun.runId}
+                        live={activeReplayRun.live}
+                        fill
+                        details={false}
+                        calls={false}
+                        clock={replayClock}
+                        onReplay={handleReplayCursor}
+                        onSelectNode={handleReplaySelectNode}
+                      />
+                    ) : (
+                      <p className="py-12 text-center text-xs text-muted-foreground">No runs available to replay.</p>
+                    )}
+                  </div>
                 ) : (
-                  <p className="py-12 text-center text-xs text-muted-foreground">No runs available to replay.</p>
+                  <TraceInspector
+                    target={selectedTarget}
+                    mode="docked"
+                    className="min-h-0 flex-1 border-l-0"
+                    canGoBack={navHistory.length > 0}
+                    onBack={handleBack}
+                    onClose={handleCloseInspector}
+                    onNavigate={handleSelect}
+                  />
                 )}
               </div>
-            ) : (
-              <TraceInspector
-                target={selectedTarget}
-                mode="docked"
-                className="min-h-0 flex-1 border-l-0"
-                canGoBack={navHistory.length > 0}
-                onBack={handleBack}
-                onClose={handleCloseInspector}
-                onNavigate={handleSelect}
-              />
-            )}
-          </div>
+            </ResizablePanel>
+          </ResizablePanelGroup>
         ) : (
-          <TraceInspector
-            target={selectedTarget}
-            mode="sheet"
-            canGoBack={navHistory.length > 0}
-            onBack={handleBack}
-            onClose={handleCloseInspector}
-            onNavigate={handleSelect}
-          />
+          <>
+            {timelinePane}
+            <TraceInspector
+              target={selectedTarget}
+              mode="sheet"
+              canGoBack={navHistory.length > 0}
+              onBack={handleBack}
+              onClose={handleCloseInspector}
+              onNavigate={handleSelect}
+            />
+          </>
         )}
       </div>
     </div>
