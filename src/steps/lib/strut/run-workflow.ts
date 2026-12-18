@@ -86,7 +86,8 @@ const OUTPUT = z.object({
 export default defineStep({
   type: "strut/run-workflow",
   description:
-    `Run a workflow on a PEER — another strut server, on file here (GET /peers; in a prompt, @<id>) — and return its result: { peer, workflow, runId, status, output?, error?, durationMs }. ` +
+    `Run a workflow on a PEER and return its result. ` +
+    `A peer is another strut server on file here (GET /peers; in a prompt, @<id>); the result is { peer, workflow, runId, status, output?, error?, durationMs }. ` +
     `The run executes on the peer, under the peer's secrets and billing for this run's principal (forwarded as x-strut-actor); its files and artifacts stay there (an entry of the output's \`artifacts\` comes back tagged { peer, job } — its path is the peer's, in that job there — and a graph ref_id in it is the peer's graph). ` +
     `Waits on the peer's event stream, reattaching if the connection drops; cancelling this run cancels the peer's. wait: false returns { peer, workflow, runId, status: "running" } at once and leaves the run going. ` +
     `A peer runs only a workflow whose YAML says \`peer: true\`, as published (no params), under a job of its own: a refused launch fails this step with the peer's message (not open to peers, job_busy:, an unknown workflow); an unknown peer fails peer_unknown:; a peer's run that died with its process and was not resumed fails peer_run_stale:. ` +
@@ -111,6 +112,15 @@ export default defineStep({
       .describe("true → the peer delivers this run's callbacks, and those of the jobs it starts, to the person's ROOM there (callback and jobCallback { room: true }): for a run whose jobs finish after it returns — another strut server's orchestrator. The peer record's token must be a person's credential, or the peer refuses the launch."),
   }),
   output: OUTPUT,
+  // The card a person approves when the host gates this step: who is asked
+  // and, when the input carries one, what they are asked.
+  async describe(cfg) {
+    const prompt = typeof cfg.input?.["prompt"] === "string" ? cfg.input["prompt"].trim().split("\n")[0]!.trim() : "";
+    return {
+      title: cfg.workflow === "orchestrator" ? `Ask the assistant on @${cfg.peer}` : `Run ${cfg.workflow} on @${cfg.peer}`,
+      ...(prompt ? { summary: prompt.length > 120 ? `${prompt.slice(0, 119).trimEnd()}…` : prompt } : {}),
+    };
+  },
   async run(cfg, ctx: StepContext<StrutCapabilities & { peers?: PeersCapability }>) {
     const peers = ctx.services?.peers;
     if (!peers) {
