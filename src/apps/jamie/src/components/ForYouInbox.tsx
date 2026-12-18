@@ -310,9 +310,6 @@ export function ForYouList({
                 {pendingCount}
               </span>
             </span>
-            {!triageOpen && (
-              <span className="text-[11.5px] text-muted-foreground/75">Click an item to review</span>
-            )}
           </div>
 
           <div className="flex flex-col gap-0.5" data-testid="for-you-list">
