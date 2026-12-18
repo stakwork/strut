@@ -1,0 +1,23 @@
+claim: A requirements card a job wrote loosely (five options to pick from, no ids, its own names for the fields) still shows in the chat, and Go sends its answers
+viewport: desktop
+seed:
+  workflows: { orchestrator: fixtures/assistant.yaml, job: fixtures/job.yaml }
+  files: { journey/prd.json: fixtures/prd-loose.json }
+steps:
+  - open: strut/jamie
+  - fill: { placeholder: Message Jamie, value: "I run a small bakery. I'd like customers to order a custom cake on my website, and I get a text when they do." }
+  - press: Enter
+  - expect:
+      text: [Custom cake orders, What it must do, Customers order a cake on your website, What should the order page be called?, Order a cake, Custom cakes, Bake to order, Keep the old name, Easy to find, Says nothing about cakes, What do you call a rush order?, Not now, Delivery]
+      no_text: [could not be read]
+  - tap: Cake shop
+  - tap: { text: Go, exact: true }
+  - expect: { text: ["2 things it must do · Cake shop · Express · 3 days"] }
+  - tap: What Go sent
+  - expect:
+      text:
+        - '[prd] Go on "Custom cake orders" (prd v1):'
+        - "- keep: r1, r2"
+        - '- d1 "What should the order page be called?": b "Cake shop"'
+        - '- q1 "What do you call a rush order?": "Express"'
+        - "- q2 \"How many days' notice do you need?\": \"3\" days"

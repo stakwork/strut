@@ -6,7 +6,9 @@
 // (`prdAnswers`), and "Open on the canvas" when the card names where
 // (`canvas.link`, opened through the host). Closed, its title and a line of
 // the answers. Nothing else is drawn: no counts, badges or help, the
-// filled-in values say it all.
+// filled-in values say it all. The file is read as the card it means
+// (`parsePrd`), however many options it gives; one that is no card at all is
+// drawn as its words.
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ListChecks, Loader2, Plus, X } from "lucide-react";
 import { parsePrd, prdAnswers, prdSettled, prdStanding, useHost, type PrdPicks, type PrdStanding } from "@strut/kit";
@@ -80,14 +82,17 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
   const [adding, setAdding] = useState("");
   const [sent, setSent] = useState<{ state: "idle" | "busy" | "sent" } | { state: "failed"; error: string }>({ state: "idle" });
   if (!read.ok) {
+    // Not a card to lay out: the file's words as written, so nothing the job said is lost.
+    const written = typeof value === "string" ? value : (JSON.stringify(value, null, 2) ?? "");
     return (
-      <div className={cn("rounded-lg border bg-card px-3 py-2 text-sm text-card-foreground", className)} data-testid="prd-card" data-state="unreadable">
-        <p>This requirements card could not be read.</p>
-        <ul className="mt-1 list-disc pl-5 text-xs text-muted-foreground">
-          {read.problems.slice(0, 6).map((p) => (
-            <li key={p}>{p}</li>
-          ))}
-        </ul>
+      <div className={cn("overflow-hidden rounded-lg border bg-card text-card-foreground", className)} data-testid="prd-card" data-state="unreadable">
+        <div className="flex items-center gap-2.5 px-3 py-2.5">
+          <span className="grid size-7 shrink-0 place-items-center rounded-md bg-primary/10 text-primary">
+            <ListChecks className="size-4" />
+          </span>
+          <span className="text-sm font-semibold">Requirements</span>
+        </div>
+        {written.trim() && <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words border-t px-3 py-3 font-sans text-sm">{written}</pre>}
       </div>
     );
   }
@@ -136,7 +141,7 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
       {open && (
         <>
           <div className="flex flex-col gap-4 border-t px-3 py-3">
-            <p className="text-sm">{prd.why}</p>
+            {prd.why && <p className="text-sm">{prd.why}</p>}
 
             <div>
               <Heading>What it must do</Heading>
