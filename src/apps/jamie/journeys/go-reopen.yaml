@@ -20,4 +20,9 @@ steps:
   - tap: Custom cake orders
   - expect:
       text: [What it must do, Sent]
-      selector: ['[data-testid="prd-card"][data-state="sent"] button[disabled]']
+      selector:
+        - '[data-testid="prd-card"][data-state="sent"] button[disabled]'
+        - '[data-testid="prd-card"][data-state="sent"] [data-testid="prd-requirement"] button[disabled]'
+        - '[data-testid="prd-card"][data-state="sent"] input[aria-label="Add a requirement"][disabled]'
+        - '[data-testid="prd-card"][data-state="sent"] [data-testid="prd-decision"] button[disabled]'
+        - '[data-testid="prd-card"][data-state="sent"] [data-testid="prd-question"] input[disabled]'

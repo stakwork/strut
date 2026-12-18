@@ -28,6 +28,8 @@ import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, effortLockedTooltip, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
+import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
+import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
@@ -1109,6 +1111,124 @@ describe("strut/jamie — the pure parts", () => {
       "falls back to the turn's runId when job/get omits the artifact",
     );
     assert.equal(artifactAnswered(undefined, prdUrl, "1793900000000"), false);
+  });
+
+  it("prd-sent: persists Go in storage and keeps re-delivered unfinished cards Sent unless a brand-new ask appears", () => {
+    const basePrd: Prd = {
+      v: 1,
+      title: "Custom cake orders",
+      why: "Take orders online",
+      requirements: [
+        { id: "r1", text: "Order form", status: "accepted" },
+        { id: "r2", text: "SMS alerts", status: "proposed" },
+      ],
+      decisions: [
+        {
+          id: "d1",
+          question: "Payment?",
+          reversible: true,
+          options: [
+            { id: "a", text: "Pickup", pros: [], cons: [] },
+            { id: "b", text: "Card", pros: [], cons: [] },
+          ],
+          suggested: "a",
+          chosen: null,
+        },
+      ],
+      questions: [{ id: "q1", text: "Notice?", type: "number", default: "3", unit: "days", answer: null }],
+      out: [],
+    };
+
+    // Browser storage round-trip + rollback
+    const map = new Map<string, string>();
+    const storage: MinimalStorage = {
+      getItem: (k) => map.get(k) ?? null,
+      setItem: (k, v) => void map.set(k, v),
+      removeItem: (k) => void map.delete(k),
+    };
+    assert.equal(readSentPrd("j1", "prd.json", storage), null);
+    const rec1 = makeSentPrdRecord(basePrd, 1, "r1", 1_000);
+    writeSentPrd("j1", "prd.json", rec1, storage);
+    assert.deepEqual(readSentPrd("j1", "prd.json", storage), rec1);
+
+    // Part 1: leaving and returning before job/get reflects the Go turn
+    assert.equal(sentPrdCovers(basePrd, 1, "r1", rec1), true, "same version and runId stays Sent");
+    assert.equal(sentPrdCovers(basePrd, 1, undefined, rec1), true, "same version with unknown runId stays Sent");
+    assert.equal(sentPrdCovers(basePrd, 1, "r1", null), false, "no record -> not Sent");
+
+    // Part 3: later turn re-delivers prd.json with unsettled items already submitted -> stays Sent
+    assert.equal(sentPrdCovers(basePrd, 2, "r2", rec1), true, "unedited re-delivery stays Sent");
+    const partiallySettled: Prd = {
+      ...basePrd,
+      requirements: [
+        { id: "r1", text: "Order form", status: "accepted" },
+        { id: "r2", text: "SMS alerts", status: "proposed" }, // still proposed
+      ],
+      decisions: [{ ...basePrd.decisions[0]!, chosen: "a" }],
+    };
+    assert.equal(sentPrdCovers(partiallySettled, 2, "r2", rec1), true, "partially settled re-delivery stays Sent");
+
+    // Part 3: later turn introduces a brand-new unanswered requirement, decision, or question -> Go active again
+    const withNewReq: Prd = {
+      ...basePrd,
+      requirements: [...basePrd.requirements, { id: "r3", text: "Delivery radius", status: "proposed" }],
+    };
+    assert.equal(prdHasNewAsk(withNewReq, rec1.submitted), true);
+    assert.equal(sentPrdCovers(withNewReq, 2, "r2", rec1), false, "brand-new proposed requirement re-enables Go");
+
+    const withNewAcceptedReq: Prd = {
+      ...basePrd,
+      requirements: [...basePrd.requirements, { id: "r3", text: "Delivery radius", status: "accepted" }],
+    };
+    assert.equal(sentPrdCovers(withNewAcceptedReq, 2, "r2", rec1), true, "brand-new already-accepted requirement stays Sent");
+
+    const withNewDecision: Prd = {
+      ...basePrd,
+      decisions: [
+        ...basePrd.decisions,
+        {
+          id: "d2",
+          question: "Theme?",
+          reversible: true,
+          options: [
+            { id: "a", text: "Light", pros: [], cons: [] },
+            { id: "b", text: "Dark", pros: [], cons: [] },
+          ],
+          suggested: "a",
+          chosen: null,
+        },
+      ],
+    };
+    assert.equal(sentPrdCovers(withNewDecision, 2, "r2", rec1), false, "brand-new open decision re-enables Go");
+
+    const withNewQuestion: Prd = {
+      ...basePrd,
+      questions: [...basePrd.questions, { id: "q2", text: "Store name?", type: "text", default: "Bakery", answer: null }],
+    };
+    assert.equal(sentPrdCovers(withNewQuestion, 2, "r2", rec1), false, "brand-new unanswered question re-enables Go");
+
+    // Rollback clears storage
+    writeSentPrd("j1", "prd.json", null, storage);
+    assert.equal(readSentPrd("j1", "prd.json", storage), null);
+
+    // newerSentPrdRecord + parseSentPrdRecord + staleSentPrds
+    const rec2 = makeSentPrdRecord(withNewDecision, 2, "r2", 2_000);
+    assert.deepEqual(newerSentPrdRecord(rec1, rec2), rec2);
+    assert.deepEqual(newerSentPrdRecord(rec2, rec1), rec2);
+    assert.equal(parseSentPrdRecord({ version: "bad" }), null);
+    const now = 100_000 + PRD_SENT_TTL_MS;
+    assert.deepEqual(
+      staleSentPrds(
+        {
+          chatsHidden: true,
+          [prdSentStateKey("j1", "prd.json")]: { ...rec1, at: 1_000 },
+          [prdSentStateKey("j2", "prd.json")]: { ...rec2, at: now - 1_000 },
+          [prdSentStateKey("j3", "prd.json")]: "corrupt",
+        },
+        now,
+      ),
+      [prdSentStateKey("j1", "prd.json"), prdSentStateKey("j3", "prd.json")],
+    );
   });
 
   it("a job's card: a row for each hold with an address, opened beside the chat by the job and kind — never the address", () => {

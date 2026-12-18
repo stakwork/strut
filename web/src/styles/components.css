@@ -4862,6 +4862,50 @@ input.package-search { width: 100%; margin-bottom: var(--sp-2); }
   background: var(--surface);
 }
 .app-host-overlay.is-error { color: var(--danger); }
+.app-update-notice {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised, var(--surface));
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.2;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.24);
+}
+.app-host.light .app-update-notice {
+  background: #ffffff;
+  color: #18181b;
+  border-color: rgba(0, 0, 0, 0.12);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.1);
+}
+.app-update-refresh {
+  border: 0;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--accent, #2563eb);
+  color: #ffffff;
+}
+.app-update-refresh:hover { opacity: 0.9; }
+.app-update-dismiss {
+  border: 0;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 4px;
+}
+.app-update-dismiss:hover { color: var(--text); }
 /* Live video camera preview strut draws over the frame where the page
    reserved a publishing spot (components/LiveVideoLayer.tsx): clipped to the
    frame, under the host's sheets and widget, and never in the way of the
