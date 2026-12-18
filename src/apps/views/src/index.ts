@@ -42,6 +42,7 @@ export { SheetView, SHEETS_STEP, SHEET_INTERVAL_MS, type SheetViewProps } from "
 export { SpotCheck, type SpotCheckProps } from "./components/SpotCheck";
 export { ConceptDiff, PageDiff, PageView, CONCEPT_STATUS, type ConceptDiffProps } from "./components/ConceptDiff";
 export { ConceptNodeIcon, type ConceptNodeIconProps } from "./components/ConceptNodeIcon";
+export { SeededConceptIcon, seededConceptTooltip, type SeededConceptIconProps } from "./components/SeededConceptIcon";
 export {
   HISTORY_STEP, PROPOSAL_GET_STEP, NoHistoryError, readLog, readPage, readDiff, readEntry, readProposalEntry, readBranches, commitReads, compareReads,
   type HistoryCommit, type HistoryBranch, type ProposalRecord,

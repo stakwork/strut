@@ -58,7 +58,8 @@ import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
 import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrief } from "./proposals.js";
 import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
 import { flowCacheTtl } from "./steps/core/agent.js";
-import { runConcepts, type RunConcept } from "./run-concepts.js";
+import { enrichRunConcepts, runConcepts, type RunConcept } from "./run-concepts.js";
+import type { ConceptSources } from "./concept-sources.js";
 import { objectOf, turnDetails, type TurnDetails } from "./run-details.js";
 import { pullRequestAt } from "./git-hosts.js";
 import { localRuns, type RunStore } from "./store.js";
@@ -762,6 +763,8 @@ export interface ConversationsDeps {
   /** A live run's state (`running`, `paused`), else undefined. */
   liveState(workflow: string, runId: string): string | undefined;
   artifactRefs(runId: string, output: unknown, job: string | undefined): Promise<ArtifactRef[] | undefined>;
+  /** Enriches `turns[].concepts` with seeded status for historical logs. */
+  conceptSources?: Pick<ConceptSources, "fromGitByRefs">;
 }
 
 // ── files ──────────────────────────────────────────────────────────────────
@@ -1263,7 +1266,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     const artifacts = ended === "success" ? await deps.artifactRefs(t.runId, output, job).catch(() => undefined) : undefined;
     const woken = mark && ended ? await wakeJobsOf(mark) : undefined;
     const delivered = woken?.delivered;
-    const concepts = runConcepts(events);
+    const concepts = await enrichRunConcepts(runConcepts(events), deps.conceptSources);
     const inputPrompt = typeof input?.["prompt"] === "string" ? input["prompt"] : undefined;
     const prompt = inputPrompt ?? (!summary && !start ? launchedPrompts.get(key) : undefined);
     if (summary || start) launchedPrompts.delete(key);

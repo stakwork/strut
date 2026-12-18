@@ -17,6 +17,7 @@ import { clipName, fmtCost, fmtDuration, fmtTokens } from "../../lib/format";
 import { EDGES, GET_BATCHED, getEdges, getNodes, useNeighbors, useNode, type GraphNode } from "../../lib/graph";
 import { readableText } from "../../lib/readable";
 import { ConceptNodeIcon } from "../ConceptNodeIcon";
+import { SeededConceptIcon } from "../SeededConceptIcon";
 import {
   deriveTelemetry,
   deriveWalkGraph,
@@ -309,10 +310,13 @@ function ConceptBody({
           <div className="flex flex-col gap-1.5">
             {childNeighbors.map((child) => {
               const detail = childDetailsQuery.data?.get(child.ref_id);
+              const detailNode = detail && !("error" in detail) ? (detail as GraphNode) : undefined;
               const childDesc =
-                detail && !("error" in detail) && typeof (detail as GraphNode).properties.description === "string"
-                  ? String((detail as GraphNode).properties.description).trim()
+                detailNode && typeof detailNode.properties.description === "string"
+                  ? String(detailNode.properties.description).trim()
                   : "";
+              const childSeeded = child.seeded || detailNode?.seeded;
+              const childSeededRepo = child.seededRepo || detailNode?.seededRepo;
               return (
                 <button
                   key={child.ref_id}
@@ -323,6 +327,8 @@ function ConceptBody({
                       kind: "concept",
                       refId: child.ref_id,
                       name: child.name,
+                      ...(childSeeded ? { seeded: true } : {}),
+                      ...(childSeededRepo ? { seededRepo: childSeededRepo } : {}),
                     })
                   }
                   className="flex w-full min-w-0 cursor-pointer flex-col gap-0.5 rounded-lg border border-border/70 bg-muted/35 px-2.5 py-2 text-left transition-colors hover:border-amber-500/50 hover:bg-amber-500/10"
@@ -330,6 +336,7 @@ function ConceptBody({
                   <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-foreground">
                     <ConceptNodeIcon size={11} className="shrink-0 text-amber-700 dark:text-amber-300" />
                     <span className="truncate">{child.name}</span>
+                    <SeededConceptIcon seeded={childSeeded} repository={childSeededRepo} size={11} />
                   </span>
                   {childDesc && (
                     <span className="line-clamp-2 text-[11.5px] leading-snug text-muted-foreground">{childDesc}</span>
@@ -526,6 +533,7 @@ function WalkBody({
             >
               <ConceptNodeIcon size={11} className="shrink-0" />
               <span className="truncate">{n.name}</span>
+              <SeededConceptIcon seeded={n.seeded} repository={n.seededRepo} size={10} className="text-current opacity-75" />
             </button>
           ))}
         </div>
@@ -801,6 +809,7 @@ function SpanBody({
               >
                 <ConceptNodeIcon size={11} className="shrink-0" />
                 <span className="truncate">{n.name}</span>
+                <SeededConceptIcon seeded={n.seeded} repository={n.seededRepo} size={10} className="text-current opacity-75" />
               </button>
             ))}
           </div>
@@ -832,6 +841,7 @@ export function TraceInspector({
 }: TraceInspectorProps) {
   const [tab, setTab] = useState<InspectorTab>("overview");
   const targetKey = inspectorTargetKey(target);
+  const conceptNodeQuery = useNode(target?.kind === "concept" && !target.peer ? target.refId : undefined);
 
   useEffect(() => {
     setTab("overview");
@@ -946,8 +956,15 @@ export function TraceInspector({
               </span>
             )}
           </div>
-          <h3 className="mt-1 break-words text-sm font-semibold leading-snug text-foreground" data-testid="inspector-title">
-            {title}
+          <h3 className="mt-1 flex items-center gap-1.5 break-words text-sm font-semibold leading-snug text-foreground" data-testid="inspector-title">
+            <span className="min-w-0">{title}</span>
+            {target.kind === "concept" && (
+              <SeededConceptIcon
+                seeded={target.seeded ?? conceptNodeQuery.data?.seeded}
+                repository={target.seededRepo ?? conceptNodeQuery.data?.seededRepo}
+                size={13}
+              />
+            )}
           </h3>
           {metaParts.length > 0 && (
             <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] tabular-nums text-muted-foreground">

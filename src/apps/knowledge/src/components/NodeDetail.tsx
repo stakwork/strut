@@ -14,7 +14,7 @@
 // (src/apps/tools.ts `knowledgeAdminPage`).
 import { useMemo, useState } from "react";
 import { AlertCircle, ArrowLeft, History, Loader2, Maximize2, Minimize2, Pencil, Trash2, X } from "lucide-react";
-import { ConceptDiff, ConceptNodeIcon, displayActor, readableLabel, readableText, useNode } from "strut/views";
+import { ConceptDiff, ConceptNodeIcon, SeededConceptIcon, displayActor, readableLabel, readableText, useNode } from "strut/views";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useDeleteNode, useEditNode, useLinks } from "../lib/read";
@@ -160,6 +160,9 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
         <span className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground">
           <Dot type={n.node_type} />
           {n.node_type}
+          {n.node_type === TREE_TYPE && (
+            <SeededConceptIcon seeded={n.seeded ?? tree?.nodes[id]?.seeded} repository={n.seededRepo ?? tree?.nodes[id]?.seededRepo} size={12} />
+          )}
         </span>
         <span className="flex-1" />
         {n.node_type === TREE_TYPE && path && path.length > 1 && (
@@ -347,11 +350,18 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
               {above && <p className="truncate text-xs text-[var(--ads-soft)]">{above}</p>}
               <h1
                 className={cn(
-                  "break-words font-semibold text-[var(--ads-ink)]",
+                  "flex items-center gap-2 break-words font-semibold text-[var(--ads-ink)]",
                   wide ? "text-[28px] leading-[1.2] tracking-[-0.02em]" : "text-base tracking-tight",
                 )}
               >
-                {displayName}
+                <span className="min-w-0">{displayName}</span>
+                {n.node_type === TREE_TYPE && (
+                  <SeededConceptIcon
+                    seeded={n.seeded ?? tree?.nodes[id]?.seeded}
+                    repository={n.seededRepo ?? tree?.nodes[id]?.seededRepo}
+                    size={wide ? 18 : 14}
+                  />
+                )}
               </h1>
               {displayDesc && !history && !parents && !editing && (
                 <p className={cn("leading-relaxed text-[var(--ads-grey)]", wide ? "text-[15px]" : "text-sm")}>{displayDesc}</p>

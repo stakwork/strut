@@ -24,7 +24,7 @@ const EDGES_IDS = 1000;
 export const MAX_CONCEPTS = 5000;
 
 interface FindPage {
-  nodes: Array<{ ref_id: string; name?: string; properties?: Record<string, unknown> }>;
+  nodes: Array<{ ref_id: string; name?: string; properties?: Record<string, unknown>; seeded?: boolean; seededRepo?: string }>;
   cursor?: string;
 }
 
@@ -268,6 +268,8 @@ export interface ListedNode {
   node_type: string;
   name: string;
   description?: string;
+  seeded?: boolean;
+  seededRepo?: string;
 }
 
 /** A type's nodes by name, a page at a time (`graph/find`'s cursor). */
@@ -284,7 +286,14 @@ export function useTypeNodes(type: string, pageSize: number) {
         cursor: r.cursor,
         nodes: (r.nodes ?? []).map((n): ListedNode => {
           const desc = n.properties?.["description"];
-          return { ref_id: n.ref_id, node_type: type, name: n.name || String(n.properties?.["name"] ?? n.ref_id.slice(0, 8)), ...(typeof desc === "string" && desc ? { description: desc } : {}) };
+          return {
+            ref_id: n.ref_id,
+            node_type: type,
+            name: n.name || String(n.properties?.["name"] ?? n.ref_id.slice(0, 8)),
+            ...(typeof desc === "string" && desc ? { description: desc } : {}),
+            ...(n.seeded ? { seeded: true } : {}),
+            ...(n.seededRepo ? { seededRepo: n.seededRepo } : {}),
+          };
         }),
       };
     },

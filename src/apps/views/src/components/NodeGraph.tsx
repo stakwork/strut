@@ -25,6 +25,7 @@ import { edgeColor, nodeColor } from "../lib/colors";
 import { errorText } from "../lib/format";
 import { readableLabel } from "../lib/readable";
 import { getNeighbors, getNodes } from "../lib/graph";
+import { SeededConceptIcon } from "./SeededConceptIcon";
 import {
   clearNodeEdgeTypes,
   edgeTypesForNode,
@@ -157,6 +158,8 @@ interface CardNodeData extends Record<string, unknown> {
   refId: string;
   name: string;
   nodeType: string;
+  seeded?: boolean;
+  seededRepo?: string;
   width: number;
   height: number;
   isCenter: boolean;
@@ -284,6 +287,7 @@ const NodeCardContent = memo(function NodeCardContent({ data, inLane }: { data: 
         <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
           <span className="size-1.5 shrink-0 rounded-full" style={{ background: color }} />
           <span className="truncate">{data.nodeType}</span>
+          {data.nodeType === "Concept" && <SeededConceptIcon seeded={data.seeded} repository={data.seededRepo} size={10} />}
         </span>
       </div>
       {data.badge && (
@@ -533,6 +537,7 @@ export function NodeGraph({
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const hoverControllerRef = useRef<HoverController | null>(null);
   const neighborCacheRef = useRef<Map<string, NeighborRecord[]>>(new Map());
+  const seededByRef = useRef<Map<string, { seeded: true; seededRepo?: string }>>(new Map());
   const inFlightRef = useRef<Map<string, Promise<NeighborRecord[]>>>(new Map());
   /** Opening places nodes: fit them in once React Flow has measured them (`onNodesChange`). */
   const fitPending = useRef(false);
@@ -574,7 +579,13 @@ export function NodeGraph({
       const promise = fetchAllEdgeTypeNeighbors({
         edges,
         onlyEdgeTypes: edgeTypes,
-        fetch: (filter) => getNeighbors(client, id, filter),
+        fetch: async (filter) => {
+          const rows = await getNeighbors(client, id, filter);
+          for (const r of rows) {
+            if (r.seeded) seededByRef.current.set(r.ref_id, { seeded: true, ...(r.seededRepo ? { seededRepo: r.seededRepo } : {}) });
+          }
+          return rows;
+        },
       }).then(
         (rows) => {
           neighborCacheRef.current.set(id, rows);
@@ -692,6 +703,7 @@ export function NodeGraph({
         const n = (await getNodes(client, [refId])).get(refId);
         if (!alive) return;
         if (!n || "error" in n) throw new Error(n && "error" in n ? n.error : `no node ${refId}`);
+        if (n.seeded) seededByRef.current.set(refId, { seeded: true, ...(n.seededRepo ? { seededRepo: n.seededRepo } : {}) });
         const root: Placed = {
           ref_id: refId,
           node_type: n.node_type,
@@ -975,10 +987,12 @@ export function NodeGraph({
       const shownTypeCount = edgeCounts ? edgeCounts.filter((c) => !hiddenForNode!.has(c.type)).length : 0;
       const highlighted = !!focusHighlight && focusHighlight.linkedNodeIds.has(p.ref_id);
       const dimmed = !!focusHighlight && !focusHighlight.linkedNodeIds.has(p.ref_id);
+      const sm = seededByRef.current.get(p.ref_id);
       return {
         refId: p.ref_id,
         name: p.name,
         nodeType: p.node_type,
+        ...(sm ? { seeded: sm.seeded, seededRepo: sm.seededRepo } : {}),
         width: p.width,
         height: p.height,
         isCenter,

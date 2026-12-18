@@ -1006,6 +1006,10 @@ export interface AccessedNode {
   /** Whole-tree version of a Concept's subtree (`readConceptTreeVersion`,
    *  Contract §2) recorded alongside `version` when the Concept was opened. */
   treeVersion?: string;
+  /** True when this Concept is sourced from git (strut's own or a package's). */
+  seeded?: true;
+  /** Repository the seeded Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 const ACCESSED_NAME_MAX = 200;
@@ -1041,6 +1045,8 @@ export function withAccessedNodes<T>(output: T, nodes: Array<AccessedNode | null
       ...(typeof n.peer === "string" && n.peer.trim() ? { peer: n.peer.trim() } : {}),
       ...(typeof n.version === "string" && n.version ? { version: n.version } : {}),
       ...(typeof n.treeVersion === "string" && n.treeVersion ? { treeVersion: n.treeVersion } : {}),
+      ...(n.seeded ? { seeded: true as const } : {}),
+      ...(typeof n.seededRepo === "string" && n.seededRepo.trim() ? { seededRepo: n.seededRepo.trim() } : {}),
     });
   }
   if (list.length === 0) return output;
@@ -1063,12 +1069,16 @@ export function foldAccessedNodes(into: Map<string, AccessedNode>, event: RunEve
     const name = n.name ?? prev?.name;
     const tag = n.peer ?? peer;
     const version = tag ? (n.version ?? prev?.version) : undefined;
+    const seeded = n.seeded || prev?.seeded ? (true as const) : undefined;
+    const seededRepo = n.seededRepo ?? prev?.seededRepo;
     into.set(n.ref_id, {
       ref_id: n.ref_id,
       ...(node_type ? { node_type } : {}),
       ...(name ? { name } : {}),
       ...(tag ? { peer: tag } : {}),
       ...(version ? { version } : {}),
+      ...(seeded ? { seeded } : {}),
+      ...(seededRepo ? { seededRepo } : {}),
     });
   }
 }

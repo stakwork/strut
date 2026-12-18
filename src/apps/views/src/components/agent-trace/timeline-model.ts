@@ -55,7 +55,7 @@ export type InspectorTarget =
       runId?: string;
       workflow?: string;
     }
-  | { kind: "concept"; refId: string; name: string; nodeType?: string; peer?: string; injected?: boolean; listed?: number }
+  | { kind: "concept"; refId: string; name: string; nodeType?: string; peer?: string; injected?: boolean; listed?: number; seeded?: boolean; seededRepo?: string }
   | { kind: "walk"; rootRefId: string; nodes: AccessedNode[] }
   | { kind: "deliverable"; artifact: TraceDeliverable; jobTitle?: string }
   | { kind: "claim"; claim: TraceClaim; jobTitle?: string };
@@ -65,6 +65,8 @@ export interface InjectedConcept {
   name: string;
   peer?: string;
   listed?: number;
+  seeded?: boolean;
+  seededRepo?: string;
   step?: TraceHarnessStep;
 }
 
@@ -258,6 +260,8 @@ export function extractRunSetup(model: AgentTraceModel): { setup: RunSetup; othe
             name: n.name || n.ref_id,
             ...(n.peer ? { peer: n.peer } : {}),
             ...(listed !== undefined ? { listed } : {}),
+            ...(n.seeded ? { seeded: true } : {}),
+            ...(n.seededRepo ? { seededRepo: n.seededRepo } : {}),
             step,
           });
         }

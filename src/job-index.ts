@@ -30,7 +30,8 @@ import { artifactEntriesOf, artifactIdOf, artifactKind, resolveArtifactRefs, typ
 import { aboutNodes, liveLinks, type AboutLink } from "./about.js";
 import { jobBudgetOf, jobFileExists, jobFilePath, jobHolder, jobRoot, jobsAbout, jobsByUse, jobSpentUsd, listJobFiles, noteJobSessions, openJobFiles, readJobRecord, turnOf, type JobBudget, type JobHold, type JobRecord, type JobRun } from "./jobs.js";
 import { foldJobThreads, type JobThread, type ThreadRun } from "./job-threads.js";
-import { runConcepts, type RunConcept } from "./run-concepts.js";
+import { enrichRunConcepts, runConcepts, type RunConcept } from "./run-concepts.js";
+import type { ConceptSources } from "./concept-sources.js";
 import { turnDetails, type TurnDetails } from "./run-details.js";
 import type { RunEvent, RunSummary } from "./core.js";
 import { searchWorkflows } from "./search.js";
@@ -62,6 +63,8 @@ export interface JobIndexDeps {
   /** How long a search (`list` with `q`) may read, in ms (default
    *  `JOB_SEARCH_BUDGET_MS`). */
   searchBudgetMs?: number;
+  /** Enriches `runs[].concepts` with seeded status for historical logs. */
+  conceptSources?: Pick<ConceptSources, "fromGitByRefs">;
 }
 
 /** How long a search reads before it answers with what it found. A search
@@ -200,8 +203,13 @@ interface RunLogFold {
   details?: TurnDetails;
 }
 
-function foldRunLog(summary: RunSummary | null | undefined, events: readonly RunEvent[]): RunLogFold {
-  return { concepts: runConcepts(events), ...(summary && SETTLED.has(summary.status) ? { details: turnDetails(summary, events) } : {}) };
+async function foldRunLog(
+  summary: RunSummary | null | undefined,
+  events: readonly RunEvent[],
+  conceptSources?: Pick<ConceptSources, "fromGitByRefs">,
+): Promise<RunLogFold> {
+  const concepts = await enrichRunConcepts(runConcepts(events), conceptSources);
+  return { concepts, ...(summary && SETTLED.has(summary.status) ? { details: turnDetails(summary, events) } : {}) };
 }
 
 /** The thread fold reads this many runs unless told otherwise. */
@@ -383,7 +391,7 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
     // The turn lines alone: a thread's messages are not what the fold reads.
     const turnLines = (await Promise.all(sessions.map((s) => deps.sessions?.turns(s.id).catch(() => [])))).flatMap((t) => t ?? []);
     const omitted = lines.length - Math.min(lines.length, limit);
-    const logs = new Map(runs.map((r) => [r.runId, foldRunLog(r.summary, r.events)]));
+    const logs = new Map(await Promise.all(runs.map(async (r) => [r.runId, await foldRunLog(r.summary, r.events, deps.conceptSources)] as const)));
     return { threads: foldJobThreads(runs, turnLines, { nodes: !!opts.nodes }), ...(omitted > 0 ? { omittedRuns: omitted } : {}), logs };
   };
 
@@ -405,7 +413,7 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
         if (err instanceof RunArchiveError) return [];
         throw err;
       });
-      const fold = foldRunLog(summaries.get(run.runId), events);
+      const fold = await foldRunLog(summaries.get(run.runId), events, deps.conceptSources);
       out.set(run.runId, fold);
       if (SETTLED.has(run.status)) {
         if (settledLogs.size >= CONCEPTS_CACHE_MAX) settledLogs.delete(settledLogs.keys().next().value!);
