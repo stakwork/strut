@@ -21,7 +21,9 @@
  *     one, a lock, a fixed delay) says how long something waited in it.
  *     A new queue reports too: that is the convention.
  *   - `refused(kind)`: a budget said no (`address.requests`, `person.day`,
- *     `public-runs.full`, …).
+ *     `public-runs.full`, …). A budget calls it through `budgetRefusal`,
+ *     which also builds its answer `{ error, budget }`: the name a client
+ *     reads is the one the pulse counts, from one call.
  *   - `modelCall()`: a model call began; the function it returns ends it.
  *   - `httpStarted()`: a request came in; the function it returns ends it
  *     with its status.
@@ -424,4 +426,18 @@ export const pulse = createPulse();
 export const graphQueried: Pulse["graphQueried"] = (cypher, ms, explain) => pulse.graphQueried(cypher, ms, explain);
 export const waited: Pulse["waited"] = (name, ms) => pulse.waited(name, ms);
 export const refused: Pulse["refused"] = (kind) => pulse.refused(kind);
+
+/** A budget's refusal as its answer carries it: the words, and the
+ *  budget's name (`budget`, specs/API.md "Budgets"). */
+export interface BudgetRefusal {
+  error: string;
+  budget: string;
+}
+
+/** A budget said no: counted in the pulse under `budget`, and the answer
+ *  naming it, from one call so the two cannot drift. */
+export function budgetRefusal(budget: string, error: string): BudgetRefusal {
+  refused(budget);
+  return { error, budget };
+}
 export const modelCall: Pulse["modelCall"] = () => pulse.modelCall();

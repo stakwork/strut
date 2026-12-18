@@ -73,6 +73,7 @@ import { runStep, type RunStepDeps } from "../run-step.js";
 import { isSealedStep } from "../sealed.js";
 import { packagePrefixOf, stepInPackage } from "../package-lookup.js";
 import { APP_NAMESPACE, appScoped } from "../session-store.js";
+import type { BudgetRefusal } from "../pulse.js";
 import { baseType } from "../step-ref.js";
 import { resolveStep } from "../steps/registry.js";
 import type { AppsCapability } from "./apps.js";
@@ -412,9 +413,9 @@ export interface AppToolDeps {
   /** A LINKED BOX's pages copied here (./peer-pages.ts,
    *  plans/peer-work-pages.md): which version of an app is a copy, and the
    *  door to their box for the calls a copy relays. `refusal`: why this
-   *  caller's relayed call is refused now (a visitor's write limit), or
-   *  null. Never on a host's door. */
-  peerPages?: Pick<PeerPages, "of" | "relay"> & { refusal?(): Promise<string | null> };
+   *  caller's relayed call is refused now (a visitor's write limit, with
+   *  the budget's name), or null. Never on a host's door. */
+  peerPages?: Pick<PeerPages, "of" | "relay"> & { refusal?(): Promise<BudgetRefusal | null> };
   /** The workspace store, for `automation/*` (./automations.ts): who owns the
    *  workflow a schedule would run as. Without it a page manages no schedules. */
   workspace?: AppAutomationCall["workspace"];
@@ -442,7 +443,9 @@ export interface AppToolDeps {
    *  and `viewer` names the visitor for the monitor. */
   visitor?: {
     identity: (identity: unknown) => AppRef | undefined;
-    refusal: (app: AppRef, type: string, config: Record<string, unknown>, manifest: AppManifest) => Promise<string | null>;
+    /** Why the call is refused, or null: words, or a budget's refusal
+     *  (src/pulse.ts `budgetRefusal`), whose name the error result carries. */
+    refusal: (app: AppRef, type: string, config: Record<string, unknown>, manifest: AppManifest) => Promise<string | BudgetRefusal | null>;
     viewer?: string;
     /** A SIGNED-IN visitor (plans/app-repos.md §5.1): its writes are KEPT
      *  as runs with its actor, so a row it wrote says who. */
@@ -546,9 +549,10 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     input: unknown,
     pkg?: string,
     page?: PeerPage,
-  ): Promise<{ out: { error: string } | { result: unknown }; status: AppCallStatus; bytes: number }> => {
-    const refuse = (error: string) => ({ out: { error }, status: "refused" as const, bytes: 0 });
-    const fail = (error: string) => ({ out: { error }, status: "error" as const, bytes: 0 });
+  ): Promise<{ out: { error: string; budget?: string } | { result: unknown }; status: AppCallStatus; bytes: number }> => {
+    // `budget`: the budget that said no (src/pulse.ts), carried beside the words.
+    const refuse = (error: string, budget?: string) => ({ out: { error, ...(budget ? { budget } : {}) }, status: "refused" as const, bytes: 0 });
+    const fail = (error: string, budget?: string) => ({ out: { error, ...(budget ? { budget } : {}) }, status: "error" as const, bytes: 0 });
     const cfg = isRecord(config) ? config : {};
     const base = baseType(type);
     // A LINKED BOX's page copied here (./peer-pages.ts): what the copy
@@ -559,7 +563,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     if (page && deps.peerPages && !ALWAYS_GRANTED.has(base) && !granted(manifest.grants.steps, base) && relayed(page.relay, base, cfg)) {
       if (!deps.actor) return refuse(`step_run refused: ${type} runs on ${page.peer}, where this page lives — sign in first`);
       const over = (await deps.peerPages.refusal?.()) ?? null;
-      if (over) return refuse(`step_run refused: ${over}`);
+      if (over) return refuse(`step_run refused: ${over.error}`, over.budget);
       const out = await deps.peerPages.relay(page, { type, config: cfg, ...(input !== undefined ? { input } : {}) });
       if ("error" in out) return fail(out.error);
       const text = JSON.stringify(out.result ?? null) ?? "null";
@@ -578,7 +582,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     const refused = deps.host ? hostRefusal(base, cfg, manifest, deps.host.ref, deps.registry) : grantRefusal(base, cfg, manifest, deps.registry);
     if (refused) return refuse(`step_run refused: ${refused}`);
     const closed = deps.visitor ? await deps.visitor.refusal(app, base, cfg, manifest) : null;
-    if (closed) return refuse(`step_run refused: ${closed}`);
+    if (closed) return typeof closed === "string" ? refuse(`step_run refused: ${closed}`) : refuse(`step_run refused: ${closed.error}`, closed.budget);
     // A viewer's own schedules (./automations.ts): a signed-in page's, never a host's or a visitor's.
     if (isAppAutomationType(base)) {
       const bag = deps.services as { automations?: { api?: Automations } } | undefined;
@@ -670,7 +674,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       worker ? { ...deps.runStepDeps, claims: null } : deps.runStepDeps,
     );
     if (result.status !== "success") {
-      return fail(result.error?.message ?? (result.status === "cancelled" ? `${type} was cancelled` : `${type} failed`));
+      return fail(result.error?.message ?? (result.status === "cancelled" ? `${type} was cancelled` : `${type} failed`), result.error?.budget);
     }
     const text = JSON.stringify(result.output ?? null) ?? "null";
     if (text.length > STEP_RUN_RESULT_MAX_CHARS) {
@@ -764,8 +768,9 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
         return call.out;
       },
       toModelOutput: ({ output }) => {
-        const o = output as { error?: string; result?: unknown };
-        if (o && typeof o === "object" && typeof o.error === "string") return { type: "error-json", value: { error: o.error } };
+        const o = output as { error?: string; budget?: string; result?: unknown };
+        // A budget's refusal names it: the door's `structuredContent.budget`.
+        if (o && typeof o === "object" && typeof o.error === "string") return { type: "error-json", value: { error: o.error, ...(o.budget ? { budget: o.budget } : {}) } };
         return { type: "json", value: (o?.result ?? null) as never };
       },
     }),

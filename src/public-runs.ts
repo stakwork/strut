@@ -54,7 +54,7 @@ import { summaryFromLog } from "./runner.js";
 import { FREE, LedgerError, microsToUsd, usdToMicros, type HoldResult, type LedgerStore, type Micros, type Price, type RunOutcome } from "./payments/ledger.js";
 import { runnableSubject } from "./public-runnable.js";
 import type { PublicRunnable } from "./public-surface.js";
-import { refused, waited } from "./pulse.js";
+import { budgetRefusal, waited } from "./pulse.js";
 
 /** The most a launch body may be (§3 step 2). */
 export const PUBLIC_RUN_BODY_MAX_BYTES = 256 * 1024;
@@ -118,7 +118,8 @@ export type Admission =
     }
   /** The same caller's `key` names a run still in flight. */
   | { ok: "existing"; runId: string }
-  | { ok: false; status: 429 | 503; error: string; retryAfter: number };
+  /** `budget`: the budget that said no, as the pulse counts it. */
+  | { ok: false; status: 429 | 503; error: string; retryAfter: number; budget?: string };
 
 export interface PublicRunsOptions {
   ledger: () => Promise<LedgerStore>;
@@ -237,8 +238,7 @@ export function createPublicRuns(o: PublicRunsOptions): PublicRuns {
         if (prior && (flights.has(keyOf(item.name, prior)) || onFile.has(keyOf(item.name, prior)))) return { ok: "existing", runId: prior };
       }
       if (flights.size >= max) {
-        refused("public-runs.full");
-        return { ok: false, status: 429, error: `too many public runs in flight on this server (${max}) — try again when one ends`, retryAfter: 30 };
+        return { ok: false, status: 429, ...budgetRefusal("public-runs.full", `too many public runs in flight on this server (${max}) — try again when one ends`), retryAfter: 30 };
       }
       const caps: Micros[] = [];
       if (item.capUsd !== undefined) caps.push(usdToMicros(item.capUsd));
@@ -253,8 +253,7 @@ export function createPublicRuns(o: PublicRunsOptions): PublicRuns {
           return { ok: false, status: 503, error: "the ledger cannot be read just now — try again shortly", retryAfter: 30 };
         }
         if (today >= daily) {
-          refused("item.day");
-          return { ok: false, status: 429, error: `${item.kind} "${item.name}" has spent its daily cap (${usd(daily)}) — try again tomorrow (UTC)`, retryAfter: secondsToUtcMidnight(now()) };
+          return { ok: false, status: 429, ...budgetRefusal("item.day", `${item.kind} "${item.name}" has spent its daily cap (${usd(daily)}) — try again tomorrow (UTC)`), retryAfter: secondsToUtcMidnight(now()) };
         }
         // What is left of the day caps the run; runs in flight are not counted.
         caps.push(daily - today);

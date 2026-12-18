@@ -1218,7 +1218,8 @@ export interface RunResult {
    *  a wake resumes it. */
   status: RunStatus;
   output?: unknown;
-  error?: { message: string; stack?: string };
+  /** `budget`: the budget that refused it, when one did (src/pulse.ts). */
+  error?: { message: string; stack?: string; budget?: string };
   /** With `waiting`: what it waits for. */
   waitingOn?: string[];
 }

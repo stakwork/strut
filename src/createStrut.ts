@@ -143,7 +143,7 @@ import { llmSummarizer } from "./apps/summary.js";
 import { appErrors, appManifests, createApps, watchAppWrites, type AppsCapability, type AppPublishOptions, type AppPublishResult } from "./apps/apps.js";
 import { fileAppGrants } from "./apps/grants.js";
 import { createAppMonitor, type AppCallStatus, type AppMonitor } from "./apps/monitor.js";
-import { pulse, refused as pulseRefused, waited } from "./pulse.js";
+import { pulse, waited } from "./pulse.js";
 import { seedViewsApp } from "./apps/views-seed.js";
 import { createAppDatabases } from "./apps/data.js";
 import { RETIRED_APP, seedJamieApp } from "./apps/jamie-seed.js";
@@ -277,7 +277,7 @@ import { VOICE_POSTS, voiceConfig, voiceRoutes, warmSpeech, type VoiceConfig } f
 import { appOfDomain, createPublicSurface, normalizeSurface, signInOf, surfaceProblem, VISIT_HEADER, visitProblem, visitorOfVisit, visitorRefusal, visitorRuns, type PublicSurface } from "./public-surface.js";
 import { brandProblem, brandStyles, brandStylesFor, normalizeBrand, readBrand, writeBrand } from "./brand.js";
 import { PUBLIC_PATH, PUBLIC_POST, PUBLIC_REQUESTS_PER_MINUTE, publicRoutes } from "./public-routes.js";
-import { DEFAULT_TRUSTED_PROXIES, TRUSTED_PROXIES_ENV, trustedProxies, trustedProxiesFromEnv, visitorAddressFor } from "./visitor-address.js";
+import { DEFAULT_TRUSTED_PROXIES, plainAddress, TRUSTED_PROXIES_ENV, trustedProxies, trustedProxiesFromEnv, visitorAddressFor } from "./visitor-address.js";
 /** How long `GET /llms.txt` keeps a page it built, per base URL. */
 const LLMS_TXT_CACHE_MS = 30_000;
 /** The most an app door's MCP request may be when its caller is known — a
@@ -2248,6 +2248,10 @@ export async function createStrut<TServices = unknown>(
   // did is cleared when the test is deleted (`DELETE /tests/:id`).
   const tests = createTests(store instanceof MemoryRunStore ? undefined : testsPath(dataDir), opts.payments?.now ? { now: opts.payments.now } : {});
   const testPerson = (actor: string) => tests.isTestPerson(actor);
+  /** THE TEST PASS (item 5): does this request carry a live test's token
+   *  from the test's own address? Then the per-address budgets skip it.
+   *  Read live on every request: at `until` or DELETE they hold again. */
+  const testPass = (c: Context) => tests.passes(c.req.header(TEST_HEADER), visitorAddress(c));
   // What a test person's calls create in the graph is noted as it is written
   // (src/graph/written.ts), so DELETE /tests/:id erases it on Neo4j too.
   const stopWatching = graph
@@ -5366,6 +5370,7 @@ export async function createStrut<TServices = unknown>(
     surface: publicSurface,
     baseOf: (c) => baseOfRequest(c),
     visitorAddress,
+    passes: testPass,
     workspace,
     store: localStore,
     runnable: async () => {
@@ -6031,7 +6036,9 @@ export async function createStrut<TServices = unknown>(
   // out. LNURL-auth's wallet calls back on `GET /visitors/lnurl`. All open to
   // anyone: signing in is how a visitor gets a credential.
   const lnurlLogins = createLnurlLogins();
-  const visitorBudget = createVisitorBudget();
+  // A live load test's people are held to no day (plans/scale-tests.md
+  // item 5); at its `until` or DELETE the caps hold again.
+  const visitorBudget = createVisitorBudget(Date.now, (actor) => tests.inLiveTest(actor));
   /** The methods offered here, and whose key signs. */
   const visitorConfig = async (): Promise<{ methods: string[]; visitorKey: VisitorKeyMode }> => {
     const surface = await publicSurface.get();
@@ -6078,11 +6085,11 @@ export async function createStrut<TServices = unknown>(
   });
 
   /** The `/public` budget per address (1200 a minute): the sign-in routes
-   *  are open to anyone, and an LNURL login keeps state. */
+   *  are open to anyone, and an LNURL login keeps state. A load test's
+   *  token from its address skips it. */
   const overVisitorBudget = (c: Context) => {
-    if (!publicDoors.overBudget(visitorAddress(c))) return null;
-    pulseRefused("address.requests");
-    return c.json({ error: "too many requests from this address: try again in a minute" }, 429, { "retry-after": "60" });
+    const over = publicDoors.overBudget(visitorAddress(c), testPass(c));
+    return over ? c.json({ error: "too many requests from this address: try again in a minute", budget: over.budget }, 429, { "retry-after": "60" }) : null;
   };
 
   app.get("/visitors/challenge", async (c) => {
@@ -6268,7 +6275,8 @@ export async function createStrut<TServices = unknown>(
   // its linking key for this domain. Its answer is the spec's.
   app.get("/visitors/lnurl", async (c) => {
     c.header("access-control-allow-origin", "*");
-    if (publicDoors.overBudget(visitorAddress(c))) return c.json({ status: "ERROR", reason: "too many requests from this address" }, 429);
+    const over = publicDoors.overBudget(visitorAddress(c), testPass(c));
+    if (over) return c.json({ status: "ERROR", reason: "too many requests from this address", budget: over.budget }, 429);
     const k1 = c.req.query("k1") ?? "";
     const sig = fromHex(c.req.query("sig"));
     const key = fromHex(c.req.query("key"));
@@ -6285,7 +6293,8 @@ export async function createStrut<TServices = unknown>(
   // carrying it (`x-strut-test`) makes a person this box has never seen one
   // of its people (`joinTest`, from `signVisitorIn` and a visitor's ticket).
   // DELETE clears what they did (src/test-cleanup.ts) and answers what was
-  // cleared and which packages kept their data.
+  // cleared and which packages kept their data. While it is live, its token
+  // from its address skips the per-address budgets (`testPass`, item 5).
   const testAdmin = async (c: Context) => linkedAdmins.has(c.req.raw) || (await scopeOf(c)) === "full";
   const testAdminRefused = (c: Context) => c.json({ error: "forbidden: a load test is an admin's (the key, an admin's session, or an admin's own link)" }, 403);
   app.post("/tests", async (c) => {
@@ -6299,7 +6308,9 @@ export async function createStrut<TServices = unknown>(
     const address = body["address"];
     if (address !== undefined && (typeof address !== "string" || !address.trim() || address.length > 100)) return c.json({ error: "address is the address the test's requests come from" }, 400);
     const by = (await resolveActor(c)) ?? personOf(c)?.actor ?? "key";
-    const { test, token } = await tests.create({ by, minutes, ...(typeof address === "string" ? { address: address.trim() } : {}) });
+    // No address: the one this POST came from, read as the budgets read a
+    // visitor's, so the pass holds for requests from where the admin is.
+    const { test, token } = await tests.create({ by, minutes, address: typeof address === "string" ? plainAddress(address) : visitorAddress(c) });
     c.header("cache-control", "no-store");
     return c.json({ ...test, token }, 201);
   });
@@ -8354,7 +8365,8 @@ export async function createStrut<TServices = unknown>(
    *  show, a 404. */
   const llmsCache = new Map<string, { at: number; text: string | null }>();
   const llmsPage = async (c: Context, build: (publicUrl: string) => Promise<string | null>) => {
-    if (publicDoors.overBudget(visitorAddress(c))) return c.json({ error: `too many requests: ${PUBLIC_REQUESTS_PER_MINUTE} a minute` }, 429, { "retry-after": "60" });
+    const over = publicDoors.overBudget(visitorAddress(c), testPass(c));
+    if (over) return c.json(over, 429, { "retry-after": "60" });
     const publicUrl = publicUrlOf(c);
     let hit = llmsCache.get(publicUrl);
     if (!hit || Date.now() - hit.at > LLMS_TXT_CACHE_MS) {
@@ -13493,6 +13505,8 @@ export async function createStrut<TServices = unknown>(
       const { createMcpDoor, toolsetServer } = await import("./ai/mcp.js");
       const bag = services as Record<string, unknown>;
       const who = visitorAddress(c);
+      // A load test's token from its address: no per-address budget here.
+      const pass = testPass(c);
       const visit = c.req.header(VISIT_HEADER);
       const visitor = visitorOfVisit(visit);
       const visitRefusal = visitProblem(visit);
@@ -13519,6 +13533,7 @@ export async function createStrut<TServices = unknown>(
                   publicDoors.launch({
                     name: workflow,
                     who,
+                    pass,
                     authorization: c.req.header("authorization"),
                     readBody: async () => ({ body }),
                     scope: visitor ? `visit:${visitor}` : who,
@@ -13652,7 +13667,7 @@ export async function createStrut<TServices = unknown>(
       // `Authorization: L402`.
       const { buildPublicAgentTools, publicMcpInstructions } = await import("./public-agents.js");
       const publicUrl = publicUrlOf(c);
-      const agentTools = buildPublicAgentTools({ doors: publicDoors, who, authorization: c.req.header("authorization"), publicUrl });
+      const agentTools = buildPublicAgentTools({ doors: publicDoors, who, pass, authorization: c.req.header("authorization"), publicUrl });
       // A signed-in visitor's page may send files — a worker's photo with
       // an answer, a launch's attachments — so its request may be as large as
       // a public launch with files (plans/human-steps.md §5.6.7); an
