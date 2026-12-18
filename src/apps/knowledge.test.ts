@@ -14,6 +14,7 @@ import { treeHash } from "../version.js";
 import { createRegistry } from "../steps/registry.js";
 import type { StepRegistry } from "../core.js";
 import type { GraphBackend } from "../graph/backend.js";
+import { GraphWorkspaceStore } from "../graph/workspace-store.js";
 import { createNodeSchema } from "../graph/schema-crud.js";
 import { testBackends } from "../graph/test-util.js";
 import type { KitLocation } from "./kit.js";
@@ -1288,12 +1289,15 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     const ada = page("ada", true);
     const listed = await ada("proposal/list", { workflow: DREAM, status: "pending", input: true });
     assert.equal(listed.error, undefined, listed.error);
+    assert.equal(listed.result.admin, true, "admin page gets admin: true even when claims layer is off");
     assert.deepEqual(listed.result.proposals.map((p: any) => p.id).sort(), [edit.id, add.id].sort());
     const tree = buildTree((await ada("graph/find", { node_type: "Concept", limit: 50 })).result.nodes.map(conceptOf), []);
     assert.deepEqual([...changesByConcept(listed.result.proposals, tree)].map(([id, l]) => [tree.nodes[id]!.name, l.map((p) => p.title)]).sort(), [["Apps", ["Edit a node"]], ["Codebase", ["Add a page"]]]);
     // A member sees none of them, and may not decide one; a model-written page is never shown them either.
     const mo = page("mo");
-    assert.deepEqual((await mo("proposal/list", { workflow: DREAM, status: "pending" })).result.proposals, []);
+    const moListed = await mo("proposal/list", { workflow: DREAM, status: "pending" });
+    assert.deepEqual(moListed.result.proposals, []);
+    assert.equal(moListed.result.admin, undefined, "member page does not get admin: true");
     assert.match((await mo("proposal/decide", { id: edit.id, action: "accept" })).error!, /not yours to decide/);
 
     // What the card draws: the change over the page as it is now, through the app's own grants.
@@ -1394,5 +1398,63 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     assert.equal(purged.result.mode, "permanent");
     assert.equal(purged.result.deleted_nodes, 1);
     assert.equal(purged.result.purged_schema, true);
+  });
+
+  it("detects admin via proposal/list both with claims enabled and with claims disabled; non-admins stay false", async () => {
+    const kit = await kitForTests();
+    for (const claims of [false, true]) {
+      const subDir = await mkdtemp(join(tmpdir(), `strut-knowledge-admin-${claims ? "on" : "off"}-`));
+      const g = await ladybug.open();
+      try {
+        await ladybug.wipe(g);
+        const s = await createStrut({
+          workspace: new GraphWorkspaceStore(g, { materializeDir: join(subDir, "steps") }),
+          graph: g,
+          store: new MemoryRunStore(),
+          registry,
+          kit,
+          claims,
+          serveUi: false,
+          enableChat: false,
+          scheduler: false,
+          builder: false,
+          concepts: false,
+          autoResume: false,
+        });
+        try {
+          const callAs = (actor: string, admin: boolean) => {
+            const tools = buildAppTools({ apps: s.apps, registry, services: s.services, actor, admin, runStepDeps: { store: new MemoryRunStore(), workspace: s.workspace } });
+            const app = appIdentity(KNOWLEDGE_APP, "v1");
+            return async (type: string, config: Record<string, unknown> = {}) =>
+              (await (tools[STEP_RUN_TOOL] as any).execute({ type, config, app }, { toolCallId: "t", messages: [] })) as { error?: string; result?: any };
+          };
+          const adminCall = callAs("ada", true);
+          const memberCall = callAs("mo", false);
+
+          const adminProposals = await adminCall("proposal/list", { workflow: DREAM, status: "pending", input: true });
+          assert.equal(adminProposals.error, undefined, adminProposals.error);
+          assert.equal(adminProposals.result.admin, true, `claims=${claims}: admin gets admin: true`);
+
+          const memberProposals = await memberCall("proposal/list", { workflow: DREAM, status: "pending", input: true });
+          assert.equal(memberProposals.error, undefined, memberProposals.error);
+          assert.equal(memberProposals.result.admin, undefined, `claims=${claims}: member does not get admin: true`);
+
+          const adminCycles = await adminCall(CYCLES_STEP, { limit: 30 });
+          const memberCycles = await memberCall(CYCLES_STEP, { limit: 30 });
+          assert.equal(cyclesUnavailable(memberCycles.error!), null, `claims=${claims}: member is refused cycles`);
+          if (claims) {
+            assert.equal(adminCycles.error, undefined, adminCycles.error);
+            assert.deepEqual(adminCycles.result.cycles, []);
+          } else {
+            assert.equal(cyclesUnavailable(adminCycles.error!), "This server keeps no claims, so there is no dream.");
+          }
+        } finally {
+          await s.close?.().catch(() => {});
+        }
+      } finally {
+        await ladybug.close(g);
+        await rm(subDir, { recursive: true, force: true, maxRetries: 5 });
+      }
+    }
   });
 });
