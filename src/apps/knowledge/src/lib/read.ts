@@ -309,19 +309,28 @@ export function useClaimed() {
   });
 }
 
+export interface ChangesResult {
+  proposals: PendingChange[];
+  /** True when strut's own page is shown to an admin of this server (`proposal/list` `admin: true`). */
+  admin: boolean;
+}
+
 /** The changes to the tree the dream proposed that wait on a person — pending, or accepted and failed (accepted
- *  again once the cause is fixed) — each with what it would run with. An admin sees them; anyone else only their
- *  own (proposal/list). */
+ *  again once the cause is fixed) — each with what it would run with. An admin sees them (and `admin: true`,
+ *  independent of the claims layer); anyone else only their own (`proposal/list`). */
 export function useChanges() {
   const client = useStrutClient();
   return useQuery({
     queryKey: ["knowledge", "changes"],
     staleTime: 30_000,
     refetchInterval: 60_000,
-    queryFn: async () => {
+    queryFn: async (): Promise<ChangesResult> => {
       const read = (status: string) => client.run("proposal/list", { workflow: DREAM, status, input: true, limit: 200 });
-      const lists = await Promise.all(["pending", "failed"].map(async (s) => answer<{ proposals?: PendingChange[] }>("proposal/list", await read(s)).proposals ?? []));
-      return lists.flat();
+      const pages = await Promise.all(["pending", "failed"].map(async (s) => answer<{ proposals?: PendingChange[]; admin?: boolean }>("proposal/list", await read(s))));
+      return {
+        proposals: pages.flatMap((p) => p.proposals ?? []),
+        admin: pages.some((p) => p.admin === true),
+      };
     },
   });
 }

@@ -122,9 +122,9 @@ function Knowledge() {
   const claimed = useClaimed();
   // What the dream learned, cycle by cycle: an admin's read (refused to anyone else, who sees no button).
   const cycles = useCycles();
-  /** Only an admin's page reads the dream's cycles: what says the viewer is one. Creating, editing and deleting nodes are an admin's. */
-  const admin = !!cycles.data;
-  const proposedFor = useMemo(() => changesByConcept(proposed.data ?? [], tree), [proposed.data, tree]);
+  /** Strut's own page shown to an admin: `proposal/list` reports it even when the claims layer is disabled (when `knowledge/cycles` errors). Creating, editing and deleting nodes are an admin's. */
+  const admin = !!(proposed.data?.admin || cycles.data);
+  const proposedFor = useMemo(() => changesByConcept(proposed.data?.proposals ?? [], tree), [proposed.data?.proposals, tree]);
   const waiting = useMemo(() => (tree ? waitingAcross(tree, proposedFor, claimed.data ?? []) : []), [tree, proposedFor, claimed.data]);
   const input = useToolInput<{ node?: string; concept?: string }>();
   const host = useHost();
