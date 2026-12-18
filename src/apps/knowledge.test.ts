@@ -53,6 +53,26 @@ import {
 } from "./knowledge/src/lib/learning.js";
 import { cycleSpan, cycleWords, cyclesFor, cyclesUnavailable, runsOf, CYCLES_STEP, type DreamCycle } from "./knowledge/src/lib/cycles.js";
 import {
+  DEFAULT_ROW_LIMIT,
+  QUERY_STEP,
+  ROW_LIMIT_OPTIONS,
+  classifyQueryError,
+  formatElapsed,
+  formatRowSummary,
+  isRunShortcut,
+  parseQueryParams,
+} from "./knowledge/src/lib/query.js";
+import {
+  DEFAULT_ROW_LIMIT,
+  QUERY_STEP,
+  ROW_LIMIT_OPTIONS,
+  classifyQueryError,
+  formatElapsed,
+  formatRowSummary,
+  isRunShortcut,
+  parseQueryParams,
+} from "./knowledge/src/lib/query.js";
+import {
   DOTS_MAX, allSamples, askOf, capped, caseFor, caseLabel, costWords, countedOn, drawnOf, durationWords, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor, type Sample,
 } from "./knowledge/src/lib/checks.js";
 import { readDiff, readLog, readPage, readProposalEntry } from "./views/src/lib/history.js";
@@ -979,6 +999,64 @@ describe("strut/knowledge: what the dream learned, cycle by cycle", () => {
   });
 });
 
+describe("strut/knowledge: admin Cypher query console helpers", () => {
+  it("parses optional JSON params: empty -> undefined, object -> params, invalid or non-object -> error", () => {
+    assert.deepEqual(parseQueryParams(""), { ok: true, params: undefined });
+    assert.deepEqual(parseQueryParams("   \n\t "), { ok: true, params: undefined });
+    assert.deepEqual(parseQueryParams('{"name": "Job", "limit": 5}'), { ok: true, params: { name: "Job", limit: 5 } });
+
+    const arr = parseQueryParams("[1, 2, 3]");
+    assert.equal(arr.ok, false);
+    assert.match(arr.error, /JSON object/i);
+
+    const prim = parseQueryParams('"hello"');
+    assert.equal(prim.ok, false);
+    assert.match(prim.error, /JSON object/i);
+
+    const bad = parseQueryParams("{bad");
+    assert.equal(bad.ok, false);
+    assert.match(bad.error, /Invalid JSON params/i);
+  });
+
+  it("classifies read-only violations, admin refusals, timeouts, and general errors clearly", () => {
+    const ro = classifyQueryError('knowledge/query: read-only Cypher: "CREATE" is not allowed. Write through the graph/* steps instead.');
+    assert.equal(ro.kind, "read-only");
+    assert.equal(ro.title, "Read-only query blocked");
+    assert.match(ro.detail, /CREATE/);
+
+    const roNeo4j = classifyQueryError("Writing in read access mode not allowed");
+    assert.equal(roNeo4j.kind, "read-only");
+
+    const adm = classifyQueryError("knowledge/query is an admin's: only strut's own page, shown to an admin of this server, runs read-only Cypher queries");
+    assert.equal(adm.kind, "admin");
+    assert.equal(adm.title, "Admin access required");
+
+    const to = classifyQueryError("Query timed out after 15000ms");
+    assert.equal(to.kind, "timeout");
+    assert.equal(to.title, "Query timed out");
+
+    const gen = classifyQueryError("knowledge/query: Parser exception: Invalid input");
+    assert.equal(gen.kind, "error");
+    assert.equal(gen.title, "Query failed");
+    assert.equal(gen.detail, "Parser exception: Invalid input");
+  });
+
+  it("formats elapsed timing, row summaries, row-limit presets, and Cmd/Ctrl+Enter shortcut", () => {
+    assert.equal(QUERY_STEP, "knowledge/query");
+    assert.equal(DEFAULT_ROW_LIMIT, 100);
+    assert.ok(ROW_LIMIT_OPTIONS.includes(100));
+    assert.equal(formatElapsed(0.4), "< 1 ms");
+    assert.equal(formatElapsed(12.6), "13 ms");
+    assert.equal(formatElapsed(1420), "1.42 s");
+    assert.equal(formatRowSummary({ rowCount: 1, truncated: false, elapsedMs: 5 }), "1 row in 5 ms");
+    assert.equal(formatRowSummary({ rowCount: 100, truncated: true, elapsedMs: 42 }), "100 rows (truncated) in 42 ms");
+    assert.equal(isRunShortcut({ key: "Enter", metaKey: true }), true);
+    assert.equal(isRunShortcut({ key: "Enter", ctrlKey: true }), true);
+    assert.equal(isRunShortcut({ key: "Enter" }), false);
+    assert.equal(isRunShortcut({ key: "a", metaKey: true }), false);
+  });
+});
+
 describe("strut/knowledge — seeded at boot beside strut/views", () => {
   let kit: KitLocation;
   const dirs: string[] = [];
@@ -1240,6 +1318,25 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
       { toolCallId: "t-anon", messages: [] },
     )) as { error?: string };
     assert.match(anonRes.error!, /refused/i, "unauthenticated write refused");
+
+    // Admin-only read-only Cypher query through the Knowledge app door:
+    // non-admin member is refused; admin runs read-only queries with params & maxRows; write clauses are blocked.
+    const memberQuery = await call("knowledge/query", { cypher: "MATCH (n:Node {node_type: 'Concept'}) RETURN n.name AS name" });
+    assert.match(memberQuery.error!, /is an admin's/i, "member cannot run knowledge/query");
+
+    const adminQuery = await admin("knowledge/query", {
+      cypher: "MATCH (n:Node {node_type: 'Concept'}) WHERE n.deleted_at IS NULL AND n.name <> $skip RETURN n.name AS name ORDER BY name",
+      params: { skip: "Loose" },
+      maxRows: 2,
+    });
+    assert.equal(adminQuery.error, undefined, adminQuery.error);
+    assert.deepEqual(adminQuery.result.columns, ["name"]);
+    assert.equal(adminQuery.result.rowCount, 2);
+    assert.equal(adminQuery.result.truncated, true);
+    assert.equal(typeof adminQuery.result.elapsedMs, "number");
+
+    const writeQuery = await admin("knowledge/query", { cypher: "CREATE (n:Concept {name: 'Evil'}) RETURN n" });
+    assert.match(writeQuery.error!, /read-only Cypher/i, "write clause blocked");
   });
 
   it("reads a Concept's history and the tree between two moments through history/read (plans/concept-history.md §8 item 4)", async () => {

@@ -13,6 +13,7 @@ import type { EditPayload, TypeSchema } from "./attributes";
 import { DREAM, type ClaimedConcept, type PendingChange } from "./learning";
 import { CYCLES_STEP, cycleSpan, runsOf, type DreamCycle } from "./cycles";
 import type { ChecksView } from "./checks";
+import { QUERY_STEP, type QueryRequest, type QueryResult } from "./query";
 
 export const FIND = "graph/find";
 /** A page of Concepts: docs run to ~6k chars, so 200 stays far under step_run's 5 MB. */
@@ -379,5 +380,28 @@ export function usePageRuns(name: string | undefined) {
       if (!path) return new Set<string>();
       return runsOf((await readLog(client, { path, limit: 50 }).catch(() => ({ commits: [] }))).commits);
     },
+  });
+}
+
+/** Run one read-only Cypher debugging query through `knowledge/query` (admin-only). */
+export async function runCypherQuery(client: StrutClient, req: QueryRequest): Promise<QueryResult> {
+  const cypher = req.cypher.trim();
+  if (!cypher) throw new Error("Enter a Cypher query to run.");
+  return answer<QueryResult>(
+    QUERY_STEP,
+    await client.run(QUERY_STEP, {
+      cypher,
+      ...(req.params ? { params: req.params } : {}),
+      ...(req.maxRows !== undefined ? { maxRows: req.maxRows } : {}),
+      ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+    }),
+  );
+}
+
+/** Mutation hook for running read-only Cypher queries in the admin Query console. */
+export function useCypherQuery() {
+  const client = useStrutClient();
+  return useMutation({
+    mutationFn: (req: QueryRequest) => runCypherQuery(client, req),
   });
 }
