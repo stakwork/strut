@@ -106,16 +106,20 @@ export async function fetchArtifactBlob(path: string, type?: string): Promise<Bl
   return type ? new Blob([blob], { type }) : blob;
 }
 
-/** Save an artifact: its bytes read with the UI's credential, handed to the
- *  browser as a download named after the file. A peer's file opens no other
- *  way from here. */
+/** Save an artifact as a file named after it. This server's own file is a
+ *  LINK the browser follows (`artifactUrl`, the scope's read token on it):
+ *  the browser writes it to disk as it arrives and shows how far it is,
+ *  whatever its size. A PEER's file opens no such link (`isPeerPath`): its
+ *  bytes are read with the UI's credential, so all of it is held in memory
+ *  before the browser is handed it. */
 export async function downloadArtifact(path: string): Promise<void> {
-  const url = URL.createObjectURL(await fetchArtifactBlob(path));
+  const peer = isPeerPath(path);
+  const url = peer ? URL.createObjectURL(await fetchArtifactBlob(path)) : artifactUrl(path, await fileToken(path));
   const a = document.createElement("a");
   a.href = url;
   try { a.download = decodeURIComponent(path.split("/").pop() || "file"); } catch { a.download = "file"; }
   a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  if (peer) setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 // ── API key ────────────────────────────────────────────────────────────────

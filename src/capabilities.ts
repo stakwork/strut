@@ -529,6 +529,12 @@ export interface ArtifactsCapability {
   /** Read the file at `relPath` under the run's dir, as bytes.
    *  (`Buffer.from(bytes).toString()` for text.) */
   read(runId: string, relPath: string): Promise<Uint8Array>;
+  /** Where the file at `relPath` is on this disk, whether or not it is
+   *  there: for a caller that streams it instead of holding its bytes (the
+   *  file route, src/file-response.ts: a file of any size). Optional:
+   *  without it, and for a file that is not at the path (one that left for
+   *  the bucket), a caller takes `read`. */
+  path?(runId: string, relPath: string): Promise<string>;
   /** Relative paths of every file under the run's dir (recursive, sorted).
    *  `[]` when the run has no artifacts. */
   list(runId: string): Promise<string[]>;
@@ -580,6 +586,9 @@ export function fileArtifactsCapability(root: string): ArtifactsCapability {
     async read(runId, relPath) {
       const abs = artifactPath(root, runId, relPath);
       return new Uint8Array(await readFile(pathInside(artifactPath(root, runId), abs)));
+    },
+    async path(runId, relPath) {
+      return pathInside(artifactPath(root, runId), artifactPath(root, runId, relPath));
     },
     async list(runId) {
       const d = artifactPath(root, runId);

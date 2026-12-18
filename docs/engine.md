@@ -75,7 +75,15 @@ services bag can override it, same as `http`/`secrets`).
 - **HTTP:** `GET /artifacts/:runId` lists (recursive relative paths) and
   mints the run's **file token** (`token`, when there is a secret to sign
   it: `STRUT_API_KEY`, else `STRUT_SECRET_KEY` — never its dev default);
-  `GET /artifacts/:runId/<path>` serves the file (minimal content-type map).
+  `GET /artifacts/:runId/<path>` serves the file (minimal content-type map),
+  STREAMED from this disk (`fileResponse`, `src/file-response.ts`): a
+  request holds a buffer of it, never the file, so a file of any size is
+  served (read whole, one over 2 GiB could not be: a 4.8 GiB zip a job
+  made, 2026-12-18). It says its `content-length` and an `etag`, and
+  answers one byte range (206), so a download that broke resumes and a
+  player seeks; a HEAD opens nothing. The capability's optional `path`
+  names where a run's file is on this disk; one that left for the bucket
+  is not there and is read whole through `read`, as before.
   Read-only — steps are the only writers. Behind the key like every route,
   or behind the token: a read of the listing or any file under it with
   `?t=<token>` opens (`carriesFileToken` in the gate), which is what the
@@ -883,6 +891,10 @@ RunStore interface (writes + reads + tail) + FileRunStore + MemoryRunStore + tai
 ### `src/run-archive.ts`
 
 the archive tier's transport (plans/run-archive.md): `archiveFromEnv` (STRUT_ARCHIVE_S3_* → a `RunArchive`: an object store, a prefix, a label), `uploadLog` / `downloadLog` (a log file gzipped to an object and back, each checked by size), `checkArchive` (the probe), `forgetLogs`, `RunArchiveError`
+
+### `src/file-response.ts`
+
+a file on this disk as an HTTP response (`fileResponse`: streamed, its length, an etag, one byte range; `byteRange` reads the `Range` header): what the two file routes answer with, "Artifacts" above (HTTP)
 
 ### `src/artifacts-archive.ts`
 
