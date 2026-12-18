@@ -127,7 +127,7 @@ async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: strin
       persona: (name) => c.persona(name),
     });
     await recorder.save();
-    const kept = await keepCalls(rec, calls, { app: input.app, ...(version ? { version } : {}), journey: j, dir });
+    const kept = await keepCalls(rec, calls, { app: input.app, ...(version ? { version } : {}), journey: j, dir, cost: recorder.appCost });
     return { ...result, ...needsFullRun(), ...(kept ? { calls: kept } : {}), cost: result.cost + recorder.cost };
   } catch (err) {
     // The journey could not be played at all: the copy would not start, the
@@ -158,7 +158,7 @@ export const CALLS_SETTLE_MS = 5_000;
 export async function keepCalls(
   rec: Pick<Recording, "addFile">,
   calls: CallRecorder,
-  o: { app: string; version?: string; journey: Journey; dir: string },
+  o: { app: string; version?: string; journey: Journey; dir: string; cost?: number },
   settleMs = CALLS_SETTLE_MS,
 ): Promise<CallsSummary | undefined> {
   try {
@@ -166,7 +166,7 @@ export async function keepCalls(
     await Promise.race([calls.settle(), new Promise<void>((r) => (timer = setTimeout(r, settleMs)))]).finally(() => clearTimeout(timer));
     if (!calls.calls.length) return undefined;
     const known = [JSON.stringify(o.journey), ...(await appTexts(o.dir))];
-    const { calls: file, blobs } = calls.file({ app: o.app, ...(o.version ? { version: o.version } : {}), journey: o.journey.name, known });
+    const { calls: file, blobs } = calls.file({ app: o.app, ...(o.version ? { version: o.version } : {}), journey: o.journey.name, known, ...(o.cost !== undefined ? { cost: o.cost } : {}) });
     for (const [name, text] of Object.entries(blobs)) await rec.addFile(name, text);
     const url = await rec.addFile(CALLS_FILE, `${JSON.stringify(file, null, 2)}\n`);
     return { url, count: file.calls.length, bytes: file.calls.reduce((n, c) => n + c.bytes, 0), untraced: file.untraced };

@@ -25,7 +25,7 @@
   ],
   "scripts": {
     "build": "npm run build:engine && npm run build:kit",
-    "build:engine": "tsc && node -e \"fs.cpSync('src/workflows', 'build/workflows', { recursive: true }); fs.cpSync('src/concepts', 'build/concepts', { recursive: true }); fs.cpSync('src/apps/templates', 'build/apps/templates', { recursive: true }); fs.cpSync('src/apps/views', 'build/apps/views', { recursive: true }); fs.cpSync('src/apps/jamie', 'build/apps/jamie', { recursive: true }); fs.cpSync('src/apps/knowledge', 'build/apps/knowledge', { recursive: true }); fs.cpSync('src/apps/earnings', 'build/apps/earnings', { recursive: true }); fs.cpSync('src/apps/selling', 'build/apps/selling', { recursive: true })\"",
+    "build:engine": "tsc && node -e \"fs.cpSync('src/workflows', 'build/workflows', { recursive: true }); fs.cpSync('src/concepts', 'build/concepts', { recursive: true }); fs.cpSync('src/apps/templates', 'build/apps/templates', { recursive: true }); fs.cpSync('src/apps/views', 'build/apps/views', { recursive: true }); fs.cpSync('src/apps/jamie', 'build/apps/jamie', { recursive: true }); fs.cpSync('src/apps/knowledge', 'build/apps/knowledge', { recursive: true }); fs.cpSync('src/apps/earnings', 'build/apps/earnings', { recursive: true }); fs.cpSync('src/apps/selling', 'build/apps/selling', { recursive: true }); fs.cpSync('src/apps/scale', 'build/apps/scale', { recursive: true })\"",
     "build:kit": "node scripts/build-kit.mjs",
     "build:aieo": "npm --prefix aieo run build",
     "prepare": "npm run build && npm --prefix web install && npm --prefix web run build",
@@ -45,6 +45,7 @@
     "test:privacy": "STRUT_PRIVACY_LIVE=1 tsx --test src/privacy/privacy.live.test.ts",
     "test:browser": "tsx --test src/browser/service.live.test.ts",
     "test:app-look": "STRUT_TEST_APP_LOOK=1 tsx --test src/apps/look.live.test.ts",
+    "test:scale": "STRUT_TEST_SCALE=1 tsx --test src/scale/scale.live.test.ts",
     "test:journeys": "STRUT_TEST_JOURNEYS=1 tsx --test src/journeys/*.live.test.ts",
     "test:gateway": "tsx scripts/gateway-smoke.ts",
     "bench:memory-graph": "tsx scripts/bench-memory-graph.ts",

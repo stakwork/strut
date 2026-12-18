@@ -110,6 +110,10 @@ export interface PlayDeps<P = Persona> {
   resolve?(s: JourneyStep): JourneyStep;
   /** Take the walkthrough's frame of where the page is now. */
   frame(caption: string, step?: JourneyStep, failed?: string): Promise<void>;
+  /** Verbs passed over, holding as if they did: a scale run's phone skips
+   *  `check` and `judge` (the journeys' claims already say whether the app
+   *  works) and keeps `expect`. */
+  skip?: ReadonlySet<"check" | "judge">;
 }
 
 export interface JourneyFailure {
@@ -230,6 +234,7 @@ async function playStep<P>(written: JourneyStep, deps: PlayDeps<P>, out: Played,
       return { expected: missing.join("; "), seen: seenOf(looked) };
     }
     case "check": {
+      if (deps.skip?.has("check")) return undefined;
       const got = await deps.check(s.arg);
       const wrong = Object.entries(s.arg.expect).filter(([path, want]) => !sameValue(atPath(got, path), want));
       if (!wrong.length) return undefined;
@@ -240,6 +245,7 @@ async function playStep<P>(written: JourneyStep, deps: PlayDeps<P>, out: Played,
       };
     }
     case "judge": {
+      if (deps.skip?.has("judge")) return undefined;
       if (deps.mode === "free") return void out.notJudged.push(s.index + 1);
       if (!deps.model) return { expected: s.arg, seen: "no model on this server to judge it" };
       const looked = await driver.look();

@@ -97,6 +97,11 @@ export interface JourneyCalls {
   calls: JourneyCall[];
   /** How many values nothing traces, over every call: 0 replays as it is. */
   untraced: number;
+  /** Dollars the apps' model calls cost in this play, real (full mode) or
+   *  as recorded (free mode): what one more person on the journey costs,
+   *  a scale run's estimate. Absent where nothing counted them (a play on
+   *  a box, whose model calls are that box's). */
+  cost?: number;
 }
 
 /** What the result says of a play's calls. */
@@ -186,6 +191,8 @@ export interface TraceMeta {
   known: readonly string[];
   /** Where the play ran: `copy` unless a box's origin is given. */
   recordedOn?: RecordedOn;
+  /** The apps' model calls' dollars in the play (`JourneyCalls.cost`). */
+  cost?: number;
 }
 
 interface AskedCall {
@@ -309,7 +316,10 @@ export function traceCalls(raw: readonly RawCall[], meta: TraceMeta): { calls: J
       ...(untraced.length ? { untraced } : {}),
     };
   });
-  return { calls: { app: meta.app, ...(meta.version ? { version: meta.version } : {}), journey: meta.journey, recordedOn: meta.recordedOn ?? "copy", calls, untraced: untracedTotal }, blobs };
+  return {
+    calls: { app: meta.app, ...(meta.version ? { version: meta.version } : {}), journey: meta.journey, recordedOn: meta.recordedOn ?? "copy", calls, untraced: untracedTotal, ...(meta.cost !== undefined ? { cost: meta.cost } : {}) },
+    blobs,
+  };
 }
 
 /** The dot path of `want` in `v`, first found. */
