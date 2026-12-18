@@ -166,7 +166,13 @@ describe("the seam (plans/app-repos.md §5.2)", () => {
       assert.equal(budget.check("write", "a", limits), null);
       budget.spend("write", "a");
     }
-    assert.match(budget.check("write", "a", limits) ?? "", /^visitor_limit: 2 writes a day for one visitor/);
+    const over = budget.check("write", "a", limits);
+    assert.match(over?.error ?? "", /^visitor_limit: 2 writes a day for one visitor/);
+    assert.equal(over?.budget, "person.day", "the refusal names its budget");
+    // A load test's people (the exempt) are held to no day.
+    const exempting = createVisitorBudget(() => now, (actor) => actor === "a");
+    for (let i = 0; i < 3; i++) exempting.spend("write", "a");
+    assert.equal(exempting.check("write", "a", limits), null);
     assert.equal(budget.check("write", "b", limits), null, "another visitor has its own");
     assert.equal(budget.check("launch", "a", limits), null, "launches are counted apart");
     // However many visitors share an address (a room on one Wi-Fi), each has its own.

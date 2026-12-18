@@ -32,6 +32,23 @@
   justify-content: space-between;
 }
 
+/* While a load test runs: one line between the title and the actions,
+   tinted as the app preview's banner is. */
+.test-banner {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0 var(--sp-3);
+  padding: 2px var(--sp-2);
+  font-size: 12px;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: rgba(110, 168, 255, 0.12);
+  border: 1px solid rgba(110, 168, 255, 0.3);
+  border-radius: var(--r-sm);
+}
+
 /* A flyout (chat, params, step edit, …) is fixed to the window's right edge
    and covers the topbar's action group. Only Run escapes: while a flyout is
    open it is lifted out of the group and pinned just left of the flyout's

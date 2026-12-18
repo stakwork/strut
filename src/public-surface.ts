@@ -943,7 +943,8 @@ export function visitProblem(visit: string | undefined): string | undefined {
  *  would be a bearer credential in the frame; for a priced workflow no
  *  credit covers, `{ payment_required }` — §10's MCP shape, which the
  *  host pays and retries, never the page; anything else, a thrown error
- *  with the route's sentence. */
+ *  with the route's sentence, and the `budget` that refused it when one
+ *  did (it reaches the page as `step_run`'s `structuredContent.budget`). */
 export function visitorLaunchResult(out: PublicLaunchOutcome): Record<string, unknown> {
   if (out.status === 202) {
     const { token: _token, ...rest } = out.body;
@@ -958,7 +959,8 @@ export function visitorLaunchResult(out: PublicLaunchOutcome): Record<string, un
   const message = typeof out.body["error"] === "string" ? out.body["error"] : `the launch was refused (${out.status})`;
   const code = typeof out.body["code"] === "string" ? out.body["code"] : undefined;
   const retry = out.headers?.["retry-after"];
-  throw new Error(`${code && !message.startsWith(`${code}:`) ? `${code}: ` : ""}${message}${retry ? ` (try again in ${retry} s)` : ""}`);
+  const err = new Error(`${code && !message.startsWith(`${code}:`) ? `${code}: ` : ""}${message}${retry ? ` (try again in ${retry} s)` : ""}`);
+  throw typeof out.body["budget"] === "string" ? Object.assign(err, { budget: out.body["budget"] }) : err;
 }
 
 type RunsReads = {

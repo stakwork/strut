@@ -36,6 +36,38 @@ describe("tests (load tests, plans/scale-tests.md item 4)", () => {
     assert.equal(tests.isTestPerson("p256:new"), true);
   });
 
+  it("the pass (item 5): a live token from the test's address passes; another address, another token, after `until` or once deleted, it does not", async () => {
+    let now = 1_800_000_000_000;
+    const tests = createTests(undefined, { now: () => now });
+    const { test, token } = await tests.create({ by: "admin", minutes: 10, address: "203.0.113.7" });
+    const other = await tests.create({ by: "admin", minutes: 10, address: "203.0.113.8" });
+    assert.equal(tests.passes(token, "203.0.113.7"), true);
+    assert.equal(tests.passes(` ${token} `, "203.0.113.7"), true, "read as sent, trimmed");
+    assert.equal(tests.passes(token, "198.51.100.1"), false, "a leaked token lifts nothing elsewhere");
+    assert.equal(tests.passes(other.token, "203.0.113.7"), false, "another test's token is held to its own address");
+    assert.equal(tests.passes(undefined, "203.0.113.7"), false);
+    assert.equal(tests.passes("strut-test.nope", "203.0.113.7"), false);
+    // A test made with no address (from before item 5) passes nobody.
+    const bare = await tests.create({ by: "admin", minutes: 10 });
+    assert.equal(tests.passes(bare.token, "unknown"), false);
+    await tests.remove(other.test.id, DAY);
+    assert.equal(tests.passes(other.token, "203.0.113.8"), false, "deleted: at once");
+    now += 600_001;
+    assert.equal(tests.passes(token, test.address!), false, "past until: at once");
+  });
+
+  it("a live test's people skip the daily caps; past `until` they do not, though they stay never-paid", async () => {
+    let now = 1_800_000_000_000;
+    const tests = createTests(undefined, { now: () => now });
+    const { token } = await tests.create({ by: "admin", minutes: 10, address: "203.0.113.7" });
+    await tests.signUp(token, "p256:t", unknown);
+    assert.equal(tests.inLiveTest("p256:t"), true);
+    assert.equal(tests.inLiveTest("p256:other"), false);
+    now += 600_001;
+    assert.equal(tests.inLiveTest("p256:t"), false, "past until: the caps hold again");
+    assert.equal(tests.isTestPerson("p256:t"), true, "still never paid until deleted");
+  });
+
   it("keeps only the token's hash on disk, and reads the records back", async () => {
     const dir = await mkdtemp(join(tmpdir(), "strut-tests-"));
     try {

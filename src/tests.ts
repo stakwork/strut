@@ -3,7 +3,12 @@
  * record on the box under test, `{ id, by, address, until, people }`.
  *
  * - An ADMIN starts one (`POST /tests { minutes, address? }`) and is answered
- *   its token, once: only its hash is kept. `address` is stored for item 5.
+ *   its token, once: only its hash is kept. `address` is the address its
+ *   requests come from (the POST's own when none is given).
+ * - THE PASS (item 5): while it is live, a request carrying its token FROM
+ *   ITS ADDRESS skips the per-address budgets (`passes`), and its people
+ *   (while it is live: `inLiveTest`) skip the per-person daily caps. The box's own limits hold. Read on every
+ *   request, never cached: at `until` or DELETE the budgets apply again.
  * - A sign-up carrying a live token (`x-strut-test`) makes that person one of
  *   its PEOPLE, but only a person this box has never seen (`known`): the
  *   cleanup deletes what a test person did, so a real person's data is never
@@ -37,7 +42,7 @@ export interface TestRecord {
   id: string;
   /** Who started it: the admin's actor, or `key` for the deployment key. */
   by: string;
-  /** The address its requests come from (item 5 reads it). */
+  /** The address its requests come from: what `passes` holds the token to. */
   address?: string;
   /** ISO time its token stops adding people. */
   until: string;
@@ -78,12 +83,18 @@ export interface Tests {
   list(): Promise<TestRecord[]>;
   /** The live test a token names (not past `until`), or undefined. */
   live(token: string | undefined): Promise<TestRecord | undefined>;
+  /** Does `token` name a live test whose address is `address`? Then the
+   *  request skips the per-address budgets. Synchronous: asked per request. */
+  passes(token: string | undefined, address: string): boolean;
   /** A sign-up of `actor` carrying `token`: adds them to the token's live
    *  test when this box has never seen them. The test they joined, or why
    *  not. */
   signUp(token: string | undefined, actor: string, known: (actor: string) => Promise<boolean>): Promise<{ test: TestRecord } | { skipped: "no-token" | "not-live" | "known" | "already" }>;
   /** Is `actor` one of a test's people (live or ended, until deleted)? */
   isTestPerson(actor: string | undefined): boolean;
+  /** Is `actor` one of a LIVE test's people? Then no per-person daily cap
+   *  holds them; at `until` or DELETE the caps hold again. */
+  inLiveTest(actor: string | undefined): boolean;
   /** Forget a test after its cleanup; its people become `cleared` until
    *  `sessionMs` has passed. */
   remove(id: string, sessionMs: number): Promise<TestRecord | undefined>;
@@ -214,6 +225,11 @@ export function createTests(file?: string, o: { now?: () => number } = {}): Test
       const t = state.tests.find((x) => x.tokenHash === h);
       return t && isLive(t) ? view(t) : undefined;
     },
+    passes(token, address) {
+      if (!token || !state.tests.length) return false;
+      const h = hashOf(token.trim());
+      return state.tests.some((t) => t.tokenHash === h && t.address === address && isLive(t));
+    },
     async signUp(token, actor, known) {
       if (!token) return { skipped: "no-token" };
       const h = hashOf(token.trim());
@@ -233,6 +249,9 @@ export function createTests(file?: string, o: { now?: () => number } = {}): Test
     },
     isTestPerson(actor) {
       return !!actor && people.has(actor);
+    },
+    inLiveTest(actor) {
+      return !!actor && people.has(actor) && state.tests.some((t) => isLive(t) && t.people.includes(actor));
     },
     async remove(id, sessionMs) {
       const i = state.tests.findIndex((x) => x.id === id);
