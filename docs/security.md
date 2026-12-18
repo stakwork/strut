@@ -1246,6 +1246,40 @@ withdrawals and payouts (refused before anything is on file); deposits
 call `sqlite/*`). The admin's own apps, workflows and pages are never
 touched: every store above is cleared by person.
 
+**The test pass** (item 5). While a test is live, a request carrying its
+token FROM THE TEST'S ADDRESS skips the per-address budgets, so a load test
+from one Mac is not stopped by limits meant for one person:
+
+- the `/public` and sign-in requests a minute (`address.requests`: the
+  `/public` prefix, `/visitors/challenge`, `/visitors/session`,
+  `/visitors/withdraw`, `/visitors/lnurl`, Peel's link routes
+  (`/people/link`, its challenge, `/people/token`), `/devices/pair*`,
+  `llms.txt`), launches a minute (`address.launches`), tool calls a minute
+  (`address.calls`), and tool calls in flight from one address
+  (`public-tools.address`);
+- and its people skip the per-person daily caps (`person.day`: writes and
+  launches) while the test is live (`inLiveTest`); past `until` the caps
+  hold again, though its people stay never-paid until it is deleted.
+
+The address is the one `POST /tests` names (as `plainAddress` reads it),
+else the address the POST came from, read as every budget reads a
+visitor's (`visitorAddress`: the socket, or `x-forwarded-for` through a
+trusted proxy). From any other address the token lifts nothing, so a
+leaked token is worth nothing elsewhere. `tests.passes(token, address)`
+reads the live state on every request, never cached: at `until`, or once
+DELETE forgets the test, the budgets hold again for the next request. A
+test with no address (made before item 5) passes nobody.
+
+NEVER lifted, whatever the token: the box's own limits, which are its real
+capacity and the wall a load test is looking for. `STRUT_PUBLIC_RUNS_MAX`
+(`public-runs.full`), the tool calls in flight on the whole server
+(`public-tools.full`), an item's daily cap (`item.day`), a file link's own
+budget (`file-link.requests`, which counts by run, not by address), and
+every other route's budget (the index's, the reports').
+
+An owner account's charges for a test person's answers are not changed by
+the pass: a runnable item a test launches is charged as any launch is.
+
 **Limits.** The writers record what a write names as its `created_by`:
 the graph steps stamp the caller's actor, but an agent's tool call stamps
 its workflow's name (agent-tools.ts `writerOf`), so a node an agent in a
@@ -1366,7 +1400,7 @@ secret/add { name, value } (plans/member-rights.md "Adding a secret"): a secret 
 
 ### `src/tests.ts`
 
-LOAD TESTS (plans/scale-tests.md item 4; "Load tests" above): the record `{ id, by, address?, until, createdAt, people }` in `<dataDir>/tests.json` (memory where the run store is), its token's hash alone; `signUp` (a live token adds a person `known` says this box never saw, once: `known` first, then one synchronous check-and-add, no queue), the file written at most one in flight and one behind (`saved` answers when the state is on disk), `wrote` (one line appended to `tests-wrote.jsonl` for each node or edge a test person creates, from the writers' listeners) / `wroteBy` (read at DELETE alone; `remove` drops the deleted test's people's lines, the file's one rewrite), `isTestPerson` (what every sats door asks), `remove` (the test forgotten after its cleanup, its people `cleared`), `clearedSession` (a session started before the clearing). `TEST_HEADER` is `x-strut-test`.
+LOAD TESTS (plans/scale-tests.md items 4 and 5; "Load tests" above): the record `{ id, by, address?, until, createdAt, people }` in `<dataDir>/tests.json` (memory where the run store is), its token's hash alone; `signUp` (a live token adds a person `known` says this box never saw, once: `known` first, then one synchronous check-and-add, no queue), the file written at most one in flight and one behind (`saved` answers when the state is on disk), `wrote` (one line appended to `tests-wrote.jsonl` for each node or edge a test person creates, from the writers' listeners) / `wroteBy` (read at DELETE alone; `remove` drops the deleted test's people's lines, the file's one rewrite), `isTestPerson` (what every sats door asks), `inLiveTest` (a LIVE test's people: the per-person caps skip them, item 5), `passes(token, address)` (item 5: a live test's token from its own address, read synchronously on each request; createStrut's `testPass` asks it), `remove` (the test forgotten after its cleanup, its people `cleared`), `clearedSession` (a session started before the clearing). `TEST_HEADER` is `x-strut-test`.
 
 ### `src/test-cleanup.ts`
 

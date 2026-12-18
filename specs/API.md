@@ -1185,7 +1185,8 @@ peer's credential. A sample (`PulseSample`; times in ms, sizes in bytes):
 - `refused`: budget refusals by kind — `address.requests`,
   `address.launches`, `address.calls`, `file-link.requests`, `person.day`,
   `public-runs.full`, `public-tools.full`, `public-tools.address`,
-  `item.day`.
+  `item.day`. Each refusal's answer names the same kind in its `budget`
+  field (§17.2, "Budgets").
 - `models`: model calls in flight, ended in the second, and their p95
   (a stream until its last part).
 - `disk.free`: free bytes under the data dir (`null` until first read).
@@ -1201,8 +1202,10 @@ link has `role: "admin"`). Anyone else is 403.
 `POST /tests { minutes, address? }` → 201 `{ id, by, address?, until,
 createdAt, people: [], token }`. `minutes` is above 0 and at most 1440;
 `until` is now plus that. `address` (the address the test's requests come
-from) is stored for item 5 and used by nothing yet. `by` is the admin's
-actor, or `key`. The **token** is told this once: only its hash is kept.
+from) defaults to the address this POST came from, read as every
+per-address budget reads a visitor's (§17.2: the socket, or
+`x-forwarded-for` through a trusted proxy). `by` is the admin's actor, or
+`key`. The **token** is told this once: only its hash is kept.
 
 The token rides in the `x-strut-test` header (src/scale/replay.ts sends it
 on every request). A sign-up carrying a live token (`POST /visitors/session`
@@ -1220,7 +1223,20 @@ before the payer is called — `POST /earnings/withdraw`, `POST
 past `until` adds no one, and its people stay never-paid until it is
 deleted.
 
-`GET /tests` → `{ tests: Test[] }` (no tokens).
+**The test pass** (item 5). While the test is live, a request carrying its
+token from its `address` skips the per-address budgets: the `/public` and
+sign-in requests a minute (`address.requests`), launches a minute
+(`address.launches`), tool calls a minute (`address.calls`) and tool calls
+in flight from one address (`public-tools.address`). Its people skip the
+per-person daily caps (`person.day`). From any other address the token
+lifts nothing. The box's own limits are never lifted:
+`STRUT_PUBLIC_RUNS_MAX` (`public-runs.full`), the tool calls in flight on
+the server (`public-tools.full`), an item's daily cap (`item.day`), a file
+link's budget (`file-link.requests`). At `until`, or once deleted, the
+budgets hold again for the next request.
+
+`GET /tests` → `{ tests: Test[] }` (no tokens), live and ended: a test is
+live while `until` is ahead. The UI's banner reads it (docs/web.md).
 
 `DELETE /tests/:id` → `{ id, people, cleared: { <store>: count }, kept:
 [package…], failed?: [{ store?, package?, error }] }`, 404 for an unknown
@@ -2190,8 +2206,9 @@ Everything else is the anonymous visitor's rule. **Limits**: each visitor's
 writes (state sets, graph writes, error reports) and launches per UTC day —
 1 000 and 100 by default, the public view's `visitors.limits` over them.
 Visitors who share an address are counted apart. Past one, the call is
-refused `visitor_limit: …`.
-Counted in memory: a restart starts the day over.
+refused `visitor_limit: …`, its error result's `structuredContent.budget`
+`person.day` (§17.2 "Budgets"). A load test's people are held to no
+limit (§8.4). Counted in memory: a restart starts the day over.
 
 ```bash
 curl -s https://moon.game/visitors/challenge
@@ -6012,7 +6029,8 @@ anyone may make (`/public/mcp`, a launch and its cancel, a tool's call,
 opens. Each
 answer carries `access-control-allow-origin: *` (a preflight is answered
 too) and no cookie; each visitor address may make 1200 requests a minute
-(`429` past it). The visitor address is the socket's peer; only when that
+(`429` past it; a live load test's token from its own address is not held
+to it, §8.4). The visitor address is the socket's peer; only when that
 peer is a TRUSTED proxy is `x-forwarded-for` read, from the right, and the
 first hop that is not a trusted proxy is the visitor (every hop trusted:
 the leftmost). Trusted by default: loopback, link-local and private
@@ -6023,6 +6041,20 @@ and shapes mirror the private routes, minus what a visitor never reads:
 who launched, owns or changed a thing, schedules, the job and conversation
 a run belonged to, callback and MCP origins. Anything not on the record is
 a `404`, as if it were not there.
+
+**Budgets.** Every budget's refusal names the budget in a field `budget`,
+the name the pulse counts it under (§8.3 `refused`), beside its `error`
+(and `code` where it has one): `address.requests` (`429` here, on the
+visitor sign-in routes (`/visitors/*`) and on `GET /llms.txt`; `GET
+/visitors/lnurl` answers LUD-04's `{ status: "ERROR", reason, budget }`),
+`file-link.requests`, `address.launches`, `address.calls`,
+`public-runs.full`, `item.day`, `public-tools.address`,
+`public-tools.full`, `person.day`. A refusal inside `step_run` on `POST
+/public/mcp` (a signed-in visitor's daily limit, a launch the budgets
+refused) is the tool's error result with `structuredContent: { error,
+budget }`; an agent tool's refusal (§17.8) carries `budget` in its result
+the same way. A client reads the field, never the words, which may
+change.
 
 | Route | Answer |
 | --- | --- |

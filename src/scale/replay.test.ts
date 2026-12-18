@@ -3,7 +3,8 @@
  * recording played as N new people, each signing up through the real
  * sign-up, carrying their own answers and getting fresh page-made values; a
  * copy's recording with untraced values refused; and a per-address budget
- * met, sorted by the budget the pulse names.
+ * met, sorted by the budget its answer names (`budget`), and lifted by a
+ * load test's token from the test's address (item 5).
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -20,7 +21,7 @@ import { httpCapability, type FetchLike } from "../capabilities.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import { setEnv } from "../test-util/public-door.js";
 import type { JourneyCalls } from "../journeys/calls.js";
-import { ReplayRefused, createReplay, percentile, refusalOf } from "./replay.js";
+import { ReplayRefused, createReplay, percentile, sortHttp } from "./replay.js";
 
 const KEY = "replay-test-key";
 const auth = { authorization: `Bearer ${KEY}`, "content-type": "application/json" };
@@ -212,6 +213,12 @@ describe("replay meets a per-address budget", () => {
       }
       assert.equal(out.errors["address.requests"], refused.length);
       assert.ok(person!.calls.some((c) => c.end === "ok"), "the calls under the budget went");
+      // A load test started from here (its address the POST's own) lifts it.
+      const started = await t.strut.app.request("/tests", { method: "POST", headers: auth, body: JSON.stringify({ minutes: 5 }) });
+      assert.equal(started.status, 201, await started.clone().text());
+      const { token } = (await started.json()) as { token: string };
+      const passed = await createReplay({ http: t.http, target: TARGET, testToken: token }).play(recording(TARGET), 2);
+      assert.deepEqual(passed.errors, {}, JSON.stringify(passed.people, null, 2));
     } finally {
       await t.strut?.close?.().catch(() => {});
       await rm(t.root, { recursive: true, force: true });
@@ -221,17 +228,21 @@ describe("replay meets a per-address budget", () => {
 });
 
 describe("replay's sorting", () => {
-  it("names each budget's refusal as the pulse does", () => {
-    assert.equal(refusalOf("too many requests: 1200 a minute"), "address.requests");
-    assert.equal(refusalOf("too many requests from this address: try again in a minute"), "address.requests");
-    assert.equal(refusalOf("too many launches: 60 a minute"), "address.launches");
-    assert.equal(refusalOf("too many calls: 120 a minute"), "address.calls");
-    assert.equal(refusalOf("too many public runs in flight on this server (10) — try again when one ends"), "public-runs.full");
-    assert.equal(refusalOf("too many public tool calls in flight from this address (4) — try again when one answers"), "public-tools.address");
-    assert.equal(refusalOf("too many public tool calls in flight on this server (20) — try again shortly"), "public-tools.full");
-    assert.equal(refusalOf("visitor_limit: 3 launches a day for one visitor — this one has used them"), "person.day");
-    assert.equal(refusalOf('workflow "paid" has spent its daily cap ($1.00) — try again tomorrow (UTC)'), "item.day");
-    assert.equal(refusalOf("workflow not found"), undefined);
+  const answer = (status: number, body: unknown) => ({ status, ok: status < 400, headers: {}, body });
+  const rpc = (result: Record<string, unknown>) => `event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: 1, result })}\n\n`;
+  it("names a refusal by the budget its answer names, never by its words", () => {
+    // A JSON body's `budget`, whatever its status.
+    assert.deepEqual(sortHttp(answer(429, { error: "too many launches: 60 a minute", budget: "address.launches" })), { end: "refused", refused: "address.launches", status: 429, error: "too many launches: 60 a minute" });
+    assert.equal(sortHttp(answer(503, { error: "anything", budget: "public-tools.full" })).refused, "public-tools.full");
+    // A 429 naming none is a refusal of no known budget.
+    assert.equal(sortHttp(answer(429, { error: "too many pings" })).refused, "refused");
+    // Words alone name nothing.
+    assert.equal(sortHttp(answer(400, { error: "too many launches: 60 a minute" })).end, "step");
+    // Inside `step_run`: the error result's structuredContent.
+    const refusedTool = sortHttp(answer(200, rpc({ isError: true, content: [{ type: "text", text: "step_run refused: visitor_limit: 3 launches a day" }], structuredContent: { error: "step_run refused: visitor_limit: 3 launches a day", budget: "person.day" } })));
+    assert.deepEqual(refusedTool, { end: "refused", refused: "person.day", status: 200, error: "step_run refused: visitor_limit: 3 launches a day" });
+    const failed = sortHttp(answer(200, rpc({ isError: true, content: [{ type: "text", text: "visitor_limit: but a step's own words" }] })));
+    assert.equal(failed.end, "step");
   });
 
   it("p50 and p95 are nearest-rank", () => {

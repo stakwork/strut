@@ -532,6 +532,9 @@ describe("the public tool service", () => {
     const spent = await tools.call({ type: "tool/spend", config: { cost: 0 }, address: "a" });
     assert.equal(spent.status, 429);
     assert.match((spent.body as { error: string }).error, /spent its daily cap/);
+    assert.equal((spent.body as { budget?: string }).budget, "item.day");
+    // A load test's pass never lifts an item's daily cap.
+    assert.equal((await tools.call({ type: "tool/spend", config: { cost: 0 }, address: "a", pass: true })).status, 429);
     assert.ok(Number(spent.headers!["retry-after"]) > 0);
     assert.equal((await ledger.today("step:tool/spend")).cost, usdToMicros(1));
   });
@@ -552,6 +555,9 @@ describe("the public tool service", () => {
     while (tools.inFlight() < 2) await new Promise((r) => setTimeout(r, 5));
     const third = await tools.call({ type: "tool/slow", address: "a" });
     assert.equal(third.status, 429);
+    assert.equal((third.body as { budget?: string }).budget, "public-tools.full");
+    // A load test's pass never lifts the server's own limit.
+    assert.equal((await tools.call({ type: "tool/slow", address: "a", pass: true })).status, 429);
     release();
     assert.deepEqual((await Promise.all(two)).map((a) => a.status), [200, 200]);
     assert.equal(tools.inFlight(), 0);
@@ -665,10 +671,14 @@ describe("the public tool service", () => {
     const third = await tools.call({ type: "tool/slow", address: "a" });
     assert.equal(third.status, 429);
     assert.match((third.body as { error: string }).error, /from this address/);
+    assert.equal((third.body as { budget?: string }).budget, "public-tools.address");
     const other = tools.call({ type: "tool/slow", address: "b" });
     while (tools.inFlight() < 3) await new Promise((r) => setTimeout(r, 5));
+    // A load test's token from its address (`pass`) is not held to the share.
+    const passed = tools.call({ type: "tool/slow", address: "a", pass: true });
+    while (tools.inFlight() < 4) await new Promise((r) => setTimeout(r, 5));
     release();
-    assert.deepEqual((await Promise.all([...two, other])).map((x) => x.status), [200, 200, 200]);
+    assert.deepEqual((await Promise.all([...two, other, passed])).map((x) => x.status), [200, 200, 200, 200]);
   });
 
   it("a charge the ledger refuses is tried again until it lands, and the boot reconcile leaves its hold alone meanwhile", async () => {

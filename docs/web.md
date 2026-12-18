@@ -173,6 +173,10 @@ dependsForSave: what the step editor saves as `depends` — a checked list, `[]`
 
 the topbar's "Open to peers" selector over a workflow's top-level `peer:` (a local edit Publish writes, like params): readPeer / applyPeer (off = the key removed) / peerToOption / optionToPeer / peerTooltip / PEER_OPTIONS — lets a person choose off, `peer: true`, or `peer: person` directly (pure; tested)
 
+### `web/src/test-banner.ts` and `web/src/components/TestBanner.tsx`
+
+the LOAD-TEST BANNER (plans/scale-tests.md item 5): while a load test is live on the box, the shell's topbar shows one line between the title and the actions, "Load test running until 14:05" (the latest live test's `until`, local HH:MM). `testBannerLine(tests, now)` / `liveUntil` decide it (pure; tested). `TestBanner` reads `GET /tests` (`api.listTests`) at once and every 30 s; that route answers an admin alone (the key, an admin's session, an admin's own link), so for anyone else it gets null, stops asking and shows nothing. It is drawn again at `until`, so the line goes then without waiting for a read; a deleted test goes at the next read. Styled `.test-banner`, tinted as the app preview's banner is
+
 ### `web/src/step-attempt.ts`
 
 latestAttempt: a step's events from its last `step.start` / `step.skipped` on — a resume continues the same log, so a re-run step's earlier `step.error` is still in it; the canvas status and the run flyout read only the latest attempt (pure; tested)

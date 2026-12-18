@@ -23,8 +23,9 @@
  * - PACE: each call goes at its recorded `t` from its person's start,
  *   polling included; copies start spread across `rampMs`. People run at
  *   once: nothing here waits on one person before starting the next.
- * - ENDS: `ok`, `refused` (with the budget, named as the pulse's `refused`
- *   names it, src/pulse.ts), `step` (the step or its door said no), `5xx`,
+ * - ENDS: `ok`, `refused` (with the budget the answer names in its `budget`
+ *   field, as the pulse's `refused` names it, src/pulse.ts; a 429 naming
+ *   none is `refused`), `step` (the step or its door said no), `5xx`,
  *   `timeout`, `unreachable` (no answer at all), `skipped` (a call whose
  *   earlier answer it carries never came).
  */
@@ -44,28 +45,12 @@ export const TEST_HEADER = "x-strut-test";
 /** The page's identity in its document (apps/build.ts `TOKEN_META`). */
 const TOKEN_META = /<meta name="strut-app-token" content="([^"]+)">/;
 
-/**
- * A budget's refusal by its words, named as the pulse names it
- * (src/pulse.ts `refused`): each pattern is the message the site that counts
- * it answers with (public-routes.ts, public-runs.ts, public-tools.ts,
- * visitors.ts). A file link's own budget answers as an address's does; the
- * replay never reads one.
- */
-export const REFUSALS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/too many requests/, "address.requests"],
-  [/too many launches:/, "address.launches"],
-  [/too many calls:/, "address.calls"],
-  [/too many public runs in flight/, "public-runs.full"],
-  [/too many public tool calls in flight from this address/, "public-tools.address"],
-  [/too many public tool calls in flight on this server/, "public-tools.full"],
-  [/visitor_limit:/, "person.day"],
-  [/has spent its daily cap/, "item.day"],
-];
-
-/** The budget a refusal's words name, else undefined. */
-export function refusalOf(text: string): string | undefined {
-  return REFUSALS.find(([re]) => re.test(text))?.[1];
-}
+/** The budget a refusal names (src/pulse.ts `budgetRefusal`): a JSON
+ *  body's `budget`, or a tool's error result's `structuredContent.budget`. */
+const budgetOf = (v: unknown): string | undefined => {
+  const b = (v as { budget?: unknown } | undefined)?.budget;
+  return typeof b === "string" ? b : undefined;
+};
 
 export interface ReplayOptions {
   http: HttpCapability;
@@ -340,14 +325,14 @@ export function sortHttp(res: HttpResponse): Sorted {
   const msg = rpcAnswer(res.body);
   if (!msg) {
     const error = errorText(res.body);
-    const kind = refusalOf(error);
+    const kind = budgetOf(res.body);
     if (kind || res.status === 429) return { end: "refused", refused: kind ?? "refused", status: res.status, error };
     if (res.status >= 500) return { end: "5xx", status: res.status, error };
     return res.ok ? { end: "ok", status: res.status, answer: res.body } : { end: "step", status: res.status, error };
   }
   const text = msg.error ? String(msg.error.message ?? JSON.stringify(msg.error)) : msg.result?.content?.find((c) => c.type === "text")?.text ?? "";
   if (msg.error || msg.result?.isError) {
-    const kind = refusalOf(text);
+    const kind = budgetOf(msg.result?.structuredContent);
     return kind ? { end: "refused", refused: kind, status: res.status, error: text } : { end: "step", status: res.status, error: text };
   }
   let answer: unknown = msg.result?.structuredContent;

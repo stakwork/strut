@@ -1041,9 +1041,13 @@ async function executeRun<TServices = unknown>(
     // A sandbox that could not start is the run's error, whatever stopped it.
     const failed = sandboxFailure ?? err;
     const cancelled = !sandboxFailure && (parkedOn !== undefined || isCancelledError(err));
+    // A budget's refusal (src/pulse.ts `budgetRefusal`) keeps its name, so
+    // a single step's caller (an app's `step_run`) reads it, not the words.
+    const budget = (failed as { budget?: unknown } | undefined)?.budget;
     const error = {
       message: failed instanceof Error ? failed.message : String(failed),
       stack: failed instanceof Error ? failed.stack : undefined,
+      ...(typeof budget === "string" ? { budget } : {}),
     };
     const finishedAt = new Date().toISOString();
     // Cancellation is a DISTINCT outcome, never conflated with error
