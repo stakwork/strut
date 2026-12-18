@@ -51,6 +51,7 @@ import { VISITOR_SESSION_DAYS } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
 import { archivedArtifacts, type ArchivedArtifacts } from "./artifacts-archive.js";
+import { fileResponse, type FileRequest } from "./file-response.js";
 import { fileLinks } from "./file-links.js";
 import type { ArtifactsCapability, HttpCapability, SecretsCapability, StrutCapabilities } from "./capabilities.js";
 import { PAYMENTS_FILE } from "./payments/settings.js";
@@ -5262,6 +5263,8 @@ export async function createStrut<TServices = unknown>(
 
   const badToken = (c: Context) =>
     carriesBadFileToken(c) ? c.json({ error: "unauthorized: that file token does not open this path" }, 401) : undefined;
+  /** What of a file read `fileResponse` answers by. */
+  const fileRequest = (c: Context): FileRequest => ({ method: c.req.method, range: c.req.header("range"), ifRange: c.req.header("if-range") });
 
   app.get("/artifacts/:runId", async (c) => {
     if (!artifacts) return c.json({ error: "artifacts capability not available" }, 501);
@@ -5283,12 +5286,14 @@ export async function createStrut<TServices = unknown>(
     const runId = c.req.param("runId");
     const relPath = c.req.param("path");
     try {
+      const headers = artifactHeaders(relPath, carriesFileToken(c));
+      // On this disk: streamed, whatever its size (src/file-response.ts).
+      // Anything else is `read`'s to answer: it knows a file that left for
+      // the bucket, and says what a path that names no file is.
+      const sent = artifacts.path && (await fileResponse(fileRequest(c), await artifacts.path(runId, relPath), headers).catch(() => undefined));
+      if (sent) return sent;
       const bytes = await artifacts.read(runId, relPath);
-      return c.body(
-        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
-        200,
-        artifactHeaders(relPath, carriesFileToken(c)),
-      );
+      return c.body(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 200, headers);
     } catch (err: any) {
       // A directory is not a file: the listing above is what names what is
       // in it, and the job route answers the same way.
@@ -8936,12 +8941,8 @@ export async function createStrut<TServices = unknown>(
     try {
       // Its files may be in the archive bucket: brought back first.
       await openJobFiles(at.root);
-      const bytes = new Uint8Array(await readFile(jobFilePath(at.root, relPath)));
-      return c.body(
-        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
-        200,
-        artifactHeaders(relPath, carriesFileToken(c)),
-      );
+      // Streamed, whatever its size (src/file-response.ts).
+      return await fileResponse(fileRequest(c), jobFilePath(at.root, relPath), artifactHeaders(relPath, carriesFileToken(c)));
     } catch (err: any) {
       if (err?.code === "ENOENT" || err?.code === "EISDIR") {
         return c.json({ error: `no file "${relPath}" in job "${at.id}"` }, 404);
