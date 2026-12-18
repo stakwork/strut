@@ -16,7 +16,8 @@
 // from it, aieo/). It stays lazy-imported through `loadAieo()`: its index
 // pulls every provider SDK at load.
 
-import type { MediaKind, Provider, ProviderRecord, TokenPricing } from "./aieo/index.js";
+import type { MediaKind, PromptCachePolicy, Provider, ProviderRecord, TokenPricing } from "./aieo/index.js";
+export type { PromptCachePolicy };
 import type { SecretsCapability } from "./capabilities.js";
 import { workflowOf, type StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
@@ -784,6 +785,36 @@ export async function modelProvider(
   }
 }
 
+/**
+ * Keyless: resolve a model name to its canonical `<provider>/<modelId>`,
+ * honoring custom `STRUT_PROVIDERS` records, built-in aieo providers/aliases,
+ * and gateway-only models listed in `STRUT_MODELS`. Returns `undefined` when
+ * the name cannot be placed (rather than throwing, so callers doing launch
+ * bookkeeping let the actual step run report any bad-model error).
+ */
+export async function resolveCanonicalModel(
+  model: string | undefined,
+  provider: string | undefined,
+  secrets?: SecretsCapability,
+): Promise<{ provider: string; modelId: string; name: string } | undefined> {
+  const aieo = await loadAieo();
+  const records = await providerRecords(secrets);
+  const named = aieo.findProviderRecord(records, model, provider);
+  if (named) return { provider: named.record.id, modelId: named.modelId, name: `${named.record.id}/${named.modelId}` };
+  try {
+    return aieo.canonicalModelName(model, provider);
+  } catch {
+    const name = model?.trim() ?? "";
+    const slash = name.indexOf("/");
+    const head = slash > 0 ? name.slice(0, slash) : "";
+    const tail = slash > 0 ? name.slice(slash + 1) : "";
+    if (head && tail && (!provider || provider === head) && (await hostModels(secrets))?.includes(name)) {
+      return { provider: head, modelId: tail, name };
+    }
+    return undefined;
+  }
+}
+
 /** A deployment setting a host changes at run time (Peel, stadeum): read
  *  through the secrets boundary, so the secret store first, then env; the
  *  boot env without one. Blank is unset. */
@@ -843,6 +874,9 @@ export interface ModelOption {
    *  from). Absent otherwise: aieo then bills at a flat per-provider rate,
    *  which is not the model's price. */
   pricing?: TokenPricing;
+  /** Prompt cache behavior for this provider and model (`promptCachePolicy`,
+   *  workflow-independent defaults). */
+  cache?: PromptCachePolicy;
 }
 
 export interface ModelCatalog {
@@ -904,6 +938,7 @@ export async function listModelOptions(
       available: allowed ? allowed.has(name) : (keyed[provider] ?? false),
       contextLimit: aieo.getContextLimit(modelId, provider),
       ...(pricing ? { pricing } : {}),
+      cache: aieo.promptCachePolicy(provider, modelId),
     });
   };
   const aliased = aieo.listModels();
@@ -922,7 +957,15 @@ export async function listModelOptions(
     }
     const slash = name.indexOf("/");
     const provider = slash > 0 ? name.slice(0, slash) : "";
-    models.set(name, { provider, modelId: slash > 0 ? name.slice(slash + 1) : name, name, default: false, available: true });
+    const modelId = slash > 0 ? name.slice(slash + 1) : name;
+    models.set(name, {
+      provider,
+      modelId,
+      name,
+      default: false,
+      available: true,
+      cache: aieo.promptCachePolicy(provider, modelId),
+    });
   }
   const want = (await deploymentSetting("STRUT_DEFAULT_MODEL", opts.secrets)) ?? opts.default;
   let def: string;

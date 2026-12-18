@@ -1662,6 +1662,16 @@ export function getTokenPricing(provider: Provider): TokenPricing {
   return TOKEN_PRICING[provider];
 }
 
+export {
+  promptCachePolicy,
+  splitCanonicalModel,
+  PROMPT_CACHE_TTL_MS,
+  OPENAI_TIMED_CACHE_TTL_MS,
+  type PromptCacheMode,
+  type PromptCachePolicy,
+  type PromptCacheTtl,
+} from "./cache.js";
+
 // ── The model catalog: prices and limits as data ────────────────────────────
 //
 // bifrost's datasheet — the file the LLM gateway prices every call from

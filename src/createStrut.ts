@@ -35,10 +35,10 @@ import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBloc
 import type { InputBlock } from "./input-block.js";
 import { buildRegistry, resolveStep } from "./steps/registry.js";
 import { GraphWorkspaceStore } from "./graph/workspace-store.js";
-import { flowCacheTtlMs } from "./steps/core/agent.js";
+import { resolveTemplate } from "./expr.js";
 import { parseStepRef } from "./step-ref.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
-import { resolveModel, listModelOptions, defaultModel, createWebTools, type LlmAuth } from "./llm.js";
+import { resolveModel, resolveCanonicalModel, listModelOptions, defaultModel, createWebTools, type LlmAuth } from "./llm.js";
 import type { StepSources } from "./steps/registry.js";
 import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from "./runner.js";
 import { RunController, runLineage } from "./run-control.js";
@@ -10678,6 +10678,13 @@ export async function createStrut<TServices = unknown>(
       let effort: string | undefined;
       let agent: string | undefined;
       if (conversation) {
+        const rawInput = body.input as Record<string, unknown> | undefined;
+        const inputAgent = typeof rawInput?.["agent"] === "string" ? rawInput["agent"].trim() : "";
+        const existingAgent = inputAgent || (await conversations.record(conversation).catch(() => null))?.agent;
+        const launchModel =
+          extra?.wake || existingAgent
+            ? undefined
+            : await resolveConversationLaunchModel(flow, rawInput ?? {}, body.params, body.paramOverrides?.[flow.name], secretsCap).catch(() => undefined);
         ({ reasoning: effort, agent } = await conversations
           .launched(conversation, {
             runId,
@@ -10685,11 +10692,11 @@ export async function createStrut<TServices = unknown>(
             ...(extra?.actor ? { actor: extra.actor } : {}),
             ...(principal ? { principal } : {}),
             ...(extra?.wake ? { wake: true } : {}),
-            prompt: (body.input as Record<string, unknown> | undefined)?.["prompt"],
+            prompt: rawInput?.["prompt"],
             ...(extra?.opens ? { opens: extra.opens } : {}),
             reasoning: body.params?.["reasoning"],
-            ...(flowCacheTtlMs(flow) ? { cacheTtlMs: flowCacheTtlMs(flow)! } : {}),
-            agent: (body.input as Record<string, unknown> | undefined)?.["agent"],
+            ...(launchModel ? { model: launchModel } : {}),
+            agent: rawInput?.["agent"],
           })
           .catch((err): { reasoning?: string; agent?: string } => {
             console.error(`[conversations] ${conversation}: recording run ${runId} failed:`, err);
@@ -10702,9 +10709,10 @@ export async function createStrut<TServices = unknown>(
         if (of && !outsideConversations(of) && !idProblem(of)) effort = (await conversations.record(of).catch(() => null))?.reasoning;
       }
       // The conversation's EFFORT (`ConversationRecord.reasoning`), chosen by
-      // its first turn (and again once its prompt cache ran out): every run
-      // of it with a `reasoning` knob runs at it, whatever its launch sends —
-      // the lock is the server's, not the page's.
+      // its first turn (and again by a person's turn when no guaranteed timed
+      // prompt cache is warm for this turn's model): every run of it with a
+      // `reasoning` knob runs at it, whatever its launch sends — the lock is
+      // the server's, not the page's.
       const params = effort && flow.params && "reasoning" in flow.params ? { ...body.params, reasoning: effort } : body.params;
       // Its CODING AGENT (`ConversationRecord.agent`), chosen by its first
       // turn: every later turn and wake runs on it, since another agent
@@ -14694,4 +14702,45 @@ export function chatEventOf(
     default:
       return null;
   }
+}
+
+/** Resolve the canonical `<provider>/<modelId>` a non-ACP conversation launch
+ *  will run on — matching `agent.ts`'s precedence (step config / merged params,
+ *  then `STRUT_DEFAULT_MODEL`, then `STRUT_LLM_MODEL` / `STRUT_LLM_PROVIDER`) —
+ *  so the server enforces the effort lock against the actual model. */
+async function resolveConversationLaunchModel(
+  flow: Flow,
+  input: Record<string, unknown>,
+  params: Record<string, unknown> | undefined,
+  keyedParams: Record<string, unknown> | undefined,
+  secrets: SecretsCapability | undefined,
+): Promise<string | undefined> {
+  const agentStep =
+    flow.steps.find((s) => s.type === "agent" && s.config?.["session"] !== undefined) ??
+    flow.steps.find((s) => s.type === "agent");
+  if (!agentStep) return undefined;
+  const mergedParams = { ...(flow.params ?? {}), ...(keyedParams ?? {}), ...(params ?? {}) };
+  let cfgModel: string | undefined;
+  if (agentStep.config?.["model"] !== undefined) {
+    if (typeof agentStep.config["model"] !== "string") return undefined;
+    try {
+      const v = resolveTemplate(agentStep.config["model"], { input, params: mergedParams });
+      cfgModel = typeof v === "string" && v.trim() ? v.trim() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  let cfgProvider: string | undefined;
+  if (agentStep.config?.["provider"] !== undefined && typeof agentStep.config["provider"] === "string") {
+    try {
+      const v = resolveTemplate(agentStep.config["provider"], { input, params: mergedParams });
+      cfgProvider = typeof v === "string" && v.trim() ? v.trim() : undefined;
+    } catch {
+      // leave undefined
+    }
+  }
+  const defaultM = cfgModel ? undefined : (await secrets?.get("STRUT_DEFAULT_MODEL"))?.trim() || undefined;
+  const rawModel = cfgModel ?? defaultM ?? (bootEnv()["STRUT_LLM_MODEL"]?.trim() || undefined);
+  const providerHint = defaultM ? undefined : (cfgProvider ?? (bootEnv()["STRUT_LLM_PROVIDER"]?.trim() || undefined));
+  return (await resolveCanonicalModel(rawModel, providerHint, secrets))?.name;
 }

@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { ArtifactsCapability, SecretsCapability } from "../../capabilities.js";
 import { listedFileSchema, loadListedFiles, messageParts, type ListedFile } from "../../ai/attachments.js";
 import { loadAieo, resolveModel, createWebTools, modelProvider, stepAuth, type ResolvedModel } from "../../llm.js";
+import { PROMPT_CACHE_TTL_MS, promptCachePolicy, splitCanonicalModel, type PromptCacheTtl } from "../../aieo/cache.js";
 import { idProblem, threadAttachments, type OpenSession, type SessionsCapability } from "../../session-store.js";
 import { defineStep, type RunAttachment, type StepContext, withMessages, withUsage, workflowOf } from "../../core.js";
 import { proposalResultLines, proposalsOf } from "../../proposals.js";
@@ -1163,18 +1164,34 @@ export function bashResult(res: ProcessResult, timeoutMs: number, cancelled: boo
   return `Command execution failed: Error: Command failed (${how}): ${res.stderr || res.stdout || "Unknown error"}`;
 }
 
-/** The prompt-cache lifetimes an agent step takes (`cacheTtl`), in ms. */
-const CACHE_TTL_MS = { "5m": 5 * 60_000, "1h": 60 * 60_000 } as const;
-const CACHE_TTLS = Object.keys(CACHE_TTL_MS) as [keyof typeof CACHE_TTL_MS, ...(keyof typeof CACHE_TTL_MS)[]];
+/** The Anthropic prompt-cache lifetimes an agent step takes (`cacheTtl`). */
+const CACHE_TTLS = Object.keys(PROMPT_CACHE_TTL_MS) as [PromptCacheTtl, ...PromptCacheTtl[]];
 
-/** How long a turn of `flow` keeps its agents' prompt cache warm, in ms: the
- *  longest `cacheTtl` among its agent steps (one written as a template, or
- *  not at all, has the default). Undefined for a flow with no agent step. */
-export function flowCacheTtlMs(flow: { steps: ReadonlyArray<{ type: string; config?: Record<string, unknown> }> }): number | undefined {
-  const ttls = flow.steps
-    .filter((s) => s.type === "agent")
-    .map((s) => CACHE_TTL_MS[s.config?.["cacheTtl"] as keyof typeof CACHE_TTL_MS] ?? CACHE_TTL_MS["5m"]);
-  return ttls.length ? Math.max(...ttls) : undefined;
+/** The longest Anthropic `cacheTtl` among `flow`'s `agent` steps (`"1h"` if
+ *  any agent step requests `"1h"`, else `"5m"` when it has at least one agent
+ *  step; `undefined` when it has none). */
+export function flowCacheTtl(
+  flow: { steps?: ReadonlyArray<{ type: string; config?: Record<string, unknown> }> } | null | undefined,
+): PromptCacheTtl | undefined {
+  const agents = flow?.steps?.filter((s) => s.type === "agent") ?? [];
+  if (!agents.length) return undefined;
+  return agents.some((s) => s.config?.["cacheTtl"] === "1h") ? "1h" : "5m";
+}
+
+/** How long a turn of `flow` running on `model` (canonical `"provider/modelId"`
+ *  or `{ provider, modelId }`) keeps a guaranteed prompt cache warm, in ms:
+ *  model- and provider-aware via `promptCachePolicy`. Returns `undefined` for
+ *  best-effort/no-cache providers, ACP agents, unknown models, or flows with
+ *  no agent step. */
+export function flowCacheTtlMs(
+  flow: { steps?: ReadonlyArray<{ type: string; config?: Record<string, unknown> }> } | null | undefined,
+  model?: string | { provider: string; modelId: string },
+): number | undefined {
+  const requested = flowCacheTtl(flow);
+  if (!requested || !model) return undefined;
+  const target = typeof model === "string" ? splitCanonicalModel(model) : model;
+  if (!target) return undefined;
+  return promptCachePolicy(target.provider, target.modelId, requested).ttlMs;
 }
 
 /** What only strut's own loop reads: a turn on an ACP agent ignores it. */
@@ -1842,6 +1859,7 @@ const agentStep = defineStep({
               routed: resolved.routed,
               usage,
               cost: 0,
+              scripted: true as const,
             },
           });
           out = { ...out, session: { id: session.id, turn: line.turn, offset: line.offset } };
@@ -1958,10 +1976,15 @@ const agentStep = defineStep({
       let inLog = 0;
       // The context after the latest model call: what it read plus what it wrote.
       let contextUsed = 0;
+      // When the turn's latest completed model call started (ISO): Anthropic
+      // measures prompt-cache TTL from request start, not turn end.
+      let pendingCallAt: string | undefined;
+      let lastModelCallAt: string | undefined;
       // Shared by the main loop and the premature-stop nudge continuation.
       // Banks the step in the turn's records too: the SDK awaits this before its
       // next model call, so a step is on record before the next one starts.
       const onStepEnd = (sf: any): Promise<void> => {
+        if (pendingCallAt) lastModelCallAt = pendingCallAt;
         bankedSteps.push(sf);
         // Per-step in v7 (v6 made these cumulative, so banking them duplicated history).
         bankedMessages.push(...((sf.response?.messages ?? []) as any[]));
@@ -2006,6 +2029,7 @@ const agentStep = defineStep({
       // runner's unit-scoped view, so a parked agent counts as quiesced.
       const prepareStep = async ({ steps: soFar }: { steps: any[] }) => {
         await ctx?.control?.checkpoint();
+        pendingCallAt = new Date().toISOString();
         // The no-op loop guard (NOOP_LOOP_STREAK): the model is marking time.
         if (identicalTailCalls(soFar) >= NOOP_LOOP_STREAK) {
           const call = soFar.at(-1)?.content?.find((c: any) => c.type === "tool-call");
@@ -2104,6 +2128,7 @@ const agentStep = defineStep({
         const startedAt = Date.now();
         if (path) await emit!({ type: "step.start", path, stepType: "compaction", input: { at: where, messages: before.length, tokens } });
         try {
+          const callAt = new Date().toISOString();
           const got = await summarize({
             streamText,
             model,
@@ -2114,6 +2139,7 @@ const agentStep = defineStep({
             retain: cfg.retain ?? AGENT_RETAIN,
             ...(abortSignal ? { abortSignal } : {}),
           });
+          lastModelCallAt = callAt;
           bankedUsage = addUsage(bankedUsage, got.usage);
           bankedCost += costOf(got.usage);
           notifyUsage();
@@ -2353,6 +2379,7 @@ const agentStep = defineStep({
               usage: out["usage"],
               cost: out["cost"] as number,
               ...(contextUsed ? { context: { used: contextUsed, limit: resolved.contextLimit } } : {}),
+              ...(lastModelCallAt ? { cacheAt: lastModelCallAt } : {}),
               ...(from !== undefined ? { replayFrom: from } : {}),
             },
           });
@@ -2403,6 +2430,7 @@ const agentStep = defineStep({
         // Streamed for the same severed-connection reason as the main loop —
         // this single turn emits the ENTIRE final answer.
         const forcedPrompt = { role: "user" as const, content: prompt };
+        const callAt = new Date().toISOString();
         const forced = streamText({
           model,
           // The loop's own system prompt, as the loop sends it.
@@ -2420,6 +2448,7 @@ const agentStep = defineStep({
         // final_answer call: the tap reads that JSON for `text`.
         if (useSchema) replyTap?.object();
         await drain(forced);
+        lastModelCallAt = callAt;
         const forcedSteps = await forced.steps;
         const fu = usageFromSteps(forcedSteps);
         usage = addUsage(usage, fu);

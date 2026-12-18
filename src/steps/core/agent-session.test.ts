@@ -1163,4 +1163,49 @@ describe("agent sessions", () => {
       s.close();
     }
   });
+
+  it("records last model-call start time (cacheAt) on real turns and marks scripted turns with no cacheAt", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>((r) => (release = r));
+    const s = await serve([
+      bash("toolu_1", "echo step1"),
+      { hold, then: answer("toolu_2", "all done") },
+    ]);
+    try {
+      const before = Date.now();
+      const pending = run({ session: "timed-turn", prompt: "do two steps" });
+      // Wait for step 2's request to arrive, then delay briefly before releasing
+      // so cacheAt (request start) is visibly earlier than turn.at (commit).
+      await new Promise<void>((resolve) => {
+        const poll = setInterval(() => {
+          if (s.calls() >= 2) {
+            clearInterval(poll);
+            setTimeout(() => {
+              release();
+              resolve();
+            }, 30);
+          }
+        }, 5);
+      });
+      await pending;
+      const lines = await sessions.turns("timed-turn");
+      assert.equal(lines.length, 1);
+      const line = lines[0]!;
+      assert.equal(line.provider, "anthropic");
+      assert.equal(line.model, "anthropic/claude-sonnet-4-5");
+      assert.equal(line.scripted, undefined);
+      assert.ok(line.cacheAt, "real model turn records cacheAt");
+      assert.ok(Date.parse(line.cacheAt!) >= before - 5, "cacheAt is after turn start");
+      assert.ok(Date.parse(line.cacheAt!) < Date.parse(line.at), "cacheAt is the request start, before commit time");
+
+      // A scripted turn (`reply`) makes 0 model calls: marked scripted and carries no cacheAt.
+      const schema = { type: "object", required: ["text"], properties: { text: { type: "string" } } };
+      await run({ session: "scripted-turn", finalAnswer: undefined, schema, reply: { text: "On it." } });
+      const scripted = (await sessions.turns("scripted-turn"))[0]!;
+      assert.equal(scripted.scripted, true);
+      assert.equal(scripted.cacheAt, undefined);
+    } finally {
+      s.close();
+    }
+  });
 });
