@@ -222,8 +222,9 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
   const cacheExpiresAt = conv.view?.conversation.cacheExpiresAt;
   const cacheOut = useReached(cacheExpiresAt);
   const activePick = turnPick(remembered, started, models.data, agents.data);
-  const selectedModel = selectedModelName(activePick, models.data);
-  const cachePolicy = modelCachePolicy(selectedModel, models.data);
+  const selectedModel = selectedModelName(activePick);
+  // Default runs on what strut resolves it to, so it follows the conversation's own cache.
+  const cacheMode = selectedModel ? modelCachePolicy(selectedModel, models.data)?.mode : conv.view?.conversation.cacheMode;
   const { pick: rememberedEffort, set: setRememberedEffort } = useEffortPick();
   const [effortPick, setEffortPick] = useState<{ value: string; clearAfterRev?: number } | null>(null);
   useEffect(() => setEffortPick(null), [session]);
@@ -241,7 +242,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     cacheExpiresAt,
     cacheExpired: cacheOut,
     selectedModel,
-    policy: cachePolicy,
+    cacheMode,
   });
   const effortFixed = effortState.locked;
   const effort = turnEffort(rememberedEffort, {

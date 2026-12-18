@@ -390,12 +390,14 @@ export function modelParams(model: string, effort = ""): { params?: { model?: st
   return Object.keys(params).length ? { params } : {};
 }
 
-/** Canonical `<provider>/<modelId>` currently selected by the composer,
- *  resolving `""` ("Default") via the catalog's default. Returns `""` for ACP
- *  coding agent picks (where the Effort chip is hidden) or while unknown. */
-export function selectedModelName(pick: string, catalog: ModelCatalog | undefined): string {
-  if (pickedAgent(pick)) return "";
-  return pick || catalog?.default || "";
+/** Canonical `<provider>/<modelId>` the composer names: a model pick as it
+ *  is, `""` for Default and for a coding agent's pick (where the Effort chip
+ *  is hidden). Default is not the catalog's default: a turn on Default sends
+ *  no `params.model`, so it runs on its workflow's own `params.model`, which
+ *  only strut knows. Its lock is the conversation's (`cacheModel`,
+ *  `cacheMode`, `cacheExpiresAt`), as strut keeps it. */
+export function selectedModelName(pick: string): string {
+  return pickedAgent(pick) ? "" : pick;
 }
 
 /** Prompt cache policy for a canonical model name from `llm/models`, or
@@ -458,7 +460,9 @@ export interface EffortControlState {
 }
 
 /** Resolve the Effort chip's lock state, active countdown, and cache mode from
- *  the conversation state and the composer's currently selected model:
+ *  the conversation state and the composer's currently selected model
+ *  (`selectedModel`, `""` for Default, which then follows the conversation's
+ *  own cache, and `cacheMode`, that model's or on Default the conversation's):
  *  - Draft or 0-turn conversations: unlocked.
  *  - Loading (`!loaded`) or in-flight turn (`running`): locked with no countdown.
  *  - Warm guaranteed timed cache (`cacheExpiresAt` in the future, selected
@@ -475,9 +479,9 @@ export function resolveEffortState(opts: {
   cacheExpiresAt?: string;
   cacheExpired?: boolean;
   selectedModel?: string;
-  policy?: PromptCachePolicy;
+  cacheMode?: PromptCacheMode;
 }): EffortControlState {
-  const cacheMode = opts.policy?.mode;
+  const cacheMode = opts.cacheMode;
   if (opts.draft) return { locked: false, ...(cacheMode ? { cacheMode } : {}) };
   if (!opts.loaded) return { locked: true, lockReason: "loading", ...(cacheMode ? { cacheMode } : {}) };
   if (opts.turns === 0) return { locked: false, ...(cacheMode ? { cacheMode } : {}) };

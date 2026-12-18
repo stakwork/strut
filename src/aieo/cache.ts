@@ -56,8 +56,7 @@ function isOpenAiTimedCache(modelId: string): boolean {
  *   caching with no guaranteed window.
  * - **Google** (including Gemini 4 `argon`/`carbon`/`neon`/`hydrogen`), **xAI**,
  *   **Maple**, **Numes**, **Token Factory**: best-effort automatic prefix
- *   caching with no guaranteed TTL today. (Gemini 4's announced Jan 12, 2027
- *   5-minute floor can be enabled here in one line once live.)
+ *   caching with no guaranteed TTL.
  * - **OpenRouter**: never a guaranteed timer — `openrouter/anthropic/*` caches
  *   nothing (strut sends no `cache_control` there), and every other OpenRouter
  *   model is best-effort implicit.

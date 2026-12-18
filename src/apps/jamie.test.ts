@@ -860,12 +860,12 @@ describe("strut/jamie — the pure parts", () => {
       ],
     };
 
-    // Model resolution: explicit, Default -> catalog.default, ACP -> "".
-    assert.equal(selectedModelName("", catalog), "anthropic/claude-opus-5-5", "Default resolves through catalog.default");
-    assert.equal(selectedModelName("google/gemini-4-neon", catalog), "google/gemini-4-neon");
-    assert.equal(selectedModelName("agent:claude", catalog), "", "ACP picks resolve to empty (Effort chip hidden)");
-    assert.equal(selectedModelName("agent:claude:opus", catalog), "");
-    assert.equal(selectedModelName("", undefined), "");
+    // Model resolution: explicit as it is; Default and ACP -> "" (Default runs
+    // on the workflow's own params.model, which only strut knows).
+    assert.equal(selectedModelName(""), "", "Default names no model: never the catalog's default");
+    assert.equal(selectedModelName("google/gemini-4-neon"), "google/gemini-4-neon");
+    assert.equal(selectedModelName("agent:claude"), "", "ACP picks resolve to empty (Effort chip hidden)");
+    assert.equal(selectedModelName("agent:claude:opus"), "");
     assert.equal(modelCachePolicy("anthropic/claude-opus-5-5", catalog)?.mode, "timed");
     assert.equal(modelCachePolicy("openai/gpt-5.6-luna", catalog)?.mode, "timed");
     assert.equal(modelCachePolicy("google/gemini-4-neon", catalog)?.mode, "implicit");
@@ -873,22 +873,25 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(modelCachePolicy("custom/my-model", catalog)?.mode, "none");
     assert.equal(modelCachePolicy("", catalog), undefined);
 
+    // As Thread does: a model pick's own mode, else (Default) the conversation's.
     const stateFor = (
       pick: string,
-      opts: Omit<Parameters<typeof resolveEffortState>[0], "selectedModel" | "policy">,
+      opts: Omit<Parameters<typeof resolveEffortState>[0], "selectedModel" | "cacheMode"> & { convMode?: "timed" | "implicit" },
       cat: ModelCatalog | null = catalog,
     ) => {
-      const resolved = cat ?? undefined;
-      const selectedModel = selectedModelName(pick, resolved);
-      return resolveEffortState({ ...opts, selectedModel, policy: modelCachePolicy(selectedModel, resolved) });
+      const { convMode, ...rest } = opts;
+      const selectedModel = selectedModelName(pick);
+      const cacheMode = selectedModel ? modelCachePolicy(selectedModel, cat ?? undefined)?.mode : convMode;
+      return resolveEffortState({ ...rest, selectedModel, ...(cacheMode ? { cacheMode } : {}) });
     };
 
     // Draft / empty / loading / running.
-    assert.deepEqual(stateFor("", { draft: true, loaded: false }), { locked: false, cacheMode: "timed" }, "draft on timed default");
+    assert.deepEqual(stateFor("", { draft: true, loaded: false }), { locked: false }, "draft on Default: no model known yet");
+    assert.deepEqual(stateFor("anthropic/claude-opus-5-5", { draft: true, loaded: false }), { locked: false, cacheMode: "timed" }, "draft on timed model");
     assert.deepEqual(stateFor("google/gemini-4-neon", { draft: true, loaded: false }), { locked: false, cacheMode: "implicit" }, "draft on implicit model");
     assert.deepEqual(stateFor("openrouter/anthropic/claude-sonnet-4", { draft: true, loaded: false }), { locked: false, cacheMode: "none" }, "draft on no-cache model");
-    assert.deepEqual(stateFor("", { draft: false, loaded: false }), { locked: true, lockReason: "loading", cacheMode: "timed" }, "loading locks with no countdown");
-    assert.deepEqual(stateFor("", { draft: false, loaded: true, turns: 0 }), { locked: false, cacheMode: "timed" }, "0-turn conversation stays unlocked");
+    assert.deepEqual(stateFor("", { draft: false, loaded: false }), { locked: true, lockReason: "loading" }, "loading locks with no countdown");
+    assert.deepEqual(stateFor("", { draft: false, loaded: true, turns: 0 }), { locked: false }, "0-turn conversation stays unlocked");
     assert.deepEqual(
       stateFor("anthropic/claude-opus-5-5", { draft: false, loaded: true, turns: 1, running: true, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: false }),
       { locked: true, lockReason: "running", cacheMode: "timed" },
@@ -901,9 +904,9 @@ describe("strut/jamie — the pure parts", () => {
       { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" },
     );
     assert.deepEqual(
-      stateFor("", { draft: false, loaded: true, turns: 2, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: false }),
+      stateFor("", { draft: false, loaded: true, turns: 2, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: false, convMode: "timed" }),
       { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" },
-      "Default matching cacheModel stays locked with countdown",
+      "Default on a warm timed conversation stays locked with countdown",
     );
     assert.deepEqual(
       stateFor("anthropic/claude-opus-5-5", { draft: false, loaded: true, turns: 2, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: true }),
@@ -955,9 +958,20 @@ describe("strut/jamie — the pure parts", () => {
       "switching back to warm model before sending restores lock and countdown",
     );
 
-    // Default resolving to Google Gemini 4 unlocks a warm Claude conversation.
+    // Default follows the conversation, never the catalog's default: with the
+    // deployment's default on Gemini, a turn on Default still runs on the
+    // workflow's own model (here Claude, warm), so strut holds its effort.
     const googleDefaultCatalog: ModelCatalog = { ...catalog, default: "google/gemini-4-neon" };
-    assert.deepEqual(stateFor("", warmClaudeConv, googleDefaultCatalog), { locked: false, cacheMode: "implicit" });
+    assert.deepEqual(
+      stateFor("", { ...warmClaudeConv, convMode: "timed" }, googleDefaultCatalog),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" },
+      "Default on a warm Claude conversation stays locked whatever the catalog's default",
+    );
+    // A conversation whose own model caches best-effort: Default stays unlocked, with the cache note.
+    assert.deepEqual(
+      stateFor("", { draft: false, loaded: true, turns: 2, cacheModel: "google/gemini-4-neon", cacheExpiresAt: undefined, cacheExpired: false, convMode: "implicit" }),
+      { locked: false, cacheMode: "implicit" },
+    );
 
     // Legacy conversation record without cacheModel: locks for timed models, unlocks for implicit/none.
     const legacyWarm = { draft: false, loaded: true, turns: 2, cacheModel: undefined, cacheExpiresAt: warm1h, cacheExpired: false };
