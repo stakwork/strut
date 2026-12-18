@@ -239,6 +239,7 @@ function PanelApp(props: {
 }) {
   // Read again after a change to what is live: the chip and the version shown follow.
   const [again, setAgain] = useState(0);
+  const [reload, setReload] = useState(0);
   const { app, entry } = useListedApp(props.target.app, again);
   const mayRelease = useMayRelease();
   const toolInput = appToolInput(props.target.input);
@@ -295,6 +296,15 @@ function PanelApp(props: {
           <span class="app-panel-sub">{app ? `${app.peer ? `@${app.peer} · ` : ""}${app.name} ${app.version}` : ""}</span>
         )}
         <span class="app-panel-actions">
+          <button
+            type="button"
+            class="copy-btn"
+            onClick={() => { setAgain((n) => n + 1); setReload((n) => n + 1); }}
+            aria-label="Reload"
+            title="Reload"
+          >
+            <ReloadIcon size={12} />
+          </button>
           <ShareLinkButton url={panelAppTabAddress(location.href, props.target)} label={`Share ${title}`} size={12} />
           <a
             class="copy-btn"
@@ -333,6 +343,7 @@ function PanelApp(props: {
           ? <AppHost
               key={`${app.peer ?? ""}/${app.name}@${app.version}`}
               app={app}
+              reload={reload}
               onNavigate={onNavigate}
               {...(props.theme ? { theme: props.theme } : {})}
               {...(toolInput ? { toolInput } : {})}

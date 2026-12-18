@@ -4,7 +4,7 @@ import { artifactUrl, downloadArtifact, fetchArtifactBlob, fetchArtifactText, fi
 import { artifactKind, artifactRel, directoryEntries, isPeerPath, isServedFilePath, parseWalkthrough, resolveArtifactLink, viewerKind, walkthroughManifest } from "@strut/kit/folds";
 import { artifactSoloAddress } from "../app-links";
 import { artifactTitle, pdfFilename, pdfModeOf } from "../artifact-pdf";
-import { ArrowLeftIcon, CloseIcon, PauseIcon, PlayIcon } from "../icons";
+import { ArrowLeftIcon, CloseIcon, PauseIcon, PlayIcon, ReloadIcon } from "../icons";
 import { useFileBlob, useFileScope } from "../use-artifact-url";
 import { Markdown, type MarkdownLink } from "./Markdown";
 import { AppHost, type HostedApp } from "./AppHost";
@@ -56,9 +56,12 @@ export function ArtifactViewer(props: {
 }) {
   const [path, setPath] = useState(props.path);
   const [trail, setTrail] = useState<string[]>([]);
-  useEffect(() => { setPath(props.path); setTrail([]); }, [props.path]);
+  const [reload, setReload] = useState(0);
+  const [textLoading, setTextLoading] = useState(false);
+  const [frameLoading, setFrameLoading] = useState(false);
+  useEffect(() => { setPath(props.path); setTrail([]); setReload(0); setFrameLoading(false); }, [props.path]);
 
-  const scope = useFileScope(path);
+  const scope = useFileScope(path, reload);
   const files = scope?.files ?? null;
   const kind = viewerKind(path, files);
   // The file shown: the path, or for a recording's directory its manifest.
@@ -67,11 +70,19 @@ export function ArtifactViewer(props: {
   const hosted = props.app && path === props.path ? props.app : null;
   const wantsText = !hosted && (kind === "markdown" || kind === "text" || kind === "walkthrough" || (peer && kind === "html"));
   const wantsBlob = !hosted && peer && (kind === "image" || kind === "video" || kind === "audio" || kind === "pdf");
-  const blob = useFileBlob(wantsBlob ? path : null, kind === "pdf" ? "application/pdf" : undefined);
+  const blob = useFileBlob(wantsBlob ? path : null, kind === "pdf" ? "application/pdf" : undefined, reload);
   const url = !scope ? undefined : peer ? blob.url ?? undefined : artifactUrl(file, scope.token);
+  const viewUrl = !scope ? undefined : peer ? blob.url ?? undefined : artifactUrl(file, scope.token, reload || undefined);
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [pdfBusy, setPdfBusy] = useState(false);
+  useEffect(() => { setFrameLoading(false); }, [file, kind]);
+
+  const onReload = () => {
+    setReload((n) => n + 1);
+    if (!hosted && !peer && (kind === "html" || kind === "pdf")) setFrameLoading(true);
+  };
+  const reloading = textLoading || frameLoading;
 
   const walkthroughTitle = kind === "walkthrough" && text ? parseWalkthrough(text, file)?.title : undefined;
   const displayTitle = hosted
@@ -90,14 +101,15 @@ export function ArtifactViewer(props: {
     try {
       const { buildArtifactPdf, savePdfBlob } = await import("../artifact-pdf-build");
       let pdfBlob: Blob;
+      const freshInit = reload > 0 ? { cache: "no-store" as const } : undefined;
       if (pdfMode === "markdown" || pdfMode === "text") {
-        const content = text ?? await fetchArtifactText(file);
+        const content = text ?? await fetchArtifactText(file, freshInit);
         pdfBlob = await buildArtifactPdf({ mode: pdfMode, title: displayTitle, text: content });
       } else if (pdfMode === "image") {
-        const imageBlob = await fetchArtifactBlob(file);
+        const imageBlob = await fetchArtifactBlob(file, undefined, freshInit);
         pdfBlob = await buildArtifactPdf({ mode: "image", title: displayTitle, imageBlob });
       } else {
-        const html = (peer && text != null) ? text : await fetchArtifactText(file);
+        const html = (peer && text != null) ? text : await fetchArtifactText(file, freshInit);
         pdfBlob = await buildArtifactPdf({ mode: "html", title: displayTitle, text: html, runScripts: !peer });
       }
       savePdfBlob(pdfBlob, pdfFilename(displayTitle));
@@ -117,23 +129,25 @@ export function ArtifactViewer(props: {
   }, [props.onClose]);
 
   useEffect(() => {
-    if (!wantsText) return;
+    if (!wantsText) { setTextLoading(false); return; }
     let cancelled = false;
-    setText(null);
+    if (reload === 0) setText(null);
     setError("");
-    fetchArtifactText(file).then(
-      (t) => { if (!cancelled) setText(t); },
-      (e) => { if (!cancelled) setError(e instanceof Error ? e.message : String(e)); },
+    setTextLoading(true);
+    fetchArtifactText(file, reload > 0 ? { cache: "no-store" } : undefined).then(
+      (t) => { if (!cancelled) { setText(t); setTextLoading(false); } },
+      (e) => { if (!cancelled) { setError(e instanceof Error ? e.message : String(e)); setTextLoading(false); } },
     );
     return () => { cancelled = true; };
-  }, [file, wantsText]);
+  }, [file, wantsText, reload]);
 
-  const go = (to: string) => { setTrail((t) => [...t, path]); setPath(to); };
+  const go = (to: string) => { setTrail((t) => [...t, path]); setPath(to); setReload(0); };
   const back = () => {
     const prev = trail[trail.length - 1];
     if (prev === undefined) return;
     setTrail((t) => t.slice(0, -1));
     setPath(prev);
+    setReload(0);
   };
 
   // Where a link in this file leads: a file of the scope opens in place when
@@ -146,26 +160,26 @@ export function ArtifactViewer(props: {
     return {
       url: artifactUrl(to, token),
       open: viewerKind(to, files) ? () => go(to) : peer ? () => void downloadArtifact(to).catch(() => {}) : undefined,
-      img: (alt) => <FileImg class="md-img" path={to} token={token} alt={alt} />,
+      img: (alt) => <FileImg class="md-img" path={to} token={token} alt={alt} reload={reload} />,
     };
   };
 
   const body = () => {
-    if (hosted) return <AppHost app={hosted} {...(props.onNavigate ? { onNavigate: props.onNavigate } : {})} />;
+    if (hosted) return <AppHost app={hosted} reload={reload} {...(props.onNavigate ? { onNavigate: props.onNavigate } : {})} />;
     if (error || blob.error) return <div class="artifact-status tone-error">{error || blob.error}</div>;
     if (!scope || (wantsText && text == null) || (wantsBlob && !url)) return <div class="artifact-status">Loading…</div>;
     switch (kind) {
       case "markdown": return <Markdown source={text ?? ""} resolveLink={resolveLink} />;
       case "text": return <pre class="artifact-text">{text}</pre>;
-      case "image": return <img class="artifact-img" src={url} alt={path} />;
-      case "video": return <video class="artifact-media" src={url} controls />;
-      case "audio": return <audio class="artifact-audio" src={url} controls />;
-      case "pdf": return <iframe class="artifact-frame" src={url} title={path} />;
+      case "image": return <img key={reload} class="artifact-img" src={viewUrl} alt={path} />;
+      case "video": return <video key={reload} class="artifact-media" src={viewUrl} controls />;
+      case "audio": return <audio key={reload} class="artifact-audio" src={viewUrl} controls />;
+      case "pdf": return <iframe key={reload} class="artifact-frame" src={viewUrl} title={path} onLoad={() => setFrameLoading(false)} />;
       case "html": return peer
-        ? <iframe class="artifact-frame" srcdoc={text ?? ""} title={path} sandbox="" />
-        : <iframe class="artifact-frame" src={url} title={path} sandbox="allow-scripts" />;
+        ? <iframe key={reload} class="artifact-frame" srcdoc={text ?? ""} title={path} sandbox="" />
+        : <iframe key={reload} class="artifact-frame" src={viewUrl} title={path} sandbox="allow-scripts" onLoad={() => setFrameLoading(false)} />;
       case "directory": return <Directory files={scope.files} path={path} token={scope.token} onOpen={go} />;
-      case "walkthrough": return <WalkthroughView key={file} text={text ?? ""} manifest={file} token={scope.token} />;
+      case "walkthrough": return <WalkthroughView key={`${file}:${reload}`} text={text ?? ""} manifest={file} token={scope.token} reload={reload} />;
       default: return <div class="artifact-status">No inline viewer for this file type.</div>;
     }
   };
@@ -192,6 +206,15 @@ export function ArtifactViewer(props: {
         {scope && kind !== "directory" && (
           <button class="artifact-dialog-open" onClick={() => void downloadArtifact(file).catch(() => {})}>Download ↓</button>
         )}
+        <button
+          type="button"
+          class={`copy-btn hold-reload${reloading ? " is-loading" : ""}`}
+          onClick={onReload}
+          aria-label="Reload"
+          title="Reload"
+        >
+          <ReloadIcon />
+        </button>
         {!hosted && isServedFilePath(path) && (
           <ShareLinkButton
             url={artifactSoloAddress(location.href, path, path === props.path ? props.title : undefined)}
@@ -216,10 +239,10 @@ export function ArtifactViewer(props: {
 
 /** An image of a served file: by its tokened URL here, from its bytes for a
  *  peer's (`useFileBlob`). */
-function FileImg(props: { path: string; token: string; alt: string; class?: string; loading?: "lazy" }) {
+function FileImg(props: { path: string; token: string; alt: string; class?: string; loading?: "lazy"; reload?: number }) {
   const peer = isPeerPath(props.path);
-  const blob = useFileBlob(peer ? props.path : null);
-  const src = peer ? blob.url : artifactUrl(props.path, props.token);
+  const blob = useFileBlob(peer ? props.path : null, undefined, props.reload ?? 0);
+  const src = peer ? blob.url : artifactUrl(props.path, props.token, props.reload || undefined);
   if (!src) return <span class="artifact-status">{blob.error || "Loading…"}</span>;
   return <img class={props.class} src={src} alt={props.alt} {...(props.loading ? { loading: props.loading } : {})} />;
 }
@@ -270,7 +293,7 @@ const STATUS_WORDS: Record<string, string> = { recording: "Recording…", done: 
  *  reader picks one. A frame where the recording stopped is outlined in
  *  red, with why. The manifest as text when it does not parse — a
  *  half-written one is still worth reading. Keyed by the manifest. */
-function WalkthroughView(props: { text: string; manifest: string; token: string }) {
+function WalkthroughView(props: { text: string; manifest: string; token: string; reload?: number }) {
   const [text, setText] = useState(props.text);
   const w = parseWalkthrough(text, props.manifest);
   const recording = w?.status === "recording";
@@ -344,6 +367,7 @@ function WalkthroughView(props: { text: string; manifest: string; token: string 
                   path={f.path}
                   token={props.token}
                   alt={f.caption}
+                  {...(props.reload ? { reload: props.reload } : {})}
                   {...(n !== i ? { loading: "lazy" as const } : {})}
                 />
               </div>
@@ -387,7 +411,7 @@ function WalkthroughView(props: { text: string; manifest: string; token: string 
                   onClick={() => setAt(n)}
                   title={f.caption}
                 >
-                  <FileImg path={f.path} token={props.token} alt={f.caption} loading="lazy" />
+                  <FileImg path={f.path} token={props.token} alt={f.caption} loading="lazy" {...(props.reload ? { reload: props.reload } : {})} />
                 </button>
               ))}
             </div>
