@@ -748,8 +748,10 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
           </aside>
 
           <div
-            className="jamie-triage-toast"
-            data-visible={isEmptyMode && !!inbox.toast ? "true" : undefined}
+            className={cn(
+              "pointer-events-none absolute bottom-4 left-1/2 z-40 inline-flex h-8 max-w-[min(520px,calc(100%-32px))] -translate-x-1/2 items-center rounded-full border border-border bg-popover px-3.5 text-xs text-popover-foreground shadow-lg transition-all duration-200",
+              isEmptyMode && inbox.toast ? "translate-y-0 opacity-100" : "translate-y-2.5 opacity-0",
+            )}
             role="status"
             aria-live="polite"
             data-testid="for-you-toast"

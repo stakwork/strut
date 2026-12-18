@@ -204,6 +204,18 @@ export function fixLabel(s: Pick<PrStatus, "mergeable" | "checks">): string {
   return "Fix";
 }
 
+/** Label for opening a pull request externally in a new tab. */
+export function prExternalLabel(url: string): string {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host === "github.com" || host.endsWith(".github.com")) return "Open on GitHub";
+    if (host === "gitlab.com" || host.endsWith(".gitlab.com")) return "Open on GitLab";
+  } catch {
+    // fall through
+  }
+  return "Open pull request";
+}
+
 /** Fix: the job's next turn, told which checks failed and whether it
  *  conflicts. The checks' sentence stays first and word for word strut's
  *  own (`checksFixPrompt`), which reads a turn holding it as a Fix click. */

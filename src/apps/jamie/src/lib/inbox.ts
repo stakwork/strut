@@ -1,11 +1,8 @@
-// Pure helpers for Jamie's redesigned New chat screen and "For you" inbox
-// (tested by src/apps/jamie.test.ts): time-of-day greeting with Peel fallback,
-// assembling actionable items (approvals, deliverables, open PRs, paused
-// questions) from existing strut steps, and split-pane triage helpers. Nothing
-// here imports React.
-
-import { artifactKind, peerArtifactPath } from "@strut/kit/folds";
-import { appLink, artifactLink, cardWord, servedFile } from "./artifacts";
+// Pure helpers for Jamie's New chat screen and "For you" inbox (tested by
+// src/apps/jamie.test.ts): time-of-day greeting with Peel fallback, assembling
+// actionable items from existing strut steps, and triage navigation helpers.
+import { artifactKind } from "@strut/kit/folds";
+import { cardWord, servedFile } from "./artifacts";
 import { canMerge, checksLine, mergeBlock, prKey, type PrStatus } from "./pr";
 import { stepLabel } from "./proposals";
 import { relativeTime } from "./time";
@@ -13,52 +10,35 @@ import type { ConversationDeliverable, ConversationListItem, ConversationPr, Pro
 
 export const NEW_CHAT_PLACEHOLDER = "Ask Jamie to build, check, or explain something";
 export const REPLY_PLACEHOLDER = "Reply to Jamie";
-/** Items shown in "For you" before "Show N more". */
 export const FOR_YOU_INITIAL_CAP = 3;
 
-/** Reject generic local placeholders (`owner`) and raw actor identifiers so a
- *  greeting falls back cleanly to a plain time-of-day line. */
 const RAW_ACTOR_RE = /^(?:owner|secp:.*|sphinx:.*|[0-9a-f]{16,}|.+-[0-9a-f]{12,})$/i;
 
-/** First name from a stored display name (`people/names`), or undefined when
- *  absent or looking like `owner` / a raw actor ID. */
+/** First name from a stored display name (`people/names`), or undefined for
+ *  absent values, Peel's `owner` placeholder, or raw actor IDs. */
 export function firstNameOf(displayName: string | undefined): string | undefined {
   const cleaned = displayName?.trim();
   if (!cleaned || RAW_ACTOR_RE.test(cleaned)) return undefined;
   const first = cleaned.split(/\s+/)[0] ?? "";
-  if (!first || RAW_ACTOR_RE.test(first)) return undefined;
-  return first;
-}
-
-/** Local hour (0–23) in `timeZone` (or runtime local zone), falling back to UTC. */
-function localHour(now: Date, timeZone?: string): number {
-  const zone = timeZone?.trim();
-  const read = (tz?: string) => {
-    const parts = new Intl.DateTimeFormat("en-GB", {
-      hour: "numeric",
-      hourCycle: "h23",
-      ...(tz ? { timeZone: tz } : {}),
-    }).formatToParts(now);
-    const val = Number(parts.find((p) => p.type === "hour")?.value ?? now.getHours());
-    return Number.isFinite(val) ? val % 24 : now.getHours();
-  };
-  if (!zone) return read();
-  try {
-    return read(zone);
-  } catch {
-    return read("UTC");
-  }
+  return first && !RAW_ACTOR_RE.test(first) ? first : undefined;
 }
 
 export function timeOfDayGreeting(now: Date, timeZone?: string): "Good morning" | "Good afternoon" | "Good evening" {
-  const h = localHour(now, timeZone);
-  if (h < 12) return "Good morning";
-  if (h < 18) return "Good afternoon";
-  return "Good evening";
+  const zone = timeZone?.trim();
+  const hourOf = (tz?: string) => {
+    const parts = new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", ...(tz ? { timeZone: tz } : {}) }).formatToParts(now);
+    const val = Number(parts.find((p) => p.type === "hour")?.value ?? now.getHours());
+    return Number.isFinite(val) ? val % 24 : now.getHours();
+  };
+  let h: number;
+  try {
+    h = hourOf(zone || undefined);
+  } catch {
+    h = hourOf("UTC");
+  }
+  return h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening";
 }
 
-/** Split greeting heading so the viewer's first name can render subtly muted
- *  beside the time-of-day greeting (`Good morning Tom`), or omitted when absent. */
 export function greetingParts(
   now: Date,
   displayName: string | undefined,
@@ -69,8 +49,6 @@ export function greetingParts(
   return name ? { greeting, name } : { greeting };
 }
 
-/** Greeting heading for Jamie's empty New chat screen: personalized with the
- *  viewer's first name when stored, or plain time-of-day when absent. */
 export function greetingLine(now: Date, displayName: string | undefined, timeZone?: string): string {
   const { greeting, name } = greetingParts(now, displayName, timeZone);
   return name ? `${greeting} ${name}` : greeting;
@@ -102,8 +80,6 @@ export interface ForYouDeliverable {
   kindLabel: string;
   title: string;
   subtitle: string;
-  openHref?: string;
-  external?: boolean;
   at: string;
 }
 
@@ -135,42 +111,7 @@ export interface ForYouQuestion {
 
 export type ForYouItem = ForYouApproval | ForYouDeliverable | ForYouPr | ForYouQuestion;
 
-const KIND_ORDER: Record<ForYouKind, number> = {
-  approval: 0,
-  question: 1,
-  deliverable: 2,
-  pr: 3,
-};
-
-/** Direct host href for opening a ready deliverable, or undefined when it
- *  belongs inline inside its conversation thread (e.g. a Requirements card). */
-export function deliverableOpenTarget(d: ConversationDeliverable): { href: string; external: boolean } | undefined {
-  if (d.kind === "prd" || d.kind === "captcha") return undefined;
-  if (d.app?.name) {
-    const base = d.peer ? `@${d.peer}/${d.app.name}` : d.app.version ? `${d.app.name}@${d.app.version}` : d.app.name;
-    return { href: appLink(base, d.app.input), external: false };
-  }
-  if (d.peer) {
-    const through = peerArtifactPath({ peer: d.peer, ...(d.via ? { via: d.via } : {}), ...(d.job ? { job: d.job } : {}), ...(d.path ? { path: d.path } : {}) });
-    if (through) return { href: artifactLink(through, d.title), external: false };
-    if (d.url && /^https?:\/\//i.test(d.url)) return { href: d.url, external: true };
-    return undefined;
-  }
-  if (!d.url) return undefined;
-  if (/^https?:\/\//i.test(d.url)) return { href: d.url, external: true };
-  if (servedFile(d.url)) {
-    const servedPath = d.url.split(/[?#]/, 1)[0]!;
-    return { href: artifactLink(servedPath, d.title), external: false };
-  }
-  return undefined;
-}
-
-/** Link that asks the host to open a deliverable in a new browser tab. */
-export function deliverableTabHref(openHref: string | undefined, external?: boolean): string | undefined {
-  if (!openHref) return undefined;
-  if (external) return openHref;
-  return `${openHref}${openHref.includes("?") ? "&" : "?"}open=tab`;
-}
+const KIND_ORDER: Record<ForYouKind, number> = { approval: 0, question: 1, deliverable: 2, pr: 3 };
 
 export function deliverableVisualKind(d: ConversationDeliverable): DeliverableVisualKind {
   if (d.app?.name || d.kind === "app") return "app";
@@ -186,57 +127,25 @@ export function deliverableVisualKind(d: ConversationDeliverable): DeliverableVi
   return "document";
 }
 
-export function deliverableKindLabel(d: ConversationDeliverable): string {
+function deliverableKindLabel(d: ConversationDeliverable): string {
   if (d.label) return d.label;
-  switch (d.kind) {
-    case "html":
-      return "HTML page";
-    case "markdown":
-      return "Document";
-    case "walkthrough":
-      return "Walkthrough";
-    case "image":
-      return "Screenshot";
-    case "video":
-      return "Video";
-    case "prd":
-      return "Requirements";
-    case "captcha":
-      return "Verification";
-    default: {
-      const w = cardWord({ kind: d.kind }, d.path ?? d.url ?? "");
-      return w ? w[0]!.toUpperCase() + w.slice(1) : "File";
-    }
-  }
+  if (d.kind === "html") return "HTML page";
+  if (d.kind === "markdown") return "Document";
+  if (d.kind === "walkthrough") return "Walkthrough";
+  if (d.kind === "image") return "Screenshot";
+  if (d.kind === "prd") return "Requirements";
+  if (d.kind === "captcha") return "Verification";
+  const w = cardWord({ kind: d.kind }, d.path ?? d.url ?? "");
+  return w ? w[0]!.toUpperCase() + w.slice(1) : "File";
 }
 
-/** Label for opening a pull request externally in a new tab. */
-export function prExternalLabel(url: string): string {
-  try {
-    const host = new URL(url).hostname.toLowerCase();
-    if (host === "github.com" || host.endsWith(".github.com")) return "Open on GitHub";
-    if (host === "gitlab.com" || host.endsWith(".gitlab.com")) return "Open on GitLab";
-  } catch {
-    // fall through
-  }
-  return "Open pull request";
-}
-
-/** Short plain-English right-hand badge for resting "For you" rows. */
 export function forYouRowTag(item: ForYouItem): string {
-  switch (item.kind) {
-    case "pr":
-      return "Pull request";
-    case "approval":
-      return "Approval";
-    case "question":
-      return "Question";
-    case "deliverable":
-      return item.kindLabel;
-  }
+  if (item.kind === "pr") return "Pull request";
+  if (item.kind === "approval") return "Approval";
+  if (item.kind === "question") return "Question";
+  return item.kindLabel;
 }
 
-/** Top-bar source label inside the right-hand triage panel. */
 export function forYouSourceLabel(
   item: ForYouItem,
   conversations: readonly ConversationListItem[],
@@ -250,60 +159,32 @@ export function forYouSourceLabel(
       ? item.repoRef
       : item.kind === "question"
         ? item.source
-        : conv?.title
-          ? conv.title
-          : item.kind === "approval"
-            ? stepLabel(item.proposal.step)
-            : item.kindLabel;
+        : conv?.title ?? (item.kind === "approval" ? stepLabel(item.proposal.step) : item.kindLabel);
   const trimmed = from.length > 52 ? `${from.slice(0, 51)}…` : from;
   return rel ? `${trimmed} · ${rel}` : trimmed;
 }
 
-/** Next waiting item to auto-select after acting on `actedId` in triage mode. */
 export function nextTriageSelection(pendingIds: readonly string[], actedId: string): string | null {
   const idx = pendingIds.indexOf(actedId);
   const remaining = pendingIds.filter((id) => id !== actedId);
   if (remaining.length === 0) return null;
-  if (idx < 0) return remaining[0] ?? null;
-  return remaining[Math.min(idx, remaining.length - 1)] ?? null;
+  return remaining[idx < 0 ? 0 : Math.min(idx, remaining.length - 1)] ?? null;
 }
 
-/** True when a proposal code/text field carries unified diff lines (`+`/`-`/`@@`). */
-export function isUnifiedDiffText(value: string): boolean {
-  const lines = value.split("\n");
-  if (lines.length < 2) return false;
-  let hasAdd = false;
-  let hasDel = false;
-  let hasHunk = false;
-  for (const l of lines) {
-    if (l.startsWith("@@ ")) hasHunk = true;
-    else if (l.startsWith("+") && !l.startsWith("+++")) hasAdd = true;
-    else if (l.startsWith("-") && !l.startsWith("---")) hasDel = true;
-  }
-  return hasHunk || (hasAdd && hasDel);
-}
-
-/** Subtitle detail for an open PR row in "For you". */
 export function prRowDetail(status: PrStatus | undefined, reportedState?: string): { detail: string; mergeable: boolean } {
-  if (!status) {
-    if (reportedState === "draft") return { detail: "Draft", mergeable: false };
-    return { detail: "Open pull request", mergeable: false };
-  }
+  if (!status) return { detail: reportedState === "draft" ? "Draft" : "Open pull request", mergeable: false };
   if (status.state === "draft") return { detail: "Draft", mergeable: false };
   const block = mergeBlock(status);
   if (!block && canMerge(status)) {
-    if (status.counts.total > 0 && status.counts.passed === status.counts.total) {
-      return { detail: "All checks passing", mergeable: true };
-    }
-    return { detail: checksLine(status.counts) || "Ready to merge", mergeable: true };
+    const detail = status.counts.total > 0 && status.counts.passed === status.counts.total
+      ? "All checks passing"
+      : checksLine(status.counts) || "Ready to merge";
+    return { detail, mergeable: true };
   }
-  if (block === "Checks running" || block === "Checks failed") {
-    return { detail: checksLine(status.counts) || block, mergeable: false };
-  }
+  if (block === "Checks running" || block === "Checks failed") return { detail: checksLine(status.counts) || block, mergeable: false };
   return { detail: block ?? "Open pull request", mergeable: false };
 }
 
-/** Candidate PRs from open conversations to poll live status for. */
 export function candidateInboxPrs(conversations: readonly ConversationListItem[] | undefined): ConversationPr[] {
   if (!conversations?.length) return [];
   const out: ConversationPr[] = [];
@@ -324,8 +205,7 @@ export function candidateInboxPrs(conversations: readonly ConversationListItem[]
 }
 
 /** Build the deduplicated, prioritized "For you" action list from pending
- *  proposals and conversation summaries. Returns only items awaiting the
- *  viewer's attention — never a generic recent-chats list. */
+ *  proposals and conversation summaries (never a generic recent-chats list). */
 export function buildForYouItems(opts: {
   proposals?: readonly ProposalBrief[];
   conversations?: readonly ConversationListItem[];
@@ -336,31 +216,26 @@ export function buildForYouItems(opts: {
   const items: ForYouItem[] = [];
   const { now, timeZone } = opts;
 
-  // 1. Pending approvals
   for (const p of opts.proposals ?? []) {
     if (p.status !== "pending" || p.replacedBy) continue;
-    const title = p.card?.title || p.title;
-    const lead = p.card?.summary || p.summary || stepLabel(p.step);
     const rel = relativeTime(p.createdAt, now, { timeZone });
     const when = rel ? (rel === "Just now" ? "Proposed just now" : `Proposed ${rel}`) : undefined;
     items.push({
       id: `approval:${p.id}`,
       kind: "approval",
       proposal: p,
-      title,
-      subtitle: [lead, when].filter(Boolean).join(" · "),
+      title: p.card?.title || p.title,
+      subtitle: [p.card?.summary || p.summary || stepLabel(p.step), when].filter(Boolean).join(" · "),
       ...(p.session ? { session: p.session } : {}),
       ...(p.job ? { job: p.job } : {}),
       at: p.createdAt,
     });
   }
 
-  // 2. Conversations: paused questions, ready deliverables, open pull requests
   const seenPrs = new Set<string>();
   for (const c of opts.conversations ?? []) {
     if (c.archived || c.team) continue;
 
-    // Paused question (chat or job waiting on user's answer)
     if (!c.host && !c.running && c.asking) {
       const source = c.asking.jobTitle || c.title || "Chat";
       items.push({
@@ -376,32 +251,26 @@ export function buildForYouItems(opts: {
       });
     }
 
-    // Ready deliverable (unreviewed prototype, screenshot, walkthrough, report, app, or requirements)
     if (!c.host && !c.running && c.deliverable && c.unread) {
       const d = c.deliverable;
-      const isFresh = !c.seenAt || d.at >= c.seenAt || d.kind === "prd" || d.kind === "captcha";
-      if (isFresh) {
-        const target = deliverableOpenTarget(d);
+      if (!c.seenAt || d.at >= c.seenAt || d.kind === "prd" || d.kind === "captcha") {
         const kindLabel = deliverableKindLabel(d);
-        const visualKind = deliverableVisualKind(d);
-        const actionHint = d.kind === "prd" ? "Ready for review" : d.kind === "captcha" ? "Waiting on verification" : "Ready to review";
+        const hint = d.kind === "prd" ? "Ready for review" : d.kind === "captcha" ? "Waiting on verification" : "Ready to review";
         items.push({
           id: `deliverable:${c.id}:${d.id}`,
           kind: "deliverable",
           session: c.id,
           ...(d.job ? { job: d.job } : {}),
           deliverable: d,
-          visualKind,
+          visualKind: deliverableVisualKind(d),
           kindLabel,
           title: d.title,
-          subtitle: `${kindLabel} · ${actionHint}`,
-          ...(target ? { openHref: target.href, external: target.external } : {}),
+          subtitle: `${kindLabel} · ${hint}`,
           at: d.at,
         });
       }
     }
 
-    // Open pull requests
     for (const j of c.jobs ?? []) {
       for (const p of j.prs ?? []) {
         const k = prKey(p);
@@ -428,11 +297,5 @@ export function buildForYouItems(opts: {
     }
   }
 
-  return items.sort((a, b) => {
-    const cmp = b.at.localeCompare(a.at);
-    if (cmp !== 0) return cmp;
-    const ko = KIND_ORDER[a.kind] - KIND_ORDER[b.kind];
-    if (ko !== 0) return ko;
-    return a.id.localeCompare(b.id);
-  });
+  return items.sort((a, b) => b.at.localeCompare(a.at) || KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || a.id.localeCompare(b.id));
 }

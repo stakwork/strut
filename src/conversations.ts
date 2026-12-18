@@ -51,7 +51,7 @@ import { randomBytes } from "node:crypto";
 import { appendFile, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { aboutNodes, changeLinks, liveLinks, type AboutBy, type AboutChange, type AboutLink } from "./about.js";
-import type { ArtifactRef } from "./artifact-refs.js";
+import { artifactKind, type ArtifactRef } from "./artifact-refs.js";
 import type { Flow, PreparedJob, RunAttachment, RunEvent, RunSummary, WakeMark } from "./core.js";
 import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
 import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrief } from "./proposals.js";
@@ -393,59 +393,6 @@ export function askLineOf(raw: string, max = 200): string {
   return text.length > max ? `${text.slice(0, max - 1).trimEnd()}…` : text;
 }
 
-function inferDeliverableKind(path: string): string {
-  const lower = path.toLowerCase();
-  if (lower.endsWith("walkthrough.json")) return "walkthrough";
-  const dot = lower.lastIndexOf(".");
-  if (dot < 0) return "file";
-  switch (lower.slice(dot)) {
-    case ".html":
-    case ".htm":
-      return "html";
-    case ".md":
-    case ".markdown":
-      return "markdown";
-    case ".pdf":
-      return "pdf";
-    case ".png":
-    case ".jpg":
-    case ".jpeg":
-    case ".gif":
-    case ".webp":
-    case ".svg":
-      return "image";
-    case ".mp4":
-    case ".webm":
-    case ".mov":
-      return "video";
-    case ".mp3":
-    case ".wav":
-    case ".m4a":
-    case ".ogg":
-      return "audio";
-    case ".csv":
-    case ".tsv":
-    case ".xlsx":
-      return "table";
-    case ".docx":
-      return "docx";
-    case ".txt":
-      return "text";
-    case ".json":
-      return "json";
-    case ".log":
-      return "log";
-    case ".diff":
-    case ".patch":
-      return "diff";
-    case ".yaml":
-    case ".yml":
-      return "yaml";
-    default:
-      return "file";
-  }
-}
-
 function safeRelPath(raw: string): string | null {
   const cleaned = raw.trim().replace(/^\.?\//, "");
   if (!cleaned || cleaned.split("/").some((seg) => seg === ".." || seg === "")) return null;
@@ -469,7 +416,7 @@ export function deliverableOf(output: unknown, opts: { runId: string; job?: stri
     const appName = typeof rawApp === "string" ? rawApp.trim() : typeof objectOf(rawApp)?.["name"] === "string" ? String(objectOf(rawApp)!["name"]).trim() : "";
     const peer = typeof a["peer"] === "string" && a["peer"].trim() ? a["peer"].trim() : undefined;
     const rawKind = typeof a["kind"] === "string" && a["kind"].trim() ? a["kind"].trim() : "";
-    const kind = appName ? "app" : rawKind || (rawPath ? inferDeliverableKind(rawPath) : rawUrl ? "url" : "");
+    const kind = appName ? "app" : rawKind || (rawPath ? artifactKind(rawPath) : rawUrl ? "url" : "");
     if (!kind || SKIP_DELIVERABLE_KINDS.has(kind)) continue;
 
     let url: string | undefined;

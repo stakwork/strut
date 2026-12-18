@@ -1,51 +1,23 @@
-// The "For you" action inbox on Jamie's empty New chat screen: shows at most
-// 3 waiting items initially with a smooth "Show N more / Show less" toggle.
-// Clicking any item opens the split-pane triage panel (ForYouTriagePanel) on
-// the right, collapsing the chat sidebar and gliding the list to the left.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  AppWindow,
-  Check,
-  ChevronDown,
-  ChevronRight,
-  ChevronUp,
-  FileText,
-  Film,
-  GitPullRequest,
-  Globe,
-  HelpCircle,
-  Image as ImageIcon,
-  ShieldCheck,
-  Table2,
-  Video,
-} from "lucide-react";
+// The "For you" action inbox on Jamie's New chat screen: capped at 3 items
+// with a smooth "Show N more / Show less" toggle. Clicking any row opens the
+// split-pane triage panel (ForYouTriagePanel) on the right.
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { AppWindow, Check, ChevronDown, ChevronRight, ChevronUp, FileText, Film, GitPullRequest, Globe, HelpCircle, Image as ImageIcon, ShieldCheck, Table2, Video } from "lucide-react";
 import { useHost } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import {
-  FOR_YOU_INITIAL_CAP,
-  buildForYouItems,
-  candidateInboxPrs,
-  forYouRowTag,
-  nextTriageSelection,
-  type ForYouItem,
-} from "../lib/inbox";
+import { FOR_YOU_INITIAL_CAP, buildForYouItems, candidateInboxPrs, forYouRowTag, nextTriageSelection, type DeliverableVisualKind, type ForYouItem } from "../lib/inbox";
 import type { ConversationListItem } from "../lib/types";
 import { useNow, usePendingProposals } from "../hooks";
 import { usePullRequestStatuses } from "./PullRequestCard";
 
-/** Brief visual confirmation beat on the resolved row before it collapses. */
 const DONE_BEAT_MS = 300;
-/** Slightly longer than `.foryou-row-wrap`'s 260ms CSS collapse. */
 const ROW_EXIT_MS = 300;
-/** Slightly longer than `.foryou-section-wrap`'s 360ms CSS collapse. */
 const SECTION_EXIT_MS = 400;
-/** How long the subtle confirmation toast stays visible. */
 const TOAST_MS = 3200;
 
-export interface SettledEntry {
+interface SettledEntry {
   item: ForYouItem;
   phase: "done" | "exiting";
-  note: string;
   orderIndex: number;
 }
 
@@ -54,13 +26,7 @@ export interface ForYouRow {
   settled?: SettledEntry;
 }
 
-export function useForYouState({
-  conversations,
-  enabled,
-}: {
-  conversations: readonly ConversationListItem[];
-  enabled: boolean;
-}) {
+export function useForYouState({ conversations, enabled }: { conversations: readonly ConversationListItem[]; enabled: boolean }) {
   const host = useHost();
   const now = useNow();
   const proposals = usePendingProposals(enabled);
@@ -68,16 +34,7 @@ export function useForYouState({
   const prStatuses = usePullRequestStatuses(candidatePrs);
 
   const liveItems = useMemo(
-    () =>
-      enabled
-        ? buildForYouItems({
-            proposals: proposals.data?.proposals,
-            conversations,
-            prStatuses,
-            now,
-            timeZone: host.timeZone,
-          })
-        : [],
+    () => (enabled ? buildForYouItems({ proposals: proposals.data?.proposals, conversations, prStatuses, now, timeZone: host.timeZone }) : []),
     [enabled, proposals.data?.proposals, conversations, prStatuses, now, host.timeZone],
   );
 
@@ -87,18 +44,16 @@ export function useForYouState({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  /** Keeps the last selected item rendered briefly while the triage panel fades out on close. */
   const lastSelectedRef = useRef<ForYouItem | null>(null);
-
   const timers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
   const schedule = useCallback((fn: () => void, ms: number) => {
     const t = setTimeout(() => {
       timers.current.delete(t);
       fn();
     }, ms);
     timers.current.add(t);
-    return t;
   }, []);
 
   useEffect(
@@ -119,33 +74,22 @@ export function useForYouState({
     }, TOAST_MS);
   }, []);
 
-  // Merge live waiting items with settled items kept in their original slots
-  // while crossing off / collapsing so refetches never snap rows away early.
   const allRows = useMemo<ForYouRow[]>(() => {
-    const active = liveItems.filter((it) => !dismissed.has(it.id) && !settled[it.id]);
-    const merged: ForYouRow[] = active.map((item) => ({ item }));
-    const kept = Object.values(settled).sort((a, b) => a.orderIndex - b.orderIndex);
-    for (const s of kept) {
-      const idx = Math.max(0, Math.min(s.orderIndex, merged.length));
-      merged.splice(idx, 0, { item: s.item, settled: s });
+    const merged: ForYouRow[] = liveItems.filter((it) => !dismissed.has(it.id) && !settled[it.id]).map((item) => ({ item }));
+    for (const s of Object.values(settled).sort((a, b) => a.orderIndex - b.orderIndex)) {
+      merged.splice(Math.max(0, Math.min(s.orderIndex, merged.length)), 0, { item: s.item, settled: s });
     }
     return merged;
   }, [liveItems, dismissed, settled]);
 
   const pendingRows = useMemo(() => allRows.filter((r) => !r.settled), [allRows]);
-  const pendingCount = pendingRows.length;
   const sectionCollapsing = allRows.length > 0 && allRows.every((r) => r.settled?.phase === "exiting");
-  const hasVisible = allRows.length > 0 && !sectionCollapsing;
-
   const rowsRef = useRef(allRows);
   rowsRef.current = allRows;
 
-  const selectedRow = selectedId ? allRows.find((r) => r.item.id === selectedId) : undefined;
-  const selectedItem = selectedRow?.item ?? null;
+  const selectedItem = selectedId ? (allRows.find((r) => r.item.id === selectedId)?.item ?? null) : null;
   if (selectedItem) lastSelectedRef.current = selectedItem;
 
-  // If the selected item disappears externally (e.g. merged or approved in another tab),
-  // gracefully move to the next waiting item or close triage.
   useEffect(() => {
     if (!enabled) {
       setSelectedId(null);
@@ -153,14 +97,12 @@ export function useForYouState({
       return;
     }
     if (selectedId && !allRows.some((r) => r.item.id === selectedId)) {
-      const fallback = pendingRows[0]?.item.id ?? null;
-      setSelectedId(fallback);
+      setSelectedId(pendingRows[0]?.item.id ?? null);
     }
   }, [enabled, selectedId, allRows, pendingRows]);
 
   const selectItem = useCallback((id: string) => {
-    const idx = rowsRef.current.findIndex((r) => r.item.id === id);
-    if (idx >= FOR_YOU_INITIAL_CAP) setExpandedAll(true);
+    if (rowsRef.current.findIndex((r) => r.item.id === id) >= FOR_YOU_INITIAL_CAP) setExpandedAll(true);
     setSelectedId((prev) => {
       if (prev && prev !== id) {
         setSwitching(true);
@@ -178,10 +120,9 @@ export function useForYouState({
   const stepSelection = useCallback(
     (delta: -1 | 1) => {
       const pending = rowsRef.current.filter((r) => !r.settled);
-      if (pending.length === 0) return;
-      const curIdx = pending.findIndex((r) => r.item.id === selectedId);
-      const nextIdx = curIdx < 0 ? 0 : (curIdx + delta + pending.length) % pending.length;
-      const target = pending[nextIdx]?.item.id;
+      if (!pending.length) return;
+      const cur = pending.findIndex((r) => r.item.id === selectedId);
+      const target = pending[cur < 0 ? 0 : (cur + delta + pending.length) % pending.length]?.item.id;
       if (target) selectItem(target);
     },
     [selectedId, selectItem],
@@ -189,92 +130,50 @@ export function useForYouState({
 
   const resolveAndAdvance = useCallback(
     (item: ForYouItem, note: string) => {
-      const currentRows = rowsRef.current;
-      const orderIndex = Math.max(
-        0,
-        currentRows.findIndex((r) => r.item.id === item.id),
-      );
-      const pendingBefore = currentRows.filter((r) => !r.settled).map((r) => r.item.id);
-      const nextId = nextTriageSelection(pendingBefore, item.id);
-
+      const current = rowsRef.current;
+      const orderIndex = Math.max(0, current.findIndex((r) => r.item.id === item.id));
+      const nextId = nextTriageSelection(current.filter((r) => !r.settled).map((r) => r.item.id), item.id);
       showToast(note);
-      setSettled((prev) => ({
-        ...prev,
-        [item.id]: { item, phase: "done", note, orderIndex },
-      }));
+      setSettled((prev) => ({ ...prev, [item.id]: { item, phase: "done", orderIndex } }));
 
       schedule(() => {
-        const closingWholeSection = rowsRef.current.every(
-          (r) => r.item.id === item.id || r.settled?.phase === "exiting",
-        );
-        setSettled((prev) => {
-          const cur = prev[item.id];
-          if (!cur) return prev;
-          return { ...prev, [item.id]: { ...cur, phase: "exiting" as const } };
-        });
+        const closingAll = rowsRef.current.every((r) => r.item.id === item.id || r.settled?.phase === "exiting");
+        setSettled((prev) => (prev[item.id] ? { ...prev, [item.id]: { ...prev[item.id]!, phase: "exiting" } } : prev));
+        if (nextId) selectItem(nextId);
+        else closeTriage();
 
-        if (nextId) {
-          selectItem(nextId);
-        } else {
-          setSelectedId(null);
-          setSwitching(false);
-        }
-
-        schedule(
-          () => {
-            setDismissed((prev) => {
-              const next = new Set(prev);
-              next.add(item.id);
-              return next;
-            });
-            setSettled((prev) => {
-              if (!prev[item.id]) return prev;
-              const next = { ...prev };
-              delete next[item.id];
-              return next;
-            });
-          },
-          closingWholeSection ? SECTION_EXIT_MS : ROW_EXIT_MS,
-        );
+        schedule(() => {
+          setDismissed((prev) => new Set(prev).add(item.id));
+          setSettled((prev) => {
+            if (!prev[item.id]) return prev;
+            const next = { ...prev };
+            delete next[item.id];
+            return next;
+          });
+        }, closingAll ? SECTION_EXIT_MS : ROW_EXIT_MS);
       }, DONE_BEAT_MS);
     },
-    [schedule, selectItem, showToast],
+    [schedule, selectItem, closeTriage, showToast],
   );
-
-  const selectedPosition = selectedId ? pendingRows.findIndex((r) => r.item.id === selectedId) : -1;
 
   return {
     allRows,
-    pendingCount,
+    pendingCount: pendingRows.length,
     expandedAll,
     setExpandedAll,
     selectedId,
-    selectedItem,
     renderedItem: selectedItem ?? lastSelectedRef.current,
-    selectedPosition,
+    selectedPosition: selectedId ? pendingRows.findIndex((r) => r.item.id === selectedId) : -1,
     triageOpen: !!selectedItem,
     switching,
     sectionCollapsing,
-    hasVisible,
+    hasVisible: allRows.length > 0 && !sectionCollapsing,
     toast,
     selectItem,
     closeTriage,
     stepSelection,
     resolveAndAdvance,
   };
-}
-
-// ── Left-hand "For you" list (max 3 initially + smooth Show N more) ─────────
-
-export interface ForYouListProps {
-  rows: readonly ForYouRow[];
-  pendingCount: number;
-  selectedId: string | null;
-  triageOpen: boolean;
-  expandedAll: boolean;
-  sectionCollapsing: boolean;
-  onToggleExpand: () => void;
-  onSelect: (id: string) => void;
 }
 
 export function ForYouList({
@@ -286,18 +185,22 @@ export function ForYouList({
   sectionCollapsing,
   onToggleExpand,
   onSelect,
-}: ForYouListProps) {
+}: {
+  rows: readonly ForYouRow[];
+  pendingCount: number;
+  selectedId: string | null;
+  triageOpen: boolean;
+  expandedAll: boolean;
+  sectionCollapsing: boolean;
+  onToggleExpand: () => void;
+  onSelect: (id: string) => void;
+}) {
   if (rows.length === 0) return null;
-
   const primaryRows = rows.slice(0, FOR_YOU_INITIAL_CAP);
   const extraRows = rows.slice(FOR_YOU_INITIAL_CAP);
 
   return (
-    <div
-      className="foryou-section-wrap"
-      data-collapsing={sectionCollapsing ? "true" : undefined}
-      data-testid="for-you-section"
-    >
+    <div className="foryou-section-wrap" data-collapsing={sectionCollapsing ? "true" : undefined} data-testid="for-you-section">
       <div className="foryou-section-inner">
         <section aria-label="For you" className="w-full">
           <div className="mb-2 flex items-center justify-between px-1">
@@ -314,34 +217,13 @@ export function ForYouList({
 
           <div className="flex flex-col gap-0.5" data-testid="for-you-list">
             {primaryRows.map((row) => (
-              <ForYouItemRow
-                key={row.item.id}
-                row={row}
-                selected={selectedId === row.item.id}
-                triageOpen={triageOpen}
-                sectionCollapsing={sectionCollapsing}
-                onSelect={onSelect}
-              />
+              <ForYouItemRow key={row.item.id} row={row} selected={selectedId === row.item.id} triageOpen={triageOpen} sectionCollapsing={sectionCollapsing} onSelect={onSelect} />
             ))}
-
             {extraRows.length > 0 && (
-              <div
-                className="foryou-more-wrap"
-                data-open={expandedAll ? "true" : undefined}
-                aria-hidden={!expandedAll}
-                data-testid="for-you-more-list"
-              >
+              <div className="foryou-more-wrap" data-open={expandedAll ? "true" : undefined} aria-hidden={!expandedAll} data-testid="for-you-more-list">
                 <div className="foryou-more-inner">
                   {extraRows.map((row) => (
-                    <ForYouItemRow
-                      key={row.item.id}
-                      row={row}
-                      selected={selectedId === row.item.id}
-                      triageOpen={triageOpen}
-                      sectionCollapsing={sectionCollapsing}
-                      tabIndex={expandedAll ? 0 : -1}
-                      onSelect={onSelect}
-                    />
+                    <ForYouItemRow key={row.item.id} row={row} selected={selectedId === row.item.id} triageOpen={triageOpen} sectionCollapsing={sectionCollapsing} tabIndex={expandedAll ? 0 : -1} onSelect={onSelect} />
                   ))}
                 </div>
               </div>
@@ -356,23 +238,33 @@ export function ForYouList({
               data-testid="for-you-show-more"
               className="mt-1.5 inline-flex h-7 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground"
             >
-              {expandedAll ? (
-                <>
-                  <ChevronUp className="size-3.5" />
-                  <span>Show less</span>
-                </>
-              ) : (
-                <>
-                  <ChevronDown className="size-3.5" />
-                  <span>Show {extraRows.length} more</span>
-                </>
-              )}
+              {expandedAll ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+              <span>{expandedAll ? "Show less" : `Show ${extraRows.length} more`}</span>
             </button>
           )}
         </section>
       </div>
     </div>
   );
+}
+
+const DELIVERABLE_BADGE: Record<DeliverableVisualKind, { Icon: ComponentType<{ className?: string }>; cls: string }> = {
+  walkthrough: { Icon: Film, cls: "bg-violet-500/14 text-violet-600 dark:text-violet-400" },
+  video: { Icon: Video, cls: "bg-violet-500/14 text-violet-600 dark:text-violet-400" },
+  image: { Icon: ImageIcon, cls: "bg-sky-500/12 text-sky-600 dark:text-sky-400" },
+  html: { Icon: Globe, cls: "bg-sky-500/12 text-sky-600 dark:text-sky-400" },
+  app: { Icon: AppWindow, cls: "bg-sky-500/12 text-sky-600 dark:text-sky-400" },
+  table: { Icon: Table2, cls: "bg-sky-500/12 text-sky-600 dark:text-sky-400" },
+  audio: { Icon: FileText, cls: "bg-sky-500/12 text-sky-600 dark:text-sky-400" },
+  document: { Icon: FileText, cls: "bg-sky-500/12 text-sky-600 dark:text-sky-400" },
+};
+
+function rowBadge(item: ForYouItem, done: boolean): { Icon: ComponentType<{ className?: string }>; cls: string } {
+  if (done) return { Icon: Check, cls: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400" };
+  if (item.kind === "approval") return { Icon: ShieldCheck, cls: "bg-amber-500/12 text-amber-700 dark:text-amber-300" };
+  if (item.kind === "pr") return { Icon: GitPullRequest, cls: "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400" };
+  if (item.kind === "question") return { Icon: HelpCircle, cls: "bg-amber-500/12 text-amber-700 dark:text-amber-300" };
+  return DELIVERABLE_BADGE[item.visualKind];
 }
 
 function ForYouItemRow({
@@ -393,7 +285,7 @@ function ForYouItemRow({
   const { item, settled } = row;
   const isDone = !!settled;
   const isExiting = settled?.phase === "exiting" && !sectionCollapsing;
-  const tag = forYouRowTag(item);
+  const { Icon, cls } = rowBadge(item, isDone);
 
   return (
     <div
@@ -412,21 +304,15 @@ function ForYouItemRow({
           onClick={() => onSelect(item.id)}
           aria-current={selected ? "true" : undefined}
           className={cn(
-            "foryou-row group/row flex w-full items-center gap-2.5 rounded-[11px] border border-transparent px-3 py-2.5 text-left outline-none focus-visible:ring-1 focus-visible:ring-ring",
-            selected
-              ? "border-border bg-muted/75 dark:bg-white/[0.08]"
-              : "hover:bg-muted/55 dark:hover:bg-white/[0.05]",
+            "group/row flex w-full items-center gap-2.5 rounded-[11px] border border-transparent px-3 py-2.5 text-left outline-none transition-colors focus-visible:ring-1 focus-visible:ring-ring",
+            selected ? "border-border bg-muted/75 dark:bg-white/[0.08]" : "hover:bg-muted/55 dark:hover:bg-white/[0.05]",
           )}
         >
-          <RowKindIcon item={item} done={isDone} />
+          <span className={cn("flex size-[26px] shrink-0 items-center justify-center rounded-[7px]", cls)}>
+            <Icon className="size-3.5" />
+          </span>
           <div className="min-w-0 flex-1">
-            <div
-              className={cn(
-                "truncate text-[13.5px] font-medium leading-[1.35] text-foreground",
-                isDone && "text-muted-foreground line-through",
-              )}
-              title={item.title}
-            >
+            <div className={cn("truncate text-[13.5px] font-medium leading-[1.35] text-foreground", isDone && "text-muted-foreground line-through")} title={item.title}>
               {item.title}
             </div>
             <div className={cn("mt-0.5 truncate text-xs text-muted-foreground", isDone && "opacity-55")}>
@@ -443,95 +329,17 @@ function ForYouItemRow({
           </div>
           {!triageOpen && !isDone && (
             <span className="shrink-0 whitespace-nowrap rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
-              {tag}
+              {forYouRowTag(item)}
             </span>
           )}
           <ChevronRight
             className={cn(
               "size-3.5 shrink-0 text-muted-foreground/50 transition-all duration-150",
-              selected
-                ? "translate-x-0.5 text-foreground opacity-100"
-                : "group-hover/row:translate-x-0.5 group-hover/row:text-foreground group-hover/row:opacity-100",
+              selected ? "translate-x-0.5 text-foreground opacity-100" : "group-hover/row:translate-x-0.5 group-hover/row:text-foreground group-hover/row:opacity-100",
             )}
           />
         </button>
       </div>
     </div>
   );
-}
-
-function RowKindIcon({ item, done }: { item: ForYouItem; done: boolean }) {
-  if (done) {
-    return (
-      <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-        <Check className="size-3.5" />
-      </span>
-    );
-  }
-  switch (item.kind) {
-    case "approval":
-      return (
-        <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-amber-500/12 text-amber-700 dark:text-amber-300">
-          <ShieldCheck className="size-3.5" />
-        </span>
-      );
-    case "pr":
-      return (
-        <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-emerald-500/12 text-emerald-600 dark:text-emerald-400">
-          <GitPullRequest className="size-3.5" />
-        </span>
-      );
-    case "question":
-      return (
-        <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-amber-500/12 text-amber-700 dark:text-amber-300">
-          <HelpCircle className="size-3.5" />
-        </span>
-      );
-    case "deliverable": {
-      switch (item.visualKind) {
-        case "walkthrough":
-          return (
-            <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-violet-500/14 text-violet-600 dark:text-violet-400">
-              <Film className="size-3.5" />
-            </span>
-          );
-        case "video":
-          return (
-            <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-violet-500/14 text-violet-600 dark:text-violet-400">
-              <Video className="size-3.5" />
-            </span>
-          );
-        case "image":
-          return (
-            <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-sky-500/12 text-sky-600 dark:text-sky-400">
-              <ImageIcon className="size-3.5" />
-            </span>
-          );
-        case "html":
-          return (
-            <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-sky-500/12 text-sky-600 dark:text-sky-400">
-              <Globe className="size-3.5" />
-            </span>
-          );
-        case "app":
-          return (
-            <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-sky-500/12 text-sky-600 dark:text-sky-400">
-              <AppWindow className="size-3.5" />
-            </span>
-          );
-        case "table":
-          return (
-            <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-sky-500/12 text-sky-600 dark:text-sky-400">
-              <Table2 className="size-3.5" />
-            </span>
-          );
-        default:
-          return (
-            <span className="flex size-[26px] shrink-0 items-center justify-center rounded-[7px] bg-sky-500/12 text-sky-600 dark:text-sky-400">
-              <FileText className="size-3.5" />
-            </span>
-          );
-      }
-    }
-  }
 }

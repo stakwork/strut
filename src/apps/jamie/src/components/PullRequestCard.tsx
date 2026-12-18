@@ -2,20 +2,18 @@
 // state, branches and checks as its forge has them now
 // (`git/pull-request-status`, the forge's step for its host, read with the
 // viewer's own token, again every 30 s while it is open), its description
-// folded, and two buttons — Merge (`git/merge-pull-request`, a person's
-// click, at the head they saw) and Fix, when checks failed or it conflicts
-// with its base: the job's next turn, told which, naming this conversation so
-// its end wakes it. When the forge cannot be read, the card says so over what
-// the job reported.
+// folded, and its real actions — Merge (`git/merge-pull-request`), Fix
+// conflicts / Fix failing checks (the job's next turn), and Open on GitHub
+// (new tab). Reused directly in both conversation threads and For you triage.
 import { createContext, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, GitMerge, GitPullRequest, RefreshCw, Wrench } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, ExternalLink, GitMerge, GitPullRequest, RefreshCw, Wrench } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { canFix, canMerge, checksLine, fixLabel, fixPrompt, mergeBlock, prIconColor, prKey, prLive, prPill, prRefetchInterval, type PrRef, type PrStatus } from "../lib/pr";
+import { canFix, canMerge, checksLine, fixLabel, fixPrompt, mergeBlock, prExternalLabel, prIconColor, prKey, prLive, prPill, prRefetchInterval, type PrRef, type PrStatus } from "../lib/pr";
 import { modelParams, sendRefusal } from "../lib/chat";
 import { jobViewQuery, useModelPick } from "../hooks";
-import type { ConversationPr, JobView } from "../lib/types";
+import type { ConversationPr } from "../lib/types";
 import { Markdown } from "./Markdown";
 import { Notice, Pill, errorText } from "./bits";
 
@@ -42,9 +40,8 @@ export function usePullRequest(pr: PrRef) {
   });
 }
 
-/** Live PR statuses for a list of PRs (e.g. a sidebar row), sharing the
- *  React Query cache with `PullRequestCard`. Settled PRs (merged/closed) and
- *  permanent refusals stop refetching; transient failures keep retrying. */
+/** Live PR statuses for a list of PRs (e.g. a sidebar row or For you list),
+ *  sharing the React Query cache with `PullRequestCard`. */
 export function usePullRequestStatuses(prs: readonly ConversationPr[]): ReadonlyMap<string, PrStatus | undefined> {
   const client = useStrutClient();
   const unique: ConversationPr[] = [];
@@ -81,74 +78,66 @@ const CHECK_ICON = {
   skipped: <CircleMinus className="size-3.5 shrink-0 text-muted-foreground" />,
 };
 
-/** Shared Merge + Fix mutations for a pull request: used by both
- *  `PullRequestCard` in threads and `ForYouTriagePanel` on New chat so both
- *  surfaces follow the exact same merge/fix decision and invocation rules. */
-export function usePullRequestActions({
+export function PullRequestCard({
   pr,
-  status,
+  title,
   job,
   conversation,
   onMerged,
   onFixed,
 }: {
   pr: PrRef;
-  status: PrStatus | undefined;
+  title?: string;
   job?: string;
   conversation?: string;
   onMerged?: () => void;
-  onFixed?: () => void;
+  onFixed?: (label: string) => void;
 }) {
+  const host = useHost();
   const client = useStrutClient();
-  const qc = useQueryClient();
   const { sent: model } = useModelPick();
+  const qc = useQueryClient();
+  const status = usePullRequest(pr);
+  const s = status.data;
+  const [described, setDescribed] = useState(false);
   const [fixSent, setFixSent] = useState(false);
-
   const jobView = useQuery({
     ...jobViewQuery(client, job ?? ""),
     enabled: !!job,
     staleTime: 10_000,
   });
-
   const merge = useMutation({
-    mutationFn: () => client.run("git/merge-pull-request", { url: pr.url, ...(status?.headSha ? { sha: status.headSha } : {}) }),
+    mutationFn: () => client.run("git/merge-pull-request", { url: pr.url, ...(s?.headSha ? { sha: s.headSha } : {}) }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
       onMerged?.();
     },
     onSettled: () => qc.invalidateQueries({ queryKey: prQueryKey(pr) }),
   });
-
   const fix = useMutation({
     mutationFn: () =>
       client.run("run/launch", {
         workflow: jobView.data?.workflow ?? "job",
         job,
-        input: { prompt: fixPrompt(status!) },
-        // On the viewer's model, as their message would be.
+        input: { prompt: fixPrompt(s!) },
         ...modelParams(model),
-        // Its end wakes this conversation (plans/jamie-app.md §2.2).
         ...(conversation ? { conversation } : {}),
       }),
     onSuccess: () => {
       setFixSent(true);
       if (job) void qc.invalidateQueries({ queryKey: jobViewQuery(client, job).queryKey });
       void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
-      onFixed?.();
+      onFixed?.(s ? fixLabel(s) : "Fix");
     },
   });
-
-  return { merge, fix, fixSent };
-}
-
-export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; title?: string; job?: string; conversation?: string }) {
-  const host = useHost();
-  const status = usePullRequest(pr);
-  const s = status.data;
-  const [described, setDescribed] = useState(false);
-  const { merge, fix, fixSent } = usePullRequestActions({ pr, status: s, ...(job ? { job } : {}), ...(conversation ? { conversation } : {}) });
   const pill = prPill(s?.state);
   const line = s ? checksLine(s.counts) : "";
+  const block = s ? mergeBlock(s) : null;
+  const externalLabel = prExternalLabel(pr.url);
+  const openExternal = (e: React.MouseEvent) => {
+    e.preventDefault();
+    void host.openLink(pr.url);
+  };
 
   return (
     <div className="rounded-lg border bg-card text-card-foreground" data-testid="pr-card" data-pr={`${pr.repo}#${pr.number}`} data-state={s?.state ?? ""}>
@@ -157,9 +146,16 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
         <span className="min-w-0 flex-1 truncate text-sm font-medium" title={s?.title ?? title}>
           {s?.title ?? title ?? "Pull request"}
         </span>
-        <button type="button" onClick={() => void host.openLink(pr.url)} className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline" title="Open">
+        <a
+          href={pr.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={openExternal}
+          className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline"
+          title={externalLabel}
+        >
           #{pr.number}
-        </button>
+        </a>
         {s && <Pill tone={pill.tone}>{pill.label}</Pill>}
         <button
           type="button"
@@ -202,9 +198,18 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
               <li key={c.name} className="flex items-center gap-1.5 text-xs">
                 {CHECK_ICON[c.status]}
                 {c.url ? (
-                  <button type="button" onClick={() => void host.openLink(c.url!)} className="min-w-0 truncate text-left hover:underline">
+                  <a
+                    href={c.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      void host.openLink(c.url!);
+                    }}
+                    className="min-w-0 truncate text-left hover:underline"
+                  >
                     {c.name}
-                  </button>
+                  </a>
                 ) : (
                   <span className="min-w-0 truncate">{c.name}</span>
                 )}
@@ -225,37 +230,48 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
       )}
 
       {s?.state === "open" && s.mergeable === false && <p className="border-t px-3 py-2 text-xs text-amber-700 dark:text-amber-300">It has conflicts with {s.base}.</p>}
-      {s && (canMerge(s) || (job && canFix(s))) && (
-        <div className="flex flex-wrap items-center gap-2 border-t px-3 py-2">
-          {canMerge(s) && (
-            <button
-              type="button"
-              disabled={merge.isPending || !!mergeBlock(s)}
-              onClick={() => merge.mutate()}
-              title={mergeBlock(s) ?? undefined}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium disabled:opacity-50",
-                mergeBlock(s) ? "cursor-not-allowed bg-muted text-muted-foreground" : "bg-emerald-600 text-white hover:bg-emerald-700",
-              )}
-            >
-              <GitMerge className="size-3.5" />
-              {merge.isPending ? "Merging…" : mergeBlock(s) ? `Merge · ${mergeBlock(s)}` : "Merge"}
-            </button>
-          )}
-          {job && canFix(s) && (
-            <button
-              type="button"
-              disabled={fix.isPending || fixSent}
-              onClick={() => fix.mutate()}
-              className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50"
-              title="Ask the job to fix it"
-            >
-              <Wrench className="size-3.5" />
-              {fixSent ? "Asked the job to fix it" : fix.isPending ? "Asking…" : fixLabel(s)}
-            </button>
-          )}
-        </div>
-      )}
+      <div className="flex flex-wrap items-center gap-2 border-t px-3 py-2">
+        {s && canMerge(s) && (
+          <button
+            type="button"
+            disabled={merge.isPending || !!block}
+            onClick={() => merge.mutate()}
+            title={block ?? undefined}
+            data-testid="pr-merge"
+            className={cn(
+              "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium disabled:opacity-50",
+              block ? "cursor-not-allowed bg-muted text-muted-foreground" : "bg-emerald-600 text-white hover:bg-emerald-700",
+            )}
+          >
+            <GitMerge className="size-3.5" />
+            {merge.isPending ? "Merging…" : block ? `Merge · ${block}` : "Merge"}
+          </button>
+        )}
+        {s && job && canFix(s) && (
+          <button
+            type="button"
+            disabled={fix.isPending || fixSent}
+            onClick={() => fix.mutate()}
+            data-testid="pr-fix"
+            className="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50"
+            title="Ask the job to fix it"
+          >
+            <Wrench className="size-3.5" />
+            {fixSent ? "Asked the job to fix it" : fix.isPending ? "Asking…" : fixLabel(s)}
+          </button>
+        )}
+        <a
+          href={pr.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={openExternal}
+          data-testid="pr-external-link"
+          className="ml-auto inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-muted-foreground no-underline transition-colors hover:bg-muted hover:text-foreground"
+        >
+          <span>{externalLabel}</span>
+          <ExternalLink className="size-3" />
+        </a>
+      </div>
       {merge.isError && <div className="border-t px-3 py-2"><Notice tone="error">{said(merge.error)}</Notice></div>}
       {fix.isError && (
         <div className="border-t px-3 py-2">

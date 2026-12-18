@@ -1,20 +1,9 @@
 // A change the assistant proposed (Hive's `StrutProposalCard`): what step
 // it would run and with what — the card, computed at proposal time
 // (src/proposal-card.ts) — and the person's decision on it
-// (`proposal/decide`): accept runs it, reject records why, and an applied
-// one says what it did when its step has a line for it (`result.outcome`:
-// a commit's pull request still to merge). Read live
-// (`proposal/get`), since a decision made elsewhere moves it too. One only
-// an admin accepts (installing a package) says so to anyone else, in place
-// of an Accept the decision would refuse (lib/proposals.ts). Someone else's
-// card in a shared conversation says whose it is (`viewer.decides` false). In
-// a thread its viewer only reads (an admin reading someone else's), it
-// decides nothing.
-//
-// Minimal by default: the headline (the card's title), its one line (the
-// summary), what really goes wrong (a `danger` field), what it did once
-// settled, and the buttons. Everything else — the card's other fields and
-// the model's rationale — is behind Details, a click away.
+// (`proposal/decide`). Read live (`proposal/get`), since a decision made
+// elsewhere moves it too. Reused directly in both conversation threads and
+// For you triage.
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, ChevronRight, Lightbulb, Loader2, Pencil, RotateCcw, ShieldCheck, X } from "lucide-react";
@@ -27,7 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { Tone } from "../lib/jobs";
 import type { CardField, EditableField, Proposal, ProposalBrief, ProposalStatus } from "../lib/types";
-import { ADMIN_MUST_APPROVE, acceptLook, conceptProposalTarget, stepLabel, waitingFor } from "../lib/proposals";
+import { ADMIN_MUST_APPROVE, acceptLook, conceptProposalTarget, isUnifiedDiffText, stepLabel, waitingFor } from "../lib/proposals";
 import { useReadOnly } from "../viewer";
 import { ConceptTreePreview } from "./ConceptTreePreview";
 import { Notice, Pill, errorText } from "./bits";
@@ -46,18 +35,42 @@ const STATUS: Record<ProposalStatus, { label: string; tone: Tone }> = {
 };
 
 const WAITING_ON_ADMIN: { label: string; tone: Tone } = { label: "Waiting on an admin", tone: "attention" };
-/** Pending, in a thread its viewer only reads: not theirs to decide. */
 const WAITING: { label: string; tone: Tone } = { label: "Waiting", tone: "attention" };
+
+function CodeValue({ value }: { value: string }) {
+  if (!isUnifiedDiffText(value)) return <code className="whitespace-pre-wrap font-mono text-[11px]">{value}</code>;
+  return (
+    <div className="max-h-56 overflow-auto rounded-md border border-border/70 bg-muted/25 py-1.5 font-mono text-[11px] leading-relaxed">
+      {value.split("\n").map((line, i) => (
+        <div
+          key={i}
+          className={cn(
+            "whitespace-pre-wrap break-words px-2.5 py-px",
+            line.startsWith("+") && !line.startsWith("+++")
+              ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+              : line.startsWith("-") && !line.startsWith("---")
+                ? "bg-rose-500/12 text-rose-700 dark:text-rose-300"
+                : line.startsWith("@@")
+                  ? "text-sky-700 dark:text-sky-300"
+                  : "text-muted-foreground",
+          )}
+        >
+          {line || " "}
+        </div>
+      ))}
+    </div>
+  );
+}
 
 /** A card's fields, label beside value; a danger's label in the colour of an error. */
 function Fields({ fields }: { fields: CardField[] }) {
   return (
-    <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1 text-xs">
+    <dl className="grid grid-cols-[max-content_1fr] gap-x-3 gap-y-1.5 text-xs">
       {fields.map((f, i) => (
         <div key={i} className="contents">
           <dt className={cn("text-muted-foreground", f.danger && "text-rose-600")}>{f.label}</dt>
           <dd className="min-w-0 whitespace-pre-wrap break-words">
-            {f.kind === "markdown" ? <Markdown text={f.value} className="text-xs" /> : f.kind === "code" ? <code className="whitespace-pre-wrap font-mono text-[11px]">{f.value}</code> : f.value}
+            {f.kind === "markdown" ? <Markdown text={f.value} className="text-xs" /> : f.kind === "code" ? <CodeValue value={f.value} /> : f.value}
           </dd>
         </div>
       ))}
@@ -66,7 +79,7 @@ function Fields({ fields }: { fields: CardField[] }) {
 }
 
 /** Generic inline edit form for any proposal whose card declares `editable`. */
-export function EditFieldsForm({
+function EditFieldsForm({
   fields,
   busy,
   error,
@@ -126,15 +139,20 @@ export function EditFieldsForm({
   );
 }
 
-/** Shared live proposal query + decision state: used by both `ProposalCard`
- *  in threads and `ForYouTriagePanel` on New chat so both surfaces share the
- *  same `proposal/get`, `acceptLook`, inline edit support, and `proposal/decide`. */
-export function useProposalState(
-  brief: ProposalBrief,
-  opts?: { readOnly?: boolean; isAdmin?: boolean; onDecided?: (action: "accept" | "reject", out: Proposal) => void },
-) {
+export function ProposalCard({
+  brief,
+  isAdmin,
+  defaultOpen = false,
+  onDecided,
+}: {
+  brief: ProposalBrief;
+  isAdmin?: boolean;
+  defaultOpen?: boolean;
+  onDecided?: (action: "accept" | "reject", out: Proposal) => void;
+}) {
   const client = useStrutClient();
   const qc = useQueryClient();
+  const readOnly = useReadOnly();
   const key = ["assistant", "proposal", brief.id] as const;
   const live = useQuery({
     queryKey: key,
@@ -145,7 +163,7 @@ export function useProposalState(
   const [deciding, setDeciding] = useState<"accept" | "reject" | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-
+  const [open, setOpen] = useState(defaultOpen);
   const p = live.data;
   const status: ProposalStatus = p?.status ?? brief.status;
   const card = p?.card ?? brief.card;
@@ -154,13 +172,17 @@ export function useProposalState(
   const title = card?.title ?? p?.title ?? brief.title;
   const summary = card?.summary ?? brief.summary;
   const rationale = p?.rationale ?? brief.rationale;
-  const readOnly = !!opts?.readOnly;
+  const dangers = card?.fields.filter((f) => f.danger) ?? [];
+  const details: CardField[] = [...(card?.fields.filter((f) => !f.danger) ?? []), ...(rationale ? [{ label: "Why", value: rationale }] : [])];
+  const hasDetails = details.length > 0 || (summary?.length ?? 0) > SUMMARY_CLAMP;
   const others = p?.viewer?.decides === false;
   const canDecide = !readOnly && !others && (status === "pending" || status === "failed");
-  const accept = acceptLook(p?.approver ?? brief.approver, p?.viewer ?? (opts?.isAdmin ? { admin: true } : undefined));
+  const accept = acceptLook(p?.approver ?? brief.approver, p?.viewer ?? (isAdmin ? { admin: true } : undefined));
   const editable = card?.editable;
   const canEdit = canDecide && accept === "accept" && !!editable?.length;
-  const conceptTarget = conceptProposalTarget(step, p?.input, { resultOutput: p?.result?.output, edits: p?.decision?.edits });
+  const edited = status === "applied" && !!(p?.decision?.edits || p?.decision?.input);
+  const look =
+    status === "pending" && (readOnly || (others && accept !== "admin")) ? WAITING : status === "pending" && accept === "admin" ? WAITING_ON_ADMIN : (STATUS[status] ?? STATUS.pending);
 
   const decide = async (action: "accept" | "reject", edits?: Record<string, string>) => {
     setDeciding(action);
@@ -177,10 +199,9 @@ export function useProposalState(
         }
       } else if (action === "accept" && out.status === "failed") {
         setNote(out.result?.error ?? "Failed to apply proposal.");
+        return;
       }
-      if (!(action === "accept" && out.status === "failed")) {
-        opts?.onDecided?.(action, out);
-      }
+      onDecided?.(action, out);
     } catch (err) {
       setNote(errorText(err));
       void qc.invalidateQueries({ queryKey: key });
@@ -189,68 +210,8 @@ export function useProposalState(
     }
   };
 
-  return {
-    live,
-    p,
-    status,
-    card,
-    replaced,
-    step,
-    title,
-    summary,
-    rationale,
-    others,
-    canDecide,
-    accept,
-    editable,
-    canEdit,
-    conceptTarget,
-    deciding,
-    note,
-    setNote,
-    editing,
-    setEditing,
-    decide,
-  };
-}
-
-export function ProposalCard({ brief }: { brief: ProposalBrief }) {
-  const readOnly = useReadOnly();
-  const [open, setOpen] = useState(false);
-  const {
-    p,
-    status,
-    card,
-    replaced,
-    step,
-    title,
-    summary,
-    rationale,
-    others,
-    canDecide,
-    accept,
-    editable,
-    canEdit,
-    conceptTarget,
-    deciding,
-    note,
-    setNote,
-    editing,
-    setEditing,
-    decide,
-  } = useProposalState(brief, { readOnly });
-
-  // In place: the title, the summary, the dangers. The rest, and why the
-  // model asked, is behind Details. A summary longer than its two lines opens
-  // whole there too.
-  const dangers = card?.fields.filter((f) => f.danger) ?? [];
-  const details: CardField[] = [...(card?.fields.filter((f) => !f.danger) ?? []), ...(rationale ? [{ label: "Why", value: rationale }] : [])];
-  const hasDetails = details.length > 0 || (summary?.length ?? 0) > SUMMARY_CLAMP;
-  const edited = status === "applied" && !!(p?.decision?.edits || p?.decision?.input);
-  const look =
-    status === "pending" && (readOnly || (others && accept !== "admin")) ? WAITING : status === "pending" && accept === "admin" ? WAITING_ON_ADMIN : (STATUS[status] ?? STATUS.pending);
-
   if (replaced) return null;
+  const conceptTarget = conceptProposalTarget(step, p?.input, { resultOutput: p?.result?.output, edits: p?.decision?.edits });
   const showEdit = editing && canEdit;
   const reason = p?.decision?.reason && status === "rejected" ? p.decision.reason : undefined;
   const outcome = status === "applied" ? p?.result?.outcome : undefined;
@@ -340,13 +301,13 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
                         </Button>
                       )}
                       {accept === "accept" && (
-                        <Button size="sm" variant="ghost" className="h-7 text-emerald-700 dark:text-emerald-300" disabled={deciding !== null} onClick={() => void decide("accept")}>
+                        <Button size="sm" variant="ghost" className="h-7 text-emerald-700 dark:text-emerald-300" disabled={deciding !== null} onClick={() => void decide("accept")} data-testid="proposal-accept-btn">
                           {deciding === "accept" ? <Loader2 className="animate-spin" /> : status === "failed" ? <RotateCcw /> : <Check />}
                           {status === "failed" ? "Accept again" : (card?.actions.accept ?? "Approve")}
                         </Button>
                       )}
                       {status === "pending" && (
-                        <Button size="sm" variant="ghost" className="h-7 text-muted-foreground hover:text-foreground" disabled={deciding !== null} onClick={() => void decide("reject")}>
+                        <Button size="sm" variant="ghost" className="h-7 text-muted-foreground hover:text-foreground" disabled={deciding !== null} onClick={() => void decide("reject")} data-testid="proposal-reject-btn">
                           {deciding === "reject" ? <Loader2 className="animate-spin" /> : <X />}
                           {card?.actions.reject ?? "Reject"}
                         </Button>
