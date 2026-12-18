@@ -481,7 +481,7 @@ export interface VerifyResult {
   key: string;
   runId: string;
   /** The whole pass was a no-op, and why. */
-  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job" | "unknown-node" | "log-unreadable";
+  skipped?: "verify-origin" | "unknown-run" | "unfinished" | "unknown-job" | "unknown-node" | "log-unreadable" | "replay";
   /** Why, for `log-unreadable` or `unknown-node`. */
   reason?: string;
   /** Subjects the run observed that carry claims. */
@@ -1402,7 +1402,7 @@ export function createVerifier(deps: VerifierDeps) {
    *  members cannot page their logs back in at every turn's end. */
   const runsFor = (explicit: boolean): RunStore => (explicit ? store : localRuns(store));
 
-  async function runPass(key: string, runId: string, explicit: boolean): Promise<VerifyResult> {
+  async function runPass(key: string, runId: string, explicit: boolean, sampled = false): Promise<VerifyResult> {
     const pass = newPass(key, runId, explicit);
     let events: RunEvent[];
     try {
@@ -1415,6 +1415,10 @@ export function createVerifier(deps: VerifierDeps) {
     const launch = events.find((e) => e.type === "run.start");
     if (!launch) return { ...pass.result, skipped: "unknown-run" };
     if (launch.origin === "verify" || key.startsWith("check:")) return { ...pass.result, skipped: "verify-origin" };
+    // A test's REPLAY (src/replay.ts) is judged only when its sampler asks
+    // (`sampled`), after the leak check: a contaminated replay gets no
+    // verdict, so no pass of its own when one of its runs ends.
+    if (!explicit && !sampled && launch.trial?.sample) return { ...pass.result, skipped: "replay" };
     pass.principal = launch.principal;
     pass.budgetJob = launch.budgetJob ?? launch.job;
     setBranch(pass, launch.branch);
@@ -1597,15 +1601,17 @@ export function createVerifier(deps: VerifierDeps) {
    * yet — exactly what "re-verify after adding a check" needs. Two passes on
    * one run are single-flighted: the second awaits the first.
    */
-  async function verifyRun(key: string, runId: string, opts: { explicit?: boolean } = {}): Promise<VerifyResult> {
+  async function verifyRun(key: string, runId: string, opts: { explicit?: boolean; sampled?: boolean } = {}): Promise<VerifyResult> {
     const explicit = opts.explicit === true;
+    const sampled = opts.sampled === true;
     const running = inflight.get(runId);
     if (running) {
       const first = await running.promise;
-      // `manual` checks fire only for an explicit caller — go again for them.
-      if (!explicit || running.explicit) return first;
+      // `manual` checks fire only for an explicit caller — go again for them;
+      // a replay's sampler goes again past the automatic pass that skipped it.
+      if ((!explicit || running.explicit) && !(sampled && first.skipped === "replay")) return first;
     }
-    const promise = runPass(key, runId, explicit).finally(() => {
+    const promise = runPass(key, runId, explicit, sampled).finally(() => {
       if (inflight.get(runId)?.promise === promise) inflight.delete(runId);
     });
     inflight.set(runId, { explicit, promise });

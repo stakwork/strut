@@ -235,6 +235,8 @@ interface Sampled {
   root?: string;
   /** A replay of a past request, in a clean room (src/sample.ts). */
   sample?: SampleScope;
+  /** A test's side the sample runs (none: a trial of the claim alone, the page as it is). */
+  side?: "base" | "change";
 }
 
 export interface TrialsCapability {
@@ -252,7 +254,7 @@ export interface TrialsCapability {
   ): Promise<{ ok: true; id: string; existing?: true } | Fail>;
   /** The cases a claim is tested by, replaced whole: a case already written is the same
    *  node, linked; one taken away is unlinked from this claim alone. A `budgetJob` with budget left raises `CASES_MAX` to `BUDGETED_MAX`. */
-  setCases(input: { claim: string; cases: Case[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
+  setCases(input: { claim: string; cases?: Case[]; fromJob?: string; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
   /** Run a claim's cases `n` times each on the Concept as it is. Returns at once.
    *  `budgetJob`: the job whose budget the samples spend — the job of the run
    *  that asked (`ctx.budgetJob`), so an experiment's trials are held to its
@@ -303,9 +305,12 @@ export interface TrialsDeps {
   graph: GraphBackend;
   claims: ClaimsAuthoring;
   /** The pass over a sample's run: `subjects`, what it observed that carries claims, says whether it opened the page. */
-  verifier: { verifyRun(key: string, runId: string): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
+  /** `sampled`: a replay's pass, which its sampler alone asks for, after the leak check. */
+  verifier: { verifyRun(key: string, runId: string, opts?: { sampled?: boolean }): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
   /** A test's REPLAY end to end (src/replay.ts): a sample with a `sample` scope runs through it. */
   replay?: Replay;
+  /** A past job as a case (src/job-case.ts): `setCases { fromJob }`. */
+  caseFromJob?(job: string): Promise<Case | { error: string }>;
   /** `getRunEvents`: a replay's log, for the leak check (src/sample.ts). */
   store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents">>;
   branches?: BranchesCapability;
@@ -341,6 +346,9 @@ const labelOf = (c: Case): string => {
   const line = (strings.length === 1 ? strings[0]! : JSON.stringify(c.input)).replace(/\s+/g, " ").trim();
   return line.length > 200 ? `${line.slice(0, 199)}…` : line;
 };
+
+/** A case's node id: a case made from a past job is that job's. */
+const caseIdOf = (c: Case): string => testCaseId(c.workflow, c.input, c.params, c.source?.job);
 
 /** Pure: an evidence row as a sample, or null when it is no verdict of a check. */
 export function sampleOf(e: EvidenceRow): (Sample & { version?: string; treeVersion?: string; branch?: string }) | null {
@@ -597,14 +605,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
   const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
   const casesOf = async (claim: string): Promise<TestCase[]> =>
-    (await linkedTo(claim)).map(({ id, workflow, input, params }) => ({ id, workflow, input, ...(params ? { params } : {}) }));
+    (await linkedTo(claim)).map(({ id, workflow, input, params, source }) => ({ id, workflow, input, ...(params ? { params } : {}), ...(source ? { source } : {}) }));
   /** Each case written (in the default namespace; the same one again is the node it was)
    *  and linked to the claim; none unlinked. */
   const link = async (claim: string, cases: readonly Case[]) => {
     const row = await reader.getClaim(claim, { includeSealed: true });
     if (!row) throw new Error(`no claim "${claim}"`);
     const have = new Set((await linkedTo(claim)).map((t) => t.id));
-    const added = cases.filter((c) => !have.has(testCaseId(c.workflow, c.input, c.params)));
+    const added = cases.filter((c) => !have.has(caseIdOf(c)));
     if (!added.length) return;
     const written = await graph.nodes.writeMany(
       added.map((c) => {
@@ -612,11 +620,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         return {
           type: TESTCASE_TYPE,
           data: {
-            id: testCaseId(c.workflow, c.input, c.params),
+            id: caseIdOf(c),
             name: labelOf(c),
             case_workflow: c.workflow,
             case_input: JSON.stringify(c.input),
             ...(p ? { case_params: p } : {}),
+            ...(c.source ? { case_source: JSON.stringify(c.source) } : {}),
           },
         };
       }),
@@ -950,15 +959,34 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // from the case, src/verify.ts `trialClaimsOf`).
       const open = new Set(await reader.claimsOfTestCase(s.c.id));
       const trial = { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}) };
+      // A case made from a past job is a REPLAY of its first message: its
+      // clean room is cut where that message arrived, its marks are what the
+      // leak check looks for, and its person is made by the replay. Never
+      // the original's deliverables: they are the person's to see alone.
+      const scope: SampleScope | undefined =
+        s.sample ??
+        (s.c.source
+          ? {
+              test: batch.test ?? batch.id,
+              sample: `trial-${batch.id}-${randomBytes(4).toString("hex")}`,
+              side: s.side ?? "base",
+              person: "",
+              cut: s.c.source.cut,
+              source: { job: s.c.source.job, marks: s.c.source.marks },
+            }
+          : undefined);
+      const attachments = s.c.source?.attachments;
       // A REPLAY of a past request runs as a whole work, as its own person
       // (src/replay.ts): its output is its deliverable, its leak check reads
       // every run of the work.
       const replayed =
-        s.sample && deps.replay
+        scope && deps.replay
           ? await deps.replay({
               workflow: s.c.workflow,
               input: s.c.input,
-              trial: { ...trial, sample: s.sample },
+              trial: { ...trial, sample: scope },
+              ...(attachments?.length ? { attachments } : {}),
+              ...(s.branch ? { branch: s.branch } : {}),
               ...(actors.get(batch.id) ? { by: actors.get(batch.id)! } : {}),
               ...(budgetJob ? { budgetJob } : {}),
               ...(s.c.params ? { params: s.c.params } : {}),
@@ -969,7 +997,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         : await deps.run(s.c.workflow, s.c.input, {
             ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
             ...(s.branch ? { branch: s.branch } : {}),
-            trial: { ...trial, ...(s.sample ? { sample: s.sample } : {}) },
+            trial: { ...trial, ...(scope ? { sample: scope } : {}) },
             ...(s.c.params ? { params: s.c.params } : {}),
             ...(job ? { job } : {}),
             ...(budgetJob ? { budgetJob } : {}),
@@ -981,13 +1009,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
       ran.get(batch.id)?.push(sample);
       // A replay that named the original job is contaminated: no verdict.
-      const marks = s.sample?.source?.marks ?? [];
+      const marks = scope?.source?.marks ?? [];
       const leaked = replayed ? replayed.leaks : marks.length && deps.store.getRunEvents ? leaksIn(await deps.store.getRunEvents(s.c.workflow, res.runId), marks) : [];
       if (leaked.length) {
         batch.errors.push(`contaminated: run ${res.runId} named the original job (${leaked.slice(0, 3).join(", ")})`);
         return;
       }
-      const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId);
+      const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId, scope ? { sampled: true } : undefined);
       // A run that ended well and whose pass observed no such page never opened it: nothing judged it on the page.
       if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => x.kind === "concept" && x.name === batch.concept);
     } catch (err) {
@@ -1210,17 +1238,25 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       return "ok" in made ? { ok: true, id: made.id } : { error: made.error };
     },
 
-    async setCases({ claim, cases, budgetJob }) {
+    async setCases({ claim, cases, fromJob, budgetJob }) {
       if (!(await conceptOf(claim))) return { error: `claim "${claim}" is not about a Concept: cases test a claim on a Concept` };
-      const parsed = caseSchema.array().safeParse(cases);
-      if (!parsed.success) return { error: "cases is a list of { workflow, input, params? }" };
+      // A past job's case is added to the cases given, or to the ones the claim has.
+      let given: unknown[] = cases ?? (await casesOf(claim)).map(({ id: _id, ...c }) => c);
+      if (fromJob) {
+        if (!deps.caseFromJob) return { error: "this server cannot make a case from a job" };
+        const made = await deps.caseFromJob(fromJob);
+        if ("error" in made) return made;
+        given = [...given, made];
+      }
+      const parsed = caseSchema.array().safeParse(given);
+      if (!parsed.success) return { error: "cases is a list of { workflow, input, params?, source? }" };
       const kept = parsed.data.filter(
-        (c, i, all) => all.findIndex((x) => testCaseId(x.workflow, x.input, x.params) === testCaseId(c.workflow, c.input, c.params)) === i,
+        (c, i, all) => all.findIndex((x) => caseIdOf(x) === caseIdOf(c)) === i,
       );
       const problem = await validCases(kept, budgetJob);
       if (problem) return { error: problem };
       // Taken away: this claim's edge alone. The case, its other claims and every verdict on it stay.
-      const wanted = new Set(kept.map((c) => testCaseId(c.workflow, c.input, c.params)));
+      const wanted = new Set(kept.map(caseIdOf));
       for (const t of await linkedTo(claim)) if (!wanted.has(t.id)) await graph.edges.delete({ ref_id: t.edge_ref_id, edge: CLAIM_EDGES.TESTS });
       await link(claim, kept);
       return { ok: true, cases: await casesOf(claim) };
@@ -1329,8 +1365,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         for (const c of cases.values()) {
           const judges = await claimsOfCase(c.id);
           const missing = both ? each : Math.max(0, each - (have.get(c.id)?.size ?? 0));
-          for (let i = 0; i < missing; i++) samples.push({ c, claims: judges });
-          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch });
+          for (let i = 0; i < missing; i++) samples.push({ c, claims: judges, side: "base" });
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch, side: "change" });
         }
         const batch: Batch = { id: newId(), concept, test: rec.id, total: 0, done: 0, errors: [] };
         await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => dropBranch(branch));
@@ -1393,8 +1429,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         const samples: Sampled[] = [];
         for (const c of cases.values()) {
           const judges = await claimsOfCase(c.id);
-          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root });
-          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root });
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root, side: "base" });
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root, side: "change" });
         }
         const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
         await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
@@ -1600,8 +1636,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       for (const c of cases.values()) {
         const judges = await claimsOfCase(c.id);
         const missing = Math.max(0, each - (have.get(c.id)?.size ?? 0));
-        for (let i = 0; i < missing; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root });
-        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root });
+        for (let i = 0; i < missing; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root, side: "base" });
+        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root, side: "change" });
       }
       const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
       await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
@@ -1778,7 +1814,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
             }
             // The file's cases are added to whatever the claim has; none is taken away.
             const linked = new Set((await linkedTo(id)).map((t) => t.id));
-            const added = c.cases.filter((x) => !linked.has(testCaseId(x.workflow, x.input, x.params)));
+            const added = c.cases.filter((x) => !linked.has(caseIdOf(x)));
             if (added.length) await link(id, added.slice(0, Math.max(0, CASES_MAX - linked.size)));
           }
         } catch (err) {

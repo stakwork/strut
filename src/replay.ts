@@ -25,7 +25,7 @@
  */
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { RunResult, RunTrial, SampleScope } from "./core.js";
+import type { RunAttachment, RunResult, RunTrial, SampleScope } from "./core.js";
 import { JOB_WORKFLOWS, jobRoot } from "./jobs.js";
 import { leaksIn, notesOf, type SampleNote } from "./sample.js";
 import type { RunStore } from "./store.js";
@@ -84,7 +84,11 @@ export interface ReplayDeps {
   store: Pick<RunStore, "getRunStart" | "getRunSummary" | "getRunEvents">;
   /** Run the request in process, as `actor` with `principal`'s rights. */
   /** `wakeAsked`: its jobs' ends wake the conversation, as for a person's turn. */
-  run(workflow: string, input: unknown, o: { actor: string; principal?: string; trial: RunTrial; budgetJob?: string; params?: Record<string, unknown>; wakeAsked: true }): Promise<RunResult>;
+  run(
+    workflow: string,
+    input: unknown,
+    o: { actor: string; principal?: string; trial: RunTrial; budgetJob?: string; params?: Record<string, unknown>; branch?: string; attachments?: RunAttachment[]; wakeAsked: true },
+  ): Promise<RunResult>;
   /** Make the replay's test person (src/tests.ts `replayPerson`). */
   person(o: { sample: string; by: string; minutes: number }): Promise<string>;
   /** Is the run still in flight in this process? */
@@ -101,12 +105,16 @@ export type Replay = (o: {
   by?: string;
   budgetJob?: string;
   params?: Record<string, unknown>;
+  /** The test's side, as a Concept branch (none: the pages as they are). */
+  branch?: string;
+  /** The past request's files, where its run keeps them (`runId`). */
+  attachments?: RunAttachment[];
 }) => Promise<ReplayResult>;
 
 export function createReplay(deps: ReplayDeps): Replay {
   const pollMs = deps.pollMs ?? POLL_MS;
   const maxMs = deps.maxMs ?? REPLAY_MAX_MS;
-  return async ({ workflow, input, trial, by, budgetJob, params }) => {
+  return async ({ workflow, input, trial, by, budgetJob, params, branch, attachments }) => {
     const person = await deps.person({ sample: trial.sample.sample, by: by ?? "key", minutes: Math.ceil(maxMs / 60_000) });
     const sample: SampleScope = { ...trial.sample, person };
     const res = await deps.run(workflow, input, {
@@ -115,6 +123,8 @@ export function createReplay(deps: ReplayDeps): Replay {
       trial: { ...trial, sample },
       ...(budgetJob ? { budgetJob } : {}),
       ...(params ? { params } : {}),
+      ...(branch ? { branch } : {}),
+      ...(attachments?.length ? { attachments } : {}),
       wakeAsked: true,
     });
     const root = { workflow, runId: res.runId };

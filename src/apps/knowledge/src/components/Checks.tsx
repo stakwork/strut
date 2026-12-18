@@ -7,7 +7,7 @@
 // the page; a member reads.
 import { useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, Check as CheckIcon, Loader2, Minus, Pencil, Play, Plus, X } from "lucide-react";
+import { AlertTriangle, Check as CheckIcon, History, Loader2, Minus, Pencil, Play, Plus, X } from "lucide-react";
 import { foldDiffLines, lineDiff, useStrutClient } from "@strut/kit";
 import { readableText } from "strut/views";
 import { Button } from "@/components/ui/button";
@@ -17,8 +17,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useChecks } from "../lib/read";
 import {
-  allSamples, askOf, capped, caseFor, caseLabel, countedOn, drawnOf, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor,
-  type Check, type ChecksView, type PageTest, type Sample,
+  allSamples, askOf, capped, caseFor, caseLabel, countedOn, drawnOf, firstTimeWords, heldOf, messageOf, outcomeOf, pastJobLabel, pastJobsOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor,
+  type Check, type ChecksView, type PageTest, type PastJob, type Sample,
 } from "../lib/checks";
 import { CLAIM_STATUS, byStatus, claimsUnavailable, evidenceLine } from "../lib/learning";
 import { SectionLabel } from "./bits";
@@ -198,6 +198,7 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
   // What a person said about it, when that is the newest word on it (a judge's verdict names nobody).
   const said = check.latest?.mode === "asserted" && check.latest.by ? evidenceLine(check.latest) : null;
   const setCases = (cases: Check["cases"]) => acts.act(async () => void (await client.run("knowledge/cases", { claim: check.id, cases })));
+  const addJob = (job: string) => acts.act(async () => void (await client.run("knowledge/cases", { claim: check.id, fromJob: job })));
   const caseOf = () => caseFor(check, message, known ?? flow, view.concept, others);
   const add = () => {
     const c = caseOf();
@@ -247,7 +248,8 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
           const spent = spendOf(ran);
           return (
             <li key={c.id ?? k} className="flex items-center gap-2" data-testid="check-case">
-              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={readableText(caseLabel(c))}>
+              <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={c.source ? `${readableText(caseLabel(c))}\n${firstTimeWords(c.source)}` : readableText(caseLabel(c))}>
+                {c.source && <History className="mr-1 inline size-3 align-[-2px]" aria-label="From a past job" />}
                 {readableText(caseLabel(c))}
               </span>
               {(ran.length > 0 || !missed) && <Dots samples={ran} at={`${at}:${c.id ?? k}`} picked={acts.picked} onPick={acts.onPick} />}
@@ -286,11 +288,54 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
               <Plus />
               Add message
             </Button>
+            <PastJobPicker busy={acts.busy} onPick={addJob} />
           </li>
         )}
       </ul>
       {acts.picked?.at.startsWith(at) && <SamplePanel sample={acts.picked.sample} admin={acts.admin} />}
     </li>
+  );
+}
+
+/** "Add a past job": a job picker, the viewer's own jobs first. Its first message becomes a case. */
+function PastJobPicker({ busy, onPick }: { busy: boolean; onPick: (job: string) => void }) {
+  const client = useStrutClient();
+  const [open, setOpen] = useState(false);
+  const jobs = useQuery({
+    queryKey: ["past-jobs"],
+    enabled: open,
+    queryFn: async () => pastJobsOf(((await client.run("job/list", { limit: 100 })) as { jobs?: PastJob[] }).jobs ?? []),
+  });
+  if (!open)
+    return (
+      <Button size="sm" variant="ghost" className="h-7" disabled={busy} onClick={() => setOpen(true)} data-testid="check-add-job">
+        <History />
+        Add a past job
+      </Button>
+    );
+  return (
+    <select
+      autoFocus
+      aria-label="A past job"
+      className="h-7 max-w-56 rounded-md border bg-background px-1 text-xs"
+      disabled={busy || jobs.isLoading}
+      defaultValue=""
+      onChange={(e) => {
+        if (e.target.value) onPick(e.target.value);
+        setOpen(false);
+      }}
+      onBlur={() => setOpen(false)}
+      data-testid="check-job-picker"
+    >
+      <option value="" disabled>
+        {jobs.isLoading ? "Loading…" : jobs.data?.length ? "Pick a job" : "No jobs yet"}
+      </option>
+      {(jobs.data ?? []).map((j) => (
+        <option key={j.job} value={j.job}>
+          {pastJobLabel(j)}
+        </option>
+      ))}
+    </select>
   );
 }
 

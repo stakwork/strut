@@ -475,4 +475,42 @@ Go given 2026-12-18.
   model (the brief's v1); cleanup of the replay's jobs, app and person is
   item 5.
 
-Next: items 3 (`cases-from-jobs`) and 4 (`pair-judge`).
+- **Item 3, `cases-from-jobs`: built** on `feature/job-evals`.
+  `knowledge/cases { claim, fromJob }` (trials `setCases { fromJob }`) adds a
+  case made from a past job (src/job-case.ts `caseFromJob`): the first turn
+  of the conversation that started it (its first run's
+  `startedBy.session`, else the host's `conversation`), as that turn's
+  workflow and input without the launch's own fields (`session`), and its
+  files where that run keeps them (`RunAttachment.runId`). The case's
+  `source` (`CaseSource`, src/claims-schemas.ts; the `TestCase` node's
+  `case_source`) records the cut (the turn's `run.start`), each repository
+  in the job's record with its default branch's commit before the cut
+  (asked of the remote, else the ref the job checked out), the original's
+  cost (its top-level runs' `totals.cost`) and time (cut to the last run's
+  end), its deliverables, and its `marks`: the job and the jobs it led to
+  (job/start in its runs), the branches it pushed and PRs it opened (their
+  `step.end`s, never held ones), `prFixes`, and its deliverables' links
+  and paths. A path is marked as the job's folder plus the path, so a
+  replay that writes its own `notes.md` is not contaminated by it. A case
+  from a job is that job's (its id hashes the job too). A trial or test of
+  a case with a source runs it as a replay: trials builds its
+  `SampleScope` (the cut, `source.marks`, the side) and the replay makes
+  its person; the replay is now handed the side's branch and the
+  attachments. `knowledge/checks` is already refused in a trial, so a
+  replay never reads a case's source. In the Knowledge app a check's case
+  list has **Add a past job**, a picker over `job/list`, the viewer's own
+  first and a test's replay jobs left out; a case from a job is marked and
+  says what happened the first time.
+  Found while testing: the automatic verify pass at a run's end judged a
+  replay before the leak check could withhold it, so a contaminated
+  replay still got a verdict. A replay's runs are now judged only by the
+  sampler's own pass (`verifyRun(…, { sampled: true })`, src/verify.ts).
+  Tested in src/graph/job-cases.test.ts: a person's message starts a job
+  that checks out a repository, pushes a branch and delivers a PR and a
+  file; it becomes a case with that message, cut, commit, cost, time and
+  marks; a trial replays it cut there, with its marks, as a new person
+  with the starter's rights, and its job checks out the commit at the cut;
+  a replay whose child job names the original's PR is contaminated and
+  gets no verdict. (Job c445632f.)
+
+Next: item 4 (`pair-judge`), then 5 (`cleanup`).

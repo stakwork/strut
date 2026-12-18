@@ -120,6 +120,7 @@ import { createVerifier, type Verifier, type VerifyResult } from "./verify.js";
 import { recordCaused } from "./work.js";
 import { noteSample, notesOf, STAND_IN_ANSWER, STAND_IN_MAX } from "./sample.js";
 import { createReplay, type Replay } from "./replay.js";
+import { caseFromJob } from "./job-case.js";
 import { CLAIMS_OFF, type ClaimsBlock } from "./claims-schemas.js";
 import { PERSON, claimsRoutes } from "./claims-routes.js";
 import { automationsRoutes } from "./automations-routes.js";
@@ -3250,6 +3251,20 @@ export async function createStrut<TServices = unknown>(
       },
       budget: async (job) => (services as { jobs?: Pick<JobsCapability, "budget"> }).jobs?.budget?.(job),
       replay,
+      // A past job as a case: its conversation's first turn, read as an admin reads it.
+      caseFromJob: (job) =>
+        caseFromJob(
+          {
+            dataDir,
+            store,
+            firstTurn: async (session) => {
+              const view = await conversations.get({ session, before: 1, limit: 1 }, { all: true }).catch(() => null);
+              const t = view?.turns.find((x) => x.turn === 0);
+              return t ? { workflow: t.workflow, runId: t.runId, at: t.at } : null;
+            },
+          },
+          job,
+        ),
       run: async (workflow, input, o) => {
         if (o.params && Object.keys(o.params).length) {
           const flow = await workspace.getWorkflow(workflow);

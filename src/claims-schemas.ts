@@ -122,10 +122,30 @@ export type ClaimsBlock = NonNullable<z.infer<typeof claimsBlockSchema>>;
 /** One CASE of a claim on a Concept (src/trials.ts, plans/claim-trials.md
  *  §3): a workflow, one input to it, and optional `params` overrides. A trial
  *  runs it as a fresh run, and the claim judges what the run did. */
+/** Where a case made from a PAST JOB came from (src/job-case.ts,
+ *  plans/job-evals.md item 3): the job, the cut (when its first message
+ *  arrived), each repository's default-branch commit at the cut, what names
+ *  the original (`marks`, for the leak check), the first message's files,
+ *  and what the original cost, took and delivered — shown to the person,
+ *  never to a replay or the judge. A case with a source runs as a REPLAY in
+ *  a clean room (src/sample.ts, src/replay.ts). */
+export const caseSourceSchema = z.object({
+  job: z.string().min(1),
+  cut: z.string().min(1),
+  repos: z.array(z.object({ url: z.string(), commit: z.string() })),
+  marks: z.array(z.string()),
+  attachments: z
+    .array(z.object({ name: z.string(), mediaType: z.string(), size: z.number(), path: z.string(), runId: z.string().optional() }))
+    .optional(),
+  original: z.object({ costUsd: z.number().optional(), ms: z.number().optional(), deliverables: z.array(z.string()) }),
+});
+export type CaseSource = z.infer<typeof caseSourceSchema>;
+
 export const caseSchema = z.object({
   workflow: z.string().min(1).describe("The workflow the case runs, by name."),
   input: z.record(z.string(), z.any()).describe("That workflow's input for this case, e.g. { prompt: \"Can you use bash?\" }."),
   params: z.record(z.string(), z.any()).optional().describe("Optional overrides for the workflow's `params` knobs (narrower grants only)."),
+  source: caseSourceSchema.optional().describe("A case made from a past job (`fromJob`): pass it back as it was listed."),
 });
 export type Case = z.infer<typeof caseSchema>;
 
