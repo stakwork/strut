@@ -258,7 +258,11 @@ describe("concept files (pure)", () => {
     // tracking, saving past days, scaling") drew 6 to 8 questions, a bakery owner's whole conversation 7 and 8
     // (2026-11-22). The number is how many there often are, never a cap: a plan can be a dozen lines or a thousand,
     // and a large one can have ten real questions. The smaller plan is planned and its cuts named, not each asked.
-    assert.match(plan.docs!, /the few whose answer would\s+change the plan, often three or four\./);
+    // Two or three, and around five requirements (2026-12-17): the cards real jobs wrote were about 600 words, a
+    // wall of text again. The count of requirements is what the card shows before folding the rest (PrdCard's
+    // FOLD), said with its reason.
+    assert.match(plan.docs!, /the few whose answer would\s+change the plan, often two or three\./);
+    assert.match(plan.docs!, /the requirements most important first, around five\s+\(the person sees the first five; the rest fold away\)/);
     assert.doesNotMatch(plan.docs!, /at most|\bmust\b|never more/, "no hard cap on the questions");
     assert.match(plan.docs!, /Every other\s+choice is yours, how it is built above all, even when the request\s+raises it/);
     assert.match(plan.docs!, /First look for a smaller plan[^]*plan that one, and say what it leaves out/);
