@@ -58,9 +58,15 @@ export interface ComposerProps {
   effort?: { value: string; onChange?: (v: string) => void; cacheExpiresAt?: string };
   /** The conversation has started: its coding agent, when it has one. */
   started?: { agent?: string } | null;
+  /** Visual presentation: elevated centered composer on empty New chat, or
+   *  compact bottom dock in a thread. */
+  variant?: "centered" | "docked";
+  /** Direction popovers and the "/" menu open: downward when centered, upward
+   *  when docked at the bottom. */
+  popoverSide?: "top" | "bottom";
 }
 
-export function Composer({ placeholder, draft, focusKey, onSend, running, restore, disabled, sending, effort, started = null }: ComposerProps) {
+export function Composer({ placeholder, draft, focusKey, onSend, running, restore, disabled, sending, effort, started = null, variant = "docked", popoverSide = "top" }: ComposerProps) {
   const [text, setText] = useDraft(draft);
   const [files, setFiles] = useState<File[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
@@ -153,10 +159,14 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
   const send = async () => {
     const t = text.trim();
     if ((!t && files.length === 0) || disabled || sending || running) return;
-    if (await onSend(t, files, model)) {
-      setText("");
-      setFiles([]);
-      setSlash(null);
+    const prevText = text;
+    const prevFiles = files;
+    setText("");
+    setFiles([]);
+    setSlash(null);
+    if (!(await onSend(t, prevFiles, model))) {
+      setText(prevText);
+      setFiles(prevFiles);
     }
   };
 
@@ -198,22 +208,26 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
 
   return (
     <div
-      className={cn(
-        "relative rounded-xl border bg-background shadow-sm focus-within:ring-1 focus-within:ring-ring",
-        lit && "border-primary ring-2 ring-primary",
-      )}
-      data-dragging={lit || undefined}
+      className="jamie-composer relative"
+      data-variant={variant}
+      data-dragging={lit ? "true" : undefined}
     >
       {lit && (
         <div
-          className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-xl border-2 border-dashed border-primary bg-primary/10 text-sm font-medium text-primary"
+          className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-[inherit] border-2 border-dashed border-primary bg-primary/10 text-sm font-medium text-primary"
           data-testid="drop-zone"
         >
           Drop files to attach
         </div>
       )}
       {slash && (
-        <div className="absolute inset-x-0 bottom-full z-20 mb-1 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md" data-testid="slash-menu">
+        <div
+          className={cn(
+            "absolute inset-x-0 z-20 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md",
+            popoverSide === "bottom" ? "top-full mt-1" : "bottom-full mb-1",
+          )}
+          data-testid="slash-menu"
+        >
           {concepts.isPending ? (
             <p className="px-3 py-2 text-xs text-muted-foreground">Looking…</p>
           ) : concepts.isError ? (
@@ -293,9 +307,9 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
             void send();
           }
         }}
-        className="block max-h-52 min-h-10 w-full resize-none bg-transparent px-3 py-2.5 text-base outline-none md:text-sm [field-sizing:content] placeholder:text-muted-foreground/70"
+        className="jamie-composer-textarea block max-h-52 min-h-10 w-full resize-none bg-transparent px-3.5 py-2.5 text-base outline-none md:text-sm [field-sizing:content] placeholder:text-muted-foreground/70"
       />
-      <div className="flex min-w-0 items-center gap-1 px-2 pb-2">
+      <div className={cn("flex min-w-0 items-center gap-1 pb-2", variant === "centered" ? "px-3 pb-2.5" : "px-2.5 pb-2")}>
         <input
           ref={picker}
           type="file"
@@ -317,10 +331,10 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
         >
           <Paperclip />
         </IconButton>
-        <ModelPicker value={model} onChange={setModel} started={started} agentModels={agentModels} onOpen={setPicking} />
+        <ModelPicker value={model} onChange={setModel} started={started} agentModels={agentModels} onOpen={setPicking} side={popoverSide} />
         {/* A coding agent thinks as it is set to: strut's effort never reaches it. */}
         {effort && !started?.agent && !pickedAgent(model) && (
-          <EffortPicker value={effort.value} onChange={effort.onChange} {...(effort.cacheExpiresAt ? { cacheExpiresAt: effort.cacheExpiresAt } : {})} />
+          <EffortPicker value={effort.value} onChange={effort.onChange} side={popoverSide} {...(effort.cacheExpiresAt ? { cacheExpiresAt: effort.cacheExpiresAt } : {})} />
         )}
         {fileError && <span className="truncate text-xs text-amber-700 dark:text-amber-300">{fileError}</span>}
         <div className="ml-auto shrink-0">
@@ -379,12 +393,14 @@ function ModelPicker({
   started,
   agentModels,
   onOpen,
+  side = "top",
 }: {
   value: string;
   onChange: (v: string) => void;
   started: { agent?: string } | null;
   agentModels: Record<string, AgentModelList | undefined>;
   onOpen: (open: boolean) => void;
+  side?: "top" | "bottom";
 }) {
   const [open, setOpen] = useState(false);
   const models = useModels();
@@ -411,7 +427,7 @@ function ModelPicker({
           <ChevronDown className="size-3 shrink-0" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" side="top" className="w-72 p-0">
+      <PopoverContent align="start" side={side} className="w-72 p-0">
         <Command>
           <CommandInput placeholder={coding ? "Search" : "Search models"} />
           <CommandList className="max-h-72">
@@ -454,7 +470,7 @@ function ModelPicker({
  *  (`useAppState`) for new conversations, held per conversation while its
  *  prompt cache is warm, and open again once that ran out. Without `onChange`
  *  the conversation holds one: shown, locked. */
-function EffortPicker({ value, onChange, cacheExpiresAt }: { value: string; onChange?: (v: string) => void; cacheExpiresAt?: string }) {
+function EffortPicker({ value, onChange, cacheExpiresAt, side = "top" }: { value: string; onChange?: (v: string) => void; cacheExpiresAt?: string; side?: "top" | "bottom" }) {
   const [open, setOpen] = useState(false);
   const now = useClock(!onChange ? cacheExpiresAt : undefined);
   const name = EFFORTS.find((e) => e.value === value)?.name ?? value;
@@ -483,7 +499,7 @@ function EffortPicker({ value, onChange, cacheExpiresAt }: { value: string; onCh
           <ChevronDown className="size-3 shrink-0" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" side="top" className="w-44 p-1">
+      <PopoverContent align="start" side={side} className="w-44 p-1">
         {EFFORTS.map((e) => (
           <button
             key={e.value}

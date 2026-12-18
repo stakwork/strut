@@ -38,6 +38,7 @@ import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
 import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
+import { NEW_CHAT_PLACEHOLDER, buildForYouItems, candidateInboxPrs, deliverableOpenTarget, firstNameOf, greetingLine, prRowDetail, timeOfDayGreeting } from "./jamie/src/lib/inbox.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -1693,6 +1694,129 @@ describe("strut/jamie — the pure parts", () => {
       assert.doesNotMatch(text, /stadeum\/canvas|Initiative|Milestone|"Feature"/, `${f} names no app's node types`);
     }
   });
+
+  it("greetingLine & firstNameOf: personalized first name when stored, clean time-of-day fallback for Peel/owner/raw actor IDs", () => {
+    const morning = new Date("2026-12-18T09:15:00.000Z");
+    const afternoon = new Date("2026-12-18T14:30:00.000Z");
+    const evening = new Date("2026-12-18T20:45:00.000Z");
+    assert.equal(timeOfDayGreeting(morning, "UTC"), "Good morning");
+    assert.equal(timeOfDayGreeting(afternoon, "UTC"), "Good afternoon");
+    assert.equal(timeOfDayGreeting(evening, "UTC"), "Good evening");
+    assert.equal(timeOfDayGreeting(morning, "Bad/Zone"), "Good morning");
+
+    assert.equal(firstNameOf("Tom Smith"), "Tom");
+    assert.equal(firstNameOf("  Evan  "), "Evan");
+    assert.equal(firstNameOf("owner"), undefined, "never greet local Peel owner placeholder");
+    assert.equal(firstNameOf("OWNER"), undefined);
+    assert.equal(firstNameOf("tomsmith-fa66b19bc00d9a6ebb8b"), undefined, "never greet raw actor ID");
+    assert.equal(firstNameOf("secp:02deadbeef"), undefined);
+    assert.equal(firstNameOf("sphinx:03abcdef"), undefined);
+    assert.equal(firstNameOf("0123456789abcdef0123"), undefined);
+    assert.equal(firstNameOf(undefined), undefined);
+
+    assert.equal(greetingLine(morning, "Tom Smith", "UTC"), "Good morning, Tom");
+    assert.equal(greetingLine(afternoon, "owner", "UTC"), "Good afternoon");
+    assert.equal(greetingLine(evening, undefined, "UTC"), "Good evening");
+  });
+
+  it("For you inbox: surfaces only pending approvals, unreviewed deliverables, open PRs, and paused questions — never generic recent chats", () => {
+    const now = Date.parse("2026-12-18T10:00:00.000Z");
+    const proposals = [
+      { id: "p-pending", step: "stadeum/code/promote", title: "Promote strut to prod", status: "pending" as const, url: "/proposals/p-pending", createdAt: "2026-12-18T09:56:00.000Z", session: "tom/c1" },
+      { id: "p-replaced", step: "stadeum/code/promote", title: "Old proposal", status: "pending" as const, url: "/proposals/p-replaced", createdAt: "2026-12-18T09:50:00.000Z", replacedBy: "p-pending" },
+      { id: "p-applied", step: "stadeum/code/promote", title: "Done proposal", status: "applied" as const, url: "/proposals/p-applied", createdAt: "2026-12-18T09:40:00.000Z" },
+    ];
+    const conversations = [
+      {
+        id: "tom/plain",
+        title: "Just a normal recent chat",
+        createdAt: "2026-12-18T09:00:00.000Z",
+        updatedAt: "2026-12-18T09:59:00.000Z",
+        turns: 2,
+        unread: true,
+      },
+      {
+        id: "tom/proto",
+        title: "Prototype Jamie screen",
+        createdAt: "2026-12-18T09:00:00.000Z",
+        updatedAt: "2026-12-18T09:55:00.000Z",
+        turns: 2,
+        unread: true,
+        deliverable: { id: "d1", kind: "html", label: "Prototype", title: "Jamie Options", url: "/jobs/j1/files/index.html", job: "j1", path: "index.html", at: "2026-12-18T09:55:00.000Z" },
+      },
+      {
+        id: "tom/read-proto",
+        title: "Already read prototype",
+        createdAt: "2026-12-18T08:00:00.000Z",
+        updatedAt: "2026-12-18T08:30:00.000Z",
+        seenAt: "2026-12-18T08:35:00.000Z",
+        turns: 2,
+        unread: false,
+        deliverable: { id: "d2", kind: "html", title: "Old Mockup", url: "/jobs/j2/files/index.html", at: "2026-12-18T08:30:00.000Z" },
+      },
+      {
+        id: "tom/pr-chat",
+        title: "Fix header",
+        createdAt: "2026-12-18T07:00:00.000Z",
+        updatedAt: "2026-12-18T09:54:00.000Z",
+        turns: 2,
+        unread: false,
+        jobs: [
+          {
+            job: "j-pr",
+            prs: [
+              { url: "https://github.com/stakwork/strut/pull/1395", repo: "stakwork/strut", number: 1395, title: "PR freshness", state: "open" },
+              { url: "https://github.com/stakwork/strut/pull/1388", repo: "stakwork/strut", number: 1388, title: "Already merged", state: "merged" },
+            ],
+          },
+        ],
+      },
+      {
+        id: "tom/question",
+        title: "Canvas brainstorm",
+        createdAt: "2026-12-18T06:00:00.000Z",
+        updatedAt: "2026-12-18T09:53:00.000Z",
+        turns: 2,
+        unread: true,
+        asking: { text: "Ship both themes?", at: "2026-12-18T09:53:00.000Z", job: "j-q", jobTitle: "Canvas design" },
+      },
+    ];
+    const prStatuses = new Map([
+      [
+        "https://github.com/stakwork/strut/pull/1395",
+        {
+          url: "https://github.com/stakwork/strut/pull/1395",
+          repo: "stakwork/strut",
+          number: 1395,
+          title: "PR freshness",
+          state: "open" as const,
+          head: "feat/pr",
+          base: "main",
+          headSha: "abc123",
+          mergeable: true,
+          checks: [{ name: "ci", status: "passed" as const }],
+          counts: { passed: 1, failed: 0, running: 0, skipped: 0, total: 1 },
+        },
+      ],
+    ]);
+    assert.deepEqual(candidateInboxPrs(conversations).map((p) => p.number), [1395]);
+    assert.deepEqual(prRowDetail(prStatuses.get("https://github.com/stakwork/strut/pull/1395")), { detail: "All checks passing", mergeable: true });
+    assert.deepEqual(deliverableOpenTarget(conversations[1]!.deliverable!), { href: "?artifact=%2Fjobs%2Fj1%2Ffiles%2Findex.html&title=Jamie+Options", external: false });
+
+    const items = buildForYouItems({ proposals, conversations, prStatuses, now, timeZone: "UTC" });
+    assert.deepEqual(
+      items.map((i) => [i.kind, i.title]),
+      [
+        ["approval", "Promote strut to prod"],
+        ["deliverable", "Jamie Options"],
+        ["pr", "PR freshness"],
+        ["question", "Ship both themes?"],
+      ],
+    );
+    assert.equal(items[2]?.kind === "pr" ? items[2].mergeable : false, true);
+    // Plain recent chats and read prototypes never appear
+    assert.deepEqual(buildForYouItems({ proposals: [], conversations: [conversations[0]!, conversations[2]!], now, timeZone: "UTC" }), []);
+  });
 });
 
 describe("strut/jamie — seeded at boot beside strut/views", () => {
@@ -1725,7 +1849,9 @@ describe("strut/jamie — seeded at boot beside strut/views", () => {
     assert.deepEqual(info.imports, [{ name: VIEWS_APP, version: views.version, hash: views.hash }], "strut/views compiled in");
     assert.deepEqual(info.warnings, [], "no global fetch, nothing the build warns about");
     const html = await readFile(join(app.dir, "dist", "index.html"), "utf8");
-    assert.match(html, /What should we work on\?/);
+    assert.match(html, new RegExp(NEW_CHAT_PLACEHOLDER.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.ok(app.manifest.grants.steps.includes("people/names"), "grants people/names for personalized greeting");
+    assert.ok(app.manifest.grants.steps.includes("proposal/list"), "grants proposal/list for For you approvals");
     assert.doesNotMatch(html, /SPRINT-AF/, "the views gallery's fixtures stay out");
     assert.ok(info.bytes < 2_000_000, `${info.bytes} bytes`);
 
@@ -2174,5 +2300,15 @@ describe("strut/jamie — its steps, as its viewer", () => {
     // Ancestors for nested job run include its parent Jamie turn
     assert.deepEqual(ancestorsOfRun(tree, "r-job-1"), ["r-turn-1"]);
     assert.deepEqual(ancestorsOfRun(tree, "r-turn-1"), []);
+  });
+
+  it("people/names and proposal/list are granted to strut/jamie and scoped to the viewer", async () => {
+    await strut.people.setName("alice", "Alice Rivera", "self");
+    const alice = page(JAMIE_APP, "alice");
+    const named = await alice.ok("people/names", { actors: ["alice", "owner"] });
+    assert.deepEqual(named, { people: { alice: { name: "Alice Rivera" }, owner: {} } });
+
+    const pending = await alice.ok("proposal/list", { status: "pending", limit: 10 });
+    assert.ok(Array.isArray(pending.proposals));
   });
 });

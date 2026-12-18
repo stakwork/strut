@@ -34,6 +34,7 @@ import { ChatList } from "./components/ChatList";
 import { Thread } from "./components/Thread";
 import { Connect, type Offer } from "./components/Connect";
 import { NARROW, Notice, errorText } from "./components/bits";
+import "./styles.css";
 
 function useNarrow() {
   const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < NARROW);
@@ -174,6 +175,8 @@ export default function App() {
             <Thread
               session={session}
               draft={!!draft}
+              conversations={list.data?.conversations ?? []}
+              isAdmin={!!list.data?.admin}
               everyone={!draft && everyone}
               solo={!!list.data?.solo}
               {...(list.data?.admin && !list.data.solo ? { onReadAsAdmin: () => setEveryone(true) } : {})}
@@ -186,7 +189,7 @@ export default function App() {
                 setEveryone(false);
                 follow(id);
               }}
-              onOpen={(id) => open(id)}
+              onOpen={(id, job) => open(id, job)}
               {...(showList ? {} : { onShowList: showListAgain })}
             />
           )}

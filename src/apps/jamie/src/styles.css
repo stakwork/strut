@@ -1,0 +1,276 @@
+/* Jamie New chat screen, persistent composer glide, and smooth "For you" inbox motion. */
+
+:root {
+  --jamie-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --jamie-composer-bg: var(--background);
+  --jamie-composer-border: rgba(0, 0, 0, 0.14);
+  --jamie-composer-shadow: 0 2px 12px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --jamie-composer-focus-border: rgba(0, 0, 0, 0.28);
+  --jamie-composer-focus-shadow: 0 6px 20px rgba(0, 0, 0, 0.07), 0 0 0 3px rgba(0, 0, 0, 0.04);
+  --jamie-composer-dock-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+.dark,
+[data-theme="dark"] {
+  --jamie-composer-bg: color-mix(in srgb, var(--foreground) 4%, var(--background));
+  --jamie-composer-border: rgba(255, 255, 255, 0.16);
+  --jamie-composer-shadow: 0 4px 20px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --jamie-composer-focus-border: rgba(255, 255, 255, 0.26);
+  --jamie-composer-focus-shadow: 0 8px 28px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --jamie-composer-dock-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+/* Header fades border & title cleanly when entering a thread from New chat */
+.jamie-header {
+  transition: border-color 260ms ease;
+}
+.jamie-shell[data-mode="empty"] .jamie-header {
+  border-bottom-color: transparent;
+}
+.jamie-header-content {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    opacity 240ms ease 90ms,
+    transform 280ms var(--jamie-ease) 90ms;
+}
+.jamie-shell[data-mode="empty"] .jamie-header-content {
+  opacity: 0;
+  transform: translate3d(0, -4px, 0);
+  pointer-events: none;
+  transition: none;
+}
+
+/* Empty body smoothly shifts vertical breathing room as "For you" collapses into Centered */
+.jamie-empty-stage {
+  padding-top: 12px;
+  padding-bottom: 11vh;
+  transition: padding-top 420ms var(--jamie-ease), padding-bottom 420ms var(--jamie-ease);
+}
+.jamie-empty-stage[data-has-inbox="true"] {
+  padding-top: 20px;
+  padding-bottom: 6vh;
+}
+
+/* Elevated, calm composer surface (no loud focus ring on load) */
+.jamie-composer {
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  box-shadow: var(--jamie-composer-dock-shadow);
+  transition:
+    border-color 160ms ease,
+    box-shadow 180ms ease,
+    background-color 180ms ease,
+    border-radius 420ms var(--jamie-ease);
+}
+.jamie-composer[data-variant="centered"] {
+  border-radius: 16px;
+  border-color: var(--jamie-composer-border);
+  background: var(--jamie-composer-bg);
+  box-shadow: var(--jamie-composer-shadow);
+}
+.jamie-composer:focus-within {
+  border-color: var(--jamie-composer-focus-border);
+  box-shadow: var(--jamie-composer-focus-shadow);
+}
+.jamie-composer[data-variant="docked"]:focus-within {
+  box-shadow: var(--jamie-composer-dock-shadow);
+}
+.jamie-composer[data-dragging="true"] {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 25%, transparent);
+}
+
+.jamie-composer-textarea {
+  transition:
+    min-height 360ms var(--jamie-ease),
+    padding 360ms var(--jamie-ease),
+    font-size 360ms var(--jamie-ease);
+}
+.jamie-composer[data-variant="centered"] .jamie-composer-textarea {
+  min-height: 54px;
+  padding: 14px 16px 8px;
+  font-size: 14.5px;
+}
+
+/* Composer dock: matching 16px horizontal padding in both modes prevents horizontal snap */
+.jamie-composer-dock {
+  width: 100%;
+  max-width: 712px;
+  margin-left: auto;
+  margin-right: auto;
+  padding: 0 16px;
+  flex-shrink: 0;
+  will-change: transform, max-width;
+  position: relative;
+  z-index: 20;
+}
+.jamie-shell[data-mode="thread"] .jamie-composer-dock {
+  max-width: 800px;
+  padding: 0 16px 16px;
+}
+
+/* Exit ghosts for greeting & "For you" dissolving in place during first send */
+.jamie-exit-ghost {
+  position: absolute;
+  pointer-events: none;
+  z-index: 5;
+  will-change: transform, opacity;
+  transition:
+    opacity 200ms ease-out,
+    transform 240ms var(--jamie-ease);
+}
+.jamie-exit-ghost.fade-up {
+  opacity: 0;
+  transform: translate3d(0, -12px, 0);
+}
+.jamie-exit-ghost.fade-down {
+  opacity: 0;
+  transform: translate3d(0, 12px, 0);
+}
+
+/* First-send rising message & working card */
+@keyframes jamieMsgRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.jamie-msg-enter {
+  animation: jamieMsgRise 320ms var(--jamie-ease) 110ms both;
+}
+.jamie-working-enter {
+  animation: jamieMsgRise 260ms var(--jamie-ease) 210ms both;
+}
+
+/* =========================================================================
+   "For you" section: fluid confirmation crossfade, row collapse, and final
+   section collapse into the quiet Centered layout with zero layout snaps.
+   ========================================================================= */
+.foryou-section-wrap {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  transition:
+    grid-template-rows 420ms var(--jamie-ease),
+    opacity 260ms ease-out,
+    transform 360ms var(--jamie-ease);
+}
+.foryou-section-wrap[data-collapsing="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transform: translate3d(0, 8px, 0);
+  pointer-events: none;
+}
+.foryou-section-inner {
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+  padding-top: 26px;
+}
+
+.foryou-row-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 1fr;
+  opacity: 1;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+  transition:
+    grid-template-rows 340ms var(--jamie-ease),
+    opacity 220ms ease-out,
+    border-color 220ms ease-out,
+    background-color 110ms ease;
+}
+.foryou-row-wrap:last-child {
+  border-bottom-color: transparent;
+}
+.foryou-row-wrap[data-exiting="true"] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+  border-bottom-color: transparent;
+  pointer-events: none;
+}
+.foryou-row-inner {
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* Pending and confirmed layers share one grid cell so row height never snaps on action */
+.foryou-row-layers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.foryou-layer-pending,
+.foryou-layer-confirmed {
+  grid-area: 1 / 1;
+  min-width: 0;
+  transition:
+    opacity 220ms ease,
+    transform 240ms var(--jamie-ease);
+}
+.foryou-row-layers[data-confirmed="true"] .foryou-layer-pending {
+  opacity: 0;
+  transform: translate3d(0, -3px, 0);
+  pointer-events: none;
+}
+.foryou-layer-confirmed {
+  opacity: 0;
+  transform: translate3d(0, 4px, 0);
+  pointer-events: none;
+}
+.foryou-row-layers[data-confirmed="true"] .foryou-layer-confirmed {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+}
+
+/* Inline reply box slides open and closed smoothly */
+.foryou-reply-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 240ms var(--jamie-ease),
+    opacity 180ms ease;
+}
+.foryou-reply-wrap[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.foryou-reply-inner {
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .jamie-header,
+  .jamie-header-content,
+  .jamie-empty-stage,
+  .jamie-composer,
+  .jamie-composer-textarea,
+  .jamie-exit-ghost,
+  .foryou-section-wrap,
+  .foryou-row-wrap,
+  .foryou-layer-pending,
+  .foryou-layer-confirmed,
+  .foryou-reply-wrap {
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+  }
+  .jamie-msg-enter,
+  .jamie-working-enter {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+  }
+}

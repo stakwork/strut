@@ -14,7 +14,7 @@ import { APP_STATE_STEP, filesData, useAppState, useStrutClient, type StrutClien
 import { DEFAULT_EFFORT, draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, validEffort, type Draft } from "./lib/chat";
 import { staleSentPrds } from "./lib/prd-sent";
 import { conversationJobIds } from "./lib/trace";
-import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
+import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog, ProposalList } from "./lib/types";
 
 export const ASSISTANT = "orchestrator";
 /** How long one `conversation/get` is held: under the kit's feeds' 25 s, so a
@@ -42,6 +42,20 @@ export function useConversationList(opts: { archived?: boolean; q?: string; limi
       client.run<ConversationList>("conversation/list", { limit, ...(archived ? { archived: true } : {}), ...(q ? { q } : {}), ...(everyone ? { everyone: true } : {}) }),
     refetchInterval: LIST_INTERVAL_MS,
     enabled: opts.enabled !== false,
+    placeholderData: (prev) => prev,
+  });
+}
+
+/** Pending proposals waiting on the viewer's approval (`proposal/list`). */
+export function usePendingProposals(enabled = true) {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["assistant", "proposals", "pending"] as const,
+    queryFn: () => client.run<ProposalList>("proposal/list", { status: "pending", limit: 20 }),
+    refetchInterval: LIST_INTERVAL_MS,
+    staleTime: 3_000,
+    enabled,
+    retry: false,
     placeholderData: (prev) => prev,
   });
 }
