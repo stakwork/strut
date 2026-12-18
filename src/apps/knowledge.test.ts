@@ -1010,7 +1010,7 @@ describe("strut/knowledge — seeded at boot beside strut/views", () => {
       // admin runs, adds to and uses; what the dream learned (an admin's), and its changes a person decides here.
       "knowledge/claims",
       "knowledge/checks", "knowledge/add-check", "knowledge/cases", "knowledge/trial", "knowledge/test", "knowledge/use", "knowledge/sample",
-      "knowledge/cycles", "knowledge/schema-impact", "knowledge/delete-schema", "proposal/list", "proposal/get", "proposal/decide",
+      "knowledge/cycles", "knowledge/query", "knowledge/schema-impact", "knowledge/delete-schema", "proposal/list", "proposal/get", "proposal/decide",
     ]);
     const info = JSON.parse(await readFile(join(app.dir, "dist", "build.json"), "utf8"));
     const views = (await first.apps.get(VIEWS_APP))!;

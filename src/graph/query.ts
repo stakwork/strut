@@ -40,6 +40,9 @@ export interface ReadQueryOptions {
   timeoutMs?: number;
   /** Strings longer than this are truncated (default 500). */
   maxStringLength?: number;
+  /** Preserve node/relationship identity and endpoint metadata (Neo4j-shaped)
+   *  on both engines for downstream graph visualization. */
+  graphMetadata?: boolean;
 }
 
 export interface ReadQueryResult {
@@ -165,7 +168,10 @@ export async function readQuery(
     // guarantee. Rows stream through `run`, so a huge result stops at the cap.
     const ro = await backend.lbug.readOnly({ queryTimeoutMs: timeout });
     try {
-      const { columns, rows, truncated } = await ro.run(cypher, opts.params ?? {}, { maxRows });
+      const { columns, rows, truncated } = await ro.run(cypher, opts.params ?? {}, {
+        maxRows,
+        ...(opts.graphMetadata ? { graphMetadata: true } : {}),
+      });
       return { columns, rows: rows.map((r) => compactValue(r, maxString) as Row), rowCount: rows.length, truncated, elapsedMs: Date.now() - started };
     } finally {
       await ro.close();
