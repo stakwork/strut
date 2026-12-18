@@ -25,7 +25,7 @@ import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, effortLockedTooltip, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
@@ -814,16 +814,11 @@ describe("strut/jamie — the pure parts", () => {
     );
     assert.equal(pickedAgent("agent:claude"), "claude");
     assert.equal(pickedAgent("anthropic/claude-opus-5-5"), "");
-    // A conversation's first message carries its effort; later ones none (locked).
+    // A conversation's effort carries whenever effort is unlocked.
     assert.deepEqual(modelParams("", "high"), { params: { reasoning: "high" } });
     assert.deepEqual(modelParams("anthropic/claude-opus-5-5", "low"), { params: { model: "anthropic/claude-opus-5-5", reasoning: "low" } });
     assert.ok(!EFFORTS.some((e) => e.value === "none"), "never none: the default models cannot turn thinking off");
     assert.ok(EFFORTS.some((e) => e.value === DEFAULT_EFFORT));
-    assert.equal(effortLocked(true, undefined), false, "a new chat picks");
-    assert.equal(effortLocked(false, 0), false, "a conversation with no turn yet picks");
-    assert.equal(effortLocked(false, 2), true, "fixed once a message was sent");
-    assert.equal(effortLocked(false, undefined), true, "locked while it is read");
-    assert.equal(effortLocked(false, 2, true), false, "open again once the prompt cache ran out");
     // Remembered effort: validated against EFFORTS and used for new chats without overriding a locked chat's held effort.
     assert.equal(validEffort("high"), "high");
     assert.equal(validEffort("xhigh"), "xhigh");
@@ -834,14 +829,169 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(turnEffort("xhigh", { draft: false, fixed: true, loaded: false }), "xhigh", "draft just sent keeps remembered effort before view loads");
     assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 0 }), "xhigh", "empty conversation uses remembered effort");
     assert.equal(turnEffort("xhigh", { draft: false, fixed: true, loaded: true, turns: 2, held: "low" }), "low", "locked conversation shows its held effort");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: true, loaded: true, turns: 2, held: "low", override: "high" }), "low", "re-locked conversation ignores stale local override");
     assert.equal(turnEffort("xhigh", { draft: false, fixed: true, loaded: true, turns: 2 }), DEFAULT_EFFORT, "pre-effort locked conversation shows medium");
-    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low" }), "low", "cache-expired conversation starts on its held effort");
-    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low", override: "high" }), "high", "cache-expired conversation takes an explicit pick");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low" }), "low", "unlocked started conversation keeps its held effort by default");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "low", override: "high" }), "high", "unlocked started conversation takes an explicit pick");
+    assert.equal(turnEffort("xhigh", { draft: false, fixed: false, loaded: true, turns: 2, held: "high", override: null }), "high", "after clearing override on send, follows updated server reasoning");
   });
 
-  it("the prompt cache: expired once its time came, countdown, and locked effort tooltip", () => {
+  it("provider-aware prompt cache state: model resolution, lock rules, mid-chat switching, and tooltips", () => {
     const at = Date.parse("2026-12-06T14:00:00.000Z");
     const expires = new Date(at).toISOString();
+    const warm30m = new Date(at + 30 * 60_000).toISOString();
+    const warm1h = new Date(at + 60 * 60_000).toISOString();
+
+    const catalog: ModelCatalog = {
+      default: "anthropic/claude-opus-5-5",
+      models: [
+        { name: "anthropic/claude-opus-5-5", provider: "anthropic", modelId: "claude-opus-5-5", alias: "opus", default: true, available: true, cache: { mode: "timed", ttlMs: 300_000, effortInvalidates: true } },
+        { name: "anthropic/claude-sonnet-5-5", provider: "anthropic", modelId: "claude-sonnet-5-5", alias: "sonnet", default: false, available: true, cache: { mode: "timed", ttlMs: 300_000, effortInvalidates: true } },
+        { name: "openai/gpt-5.6-luna", provider: "openai", modelId: "gpt-5.6-luna", alias: "luna", default: false, available: true, cache: { mode: "timed", ttlMs: 1_800_000, effortInvalidates: true } },
+        { name: "openai/gpt-5", provider: "openai", modelId: "gpt-5", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "google/gemini-4-neon", provider: "google", modelId: "gemini-4-neon", alias: "neon", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "xai/grok-4.7", provider: "xai", modelId: "grok-4.7", alias: "grok", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "openrouter/moonshotai/kimi-k3", provider: "openrouter", modelId: "moonshotai/kimi-k3", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "openrouter/anthropic/claude-sonnet-4", provider: "openrouter", modelId: "anthropic/claude-sonnet-4", default: false, available: true, cache: { mode: "none", effortInvalidates: false } },
+        { name: "maple/llama-4", provider: "maple", modelId: "llama-4", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "numes/z-ai/glm-5.3-flash", provider: "numes", modelId: "z-ai/glm-5.3-flash", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "tokenfactory/qwen-3", provider: "tokenfactory", modelId: "qwen-3", default: false, available: true, cache: { mode: "implicit", effortInvalidates: true } },
+        { name: "custom/my-model", provider: "custom", modelId: "my-model", default: false, available: true, cache: { mode: "none", effortInvalidates: false } },
+      ],
+    };
+
+    // Model resolution: explicit as it is; Default and ACP -> "" (Default runs
+    // on the workflow's own params.model, which only strut knows).
+    assert.equal(selectedModelName(""), "", "Default names no model: never the catalog's default");
+    assert.equal(selectedModelName("google/gemini-4-neon"), "google/gemini-4-neon");
+    assert.equal(selectedModelName("agent:claude"), "", "ACP picks resolve to empty (Effort chip hidden)");
+    assert.equal(selectedModelName("agent:claude:opus"), "");
+    assert.equal(modelCachePolicy("anthropic/claude-opus-5-5", catalog)?.mode, "timed");
+    assert.equal(modelCachePolicy("openai/gpt-5.6-luna", catalog)?.mode, "timed");
+    assert.equal(modelCachePolicy("google/gemini-4-neon", catalog)?.mode, "implicit");
+    assert.equal(modelCachePolicy("openrouter/anthropic/claude-sonnet-4", catalog)?.mode, "none");
+    assert.equal(modelCachePolicy("custom/my-model", catalog)?.mode, "none");
+    assert.equal(modelCachePolicy("", catalog), undefined);
+
+    // As Thread does: a model pick's own mode, else (Default) the conversation's.
+    const stateFor = (
+      pick: string,
+      opts: Omit<Parameters<typeof resolveEffortState>[0], "selectedModel" | "cacheMode"> & { convMode?: "timed" | "implicit" },
+      cat: ModelCatalog | null = catalog,
+    ) => {
+      const { convMode, ...rest } = opts;
+      const selectedModel = selectedModelName(pick);
+      const cacheMode = selectedModel ? modelCachePolicy(selectedModel, cat ?? undefined)?.mode : convMode;
+      return resolveEffortState({ ...rest, selectedModel, ...(cacheMode ? { cacheMode } : {}) });
+    };
+
+    // Draft / empty / loading / running.
+    assert.deepEqual(stateFor("", { draft: true, loaded: false }), { locked: false }, "draft on Default: no model known yet");
+    assert.deepEqual(stateFor("anthropic/claude-opus-5-5", { draft: true, loaded: false }), { locked: false, cacheMode: "timed" }, "draft on timed model");
+    assert.deepEqual(stateFor("google/gemini-4-neon", { draft: true, loaded: false }), { locked: false, cacheMode: "implicit" }, "draft on implicit model");
+    assert.deepEqual(stateFor("openrouter/anthropic/claude-sonnet-4", { draft: true, loaded: false }), { locked: false, cacheMode: "none" }, "draft on no-cache model");
+    assert.deepEqual(stateFor("", { draft: false, loaded: false }), { locked: true, lockReason: "loading" }, "loading locks with no countdown");
+    assert.deepEqual(stateFor("", { draft: false, loaded: true, turns: 0 }), { locked: false }, "0-turn conversation stays unlocked");
+    assert.deepEqual(
+      stateFor("anthropic/claude-opus-5-5", { draft: false, loaded: true, turns: 1, running: true, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: false }),
+      { locked: true, lockReason: "running", cacheMode: "timed" },
+      "running turn locks with no countdown even when prior cacheExpiresAt exists",
+    );
+
+    // Warm Anthropic (1h) on same model (explicit and Default), then expired.
+    assert.deepEqual(
+      stateFor("anthropic/claude-opus-5-5", { draft: false, loaded: true, turns: 2, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: false }),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" },
+    );
+    assert.deepEqual(
+      stateFor("", { draft: false, loaded: true, turns: 2, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: false, convMode: "timed" }),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" },
+      "Default on a warm timed conversation stays locked with countdown",
+    );
+    assert.deepEqual(
+      stateFor("anthropic/claude-opus-5-5", { draft: false, loaded: true, turns: 2, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: true }),
+      { locked: false, cacheMode: "timed" },
+      "unlocks automatically once expired",
+    );
+
+    // Warm OpenAI GPT-5.6+ (30m) on same model.
+    assert.deepEqual(
+      stateFor("openai/gpt-5.6-luna", { draft: false, loaded: true, turns: 1, cacheModel: "openai/gpt-5.6-luna", cacheExpiresAt: warm30m, cacheExpired: false }),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm30m, cacheMode: "timed" },
+    );
+
+    // Automatic best-effort models: always unlocked with no countdown.
+    for (const slug of [
+      "google/gemini-4-neon",
+      "xai/grok-4.7",
+      "openai/gpt-5",
+      "openrouter/moonshotai/kimi-k3",
+      "maple/llama-4",
+      "numes/z-ai/glm-5.3-flash",
+      "tokenfactory/qwen-3",
+    ]) {
+      assert.deepEqual(
+        stateFor(slug, { draft: false, loaded: true, turns: 2, cacheModel: slug, cacheExpiresAt: undefined, cacheExpired: false }),
+        { locked: false, cacheMode: "implicit" },
+        `${slug}: best-effort stays unlocked`,
+      );
+    }
+
+    // No-cache models: unlocked, cacheMode "none".
+    for (const slug of ["openrouter/anthropic/claude-sonnet-4", "custom/my-model"]) {
+      assert.deepEqual(
+        stateFor(slug, { draft: false, loaded: true, turns: 2, cacheModel: slug, cacheExpiresAt: undefined, cacheExpired: false }),
+        { locked: false, cacheMode: "none" },
+        `${slug}: no-cache stays unlocked`,
+      );
+    }
+
+    // Mid-chat model switching from warm Anthropic -> Gemini 4 / GPT-5.6+ / Sonnet / OpenRouter Anthropic -> back to warm Anthropic.
+    const warmClaudeConv = { draft: false, loaded: true, turns: 2, cacheModel: "anthropic/claude-opus-5-5", cacheExpiresAt: warm1h, cacheExpired: false };
+    assert.deepEqual(stateFor("google/gemini-4-neon", warmClaudeConv), { locked: false, cacheMode: "implicit" }, "switching to Gemini unlocks with no stale timer");
+    assert.deepEqual(stateFor("openai/gpt-5.6-luna", warmClaudeConv), { locked: false, cacheMode: "timed" }, "switching to another timed model unlocks with no stale timer");
+    assert.deepEqual(stateFor("anthropic/claude-sonnet-5-5", warmClaudeConv), { locked: false, cacheMode: "timed" }, "switching to another Claude model unlocks");
+    assert.deepEqual(stateFor("openrouter/anthropic/claude-sonnet-4", warmClaudeConv), { locked: false, cacheMode: "none" }, "switching to no-cache model unlocks");
+    assert.deepEqual(
+      stateFor("anthropic/claude-opus-5-5", warmClaudeConv),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" },
+      "switching back to warm model before sending restores lock and countdown",
+    );
+
+    // Default follows the conversation, never the catalog's default: with the
+    // deployment's default on Gemini, a turn on Default still runs on the
+    // workflow's own model (here Claude, warm), so strut holds its effort.
+    const googleDefaultCatalog: ModelCatalog = { ...catalog, default: "google/gemini-4-neon" };
+    assert.deepEqual(
+      stateFor("", { ...warmClaudeConv, convMode: "timed" }, googleDefaultCatalog),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" },
+      "Default on a warm Claude conversation stays locked whatever the catalog's default",
+    );
+    // A conversation whose own model caches best-effort: Default stays unlocked, with the cache note.
+    assert.deepEqual(
+      stateFor("", { draft: false, loaded: true, turns: 2, cacheModel: "google/gemini-4-neon", cacheExpiresAt: undefined, cacheExpired: false, convMode: "implicit" }),
+      { locked: false, cacheMode: "implicit" },
+    );
+
+    // Legacy conversation record without cacheModel: locks for timed models, unlocks for implicit/none.
+    const legacyWarm = { draft: false, loaded: true, turns: 2, cacheModel: undefined, cacheExpiresAt: warm1h, cacheExpired: false };
+    assert.deepEqual(stateFor("anthropic/claude-opus-5-5", legacyWarm), { locked: true, lockReason: "cache", cacheExpiresAt: warm1h, cacheMode: "timed" });
+    assert.deepEqual(stateFor("google/gemini-4-neon", legacyWarm), { locked: false, cacheMode: "implicit" });
+    assert.deepEqual(stateFor("openrouter/anthropic/claude-sonnet-4", legacyWarm), { locked: false, cacheMode: "none" });
+
+    // Started chat with no cacheExpiresAt (e.g. failed turn 1 with 0 model calls): unlocked even on timed model.
+    assert.deepEqual(
+      stateFor("anthropic/claude-opus-5-5", { draft: false, loaded: true, turns: 1, cacheModel: undefined, cacheExpiresAt: undefined, cacheExpired: false }),
+      { locked: false, cacheMode: "timed" },
+    );
+
+    // Warm timed chat on Default while catalog is still loading stays locked (no unlocked flash).
+    assert.deepEqual(
+      stateFor("", warmClaudeConv, null),
+      { locked: true, lockReason: "cache", cacheExpiresAt: warm1h },
+    );
+
+    // Expiration, countdown, and locked/unlocked tooltip copy.
     assert.equal(cacheExpired(undefined, at), false, "a conversation that keeps none never expires");
     assert.equal(cacheExpired(expires, at - 1), false);
     assert.equal(cacheExpired(expires, at), true);
@@ -854,6 +1004,13 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(effortLockedTooltip(expires, at - 2_527_000), "Effort is held while the prompt cache is warm (expires in 42:07)");
     assert.equal(effortLockedTooltip(expires, at), "Effort is held while the conversation's prompt cache is warm");
     assert.equal(effortLockedTooltip(undefined, at), "Effort is held while the conversation's prompt cache is warm");
+    assert.equal(effortLockedTooltip(expires, at - 2_527_000, "running"), "Effort is held while this turn is running");
+    assert.equal(effortLockedTooltip(undefined, at, "loading"), "Effort is held while the conversation loads");
+    assert.equal(effortUnlockedTooltip("timed"), "Effort: how hard Jamie thinks. Held while the prompt cache is warm.");
+    assert.equal(effortUnlockedTooltip("implicit"), "Effort: how hard Jamie thinks. Changing effort mid-chat clears the prompt cache.");
+    assert.equal(effortUnlockedTooltip("none"), "Effort: how hard Jamie thinks.");
+    assert.equal(effortUnlockedTooltip(undefined), "Effort: how hard Jamie thinks.");
+    assert.ok(!/cache/i.test(effortUnlockedTooltip("none")), "no-cache model tooltip says nothing about a prompt cache");
   });
 
   it("where a deliverable shows: what draws better in the thread in place, the rest handed to the host on the first click", () => {
@@ -2338,6 +2495,9 @@ describe("strut/jamie — its steps, as its viewer", () => {
     const viaRoute = await (await strut.app.request("/llm/models", { headers: { authorization: `Bearer ${KEY}` } })).json();
     assert.deepEqual(viaStep, viaRoute);
     assert.ok(viaStep.models.some((m: any) => m.provider === "anthropic" && m.available), "the key set here");
+    assert.equal(viaStep.models.find((m: any) => m.provider === "anthropic")?.cache?.mode, "timed", "Anthropic models carry timed cache policy");
+    assert.equal(viaStep.models.find((m: any) => m.provider === "google")?.cache?.mode, "implicit", "Google models carry implicit cache policy");
+    assert.equal(viaStep.models.find((m: any) => m.name === "openai/gpt-5.6-luna")?.cache?.mode, "timed", "OpenAI GPT-5.6+ carries timed cache policy");
     assert.equal(typeof viaStep.default, "string");
     const bare = (await modelsStep.run({}, { services: {} } as never)) as { models: unknown[]; default: string };
     assert.ok(bare.models.length > 0, "a bare bag still lists the catalog");

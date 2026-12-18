@@ -26,13 +26,13 @@ import { useHost, useNames } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
-import { NEW_CHAT, effortLocked, hostPlace, inFlight, mayContinue, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, sendRefusal, signInOf, silentReply, turnContext, turnEffort, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
+import { NEW_CHAT, hostPlace, inFlight, mayContinue, modelCachePolicy, newestJobCards, ownerLabel, pickedAgent, pickedAgentModel, readRefusal, resolveEffortState, selectedModelName, sendRefusal, signInOf, silentReply, turnContext, turnEffort, turnPick, wakeCarded, wakeOwnedByCard, withoutAsk, type SendRefusal } from "../lib/chat";
 import { NEW_CHAT_PLACEHOLDER, REPLY_PLACEHOLDER, greetingParts } from "../lib/inbox";
 import { threadCardKey, threadCards, turnDeliverables, type Shown } from "../lib/artifacts";
 import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "../lib/time";
 import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree } from "../lib/trace";
 import type { ConversationListItem, ConversationTurn, WakeMark } from "../lib/types";
-import { useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
+import { useAgents, useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useModels, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
 import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
@@ -167,11 +167,13 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     setPanelExpanded(false);
   }, [session]);
   // Its coding agent: chosen by its first message, then its own.
-  const begun = effortLocked(draft, conv.view?.conversation.turns);
+  const begun = !draft && (conv.view?.conversation.turns ?? 0) > 0;
   const startedAgent = begun && conv.view ? (conv.view.conversation.agent ?? "") : null;
   const started = useMemo(() => (startedAgent === null ? null : startedAgent ? { agent: startedAgent } : {}), [startedAgent]);
-  // Try again after a sign-in runs on the model the viewer picked for that agent.
+  // The viewer's current model pick and catalog (shared via cache with Composer).
   const { pick: remembered } = useModelPick();
+  const models = useModels();
+  const agents = useAgents();
 
   // Oldest first, as a thread reads.
   const turns = useMemo(() => [...conv.turns].reverse(), [conv.turns]);
@@ -211,26 +213,48 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
   const stopping = !!running && (stop.isPending || running.status === "cancelling" || stoppingRunId === running.runId);
   const unread = conv.view?.conversation.unread;
   // The conversation's effort: a new chat starts on the viewer's remembered
-  // effort (`useEffortPick`), then the conversation holds its own while its
-  // prompt cache is warm and opens to a new pick once that ran out (never
-  // while a turn of it runs). Picking an effort also updates the viewer's
-  // remembered default for future chats.
+  // effort (`useEffortPick`), then a started chat locks effort only while a
+  // guaranteed timed prompt cache is warm on the currently selected model (or
+  // while loading / running a turn). Best-effort and no-cache models, expired
+  // caches, and mid-chat model switches stay unlocked with the conversation's
+  // current effort kept selected by default.
+  const cacheModel = conv.view?.conversation.cacheModel;
   const cacheExpiresAt = conv.view?.conversation.cacheExpiresAt;
   const cacheOut = useReached(cacheExpiresAt);
+  const activePick = turnPick(remembered, started, models.data, agents.data);
+  const selectedModel = selectedModelName(activePick);
+  // Default runs on what strut resolves it to, so it follows the conversation's own cache.
+  const cacheMode = selectedModel ? modelCachePolicy(selectedModel, models.data)?.mode : conv.view?.conversation.cacheMode;
   const { pick: rememberedEffort, set: setRememberedEffort } = useEffortPick();
-  const [effortPick, setEffortPick] = useState<string | null>(null);
+  const [effortPick, setEffortPick] = useState<{ value: string; clearAfterRev?: number } | null>(null);
   useEffect(() => setEffortPick(null), [session]);
-  const effortFixed = effortLocked(draft, conv.view?.conversation.turns, cacheOut && !running);
+  useEffect(() => {
+    if (effortPick?.clearAfterRev !== undefined && conv.view && conv.view.rev !== effortPick.clearAfterRev) {
+      setEffortPick(null);
+    }
+  }, [effortPick?.clearAfterRev, conv.view?.rev]);
+  const effortState = resolveEffortState({
+    draft,
+    loaded: !!conv.view,
+    turns: conv.view?.conversation.turns,
+    running: !!running,
+    cacheModel,
+    cacheExpiresAt,
+    cacheExpired: cacheOut,
+    selectedModel,
+    cacheMode,
+  });
+  const effortFixed = effortState.locked;
   const effort = turnEffort(rememberedEffort, {
     draft,
     fixed: effortFixed,
     loaded: !!conv.view,
     turns: conv.view?.conversation.turns,
     held: conv.view?.conversation.reasoning,
-    override: effortPick,
+    override: effortPick?.value,
   });
   const onEffortChange = (v: string) => {
-    if (!draft) setEffortPick(v);
+    if (!draft) setEffortPick({ value: v });
     setRememberedEffort(v);
   };
 
@@ -439,16 +463,18 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
       }
       setOptimisticFirst({ session, prompt: promptText, title: promptText.slice(0, 80) || "New conversation" });
     }
+    const revBeforeSend = conv.view?.rev;
     try {
       await send.mutateAsync({
         session,
         prompt: promptText,
         context: turnContext(new Date(), host.timeZone),
         ...(agent ? { agent, ...(agentModel ? { agentModel } : {}) } : pick ? { model: pick } : {}),
-        ...(effortFixed ? {} : { effort }),
+        ...(agent || effortFixed ? {} : { effort }),
         ...(draft && about ? { about } : {}),
         files,
       });
+      setEffortPick((cur) => (cur ? { value: cur.value, clearAfterRev: revBeforeSend ?? -1 } : null));
       if (draft) onStarted(session);
       conv.refresh();
       void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
@@ -696,7 +722,13 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
                     disabled={!session}
                     sending={send.isPending}
                     onSend={onSend}
-                    effort={{ value: effort, onChange: effortFixed ? undefined : onEffortChange, ...(cacheExpiresAt && !running ? { cacheExpiresAt } : {}) }}
+                    effort={{
+                      value: effort,
+                      onChange: effortFixed ? undefined : onEffortChange,
+                      ...(effortState.cacheExpiresAt ? { cacheExpiresAt: effortState.cacheExpiresAt } : {}),
+                      ...(effortState.lockReason ? { lockReason: effortState.lockReason } : {}),
+                      ...(effortState.cacheMode ? { cacheMode: effortState.cacheMode } : {}),
+                    }}
                     started={started}
                     running={running ? { stopping, onStop } : null}
                     restore={restore}

@@ -202,6 +202,7 @@ export {
   type ResolvedModel,
   type ModelOption,
   type ModelCatalog,
+  type PromptCachePolicy,
   type LlmAuth,
   type LlmAuthContext,
   type LlmAuthResult,

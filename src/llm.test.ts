@@ -2,7 +2,7 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 
 import { MAPLE_MODELS, NUMES_MODELS, TOKENFACTORY_MODELS } from "./aieo/index.js";
-import { resolveModel, listModelOptions, canonicalModelName, createWebTools, defaultModel, modelProvider, gatewayIdleTimeout, GATEWAY_IDLE_TIMEOUT } from "./llm.js";
+import { resolveModel, resolveCanonicalModel, listModelOptions, canonicalModelName, createWebTools, defaultModel, modelProvider, gatewayIdleTimeout, GATEWAY_IDLE_TIMEOUT } from "./llm.js";
 import { secretsCapability } from "./capabilities.js";
 import { MemorySecretStore } from "./secret-store.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
@@ -225,7 +225,55 @@ describe("llm: model resolution through the secrets boundary", () => {
     assert.ok(llama.contextLimit, "a provider aieo knows has its window");
     assert.equal(llama.pricing, undefined, "and no price of its own");
     const acme = cat.models.find((m) => m.name === "acme/llama-4")!;
-    assert.deepEqual(acme, { provider: "acme", modelId: "llama-4", name: "acme/llama-4", default: false, available: true });
+    assert.deepEqual(acme, { provider: "acme", modelId: "llama-4", name: "acme/llama-4", default: false, available: true, cache: { mode: "none", effortInvalidates: false } });
+  });
+
+  it("listModelOptions exposes provider- and model-aware prompt cache policies", async () => {
+    const secrets = await withStore({
+      STRUT_MODELS: JSON.stringify([
+        "anthropic/claude-sonnet-5-5",
+        "openai/gpt-5.6-luna",
+        "openai/gpt-5.5",
+        "google/gemini-4-neon",
+        "xai/grok-4.7",
+        "openrouter/moonshotai/kimi-k3",
+        "openrouter/anthropic/claude-sonnet-5-5",
+        "openrouter/openai/gpt-5.6-luna",
+        "maple/gemma4-31b",
+        "numes/z-ai/glm-5.3",
+        "tokenfactory/glm-5.3",
+        "acme/llama-4",
+      ]),
+    });
+    const cat = await listModelOptions({ secrets });
+    const cacheOf = (name: string) => cat.models.find((m) => m.name === name)?.cache;
+    assert.deepEqual(cacheOf("anthropic/claude-sonnet-5-5"), { mode: "timed", ttlMs: 300_000, effortInvalidates: true });
+    assert.deepEqual(cacheOf("openai/gpt-5.6-luna"), { mode: "timed", ttlMs: 1_800_000, effortInvalidates: true });
+    assert.deepEqual(cacheOf("openai/gpt-5.5"), { mode: "implicit", effortInvalidates: true });
+    assert.deepEqual(cacheOf("google/gemini-4-neon"), { mode: "implicit", effortInvalidates: true });
+    assert.deepEqual(cacheOf("google/gemini-4-argon"), { mode: "implicit", effortInvalidates: true });
+    assert.deepEqual(cacheOf("xai/grok-4.7"), { mode: "implicit", effortInvalidates: true });
+    assert.deepEqual(cacheOf("openrouter/moonshotai/kimi-k3"), { mode: "implicit", effortInvalidates: true });
+    assert.deepEqual(cacheOf("openrouter/openai/gpt-5.6-luna"), { mode: "implicit", effortInvalidates: true });
+    assert.deepEqual(cacheOf("openrouter/anthropic/claude-sonnet-5-5"), { mode: "none", effortInvalidates: false });
+    assert.deepEqual(cacheOf("maple/gemma4-31b"), { mode: "implicit", effortInvalidates: true });
+    assert.deepEqual(cacheOf("numes/z-ai/glm-5.3"), { mode: "implicit", effortInvalidates: true });
+    assert.deepEqual(cacheOf("tokenfactory/glm-5.3"), { mode: "implicit", effortInvalidates: true });
+    assert.deepEqual(cacheOf("acme/llama-4"), { mode: "none", effortInvalidates: false });
+  });
+
+  it("resolveCanonicalModel resolves built-in aliases, STRUT_PROVIDERS, and gateway-only STRUT_MODELS without throwing on unknown names", async () => {
+    const mistral = { id: "mistral", apiStyle: "openai", baseUrl: "https://api.mistral.ai/v1", apiKey: "mk" };
+    const secrets = await withStore({
+      STRUT_PROVIDERS: JSON.stringify([mistral]),
+      STRUT_MODELS: JSON.stringify(["acme/llama-4"]),
+    });
+    assert.deepEqual(await resolveCanonicalModel("sonnet", undefined, secrets), { provider: "anthropic", modelId: "claude-sonnet-5-5", name: "anthropic/claude-sonnet-5-5" });
+    assert.deepEqual(await resolveCanonicalModel("neon", undefined, secrets), { provider: "google", modelId: "gemini-4-neon", name: "google/gemini-4-neon" });
+    assert.deepEqual(await resolveCanonicalModel("gpt", undefined, secrets), { provider: "openai", modelId: "gpt-5.6-luna", name: "openai/gpt-5.6-luna" });
+    assert.deepEqual(await resolveCanonicalModel("mistral/mistral-large-latest", undefined, secrets), { provider: "mistral", modelId: "mistral-large-latest", name: "mistral/mistral-large-latest" });
+    assert.deepEqual(await resolveCanonicalModel("acme/llama-4", undefined, secrets), { provider: "acme", modelId: "llama-4", name: "acme/llama-4" });
+    assert.equal(await resolveCanonicalModel("moonshotai/kimi-k2.6", undefined, secrets), undefined);
   });
 
   it("STRUT_MODELS from env when the store has none; with none, or one that is not a list, the keys decide", async () => {
