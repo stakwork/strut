@@ -422,7 +422,8 @@ describe("the app build", () => {
     const none = await writeApp(fresh(), minimal());
     assert.ok((await build(none)).ok);
     assert.equal((await readBuildInfo(none))!.worker, undefined);
-    assert.doesNotMatch(await readFile(join(none, "dist", "index.html"), "utf8"), /strut-worker/);
+    // No meta, so the kit's worker gate (which reads it by name, in every page's bundle) stands aside.
+    assert.doesNotMatch(await readFile(join(none, "dist", "index.html"), "utf8"), /<meta name="strut-worker"/);
     const errors = (yaml: string) => (parseManifest(`title: X\n${yaml}`) as { errors?: string[] }).errors?.join("\n") ?? "";
     assert.match(errors("worker: Acme Work\n"), /worker/);
     assert.match(errors("worker: task\n"), /worker/);
