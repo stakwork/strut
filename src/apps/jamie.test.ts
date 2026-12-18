@@ -31,7 +31,7 @@ import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, 
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
-import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
+import { canFix, canMerge, checksLine, fixPrompt, isPermanentPrError, prFreshnessLabel, prGroupCheckedAt, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prShouldAutoRefresh, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, conceptGraphConfig, conceptProposalTarget, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
@@ -1534,6 +1534,128 @@ describe("strut/jamie — the pure parts", () => {
       fixPrompt({ repo: "a/b", number: 5, head: "fix/login", base: "main", mergeable: false, checks: lintFailed }),
       "The checks on a/b#5 failed: lint, e2e. Find out why, fix it, and push the fix to fix/login — the same pull request. a/b#5 has conflicts with main. Merge main into fix/login, resolve them, and push to fix/login — the same pull request.",
       "both: the checks' sentence first, as strut's own fix turn words it",
+    );
+  });
+
+  it("PR freshness & hover auto-refresh: prFreshnessLabel, prShouldAutoRefresh, prGroupCheckedAt", () => {
+    const now = Date.parse("2026-12-17T12:00:00.000Z");
+
+    // prFreshnessLabel: fetching, unchecked, relative ages, clock skew, timezone
+    assert.equal(prFreshnessLabel(0, true, now, "UTC"), "Checking…");
+    assert.equal(prFreshnessLabel(now - 5_000, true, now, "UTC"), "Checking…");
+    assert.equal(prFreshnessLabel(0, false, now, "UTC"), undefined);
+    assert.equal(prFreshnessLabel(undefined, false, now, "UTC"), undefined);
+    assert.equal(prFreshnessLabel(Number.NaN, false, now, "UTC"), undefined);
+    assert.equal(prFreshnessLabel(now - 10_000, false, now, "UTC"), "Checked just now");
+    assert.equal(prFreshnessLabel(now + 5_000, false, now, "UTC"), "Checked just now", "clock skew clamps to just now");
+    assert.equal(prFreshnessLabel(now - 2 * 60_000, false, now, "UTC"), "Checked 2m ago");
+    assert.equal(prFreshnessLabel(now - 90 * 60_000, false, now, "UTC"), "Checked 1h ago");
+    assert.equal(prFreshnessLabel(Date.parse("2026-12-15T14:00:00.000Z"), false, now, "UTC"), "Checked 2d ago");
+
+    // prShouldAutoRefresh: live vs settled, fallback state, 15s guard, fetching, permanent vs transient errors
+    const STALE = 15_000;
+    assert.equal(prShouldAutoRefresh(undefined, "open", now, STALE), true, "unchecked open fallback refreshes");
+    assert.equal(prShouldAutoRefresh(undefined, "draft", now, STALE), true, "unchecked draft fallback refreshes");
+    assert.equal(prShouldAutoRefresh(undefined, undefined, now, STALE), true, "unchecked unknown state refreshes");
+    assert.equal(prShouldAutoRefresh(undefined, "merged", now, STALE), false, "settled merged fallback skips auto-refresh");
+    assert.equal(prShouldAutoRefresh(undefined, "closed", now, STALE), false, "settled closed fallback skips auto-refresh");
+    assert.equal(
+      prShouldAutoRefresh({ data: { state: "merged" }, dataUpdatedAt: now - 60_000 }, "open", now, STALE),
+      false,
+      "cached merged overrides open fallback",
+    );
+    assert.equal(
+      prShouldAutoRefresh({ data: { state: "closed" }, dataUpdatedAt: now - 60_000 }, "open", now, STALE),
+      false,
+      "cached closed overrides open fallback",
+    );
+    assert.equal(
+      prShouldAutoRefresh({ data: { state: "open" }, dataUpdatedAt: now - 14_999 }, "open", now, STALE),
+      false,
+      "inside 15s staleness window skips auto-refresh",
+    );
+    assert.equal(
+      prShouldAutoRefresh({ data: { state: "open" }, dataUpdatedAt: now - 15_000 }, "open", now, STALE),
+      true,
+      "at 15s staleness boundary auto-refreshes",
+    );
+    assert.equal(
+      prShouldAutoRefresh({ data: { state: "open" }, dataUpdatedAt: now - 30_000, isFetching: true }, "open", now, STALE),
+      false,
+      "already fetching skips auto-refresh",
+    );
+    assert.equal(
+      prShouldAutoRefresh({ data: { state: "open" }, dataUpdatedAt: now - 30_000, fetchStatus: "fetching" }, "open", now, STALE),
+      false,
+      "fetchStatus fetching skips auto-refresh",
+    );
+    assert.equal(
+      prShouldAutoRefresh({ error: new Error("github_not_found: HTTP 404"), dataUpdatedAt: 0 }, "open", now, STALE),
+      false,
+      "permanent 404 skips auto-refresh",
+    );
+    assert.equal(
+      prShouldAutoRefresh({ error: new Error("github_unauthorized: bad token"), dataUpdatedAt: 0 }, "open", now, STALE),
+      false,
+      "permanent unauthorized skips auto-refresh",
+    );
+    assert.equal(
+      prShouldAutoRefresh({ error: new Error("pr_no_provider: unsupported"), dataUpdatedAt: 0 }, "open", now, STALE),
+      false,
+      "permanent unsupported forge skips auto-refresh",
+    );
+    assert.equal(
+      prShouldAutoRefresh({ error: new Error("pr_bad_url: bad"), dataUpdatedAt: 0 }, "open", now, STALE),
+      false,
+      "permanent bad url skips auto-refresh",
+    );
+    assert.equal(
+      prShouldAutoRefresh({ error: new Error("Request timed out"), dataUpdatedAt: 0 }, "open", now, STALE),
+      true,
+      "transient timeout retries on hover",
+    );
+    assert.equal(
+      prShouldAutoRefresh({ data: { state: "open" }, error: new Error("github_rate_limited: limit used up"), dataUpdatedAt: now - 20_000 }, "open", now, STALE),
+      true,
+      "transient rate limit retries once stale",
+    );
+
+    // prGroupCheckedAt: oldest live checked, fallback to newest settled, 0 when unchecked
+    assert.equal(prGroupCheckedAt([]), 0);
+    assert.equal(prGroupCheckedAt([{ state: "open", dataUpdatedAt: 0 }, { state: "merged" }]), 0);
+    assert.equal(
+      prGroupCheckedAt([
+        { state: "open", dataUpdatedAt: 2_000 },
+        { state: "draft", dataUpdatedAt: 1_000 },
+        { state: "open", dataUpdatedAt: 3_000 },
+      ]),
+      1_000,
+      "oldest checked among live PRs so freshness is not overstated",
+    );
+    assert.equal(
+      prGroupCheckedAt([
+        { state: "merged", dataUpdatedAt: 500 },
+        { state: "open", dataUpdatedAt: 2_000 },
+        { state: "open", dataUpdatedAt: 3_000 },
+      ]),
+      2_000,
+      "ignores older settled PRs when live checked PRs exist",
+    );
+    assert.equal(
+      prGroupCheckedAt([
+        { state: "merged", dataUpdatedAt: 1_000 },
+        { state: "closed", dataUpdatedAt: 4_000 },
+      ]),
+      4_000,
+      "falls back to newest checked timestamp when all checked PRs are settled",
+    );
+    assert.equal(
+      prGroupCheckedAt([
+        { state: "open", dataUpdatedAt: 0 },
+        { state: "merged", dataUpdatedAt: 2_500 },
+      ]),
+      2_500,
+      "falls back to checked settled PR if live PR is unchecked",
     );
   });
 

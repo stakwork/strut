@@ -12,9 +12,10 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, GitMerge, GitPullRequest, RefreshCw, Wrench } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { canFix, canMerge, checksLine, mergeBlock, fixPrompt, prIconColor, prKey, prLive, prPill, prRefetchInterval, type PrRef, type PrStatus } from "../lib/pr";
+import { canFix, canMerge, checksLine, mergeBlock, fixPrompt, prFreshnessLabel, prIconColor, prKey, prPill, prRefetchInterval, type PrRef, type PrStatus } from "../lib/pr";
 import { modelParams, sendRefusal } from "../lib/chat";
-import { jobViewQuery, useModelPick } from "../hooks";
+import { formatExactDateTime } from "../lib/time";
+import { jobViewQuery, useModelPick, useNow } from "../hooks";
 import type { ConversationPr, JobView } from "../lib/types";
 import { Markdown } from "./Markdown";
 import { Notice, Pill, errorText } from "./bits";
@@ -26,8 +27,8 @@ export const ThreadCards = createContext<ReadonlyMap<string, { runId: string; co
 
 /** How often an open pull request is read again (Hive's). */
 const LIVE_MS = 30_000;
-/** How often an open pull request in the sidebar is refreshed in the background. */
-const SIDEBAR_LIVE_MS = 120_000;
+/** How long a checked pull request stays fresh before hover or remount checks again. */
+export const PR_STALE_MS = 15_000;
 
 export const prQueryKey = (pr: Pick<PrRef, "url">) => ["jamie", "pr", prKey(pr)] as const;
 
@@ -36,16 +37,26 @@ export function usePullRequest(pr: PrRef) {
   return useQuery({
     queryKey: prQueryKey(pr),
     queryFn: () => client.run<PrStatus>("git/pull-request-status", { url: pr.url }),
-    staleTime: 15_000,
+    staleTime: PR_STALE_MS,
     refetchInterval: (q) => prRefetchInterval(q.state, LIVE_MS),
-    refetchOnWindowFocus: (q) => prRefetchInterval(q.state, LIVE_MS) !== false,
+    refetchOnWindowFocus: (q) => (prRefetchInterval(q.state, LIVE_MS) !== false ? "always" : false),
   });
 }
 
-/** Live PR statuses for a list of PRs (e.g. a sidebar row), sharing the
- *  React Query cache with `PullRequestCard`. Settled PRs (merged/closed) and
- *  permanent refusals stop refetching; transient failures keep retrying. */
-export function usePullRequestStatuses(prs: readonly ConversationPr[]): ReadonlyMap<string, PrStatus | undefined> {
+export interface PrStatusEntry {
+  data: PrStatus | undefined;
+  error: unknown;
+  dataUpdatedAt: number;
+  errorUpdatedAt: number;
+  isFetching: boolean;
+  refetch: () => Promise<unknown>;
+}
+
+/** Passive subscription to cached PR statuses for a list of PRs (e.g. a
+ *  sidebar row), sharing the React Query cache with `PullRequestCard` with
+ *  zero network calls on mount. Callers trigger `refetch()` on hover or
+ *  explicit user action. */
+export function usePullRequestStatuses(prs: readonly ConversationPr[]): ReadonlyMap<string, PrStatusEntry> {
   const client = useStrutClient();
   const unique: ConversationPr[] = [];
   const seen = new Set<string>();
@@ -59,14 +70,24 @@ export function usePullRequestStatuses(prs: readonly ConversationPr[]): Readonly
     queries: unique.map((p) => ({
       queryKey: prQueryKey(p),
       queryFn: () => client.run<PrStatus>("git/pull-request-status", { url: p.url }),
-      staleTime: (q: { state: { data?: PrStatus } }) => (q.state.data && !prLive(q.state.data.state) ? Infinity : 60_000),
-      refetchInterval: (q: { state: { error: unknown; data?: PrStatus } }) => prRefetchInterval(q.state, SIDEBAR_LIVE_MS),
+      enabled: false,
+      refetchInterval: false as const,
+      refetchOnWindowFocus: false as const,
+      refetchOnReconnect: false as const,
     })),
   });
-  const map = new Map<string, PrStatus | undefined>();
+  const map = new Map<string, PrStatusEntry>();
   for (let i = 0; i < unique.length; i++) {
     const p = unique[i]!;
-    map.set(prKey(p), results[i]?.data);
+    const r = results[i]!;
+    map.set(prKey(p), {
+      data: r.data,
+      error: r.error,
+      dataUpdatedAt: r.dataUpdatedAt,
+      errorUpdatedAt: r.errorUpdatedAt,
+      isFetching: r.isFetching,
+      refetch: r.refetch,
+    });
   }
   return map;
 }
@@ -86,10 +107,15 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
   const client = useStrutClient();
   const { sent: model } = useModelPick();
   const qc = useQueryClient();
+  const now = useNow();
   const status = usePullRequest(pr);
   const s = status.data;
   const [described, setDescribed] = useState(false);
   const [fixSent, setFixSent] = useState(false);
+  const freshness = prFreshnessLabel(status.dataUpdatedAt, status.isFetching, now, host.timeZone);
+  const checkedExact = status.dataUpdatedAt > 0
+    ? formatExactDateTime(new Date(status.dataUpdatedAt).toISOString(), host.timeZone)
+    : undefined;
   const jobView = useQuery({
     ...jobViewQuery(client, job ?? ""),
     enabled: !!job,
@@ -130,36 +156,39 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
           #{pr.number}
         </button>
         {s && <Pill tone={pill.tone}>{pill.label}</Pill>}
-        <button
-          type="button"
-          onClick={() => void status.refetch()}
-          disabled={status.isFetching}
-          title="Refresh pull request"
-          aria-label="Refresh pull request"
-          data-testid="pr-refresh"
-          className="inline-flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
-        >
-          <RefreshCw className={cn("size-3", status.isFetching && "animate-spin")} />
-        </button>
       </div>
-      <div className="truncate px-3 pb-2 pt-0.5 text-xs text-muted-foreground">
-        {pr.repo}
-        {s?.author && ` · ${s.author}`}
-        {s && ` · ${s.head} → ${s.base}`}
-      </div>
-
-      {status.isPending && <p className="border-t px-3 py-2 text-xs text-muted-foreground">Reading it…</p>}
-      {status.isError && (
-        <div className="flex items-center justify-between gap-2 border-t px-3 py-2">
-          <Notice>Can't read it: {said(status.error)}</Notice>
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 pb-2 pt-0.5 text-xs text-muted-foreground">
+        <span className="min-w-0 truncate">
+          {pr.repo}
+          {s?.author && ` · ${s.author}`}
+          {s && ` · ${s.head} → ${s.base}`}
+        </span>
+        <span className="ml-auto flex shrink-0 items-center gap-2">
+          {freshness && (
+            <span
+              data-testid="pr-freshness"
+              title={checkedExact}
+              className="tabular-nums text-[11px] text-muted-foreground/80"
+            >
+              {freshness}
+            </span>
+          )}
           <button
             type="button"
             onClick={() => void status.refetch()}
             disabled={status.isFetching}
-            className="shrink-0 text-xs text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50"
+            data-testid="pr-refresh"
+            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-50"
           >
-            {status.isFetching ? "Refreshing…" : "Try again"}
+            <RefreshCw className={cn("size-3", status.isFetching && "animate-spin")} />
+            Check again
           </button>
+        </span>
+      </div>
+
+      {status.isError && (
+        <div className="border-t px-3 py-2">
+          <Notice>Can't read it: {said(status.error)}</Notice>
         </div>
       )}
 

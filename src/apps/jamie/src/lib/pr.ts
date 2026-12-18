@@ -2,6 +2,7 @@
 // which artifact is a pull request, its state as a pill, its checks in a
 // line, and the job turn Fix sends.
 import type { Tone } from "./jobs";
+import { relativeTime } from "./time";
 import type { ArtifactRef } from "./types";
 
 /** A pull request's address. */
@@ -205,7 +206,7 @@ export function fixPrompt(s: Pick<PrStatus, "repo" | "number" | "head" | "base" 
 }
 
 /** Read again while it can still change. */
-export const prLive = (state: PrStatus["state"] | undefined) => state !== "merged" && state !== "closed";
+export const prLive = (state: PrStatus["state"] | string | undefined) => state !== "merged" && state !== "closed";
 
 /** Refusals that polling again will not clear: a bad address, an unsupported
  *  host, or a token the forge refused for this PR. */
@@ -228,4 +229,65 @@ export function prRefetchInterval(
   if (!prLive(state.data?.state)) return false;
   if (state.error && isPermanentPrError(state.error)) return false;
   return intervalMs;
+}
+
+/** Visible freshness label for a PR status check: "Checking…" while in flight,
+ *  "Checked just now" / "Checked <rel>" once checked, or undefined if never checked. */
+export function prFreshnessLabel(
+  dataUpdatedAt: number | undefined,
+  isFetching: boolean,
+  now: number | Date,
+  timeZone?: string,
+): string | undefined {
+  if (isFetching) return "Checking…";
+  if (typeof dataUpdatedAt !== "number" || !Number.isFinite(dataUpdatedAt) || dataUpdatedAt <= 0) return undefined;
+  const rel = relativeTime(new Date(dataUpdatedAt).toISOString(), now, { timeZone });
+  if (!rel) return undefined;
+  return rel === "Just now" ? "Checked just now" : `Checked ${rel}`;
+}
+
+export interface PrAutoRefreshState {
+  data?: Pick<PrStatus, "state">;
+  error?: unknown;
+  dataUpdatedAt?: number;
+  isFetching?: boolean;
+  fetchStatus?: "fetching" | "paused" | "idle";
+}
+
+/** Whether hovering a sidebar PR badge should auto-refresh its status:
+ *  only live, non-permanently-errored PRs that are not already fetching and
+ *  are either unchecked or at least `staleMs` old. */
+export function prShouldAutoRefresh(
+  state: PrAutoRefreshState | undefined,
+  fallbackState: PrStatus["state"] | string | undefined,
+  now: number,
+  staleMs: number,
+): boolean {
+  if (!prLive(state?.data?.state ?? fallbackState)) return false;
+  if (state?.error && isPermanentPrError(state.error)) return false;
+  if (state?.isFetching || state?.fetchStatus === "fetching") return false;
+  if (!state?.dataUpdatedAt) return true;
+  return now - state.dataUpdatedAt >= staleMs;
+}
+
+export interface PrGroupEntry {
+  state?: PrStatus["state"] | string;
+  dataUpdatedAt?: number;
+}
+
+/** Representative checked timestamp for a multi-PR hover popover: the oldest
+ *  checked timestamp among live checked PRs (so freshness is not overstated),
+ *  falling back to the newest checked timestamp when all checked PRs are
+ *  settled, or `0` when none have been checked. */
+export function prGroupCheckedAt(entries: readonly PrGroupEntry[]): number {
+  let oldestLive = Infinity;
+  let newestAny = 0;
+  for (const e of entries) {
+    const at = e.dataUpdatedAt;
+    if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) continue;
+    if (at > newestAny) newestAny = at;
+    if (prLive(e.state) && at < oldestLive) oldestLive = at;
+  }
+  if (oldestLive !== Infinity) return oldestLive;
+  return newestAny;
 }
