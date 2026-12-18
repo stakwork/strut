@@ -35,7 +35,7 @@ export type WalkProgress = { status: "start"; decider: string } | { status: "wal
 
 export interface WalkToolDeps {
   reader: WalkReader;
-  /** The decider, resolved per call (jev or the deployment's model) and its
+  /** The decider, resolved per call (Gemini Decision, jev or the deployment's model) and its
    *  name for the UI; tests inject a scripted one. */
   evaluate: (opts: { model?: string; abortSignal?: AbortSignal }) => Promise<{ evaluate: Evaluate; name: string }>;
 }

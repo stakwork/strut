@@ -34,13 +34,13 @@
   "license": "ISC",
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.71",
-    "@ai-sdk/google": "4.0.74",
-    "@ai-sdk/openai": "4.0.69",
+    "@ai-sdk/google": "4.0.146",
+    "@ai-sdk/openai": "4.0.140",
     "@ai-sdk/xai": "5.0.2",
     "@openrouter/ai-sdk-provider": "3.0.0"
   },
   "peerDependencies": {
-    "ai": "^7.0.105",
+    "ai": "^7.1.15",
     "zod": "^4.3.6"
   },
   "engines": {

@@ -291,6 +291,34 @@ Config:
 - As an agent's tool (`agentTools`), the model sees a 0.6× copy of the image (`withMedia`).
 - `image` spends like `llm` and `agent`: never a page's call, a public tool or an AI-published app's grant.
 
+#### 4.1.6b `decide`
+
+Config:
+
+```ts
+{
+  state: string | object | unknown[],   // what the questions are about; templates resolve first
+  questions: Record<string,             // at least one; answers come back under the same names
+    | { type: "boolean", instructions, criteria?: { true?, false? } }
+    | { type: "choice", instructions, criteria: Record<string, string | null> }  // option → meaning
+    | { type: "score", instructions, criteria: string[] }                        // levels, lowest first, ≥ 2
+  >,
+  attachments?: boolean | Array<string | { path: string, name?: string, mediaType?: string }>,
+                        // default true: the files the run was launched with; false: none; a list: those files of the run
+  model?: string,       // google/gemini-decision-2, jev, or any language model
+  provider?: string,
+}
+```
+
+- Answers every question independently against the same state with a decision model (the AI SDK's `experimental_decide`): no text is generated.
+- The model also SEES files, after the state, each named: by default the ones the run was launched with (a screenshot a person attached; none for a step called as an agent's tool), as the `agent` step's `attachments`. A file is shown as a file when the model takes its type — Gemini Decision directly: images, PDFs, audio, video; through a gateway: png, jpeg, webp, gif; jev: png, jpeg; a language model: images — else as its text when it is text or a Word document; anything else is left out and named in `unseen`, never failing the step. A listed file that is not the run's fails the step before anything is sent.
+- `state` that is a JSON list is one value, never message parts.
+- Output: `{ answers, model, usage, cost, unseen? }`, each answer `{ type: "boolean", probability }`, `{ type: "choice", choice, probabilities? }` or `{ type: "score", score, probabilities? }` (`score` is a number from 0 to levels − 1). A workflow branches on one with `if`: `cond: "{{ triage.answers.is_bug.probability > 0.8 }}"`.
+- The model: a decision model by name (`google/gemini-decision-2`, Gemini's Decisions API; `jev`, TypeSafe's), else a language model answering in one structured-output call (no `probabilities` for choice or score). No model: `google/gemini-decision-2` where Google can answer (a Google key, or the deployment's LLM gateway, unless the host's `STRUT_MODELS` names no Google model); else jev when `TYPESAFE_AI_API_KEY` is set; else the deployment's language model.
+- Through an `llmAuth` grant (a gateway), Gemini Decision rides the gateway's OpenAI-compatible route (`/openai/v1/decisions`, the model named `gemini/…`).
+- `cost` is the input tokens at the model's price (Gemini Decision: $0.10 per million, nothing for output), reported through `withUsage`.
+- `decide` spends like `llm` and `agent`: never a page's call, a public tool or an AI-published app's grant.
+
 #### 4.1.7 `pack`
 
 Config: any object. Output: that object, template-resolved. The workflow's

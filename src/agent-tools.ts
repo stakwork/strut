@@ -365,7 +365,30 @@ export function wrapToolsWithMask(tools: Record<string, any>, secretValues: stri
  * result that declares `artifacts` gets them lifted the same way
  * (`liftedArtifacts`), so a page sees a work product appear mid-turn.
  */
-export function wrapToolsWithEmit(tools: Record<string, any>, ctx: StepContext | undefined, counter: { n: number } = { n: 0 }): void {
+/** A tool loop's calls: the count that numbers their event paths, and the
+ *  ones still running. A cancel ends the AI SDK's stream at once (since ai
+ *  7.0.130 it rejects on abort without waiting for a tool), so the step waits
+ *  for those (`settleTools`) before it ends: the cancelled command's report
+ *  is on the record, and nothing is emitted after the step's own end. */
+export interface ToolCalls {
+  n: number;
+  running?: Set<Promise<unknown>>;
+}
+
+/** Waits for the calls still running, at most `ms`: a tool that ignores the
+ *  abort never holds a cancel up for long. */
+export async function settleTools(calls: ToolCalls, ms = 5_000): Promise<void> {
+  if (!calls.running?.size) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>((r) => {
+    timer = setTimeout(r, ms);
+    timer.unref?.();
+  });
+  await Promise.race([Promise.allSettled([...calls.running]), late]);
+  clearTimeout(timer);
+}
+
+export function wrapToolsWithEmit(tools: Record<string, any>, ctx: StepContext | undefined, counter: ToolCalls = { n: 0 }): void {
   applyToolWrappers(tools, ctx);
   if (!ctx?.emit || !ctx.path) return;
   const basePath = ctx.path;
@@ -374,7 +397,7 @@ export function wrapToolsWithEmit(tools: Record<string, any>, ctx: StepContext |
     if (name === "final_answer") continue;
     const orig = t?.execute;
     if (typeof orig !== "function") continue;
-    t.execute = async (input: unknown, opts: unknown) => {
+    const emitted = async (input: unknown, opts: unknown) => {
       const n = ++counter.n;
       const path = `${basePath}/${String(n).padStart(3, "0")}-${name}`;
       const startedAt = Date.now();
@@ -423,6 +446,14 @@ export function wrapToolsWithEmit(tools: Record<string, any>, ctx: StepContext |
         throw e;
       }
     };
+    t.execute = (input: unknown, opts: unknown) => {
+      const call = emitted(input, opts);
+      const running = (counter.running ??= new Set());
+      running.add(call);
+      const done = () => void running.delete(call);
+      call.then(done, done);
+      return call;
+    };
   }
 }
 
@@ -451,7 +482,7 @@ export interface GrantedTools {
   /** The MCP servers' tools, after the names in `taken`: the caller's, then
    *  the registered ones granted, each masked and emitting a run event per
    *  call. `close` ends their clients. */
-  connect(o: { taken: string[]; secretValues: string[]; calls: { n: number } }): Promise<{ tools: Record<string, any>; close: () => Promise<void> }>;
+  connect(o: { taken: string[]; secretValues: string[]; calls: ToolCalls }): Promise<{ tools: Record<string, any>; close: () => Promise<void> }>;
 }
 
 /**

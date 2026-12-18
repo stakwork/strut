@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { isCancelledError } from "../../run-control.js";
 import { AGENT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMark, resultCapChars, stripExecute, summarize } from "../../compaction.js";
 import { SYSTEM_WRITER } from "../../system-workflows.js";
-import { answerFromText, grantTools, missingRequired, schemaAnswerTool, SCHEMA_ANSWER_CONTRACT, summarizeForEvent, toolNameFor, wrapToolsWithEmit, wrapToolsWithMask, writerOf } from "../../agent-tools.js";
+import { answerFromText, grantTools, missingRequired, schemaAnswerTool, SCHEMA_ANSWER_CONTRACT, settleTools, summarizeForEvent, toolNameFor, wrapToolsWithEmit, wrapToolsWithMask, writerOf, type ToolCalls } from "../../agent-tools.js";
 import { usageFromResult, usageFromSteps, usageForCost, addUsage, emptyUsage, reportedCost, type TokenUsage } from "../../pricing.js";
 import { existsSync, readdirSync, readFileSync, realpathSync, writeFileSync, mkdirSync, statSync } from "node:fs";
 import { join, resolve, dirname, isAbsolute, relative, sep } from "node:path";
@@ -1770,7 +1770,7 @@ const agentStep = defineStep({
     // run outside the runner (no ctx). Must come AFTER final_answer is added so
     // it's uniformly considered (and skipped). One counter for the step: the
     // web tools below and a compaction's event share it, so `NNN` stays in order.
-    const calls = { n: 0 };
+    const calls: ToolCalls = { n: 0 };
     wrapToolsWithEmit(tools, ctx, calls);
 
     /** The terminal condition: the newest step EXECUTED final_answer and
@@ -2710,6 +2710,10 @@ const agentStep = defineStep({
       }
       throw e;
     } finally {
+      // A cancel ends the stream before a running tool does: wait for it, so
+      // its report (a killed command's "Command cancelled") is on the record
+      // before the step's end, and its MCP server is not closed under it.
+      await settleTools(calls);
       unwatchCancel?.();
       session?.release();
       await closeMcp?.();

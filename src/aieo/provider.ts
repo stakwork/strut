@@ -5,7 +5,7 @@ import {
 } from "@ai-sdk/google";
 import { createOpenAI, OpenAIResponsesProviderOptions } from "@ai-sdk/openai";
 import { createXai } from "@ai-sdk/xai";
-import { ImageModel, LanguageModel, wrapImageModel, wrapLanguageModel } from "ai";
+import { Experimental_DecisionModel, ImageModel, LanguageModel, wrapImageModel, wrapLanguageModel } from "ai";
 import { Logger } from "./logger.js";
 import { createOpenRouter, OpenRouterChatSettings } from "@openrouter/ai-sdk-provider";
 import { env } from "./env.js";
@@ -1337,10 +1337,10 @@ export function getModel(
   }
 }
 
-// ── Media models: images today, video next ──────────────────────────────────
+// ── Media models: images and decisions today, video next ───────────────────
 //
 // Every provider SDK is one object that hands out a model of each kind it
-// makes (`imageModel`, `videoModel`, …). What is shared is the connection
+// makes (`imageModel`, `decisionModel`, `videoModel`, …). What is shared is the connection
 // (`connect`: key, gateway, headers, fetch); what differs per kind and per
 // provider — which providers make it, and how the call rides a gateway — is
 // one table, `MEDIA_MODELS`. A kind is one more key in it and one more
@@ -1352,9 +1352,12 @@ export function getModel(
 // there, and is refused before anything is sent; so is an edit (source
 // images in the prompt) to one whose entry has no `routedEdits`.
 
-/** What a model of each media kind is. */
+/** What a model of each media kind is. A decision model answers typed
+ *  questions (boolean, choice, score) about one state with probabilities and
+ *  writes no text: `experimental_decide` (src/evaluate.ts). */
 export interface MediaModels {
   image: Exclude<ImageModel, string>;
+  decision: Exclude<Experimental_DecisionModel, string>;
 }
 
 export type MediaKind = keyof MediaModels;
@@ -1411,7 +1414,33 @@ const MEDIA_MODELS: { [K in MediaKind]: Partial<Record<Provider, MediaRoute<Medi
       reportsCost: true,
     },
   },
+  decision: {
+    google: {
+      // Gemini's Decisions API (POST /v1beta/decisions).
+      direct: (c) => createGoogleGenerativeAI(clientSettings(c)).decisionModel(c.modelId),
+      // Bifrost (core v1.16) serves OpenAI's Decisions API on the compatible
+      // route and hands a `gemini/` model to its gemini provider, which calls
+      // the same /v1beta/decisions.
+      routed: (c, base) => createOpenAI(clientSettings(c, base)).decisionModel(`gemini/${c.modelId}`),
+    },
+  },
 };
+
+/** Whether a model is a decision model, which answers only through its
+ *  provider's Decisions API (`getMediaModel("decision", …)`), never a chat
+ *  call: Gemini Decision (`gemini-decision-2`). */
+export function isDecisionModel(provider: Provider | string, modelId: string): boolean {
+  return provider === "google" && /^gemini-decision-/.test(modelId);
+}
+
+/** The files a decision model is shown as files, by media type ("image/*":
+ *  every image). Gemini's Decisions API takes images, audio, video and PDFs;
+ *  through a gateway the OpenAI-compatible client sends a file only as an
+ *  image URL: png, jpeg, webp, gif. */
+export function decisionMedia(provider: Provider | string, routed: boolean): string[] {
+  if (provider !== "google") return [];
+  return routed ? ["image/png", "image/jpeg", "image/webp", "image/gif"] : ["image/*", "audio/*", "video/*", "application/pdf"];
+}
 
 /** The client settings a connection gives: the key, the headers, the fetch,
  *  and a gateway's route (`base`) when the call goes through one. A direct
@@ -1460,7 +1489,7 @@ export function getMediaModel<K extends MediaKind>(
   }
   if (opts?.baseUrl && !route.routed) {
     throw new Error(
-      `${provider} ${kind} models cannot go through this deployment's LLM gateway (it has no ${kind} generation for ${provider}). ` +
+      `${provider} ${kind} models cannot go through this deployment's LLM gateway (it has no ${kind} route for ${provider}). ` +
         `Through the gateway: ${routed.join(", ")}`,
     );
   }
@@ -1810,8 +1839,17 @@ export function getModelPrice(provider: Provider, modelId: string): TokenPricing
   if (provider === "maple") return MAPLE_MODELS[modelId]?.pricing;
   if (provider === "numes") return NUMES_MODELS[modelId]?.pricing ?? getCatalogEntry(provider, modelId)?.pricing;
   if (provider === "tokenfactory") return TOKENFACTORY_MODELS[modelId]?.pricing;
-  return getCatalogEntry(provider, modelId)?.pricing;
+  return getCatalogEntry(provider, modelId)?.pricing ?? (provider === "google" ? GEMINI_DECISION_PRICES[modelId] : undefined);
 }
+
+/** Gemini Decision's price until the datasheet has a row for it: input
+ *  only, $0.10 per million tokens (Google, 2026-12-15); it makes no output
+ *  tokens. An unlisted one falls to Google's flat rate, so a cost is never
+ *  under-reported. */
+const GEMINI_DECISION_PRICES: Record<string, TokenPricing> = {
+  "gemini-decision-1": { inputTokenPrice: 0.1, outputTokenPrice: 0 },
+  "gemini-decision-2": { inputTokenPrice: 0.1, outputTokenPrice: 0 },
+};
 
 /** An image model's prices from the datasheet. Never OpenRouter's: its
  *  rows there are not what OpenRouter charges (gemini-2.5-flash-image's
