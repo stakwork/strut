@@ -4,6 +4,11 @@ import { accessedNodesOf, type StepContext } from "../../../core.js";
 import type { NodeEnvelope, NeighborsParams, SearchParams } from "../../../graph/search.js";
 import type { Evaluate, EvalAnswer, EvalQuestion } from "../../../evaluate.js";
 import walk, { runWalk, type WalkReader } from "./walk.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileArtifactsCapability } from "../../../capabilities.js";
+import { setEnv } from "../../../test-util/public-door.js";
 
 // OFFLINE: the walk over an in-memory graph and a scripted decider — no
 // Neo4j, no model. The live counterpart (real reader, scripted decider) is
@@ -362,6 +367,48 @@ describe("graph/walk: step definition", () => {
 
   it("run() refuses a config with neither start nor query before touching the backend", async () => {
     assert.equal(await walk.run(walk.input.parse({ goal: "g" })), "graph/walk failed: needs `start` (ref_ids) or `query`");
+  });
+
+  it("run(): the decision model sees the run's attached screenshot at every hop", async () => {
+    const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    const dir = mkdtempSync(join(tmpdir(), "strut-walk-"));
+    const artifacts = fileArtifactsCapability(dir);
+    await artifacts.write("r1", "attachments/shot.png", Buffer.from(PNG, "base64"));
+    // Gemini's Decisions API, played: every boolean yes, every choice its first option.
+    const inputs: any[][] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = (async (_url: any, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body));
+      inputs.push(body.input);
+      const answers = Object.fromEntries(
+        Object.entries(body.questions as Record<string, any>).map(([k, q]) => {
+          if (q.type === "noul") return [k, { type: "noul", noul: k === "sufficient" ? 0 : 0.9 }];
+          const first = Object.keys(q.criteria)[0]!;
+          return [k, { type: "choice", choice: first, probabilities: Object.fromEntries(Object.keys(q.criteria).map((o) => [o, o === first ? 1 : 0])) }];
+        }),
+      );
+      return new Response(JSON.stringify({ answers, usage: { total_input_tokens: 1300, total_output_tokens: 0 } }), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+    const restoreEnv = setEnv({ GOOGLE_GENERATIVE_AI_BASE_URL: undefined, STRUT_MODELS: undefined });
+    try {
+      const ctx = {
+        runId: "r1", path: "wf/gather", scope: {}, input: undefined, emit: async () => {},
+        attachments: [{ name: "shot.png", mediaType: "image/png", size: 70, path: "attachments/shot.png" }],
+        services: { graph: { kind: "neo4j", reader: fakeReader().reader }, artifacts, secrets: { get: async (k: string) => (k === "GOOGLE_API_KEY" ? "g" : undefined) } },
+      } as unknown as StepContext;
+      const out: any = await walk.run(walk.input.parse({ goal: "why does checkout fail?", start: ["wf"], maxHops: 2 }), ctx as any);
+      assert.equal(typeof out, "object", String(out));
+      assert.ok(inputs.length >= 2, `${inputs.length} hop(s)`);
+      for (const input of inputs) {
+        assert.deepEqual(input.slice(1).map((b: any) => b.type), ["text", "image"], "the goal's state, then the screenshot");
+        assert.deepEqual([input[2].mime_type, input[2].data], ["image/png", PNG]);
+      }
+      assert.equal(out.unseen, undefined);
+    } finally {
+      globalThis.fetch = real;
+      restoreEnv();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

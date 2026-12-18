@@ -399,7 +399,12 @@ index. A change in this area updates this file, not AGENTS.md.
     has its answer when the cancel lands is dropped too: `finish`
     checkpoints before it commits, so a cancelled turn never reaches the
     session store and its output is not kept. Before 2026-12-04
-    (strut#1037) a cancel waited for the call in flight to end.
+    (strut#1037) a cancel waited for the call in flight to end. A TOOL
+    still running when the cancel lands is waited for, up to 5 s
+    (`settleTools`, src/agent-tools.ts), before the step ends: since ai
+    7.0.130 the SDK ends the stream on abort without waiting for it, and
+    without the wait a killed command's "Command cancelled" event came
+    after the step's own end.
   - **A stream that ends in an error fails the step** (`streamFailure` +
     `streamError`). The step reads `result.stream`, never `consumeStream`:
     the SDK reports a request the provider REFUSED (a 400 on a later step)

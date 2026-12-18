@@ -338,17 +338,30 @@ async function explainingImage(model: any, explain: (err: unknown) => string | u
   });
 }
 
-// ── evaluation models (for `experimental_evaluate`) ─────────────────────────
+// ── decision models (for `experimental_decide`) ─────────────────────────────
 
 /** Where TypeSafe's key lives (secret store or env). */
 export const TYPESAFE_KEY_NAME = "TYPESAFE_AI_API_KEY";
 
+/** The decision model a call that names none runs on, where Google can
+ *  answer (`googleReachable`): Gemini Decision. */
+export const DEFAULT_DECISION_MODEL = "google/gemini-decision-2";
+
 export interface ResolvedEvaluationModel {
-  /** Canonical "<provider>/<modelId>" — "typesafe/jev-latest", "anthropic/claude-haiku-…". */
+  /** Canonical "<provider>/<modelId>" — "typesafe/jev-latest", "google/gemini-decision-2", "anthropic/claude-haiku-…". */
   name: string;
-  /** The AI SDK EvaluationModel. Typed loosely so `ai` stays lazy. */
+  /** What prices the call: `computeSessionCost(provider, usage, modelId)`. */
+  provider: string;
+  modelId: string;
+  /** The AI SDK decision model. Typed loosely so `ai` stays lazy. */
   model: any;
+  /** The media types of the files it is shown as files ("image/*": every
+   *  image), for `decisionParts`. */
+  media: readonly string[];
 }
+
+/** The images a chat model and the SDK's language-model adapter take. */
+const LANGUAGE_MODEL_MEDIA = ["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 /** "jev", "jev-latest", "typesafe/<id>" → the TypeSafe model id; else undefined. */
 function typesafeModelId(model: string | undefined): string | undefined {
@@ -360,21 +373,28 @@ function typesafeModelId(model: string | undefined): string | undefined {
 }
 
 /**
- * Name → an evaluation model for `experimental_evaluate` (src/evaluate.ts).
+ * Name → a decision model for `experimental_decide` (src/evaluate.ts).
  *
  * - "jev" / "jev-<ver>" / "typesafe/<id>": TypeSafe's jev, keyed by
  *   `TYPESAFE_AI_API_KEY` (secret store, then env) — throws naming it when
  *   missing.
- * - no model and no provider: jev when that key is configured, otherwise
- *   `fallback` (the caller's default language model, e.g. STRUT_LLM_*)
- *   as below.
+ * - a decision model ("google/gemini-decision-2", aieo's `isDecisionModel`):
+ *   its provider's Decisions API, with the keys and `llmAuth` grant an image
+ *   model gets (`resolveMediaModel`): through the Mothership it is made as
+ *   the run's person, like any call.
+ * - no model and no provider: `DEFAULT_DECISION_MODEL` (Gemini Decision)
+ *   where Google can answer (`googleReachable`); else jev when its key is
+ *   configured; else `fallback` (the caller's default language model, e.g.
+ *   STRUT_LLM_*) as below.
  * - anything else: `resolveModel` (same names, aliases and key errors as
- *   the llm step) wrapped in the SDK's `EvaluationLanguageModel`, which
+ *   the llm step) wrapped in the SDK's `DecisionLanguageModel`, which
  *   answers the questions with one structured-output call.
  */
 export async function resolveEvaluationModel(
   opts: ResolveModelOptions & { fallback?: { model?: string; provider?: string } } = {},
 ): Promise<ResolvedEvaluationModel> {
+  const named = !!(opts.model || opts.provider);
+  if (!named && (await googleReachable(opts))) return decisionModel({ ...opts, model: DEFAULT_DECISION_MODEL });
   const getKey = async () =>
     (await opts.secrets?.get(TYPESAFE_KEY_NAME))?.trim() || bootEnv()[TYPESAFE_KEY_NAME]?.trim() || undefined;
   let jevId = opts.provider ? undefined : typesafeModelId(opts.model);
@@ -388,9 +408,10 @@ export async function resolveEvaluationModel(
   }
   if (jevId && apiKey) {
     const { createTypeSafeAi } = await import("@ai-sdk/typesafe-ai");
-    return { name: `typesafe/${jevId}`, model: createTypeSafeAi({ apiKey }).evaluationModel(jevId) };
+    // jev reads png and jpeg images (`@ai-sdk/typesafe-ai`).
+    return { name: `typesafe/${jevId}`, provider: "typesafe", modelId: jevId, model: createTypeSafeAi({ apiKey }).decisionModel(jevId), media: ["image/png", "image/jpeg"] };
   }
-  const named = !!(opts.model || opts.provider);
+  if (named && (await isDecisionModelName(opts.model, opts.provider))) return decisionModel(opts);
   const r = await resolveModel({
     model: named ? opts.model : opts.fallback?.model,
     provider: named ? opts.provider : opts.fallback?.provider,
@@ -399,8 +420,49 @@ export async function resolveEvaluationModel(
     auth: opts.auth,
     ctx: opts.ctx,
   });
-  const { Experimental_EvaluationLanguageModel } = await import("@ai-sdk/provider-utils/experimental-evaluation");
-  return { name: r.name, model: new Experimental_EvaluationLanguageModel({ model: r.model, provider: `${r.provider}.evaluation` }) };
+  const { Experimental_DecisionLanguageModel } = await import("@ai-sdk/provider-utils/experimental-decision");
+  return {
+    name: r.name,
+    provider: r.provider,
+    modelId: r.modelId,
+    model: new Experimental_DecisionLanguageModel({ model: r.model, provider: `${r.provider}.decision` }),
+    media: LANGUAGE_MODEL_MEDIA,
+  };
+}
+
+/** A decision model aieo knows, through `resolveMediaModel`. */
+async function decisionModel(opts: ResolveModelOptions): Promise<ResolvedEvaluationModel> {
+  const d = await resolveMediaModel("decision", opts);
+  const media = (await loadAieo()).decisionMedia(d.provider, d.routed);
+  return { name: d.name, provider: d.provider, modelId: d.modelId, model: d.model, media };
+}
+
+/**
+ * Whether a call can reach Google here: through the deployment's gateway
+ * (an `llmAuth` hook and the call's context), or with a Google key in the
+ * secret store or env. Never when the host's model list (`STRUT_MODELS`)
+ * names no Google model: stadeum lists only the providers its gateway
+ * holds a key for.
+ */
+async function googleReachable(opts: ResolveModelOptions): Promise<boolean> {
+  const listed = await hostModels(opts.secrets);
+  if (listed && !listed.some((n) => n.startsWith("google/"))) return false;
+  if (opts.llmAuth && opts.auth) return true;
+  const name = (await loadAieo()).API_KEY_ENV.google;
+  return !!((await opts.secrets?.get(name))?.trim() || bootEnv()[name]?.trim());
+}
+
+/** Whether a name is a decision model aieo knows. One aieo cannot place (a
+ *  provider only the deployment's gateway has) is not: `resolveModel` places
+ *  it, as any language model. */
+async function isDecisionModelName(model: string | undefined, provider: string | undefined): Promise<boolean> {
+  const aieo = await loadAieo();
+  try {
+    const ref = aieo.canonicalModelName(model, provider);
+    return aieo.isDecisionModel(ref.provider, ref.modelId);
+  } catch {
+    return false;
+  }
 }
 
 /** The `llmAuth` + `auth` pair for a STEP's `resolveModel` call, from its

@@ -127,6 +127,7 @@ import log from "./core/log.js";
 import llm from "./core/llm.js";
 import agent from "./core/agent.js";
 import image from "./core/image.js";
+import decide from "./core/decide.js";
 import wait from "./core/wait.js";
 import human from "./core/human.js";
 import pack from "./core/pack.js";
@@ -142,6 +143,7 @@ const CORE_STEPS: StepRegistry = {
   llm,
   agent,
   image,
+  decide,
   wait,
   human,
   pack,
