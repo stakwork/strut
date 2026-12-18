@@ -30,10 +30,17 @@ import {
   jumpHistory,
   pushHistory,
   removeHistoryItem,
+  removeHistoryWhere,
   stepHistory,
   updateHistoryItem,
   visibleTrail,
 } from "./knowledge/src/lib/history.js";
+import {
+  activeChildSchemas,
+  canConfirmSchemaDelete,
+  schemaDeleteGuard,
+  schemaProtection as uiSchemaProtection,
+} from "./knowledge/src/lib/schema-delete.js";
 import { groupEdgeTypes, groupLinks, isSystemType, linkLabel, matchEdgeTypes, matchNodeTypes, orderTypes, parseSearchQuery, textOf, typeDescription, typePlural } from "./knowledge/src/lib/ontology.js";
 import {
   buildRawOntology,
@@ -1553,5 +1560,79 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
         await rm(subDir, { recursive: true, force: true, maxRetries: 5 });
       }
     }
+  });
+});
+
+describe("strut/knowledge: node type delete guards and confirmation helpers", () => {
+  it("flags protected Strut system types, Thing, wildcard, and internal plumbing types", () => {
+    for (const t of ["StrutRun", "strutworkflow", "Thing", "*", "Schema", "EdgeText", "Merge"]) {
+      const p = uiSchemaProtection(t);
+      assert.equal(p.protected, true, t);
+      assert.equal(p.system, true, t);
+      assert.ok(p.reason, t);
+    }
+    for (const t of ["Widget", "Person", "Concept"]) {
+      const p = uiSchemaProtection(t);
+      assert.equal(p.protected, false, t);
+      assert.equal(p.reason, null, t);
+    }
+  });
+
+  it("finds active direct child schemas and ignores soft-deleted children", () => {
+    const schemas = [
+      { type: "Vehicle", parent: "Thing", deleted: false },
+      { type: "ElectricCar", parent: "Vehicle", deleted: false },
+      { type: "Bike", parent: "Vehicle", deleted: false },
+      { type: "OldCar", parent: "Vehicle", deleted: true },
+      { type: "Person", parent: "Thing", deleted: false },
+    ];
+    assert.deepEqual(activeChildSchemas("Vehicle", schemas), ["Bike", "ElectricCar"]);
+    assert.deepEqual(activeChildSchemas("ElectricCar", schemas), []);
+  });
+
+  it("computes soft/permanent delete guards with explanations for protected, parent, and already-deleted types", () => {
+    const strutGuard = schemaDeleteGuard({ type: "StrutRun" });
+    assert.equal(strutGuard.canSoftDelete, false);
+    assert.equal(strutGuard.canPermanentDelete, false);
+    assert.match(strutGuard.disabledReason ?? "", /Strut system types/);
+
+    const parentGuard = schemaDeleteGuard({ type: "Vehicle", childSchemas: ["ElectricCar"] });
+    assert.equal(parentGuard.canSoftDelete, false);
+    assert.equal(parentGuard.canPermanentDelete, false);
+    assert.match(parentGuard.disabledReason ?? "", /ElectricCar/);
+
+    const softDeletedGuard = schemaDeleteGuard({ type: "Widget", deleted: true });
+    assert.equal(softDeletedGuard.canSoftDelete, false);
+    assert.equal(softDeletedGuard.canPermanentDelete, true);
+    assert.match(softDeletedGuard.softDeleteReason ?? "", /already soft-deleted/);
+    assert.equal(softDeletedGuard.permanentDeleteReason, null);
+
+    const normalGuard = schemaDeleteGuard({ type: "Widget" });
+    assert.equal(normalGuard.canSoftDelete, true);
+    assert.equal(normalGuard.canPermanentDelete, true);
+    assert.equal(normalGuard.disabledReason, null);
+  });
+
+  it("requires exact type name match to confirm permanent delete, and respects guard for both modes", () => {
+    const allowed = schemaDeleteGuard({ type: "Widget" });
+    assert.equal(canConfirmSchemaDelete("soft", allowed, "", "Widget"), true);
+    assert.equal(canConfirmSchemaDelete("permanent", allowed, "", "Widget"), false);
+    assert.equal(canConfirmSchemaDelete("permanent", allowed, "widget", "Widget"), false);
+    assert.equal(canConfirmSchemaDelete("permanent", allowed, "Widget", "Widget"), true);
+    assert.equal(canConfirmSchemaDelete("permanent", allowed, " Widget ", "Widget"), true);
+
+    const blocked = schemaDeleteGuard({ type: "StrutRun" });
+    assert.equal(canConfirmSchemaDelete("soft", blocked, "", "StrutRun"), false);
+    assert.equal(canConfirmSchemaDelete("permanent", blocked, "StrutRun", "StrutRun"), false);
+  });
+
+  it("removeHistoryWhere drops all entries of a deleted node type and preserves cursor", () => {
+    let h = emptyHistory<{ ref_id: string; node_type: string; name: string }>();
+    h = pushHistory(h, { ref_id: "c1", node_type: "Concept", name: "Intro" });
+    h = pushHistory(h, { ref_id: "w1", node_type: "Widget", name: "Bolt" });
+    h = pushHistory(h, { ref_id: "w2", node_type: "Widget", name: "Nut" });
+    const { history: next, current } = removeHistoryWhere(h, (e) => e.node_type === "Widget");
+    assert.deepEqual(next.entries.map((e) => e.ref_id), ["c1"]);
+    assert.equal(current?.ref_id, "c1");
   });
 });
