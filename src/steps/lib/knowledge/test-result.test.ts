@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import type { StepContext } from "../../../core.js";
 import type { FollowUpAsk } from "../../../jobs.js";
 import type { Batch, ChecksView, Sample, TestView } from "../../../trials.js";
+import addCheck from "./add-check.js";
 import testResult from "./test-result.js";
 import testStep from "./test.js";
 
@@ -112,5 +113,30 @@ describe("knowledge/test in a job's turn", () => {
   it("is refused in a job with no budget", async () => {
     const none = { ...services([]), jobs: { budget: async () => undefined } };
     await assert.rejects(async () => testStep.run(input, ctxWith(none, { job: "job-1", budgetJob: "job-1" })), /a budgeted job's/);
+  });
+});
+
+describe("a check a job asked for on a card", () => {
+  const services = (added: unknown[]) => ({
+    trials: {
+      addCheck: async (c: unknown) => {
+        added.push(c);
+        return { ok: true as const, id: "c9" };
+      },
+      markEval: async () => {},
+    },
+  });
+  const input = addCheck.input.parse({ concept: "Plan", text: "A plan asks at most two questions." });
+
+  it("is added when the person accepts the card: their yes stands in for the budget the apply does not carry", async () => {
+    const added: unknown[] = [];
+    const accepted = ctxWith(services(added), { job: "job-1", proposal: { id: "p1", by: { workflow: "job", runId: "run-1" } } });
+    assert.deepEqual(await addCheck.run(input, accepted), { ok: true, id: "c9" });
+    assert.deepEqual(added, [{ concept: "Plan", text: "A plan asks at most two questions." }]);
+    await assert.rejects(async () => addCheck.run(input, ctxWith(services([]), { job: "job-1" })), /a budgeted job's/, "with neither a yes nor a budget, nothing is added");
+  });
+
+  it("names the page and the rule on the card", async () => {
+    assert.deepEqual(await addCheck.describe!(input, ctxWith({})), { title: "Add a check to Plan", summary: "A plan asks at most two questions." });
   });
 });

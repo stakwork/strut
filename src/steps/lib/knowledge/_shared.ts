@@ -79,12 +79,18 @@ export async function budgetOf(ctx: StepContext | undefined): Promise<JobBudget 
 /**
  * What starts spending — cases, trials, tests, a sample's read — is an
  * admin's page's, or a run's whose job has a budget that was read (never
- * just a job: `ctx.budgetJob` names every job's run). Never a trial's own
- * run. Separate from who reads sealed claims (`sealedCaller`).
+ * just a job: `ctx.budgetJob` names every job's run), or a proposal the
+ * person accepted. Never a trial's own run. Separate from who reads sealed claims (`sealedCaller`).
  */
 export async function requireAdminOrBudget(ctx: StepContext | undefined, step: string): Promise<{ budgeted: boolean }> {
   if (ctx?.trial) throw new Error(`${step} is refused inside a trial`);
   if (isAdminPage(ctx)) return { budgeted: !!(await budgetOf(ctx)) };
+  // A proposal the person accepted (a new check a job asked for on a card)
+  // is their own yes, which a budget only stands in for.
+  if (ctx?.proposal) {
+    await noteEvalJob(ctx);
+    return { budgeted: !!(await budgetOf(ctx)) };
+  }
   if (await budgetOf(ctx)) {
     await noteEvalJob(ctx);
     return { budgeted: true };
