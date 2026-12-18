@@ -1693,6 +1693,7 @@ export async function createStrut<TServices = unknown>(
     sealed: isSealedWorkflow,
     // Called only once the server is up: `appVersionOf` is defined below.
     appVersion: async (name, version) => appVersionOf(name, version),
+    ...(conceptSources ? { conceptSources } : {}),
   });
   // Proposals (plans/proposals.md): the bag's capability — its `decide` is
   // attached with the decide route below, where its deps are. On a graph
@@ -10859,6 +10860,7 @@ export async function createStrut<TServices = unknown>(
     running: (id) => liveSessions.has(id) || !!sessions.holder(id),
     liveState: (workflow, runId) => controllers.get(`${workflow}/${runId}`)?.state,
     artifactRefs: (runId, output, job) => artifactRefs(runId, output, job),
+    ...(conceptSources ? { conceptSources } : {}),
   });
   const orchestratorOpts = opts.orchestrator === false ? undefined : opts.orchestrator;
   const wakeMax = orchestratorOpts?.wakeMax ?? WAKE_MAX;

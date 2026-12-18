@@ -1,13 +1,15 @@
 // The small pieces every part of the page draws a node with: its type's
 // dot, a section label, a chip to step to it, a row in a list.
 import type { ReactNode } from "react";
-import { ConceptNodeIcon, nodeColor, readableLabel, readableText } from "strut/views";
+import { ConceptNodeIcon, SeededConceptIcon, nodeColor, readableLabel, readableText } from "strut/views";
 import { cn } from "@/lib/utils";
 
 export interface Picked {
   ref_id: string;
   node_type: string;
   name: string;
+  seeded?: boolean;
+  seededRepo?: string;
 }
 
 export const Dot = ({ type, className }: { type: string; className?: string }) =>
@@ -33,6 +35,7 @@ export function Chip({ node, onSelect }: { node: Picked; onSelect: (n: Picked) =
     >
       <Dot type={node.node_type} />
       <span className="truncate">{label}</span>
+      {node.node_type === "Concept" && <SeededConceptIcon seeded={node.seeded} repository={node.seededRepo} size={11} />}
     </button>
   );
 }
@@ -50,7 +53,10 @@ export function NodeRow({ node, selected, onSelect, showType = true }: { node: P
     >
       <Dot type={node.node_type} className="mt-1.5" />
       <span className="min-w-0 flex-1">
-        <span className="block truncate font-medium">{label}</span>
+        <span className="flex items-center gap-1.5 font-medium">
+          <span className="truncate">{label}</span>
+          {node.node_type === "Concept" && <SeededConceptIcon seeded={node.seeded} repository={node.seededRepo} size={12} />}
+        </span>
         {desc && <span className="line-clamp-2 text-xs text-muted-foreground">{desc}</span>}
       </span>
       {showType && <span className="shrink-0 pt-0.5 text-[11px] text-muted-foreground">{node.node_type}</span>}

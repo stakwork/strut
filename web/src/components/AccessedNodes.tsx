@@ -62,10 +62,31 @@ export function AccessedNodes(props: { nodes: TouchedNode[] }) {
       {shown.length === 0 && <div class="nodes-empty">No {filter || "untyped"} nodes were read or written.</div>}
       {shown.map((n) => {
         const state = open === n.ref_id ? loaded[n.ref_id] : undefined;
+        const seededTip = n.seeded
+          ? n.seededRepo
+            ? `Seeded Concept (from git: ${n.seededRepo}) — stored and edited in GitHub.`
+            : "Seeded Concept (from git) — stored and edited in GitHub."
+          : undefined;
         return (
           <div key={n.ref_id} class={`node-row${open === n.ref_id ? " is-open" : ""}`}>
             <button class="node-row-head" onClick={() => toggle(n.ref_id, n.peer)} aria-expanded={open === n.ref_id}>
               <span class="node-row-name">{nodeLabel(n)}</span>
+              {seededTip && (
+                <span
+                  class="node-row-seeded"
+                  title={seededTip}
+                  aria-label={seededTip}
+                  data-testid="seeded-concept-icon"
+                  style="display:inline-flex;align-items:center;opacity:0.7;margin-left:4px;"
+                >
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="6" x2="6" y1="3" y2="15" />
+                    <circle cx="18" cy="6" r="3" />
+                    <circle cx="6" cy="18" r="3" />
+                    <path d="M18 9a9 9 0 0 1-9 9" />
+                  </svg>
+                </span>
+              )}
               {n.peer && <span class="node-row-peer" title={`On peer ${n.peer}`}>@{n.peer}</span>}
               {filter === ALL_NODE_TYPES && n.node_type && <span class="node-row-type">{n.node_type}</span>}
               <span class="node-row-tools">{touchSummary(n.touches)}</span>

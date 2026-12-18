@@ -11,7 +11,7 @@ import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, Command
 import { cn } from "@/lib/utils";
 import { EFFORTS, agentPick, detectSlash, effortLockedTooltip, effortUnlockedTooltip, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type EffortLockReason, type SlashTrigger } from "../lib/chat";
 import { isImageMediaType } from "../lib/attachments";
-import { ConceptNodeIcon } from "strut/views";
+import { ConceptNodeIcon, SeededConceptIcon } from "strut/views";
 import { useAgentModels, useAgents, useClock, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
 import type { AgentModelList, PromptCacheMode } from "../lib/types";
 import { ImageThumbnail } from "./Attachments";
@@ -244,6 +244,7 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
               >
                 <ConceptNodeIcon aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
                 <span className="shrink-0 font-medium">{c.name}</span>
+                <SeededConceptIcon seeded={c.seeded} repository={c.seededRepo} size={12} />
                 {c.description && <span className="min-w-0 truncate text-xs text-muted-foreground">{c.description}</span>}
               </button>
             ))

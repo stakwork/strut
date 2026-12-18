@@ -5,6 +5,7 @@
 // (`job/get`, src/job-index.ts) — so a page shows what was read without
 // downloading a single log. Pure.
 import type { RunEvent } from "./core.js";
+import { seededMeta, type ConceptSources } from "./concept-sources.js";
 import { CONCEPT_TYPE } from "./graph/seed-types.js";
 
 /** How a run touched a Concept, strongest first: edited it (a proposed
@@ -28,6 +29,10 @@ export interface RunConcept {
   /** The step of the run's plan (`job/status` `items`) under way when it
    *  first read it, by the step's words: absent when read before any plan. */
   step?: string;
+  /** True when this Concept is sourced from git (strut's own or a package's). */
+  seeded?: true;
+  /** Repository the seeded Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 /** The plan step under way in a `job/status` call's `items`: the one
@@ -71,14 +76,30 @@ export function runConcepts(events: readonly RunEvent[]): RunConcept[] {
     }
     if (e.type !== "step.end" || !Array.isArray(e["nodes"])) continue;
     const use = conceptUse(String(e["stepType"] ?? ""));
-    for (const n of e["nodes"] as Array<{ ref_id?: unknown; node_type?: unknown; name?: unknown; peer?: unknown }>) {
+    for (const n of e["nodes"] as Array<{ ref_id?: unknown; node_type?: unknown; name?: unknown; peer?: unknown; seeded?: unknown; seededRepo?: unknown }>) {
       if (!n || typeof n.ref_id !== "string" || !n.ref_id || n.node_type !== CONCEPT_TYPE) continue;
       const peer = typeof n.peer === "string" && n.peer ? n.peer : undefined;
       const key = peer ? `@${peer}:${n.ref_id}` : n.ref_id;
       const name = typeof n.name === "string" ? n.name.trim() : "";
+      const seeded = n.seeded === true ? (true as const) : undefined;
+      const seededRepo = typeof n.seededRepo === "string" && n.seededRepo.trim() ? n.seededRepo.trim() : undefined;
       let entry = byKey.get(key);
-      if (!entry) byKey.set(key, (entry = { c: { ref_id: n.ref_id, name: name || n.ref_id.slice(0, 8), ...(peer ? { peer } : {}) }, uses: new Set() }));
-      else if (name) entry.c.name = name;
+      if (!entry) {
+        byKey.set(key, (entry = {
+          c: {
+            ref_id: n.ref_id,
+            name: name || n.ref_id.slice(0, 8),
+            ...(peer ? { peer } : {}),
+            ...(seeded ? { seeded } : {}),
+            ...(seededRepo ? { seededRepo } : {}),
+          },
+          uses: new Set(),
+        }));
+      } else {
+        if (name) entry.c.name = name;
+        if (seeded) entry.c.seeded = true;
+        if (seededRepo) entry.c.seededRepo = seededRepo;
+      }
       entry.uses.add(use);
       if (use === "injected") entry.given ??= e.ts;
       else if (use !== "searched" && entry.read === undefined) {
@@ -94,4 +115,27 @@ export function runConcepts(events: readonly RunEvent[]): RunConcept[] {
     out.push({ ...c, uses: [...uses].sort((a, b) => ORDER[a] - ORDER[b]), at, ...(step !== undefined ? { step } : {}) });
   }
   return out.sort((a, b) => a.at.localeCompare(b.at));
+}
+
+/** Enrich local Concepts in `concepts` with `{ seeded, seededRepo? }` from the
+ *  live graph when not already stamped on the run's log (so historical runs
+ *  also display seeded status). Best effort: never throws. */
+export async function enrichRunConcepts(
+  concepts: RunConcept[],
+  sources?: Pick<ConceptSources, "fromGitByRefs">,
+): Promise<RunConcept[]> {
+  if (!sources || !concepts.length) return concepts;
+  const refs = concepts.filter((c) => !c.peer && !c.seeded).map((c) => c.ref_id);
+  if (!refs.length) return concepts;
+  try {
+    const found = await sources.fromGitByRefs(refs);
+    if (!found.size) return concepts;
+    return concepts.map((c) => {
+      if (c.peer || c.seeded) return c;
+      const meta = seededMeta(found.get(c.ref_id));
+      return meta ? { ...c, ...meta } : c;
+    });
+  } catch {
+    return concepts;
+  }
 }

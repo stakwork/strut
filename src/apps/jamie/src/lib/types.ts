@@ -301,6 +301,10 @@ export interface RunConcept {
   /** The step of the run's plan under way when it first read it (strut's
    *  `RunConcept.step`): absent when read before any plan. */
   step?: string;
+  /** True when this Concept is sourced from git (strut's own or a package's). */
+  seeded?: boolean;
+  /** Repository the seeded Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 /** Token counts for a run (`src/pricing.ts` `TokenUsage`). */

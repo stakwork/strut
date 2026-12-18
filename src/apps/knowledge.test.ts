@@ -94,7 +94,7 @@ import { foldConceptDiff } from "../../kit/src/folds/concept-diff.js";
  * (Ladybug) graph through the app door.
  */
 
-const c = (id: string, name = id, docs: string | null = null): Concept => ({ id, name, description: null, docs, repo: null, file: null });
+const c = (id: string, name = id, docs: string | null = null): Concept => ({ id, name, description: null, docs, repo: null, file: null, seeded: false, seededRepo: null });
 const edge = (source: string, target: string, edge_type = "PARENT_OF") => ({ source, target, edge_type });
 
 describe("strut/knowledge: selection history and arrow navigation", () => {
@@ -236,9 +236,10 @@ describe("strut/knowledge: the tree", () => {
   });
 
   it("a node's fields: name, blank text as none, docs counted only when there is something to read", () => {
-    const n = conceptOf({ ref_id: "abcdef123456", properties: { name: "Apps", description: "  ", docs: "# Apps\n\nWhat strut ships.", repo: "stakwork/strut" } });
-    assert.deepEqual(n, { id: "abcdef123456", name: "Apps", description: null, docs: "# Apps\n\nWhat strut ships.", repo: "stakwork/strut", file: null });
+    const n = conceptOf({ ref_id: "abcdef123456", properties: { name: "Apps", description: "  ", docs: "# Apps\n\nWhat strut ships.", repo: "stakwork/strut" }, seeded: true, seededRepo: "github.com/stakwork/strut" });
+    assert.deepEqual(n, { id: "abcdef123456", name: "Apps", description: null, docs: "# Apps\n\nWhat strut ships.", repo: "stakwork/strut", file: null, seeded: true, seededRepo: "github.com/stakwork/strut" });
     assert.equal(conceptOf({ ref_id: "abcdef123456" }).name, "abcdef12");
+    assert.equal(conceptOf({ ref_id: "abcdef123456" }).seeded, false);
     assert.equal(hasDocs(n), true);
     assert.equal(hasDocs(c("x", "x", "short")), false);
   });

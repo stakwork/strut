@@ -7,7 +7,7 @@
 import { Fragment, useState, type ReactNode } from "react";
 import { ChevronRight, Circle, CircleCheck, LoaderCircle } from "lucide-react";
 import { useHost } from "@strut/kit";
-import { ConceptNodeIcon } from "strut/views";
+import { ConceptNodeIcon, SeededConceptIcon } from "strut/views";
 import { cn } from "@/lib/utils";
 import { conceptLink, type LiveItem } from "../lib/jobs";
 import { foldEarlier, type PlanStep } from "../lib/trace";
@@ -29,9 +29,10 @@ export function ConceptNames({ concepts, className }: { concepts: readonly RunCo
               type="button"
               onClick={() => void host.openLink(conceptLink(c.ref_id, { open: "tab" }))}
               data-testid="concept-pill"
-              className="cursor-pointer underline-offset-2 transition-colors hover:text-foreground hover:underline"
+              className="inline-flex cursor-pointer items-center gap-1 underline-offset-2 transition-colors hover:text-foreground hover:underline"
             >
-              {c.name}
+              <span>{c.name}</span>
+              <SeededConceptIcon seeded={c.seeded} repository={c.seededRepo} size={11} />
             </button>
           </ConceptHoverCard>
         </Fragment>

@@ -4,7 +4,7 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import { getStrutSchema } from "../../../graph/strut-schemas.js";
 import { nodeTitle } from "../../../graph/title.js";
 import type { FactEnvelope } from "../../../graph/search.js";
-import { graphCtx, errText, excludeDomainsInput, isoDates, timeInputs, deletedOut, trustOut, checkRunner, ownAgentRead, TRUST_NOTE } from "./_shared.js";
+import { graphCtx, errText, excludeDomainsInput, isoDates, timeInputs, deletedOut, trustOut, checkRunner, ownAgentRead, seededMapFor, TRUST_NOTE } from "./_shared.js";
 const splitList = (s?: string) => s?.split(",").map((x) => x.trim()).filter(Boolean);
 
 /** A node's human label: its title (the Strut schema's title_key when it is
@@ -184,6 +184,14 @@ export default defineStep({
       // it chose to read (`withAccessedNodes`). Facts only when asked, so the
       // shape never depends on the data; a graph holding none (Neo4j) has `[]`.
       const c = ctx as StepContext<StrutCapabilities>;
+      const conceptHitRefs = hits.filter((h) => h.node_type === "Concept").map((h) => h.ref_id);
+      if (conceptHitRefs.length) {
+        const seeded = await seededMapFor(c, conceptHitRefs);
+        for (const h of hits) {
+          const meta = seeded.get(h.ref_id);
+          if (meta) Object.assign(h, meta);
+        }
+      }
       const runStep = checkRunner(c);
       if (cfg.facts && b.kind === "ladybug" && res.facts?.length && runStep && ownAgentRead(c)) {
         // Checks due on what the user's own agent read run after the answer, never holding it up (plans/memory-checks.md).

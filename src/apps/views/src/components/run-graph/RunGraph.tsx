@@ -19,6 +19,7 @@ import {
   X,
 } from "lucide-react";
 import { ConceptNodeIcon } from "../ConceptNodeIcon";
+import { SeededConceptIcon } from "../SeededConceptIcon";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -398,7 +399,12 @@ function NodeDetail({
       <div className="flex items-start gap-2">
         <span className="mt-1 inline-block size-2.5 shrink-0 rounded-full" style={{ backgroundColor: color }} />
         <div className="min-w-0 flex-1">
-          <p className="break-words text-sm font-semibold">{node.name}</p>
+          <p className="flex items-center gap-1.5 break-words text-sm font-semibold">
+            <span className="min-w-0">{node.name}</span>
+            {node.node_type === "Concept" && (
+              <SeededConceptIcon seeded={node.seeded ?? body?.seeded} repository={node.seededRepo ?? body?.seededRepo} size={12} />
+            )}
+          </p>
           <p className="text-muted-foreground">{node.node_type}</p>
           {node.peer && (
             <Badge variant="outline" className="mt-1 font-normal" data-testid="run-graph-node-peer">
