@@ -649,12 +649,18 @@ index. A change in this area updates this file, not AGENTS.md.
   `knowledge/checks` (the read, for whoever may read the tree, sealed claims
   only for `sealedCaller`; refused inside `ctx.trial`), `knowledge/cases`,
   `knowledge/trial`, `knowledge/test`, `knowledge/sample` (`requireAdminOrBudget`:
-  strut's own admin page, or a run whose job has a budget that was READ —
-  `ctx.budgetJob` alone names every job's run; budget left also raises `CASES_MAX` /
-  `TRIAL_N_MAX` to `BUDGETED_MAX`, 100, and a batch on a job's budget starts
-  no sample once that budget is spent: each would be refused and still leave
-  a run), `knowledge/add-check` (admin page or sealed harness, as
-  themselves; a budgeted job's run, open checks stamped `ai`), and
+  strut's own admin page, a run whose job has a budget that was READ —
+  `ctx.budgetJob` alone names every job's run — or a proposal the person
+  accepted (`ctx.proposal`, the apply of a job's card, which carries the job
+  but not its budget: their yes is what a budget stands in for); budget left
+  also raises `CASES_MAX` / `TRIAL_N_MAX` to `BUDGETED_MAX`, 100, and a batch
+  on a job's budget starts no sample once that budget is spent (each would
+  be refused and still leave a run), nor once it is down to its last tenth
+  (`REPORT_SHARE`, `job_budget_kept:`), which is the job's own: the turn that
+  reports the result runs under the same budget, and a test once spent it
+  all, so the report waited on a person raising it), `knowledge/add-check` (admin page or sealed harness, as
+  themselves; a budgeted job's run, open checks stamped `ai`; its card is
+  "Add a check to <page>" with the rule under it), and
   `knowledge/use` (restricted to admin page or accepted admin proposal `ctx.proposal`).
   MULTI-CONCEPT TESTS & WHOLE-TREE VERSIONING (Contract §2):
   `readConceptTreeVersion(graph, rootRef)` (`src/graph/concept-version.ts`) computes

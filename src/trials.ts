@@ -332,6 +332,9 @@ export interface TrialsDeps {
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
+/** The share of a job's budget its trials and tests never start a sample
+ *  into: the job's, to report what they showed (`spentOut`). */
+const REPORT_SHARE = 0.1;
 /** A case's `TestCase` id. */
 const caseIdOf = (c: Case): string => testCaseId(c.workflow, c.input, c.params, c.cut);
 /** A case in a line, for the node's name: its `prompt` (a past job's case
@@ -887,11 +890,19 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** Is `job`'s budget on file with something left (read, never assumed): what raises the caps. */
   const budgeted = async (job: string | undefined): Promise<boolean> => !!job && ((await deps.budget?.(job).catch(() => undefined))?.leftUsd ?? 0) > 0;
   /** Why nothing more starts under `job`: its budget is on file and spent
-   *  (`budgetSpentMessage`, the runner's own refusal). None on file, or
+   *  (`budgetSpentMessage`, the runner's own refusal), or down to its last
+   *  tenth (`REPORT_SHARE`), which is the job's own: the turn that says what
+   *  the samples showed runs under the same budget, and without it the
+   *  result would wait for a person to raise the budget. None on file, or
    *  unreadable: undefined, as the runner reads it. */
   const spentOut = async (job: string): Promise<string | undefined> => {
     const b = await deps.budget?.(job).catch(() => undefined);
-    return b && b.leftUsd <= 0 ? budgetSpentMessage(job, b) : undefined;
+    if (!b) return undefined;
+    if (b.leftUsd <= 0) return budgetSpentMessage(job, b);
+    if (b.leftUsd < b.usd * REPORT_SHARE) {
+      return `job_budget_kept: job "${job}" has $${b.leftUsd.toFixed(2)} of its $${b.usd} budget left, the last tenth, kept for the job to say what its runs showed — a person raises the budget to run more`;
+    }
+    return undefined;
   };
 
   const validCases = async (cases: Case[], budgetJob?: string): Promise<string | null> => {

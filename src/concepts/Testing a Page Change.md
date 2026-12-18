@@ -8,7 +8,9 @@ like the work the page guides, do the page's checks hold as often with
 the change as without it, or more often?
 
 A test runs real work again, and that spends this job's budget: the test
-steps work only in a job the person gave a budget.
+steps work only in a job the person gave a budget, and a test stops
+before the last tenth of it, which is yours to report with. Size it to
+fit: each run is a whole turn of the work.
 
 **What is judged** is the page's checks: each a rule its readers hold to,
 judged on whatever a run made (its reply, its files, its documents), by a

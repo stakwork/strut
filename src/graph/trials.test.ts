@@ -638,6 +638,15 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const judging = Object.keys(spent).filter((r) => !samples.some((s) => s.run === r));
     assert.ok(judging.length >= 1 && judging.every((r) => spent[r]! > 0), `the judge's calls spend it too: ${JSON.stringify(spent)}`);
 
+    // Down to its last tenth: that is the job's own, to report with, so the
+    // next trial starts nothing and the page says why.
+    const used = Object.values(spent).reduce((n, c) => n + c, 0);
+    await jobs.setBudget!("experiment", used / 0.95);
+    ok(await trials.trial({ claim: added.id, n: 1, budgetJob: "experiment" }));
+    const kept = await settled(strut, "Tone");
+    assert.match(kept.problem ?? "", /job_budget_kept: job "experiment" has \$[\d.]+ of its \$[\d.]+ budget left, the last tenth/);
+    assert.equal(of(kept, added.id).samples.length, 2, "nothing more was judged");
+
     // Spent: the next trial's samples are refused, and the page says why.
     await jobs.setBudget!("experiment", 1);
     ok(await trials.trial({ claim: added.id, n: 1, budgetJob: "experiment" }));
