@@ -10,8 +10,10 @@
 // click hands there too, as in the thread, rather than opening here.
 import { useMemo, useState, type ReactNode } from "react";
 import { ArrowLeft, Bot, ChevronDown, Maximize2, Minimize2, X } from "lucide-react";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useHost, useUiBase } from "@strut/kit";
+import type { InspectorTarget } from "strut/views";
 import { cn } from "@/lib/utils";
 import { artifactShareUrl } from "../lib/artifacts";
 import { groupDeliverables, type ConversationDeliverable, type ConversationTraceNode, type TraceRun } from "../lib/trace";
@@ -81,11 +83,13 @@ export function ConversationPanel({
   expanded,
   onExpandedChange,
 }: ConversationPanelProps) {
-  const [localWide, setLocalWide] = useState(false);
-  const wide = expanded !== undefined ? expanded : localWide;
-  const setWide = (next: boolean) => {
+  const [artifactWide, setArtifactWide] = useState(false);
+  const [localTraceModal, setLocalTraceModal] = useState(false);
+  const [selectedTarget, setSelectedTarget] = useState<InspectorTarget | null>(null);
+  const traceModalOpen = view === "trace" && (expanded !== undefined ? expanded : localTraceModal);
+  const setTraceModalOpen = (next: boolean) => {
     if (onExpandedChange) onExpandedChange(next);
-    else setLocalWide(next);
+    else setLocalTraceModal(next);
   };
   const host = useHost();
   const uiBase = useUiBase();
@@ -134,14 +138,24 @@ export function ConversationPanel({
           className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
         />
       )}
-      {!narrow && (
+      {view === "trace" ? (
         <IconButton
-          label={view === "trace" ? (wide ? "Return to sidebar" : "Expanded view") : (wide ? "Standard width" : "Wider panel")}
-          onClick={() => setWide(!wide)}
+          label={traceModalOpen ? "Return to sidebar" : "Expand trace"}
+          onClick={() => setTraceModalOpen(!traceModalOpen)}
           className="size-7 [&_svg]:size-4"
         >
-          {wide ? <Minimize2 /> : <Maximize2 />}
+          {traceModalOpen ? <Minimize2 /> : <Maximize2 />}
         </IconButton>
+      ) : (
+        !narrow && (
+          <IconButton
+            label={artifactWide ? "Standard width" : "Wider panel"}
+            onClick={() => setArtifactWide(!artifactWide)}
+            className="size-7 [&_svg]:size-4"
+          >
+            {artifactWide ? <Minimize2 /> : <Maximize2 />}
+          </IconButton>
+        )
       )}
       <IconButton label="Close panel" onClick={onClose} className="size-7 [&_svg]:size-4">
         <X />
@@ -216,15 +230,30 @@ export function ConversationPanel({
       </div>
     );
     body = view === "trace" ? (
-      <ConversationTrace
-        tree={traceTree ?? []}
-        live={live}
-        conversation={conversation}
-        hasOlder={hasOlder}
-        loadingOlder={loadingOlder}
-        loadOlder={loadOlder}
-        expanded={wide && !narrow}
-      />
+      traceModalOpen ? (
+        <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center" data-testid="trace-modal-placeholder">
+          <p className="text-xs text-muted-foreground">Trace is open in expanded view.</p>
+          <button
+            type="button"
+            onClick={() => setTraceModalOpen(false)}
+            className="cursor-pointer rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-muted"
+          >
+            Return to sidebar
+          </button>
+        </div>
+      ) : (
+        <ConversationTrace
+          tree={traceTree ?? []}
+          live={live}
+          conversation={conversation}
+          hasOlder={hasOlder}
+          loadingOlder={loadingOlder}
+          loadOlder={loadOlder}
+          expanded={false}
+          selectedTarget={selectedTarget}
+          onSelectTarget={setSelectedTarget}
+        />
+      )
     ) : (
       <div className="h-full overflow-y-auto px-2 pb-4" data-testid="panel-index">
         {entries.length === 0 && (
@@ -258,19 +287,59 @@ export function ConversationPanel({
           "flex min-h-0 flex-col bg-background",
           narrow
             ? "absolute inset-y-0 right-0 z-30 w-[92%] max-w-xl border-l shadow-xl"
-            : wide && view === "trace"
-              ? "min-w-0 flex-1"
-              : wide
-                ? "w-[min(58vw,780px)] shrink-0 border-l"
-                : "w-[min(44vw,520px)] shrink-0 border-l",
+            : artifactWide && view !== "trace"
+              ? "w-[min(58vw,780px)] shrink-0 border-l"
+              : "w-[min(44vw,520px)] shrink-0 border-l",
         )}
         data-testid="conversation-panel"
         data-view={view}
-        data-expanded={wide ? "true" : "false"}
+        data-expanded={view === "trace" ? (traceModalOpen ? "true" : "false") : (artifactWide ? "true" : "false")}
       >
         {header}
         <div className="min-h-0 flex-1 overflow-hidden">{body}</div>
       </aside>
+      <Dialog open={traceModalOpen} onOpenChange={setTraceModalOpen}>
+        <DialogContent
+          showCloseButton={false}
+          data-testid="trace-modal"
+          className="flex h-[90vh] max-h-[90vh] w-[95vw] max-w-[95vw] flex-col gap-0 overflow-hidden p-0 sm:max-w-[min(95vw,1440px)]"
+        >
+          <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-4">
+            <div className="flex min-w-0 items-center gap-2">
+              <DialogTitle className="text-sm font-medium">Trace</DialogTitle>
+              <DialogDescription className="sr-only">
+                Expanded conversation trace timeline, span inspector, and graph replay.
+              </DialogDescription>
+              <span className="rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums text-muted-foreground">
+                {trace.length}
+              </span>
+              {live && <LiveDot />}
+            </div>
+            <IconButton
+              label="Close modal"
+              onClick={() => setTraceModalOpen(false)}
+              className="size-7 [&_svg]:size-4"
+            >
+              <X />
+            </IconButton>
+          </div>
+          <div className="min-h-0 flex-1 overflow-hidden">
+            {traceModalOpen && (
+              <ConversationTrace
+                tree={traceTree ?? []}
+                live={live}
+                conversation={conversation}
+                hasOlder={hasOlder}
+                loadingOlder={loadingOlder}
+                loadOlder={loadOlder}
+                expanded
+                selectedTarget={selectedTarget}
+                onSelectTarget={setSelectedTarget}
+              />
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }

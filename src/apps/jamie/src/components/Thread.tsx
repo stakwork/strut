@@ -565,10 +565,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
       </header>
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div
-          className={cn(
-            "jamie-workspace",
-            panelExpanded && panel === "trace" && !panelNarrow && "hidden",
-          )}
+          className="jamie-workspace"
           data-triage={isEmptyMode && inbox.triageOpen ? "true" : undefined}
           data-triage-motion={isEmptyMode && triageMotion ? "true" : undefined}
         >
