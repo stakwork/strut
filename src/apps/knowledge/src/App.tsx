@@ -11,7 +11,7 @@
 // every pick is reported back so the host's address bar follows it. Narrow
 // (a phone, a side panel), the sidebar and the graph take the page in turn.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ArrowLeft, ArrowRight, ChevronRight, History, Loader2, Moon, Network, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowRight, ChevronRight, History, Loader2, Moon, Network, PanelLeftClose, PanelLeftOpen, Plus, Search, Terminal, X } from "lucide-react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
 import { ConceptNodeIcon, edgeColor, MermaidDiagrams, NodeGraph, readableLabel } from "strut/views";
 import { Input } from "@/components/ui/input";
@@ -43,6 +43,7 @@ import { CreateNodePanel } from "./components/NodeForm";
 import { Changes } from "./components/Changes";
 import { CyclesView } from "./components/Cycles";
 import { OntologyView, type OntologyViewMode } from "./components/OntologyView";
+import { QueryView } from "./components/QueryView";
 import { SchemaDeleteControls, useDeleteSchemaDialog } from "./components/DeleteSchemaDialog";
 import { WaitingMenu } from "./components/WaitingMenu";
 import { Dot, NodeRow, SectionLabel, type Picked } from "./components/bits";
@@ -198,6 +199,8 @@ function Knowledge() {
   /** The unfiltered raw Ontology view in place of the graph (sidebar/list or graph mode). */
   const [ontologyMode, setOntologyMode] = useState<OntologyViewMode | null>(null);
   const [ontologyType, setOntologyType] = useState<string | null>(null);
+  /** Admin-only read-only Cypher query console in place of the graph. */
+  const [queryOpen, setQueryOpen] = useState(false);
   /** Creating a new node in the overlay panel. */
   const [creating, setCreating] = useState(false);
   /** The type open in the sidebar. */
@@ -275,6 +278,7 @@ function Knowledge() {
     (mode: OntologyViewMode, type: string | null = null) => {
       setChanges(false);
       setDreams(false);
+      setQueryOpen(false);
       setCreating(false);
       setOntologyType(type);
       setOntologyMode(mode);
@@ -289,6 +293,7 @@ function Knowledge() {
       setChanges(false);
       setDreams(false);
       setOntologyMode(null);
+      setQueryOpen(false);
       setCreating(false);
       if (!opts.quiet) setCard(true);
       setHistory((h) => pushHistory(h, n));
@@ -320,7 +325,7 @@ function Knowledge() {
 
   // Left / Right arrow keys step back and forward through selected node history.
   useEffect(() => {
-    if (changes || dreams || ontologyMode || creating) return;
+    if (changes || dreams || ontologyMode || queryOpen || creating) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -332,7 +337,7 @@ function Knowledge() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [changes, dreams, ontologyMode, creating, history, navigateTo]);
+  }, [changes, dreams, ontologyMode, queryOpen, creating, history, navigateTo]);
 
   const trailItems = useMemo(() => visibleTrail(history, TRAIL), [history]);
 
@@ -372,6 +377,7 @@ function Knowledge() {
               setChanges(false);
               setDreams(false);
               setOntologyMode(null);
+              setQueryOpen(false);
               setCreating(true);
               if (narrow) setRailOpen(false);
             }}
@@ -681,6 +687,8 @@ function Knowledge() {
     canvas = <Changes tree={tree} narrow={narrow} onClose={() => setChanges(false)} lead={showRail} />;
   } else if (dreams) {
     canvas = <CyclesView tree={tree} onClose={() => setDreams(false)} lead={showRail} />;
+  } else if (queryOpen && admin) {
+    canvas = <QueryView onClose={() => setQueryOpen(false)} lead={showRail} />;
   } else if (ontologyMode) {
     canvas = (
       <OntologyView
@@ -738,8 +746,13 @@ function Knowledge() {
           <main ref={graphRef} className="relative min-h-0 min-w-0 flex-1" data-testid="graph-pane">
             {canvas}
 
-            {!changes && !dreams && !ontologyMode && (
-              <div className="absolute left-3 top-3 z-20 flex items-center gap-2">
+            {!changes && !dreams && !ontologyMode && !queryOpen && (
+              <div
+                className={cn(
+                  "absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2",
+                  sel && card && !wide && !narrow ? "right-[21.5rem]" : "right-3",
+                )}
+              >
                 {showRail}
                 {types.length > 1 && centre && <TypesMenu types={types} hidden={hidden} onHidden={setHidden} />}
                 {tree && waiting.length > 0 && <WaitingMenu waiting={waiting} onOpen={(w) => pick({ ref_id: w.id, node_type: TREE_TYPE, name: w.name })} />}
@@ -775,10 +788,28 @@ function Knowledge() {
                     Learned
                   </button>
                 )}
+                {admin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChanges(false);
+                      setDreams(false);
+                      setOntologyMode(null);
+                      setCreating(false);
+                      setQueryOpen(true);
+                    }}
+                    className="flex h-9 items-center gap-1.5 rounded-md border bg-background/95 px-2.5 text-sm text-muted-foreground shadow hover:text-foreground"
+                    title="Run read-only Cypher debugging queries (admin only)"
+                    data-testid="open-query"
+                  >
+                    <Terminal className="size-4" />
+                    Query
+                  </button>
+                )}
               </div>
             )}
 
-            {!changes && !dreams && !ontologyMode && history.entries.length > 1 && (
+            {!changes && !dreams && !ontologyMode && !queryOpen && history.entries.length > 1 && (
               <div className="absolute bottom-3 left-1/2 z-10 flex max-w-[70%] -translate-x-1/2 items-center gap-1.5 rounded-lg border bg-background/95 px-2 py-1.5 text-xs shadow-lg backdrop-blur" data-testid="trail">
                 <button
                   type="button"
@@ -825,7 +856,7 @@ function Knowledge() {
               </div>
             )}
 
-            {!changes && !dreams && !ontologyMode && creating && admin && creatable.length > 0 && (
+            {!changes && !dreams && !ontologyMode && !queryOpen && creating && admin && creatable.length > 0 && (
               <section
                 className={cn(
                   "absolute z-40 flex flex-col overflow-hidden bg-background",
@@ -845,7 +876,7 @@ function Knowledge() {
               </section>
             )}
 
-            {!changes && !dreams && !ontologyMode && !creating && sel && card && (
+            {!changes && !dreams && !ontologyMode && !queryOpen && !creating && sel && card && (
               <section
                 className={cn(
                   "absolute z-30 flex flex-col overflow-hidden bg-background",
