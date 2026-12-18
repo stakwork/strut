@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext, withAccessedNodes } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { graphCtx, errText, deriveNodeName, describeNodes, isoDates, timeInputs, deletedOut, trustOut, TRUST_NOTE, EXCLUDED_NODE_TYPES } from "./_shared.js";
+import { graphCtx, errText, deriveNodeName, describeNodes, isoDates, timeInputs, deletedOut, trustOut, seededMapFor, TRUST_NOTE, EXCLUDED_NODE_TYPES } from "./_shared.js";
 const NEIGHBOR_CAP = 50;
 
 export default defineStep({
@@ -100,9 +100,19 @@ export default defineStep({
         if (neighbors.length >= NEIGHBOR_CAP) break;
       }
 
+      const stepCtx = ctx as StepContext<StrutCapabilities> | undefined;
+      const conceptNeighborRefs = neighbors.filter((n) => n.node_type === "Concept").map((n) => n.ref_id as string);
+      if (conceptNeighborRefs.length) {
+        const seeded = await seededMapFor(stepCtx, conceptNeighborRefs);
+        for (const n of neighbors) {
+          const meta = seeded.get(n.ref_id as string);
+          if (meta) Object.assign(n, meta);
+        }
+      }
+
       // Provenance: the node the caller expanded. Its neighbors were shown,
       // not chosen.
-      return withAccessedNodes(neighbors, await describeNodes(b, [cfg.ref_id]));
+      return withAccessedNodes(neighbors, await describeNodes(b, [cfg.ref_id], stepCtx));
     } catch (e) {
       return errText("graph/graph-neighbors", e);
     }

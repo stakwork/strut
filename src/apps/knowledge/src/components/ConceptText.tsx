@@ -8,7 +8,7 @@ import { useState } from "react";
 import { Loader2 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useStrutClient } from "@strut/kit";
-import { detectBodyKind, readableLabel, readableText, useNode } from "strut/views";
+import { SeededConceptIcon, detectBodyKind, readableLabel, readableText, useNode } from "strut/views";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -46,26 +46,32 @@ export function WithParents({ path, tree, onSelect }: { path: string[]; tree?: C
   return (
     <div className="space-y-6" data-testid="with-parents">
       {path.map((id, i) => (
-        <PathPage key={id} id={id} depth={i} own={i === path.length - 1} name={tree?.nodes[id]?.name} onSelect={onSelect} />
+        <PathPage key={id} id={id} depth={i} own={i === path.length - 1} name={tree?.nodes[id]?.name} seeded={tree?.nodes[id]?.seeded} seededRepo={tree?.nodes[id]?.seededRepo} onSelect={onSelect} />
       ))}
     </div>
   );
 }
 
-function PathPage({ id, depth, own, name, onSelect }: { id: string; depth: number; own: boolean; name?: string; onSelect: (n: Picked) => void }) {
+function PathPage({ id, depth, own, name, seeded: treeSeeded, seededRepo: treeSeededRepo, onSelect }: { id: string; depth: number; own: boolean; name?: string; seeded?: boolean; seededRepo?: string | null; onSelect: (n: Picked) => void }) {
   const q = useNode(id);
   const t = q.data ? textOf(q.data.properties) : null;
   const rawTitle = q.data?.name ?? name ?? id.slice(0, 8);
   const title = readableLabel(rawTitle) || id.slice(0, 8);
   const desc = t?.description ? readableText(t.description) : null;
+  const isSeeded = q.data?.seeded ?? treeSeeded;
+  const seededRepo = q.data?.seededRepo ?? treeSeededRepo;
   return (
     <section className={cn("artifact-surface space-y-2.5 border-l-2 pl-4", own ? "border-[var(--ads-accent)]" : "border-[var(--ads-line)]")} data-testid="parent-page">
       <SectionLabel>{own ? "This concept" : depth === 0 ? "Root" : `Parent, ${depth} below the root`}</SectionLabel>
       {own ? (
-        <h2 className="text-[20px] font-semibold leading-snug tracking-[-0.02em] text-[var(--ads-ink)]">{title}</h2>
+        <h2 className="flex items-center gap-2 text-[20px] font-semibold leading-snug tracking-[-0.02em] text-[var(--ads-ink)]">
+          <span className="min-w-0">{title}</span>
+          <SeededConceptIcon seeded={isSeeded} repository={seededRepo} size={15} />
+        </h2>
       ) : (
-        <button type="button" onClick={() => onSelect({ ref_id: id, node_type: TREE_TYPE, name: rawTitle })} className="text-left text-[20px] font-semibold leading-snug tracking-[-0.02em] text-[var(--ads-ink)] hover:text-[var(--ads-accent)]">
-          {title}
+        <button type="button" onClick={() => onSelect({ ref_id: id, node_type: TREE_TYPE, name: rawTitle })} className="inline-flex items-center gap-2 text-left text-[20px] font-semibold leading-snug tracking-[-0.02em] text-[var(--ads-ink)] hover:text-[var(--ads-accent)]">
+          <span className="min-w-0">{title}</span>
+          <SeededConceptIcon seeded={isSeeded} repository={seededRepo} size={15} />
         </button>
       )}
       {q.isLoading && <Skeleton className="h-16" />}

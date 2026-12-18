@@ -186,7 +186,7 @@ export interface ChecksView {
   docs: string;
   /** The Concept's text comes from git (a seed, a package): `checkout` is where
    *  a change to it is written here, `why` why there is none. */
-  fromGit?: { set: string; checkout?: string; why?: string };
+  fromGit?: { set: string; checkout?: string; why?: string; repository?: string };
   checks: CheckView[];
   /** Newest first. */
   tests: TestView[];
@@ -1127,7 +1127,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         ...(treeVersion ? { treeVersion } : {}),
         ...(byTree ? { byTree: true as const } : {}),
         docs: page.docs,
-        ...(source ? { fromGit: { set: source.set, ...(source.checkout ? { checkout: source.checkout } : {}), ...(source.why ? { why: source.why } : {}) } } : {}),
+        ...(source ? { fromGit: { set: source.set, ...(source.checkout ? { checkout: source.checkout } : {}), ...(source.why ? { why: source.why } : {}), ...(source.repository ? { repository: source.repository } : {}) } } : {}),
         checks: list.map((c) => ({
           ...claimOf(c),
           cases: cases.get(c.id) ?? [],

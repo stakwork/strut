@@ -7,6 +7,7 @@ import { errorText } from "../lib/format";
 import { readableLabel, readableText } from "../lib/readable";
 import { useNode, type GraphNode } from "../lib/graph";
 import { ConceptNodeIcon } from "./ConceptNodeIcon";
+import { SeededConceptIcon } from "./SeededConceptIcon";
 
 export interface NodeCardProps {
   /** Read the node (`graph/graph-get-batched`, the importing app's grant)… */
@@ -40,7 +41,10 @@ export function NodeCard({ refId, node: given, onOpen, className }: NodeCardProp
           <span className="mt-1.5 inline-block size-2.5 shrink-0 rounded-full" style={{ backgroundColor: nodeColor(node.node_type) }} />
         )}
         <div className="min-w-0 flex-1">
-          <div className="break-words font-medium">{title}</div>
+          <div className="flex items-center gap-1.5 break-words font-medium">
+            <span className="min-w-0">{title}</span>
+            {node.node_type === "Concept" && <SeededConceptIcon seeded={node.seeded} repository={node.seededRepo} size={12} />}
+          </div>
           <div className="font-mono text-xs text-muted-foreground">{node.ref_id}</div>
         </div>
         <Badge variant="outline" className="shrink-0 font-normal">{node.node_type}</Badge>

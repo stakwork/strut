@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext, withAccessedNodes } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { graphCtx, errText, deriveNodeName, edgeCountMap, type GraphBackend } from "./_shared.js";
+import { graphCtx, errText, deriveNodeName, edgeCountMap, seededMapFor, type GraphBackend } from "./_shared.js";
 const BATCH_MAX = 50;
 const CONCURRENCY = 8;
 
@@ -75,6 +75,15 @@ export default defineStep({
       nodes.push(...(await Promise.all(wave.map(fetchNode))));
     }
 
+    const conceptRefs = nodes.filter((n) => !n["error"] && n["node_type"] === "Concept").map((n) => n["ref_id"] as string);
+    if (conceptRefs.length) {
+      const seeded = await seededMapFor(ctx as StepContext<StrutCapabilities> | undefined, conceptRefs);
+      for (const n of nodes) {
+        const meta = !n["error"] ? seeded.get(n["ref_id"] as string) : undefined;
+        if (meta) Object.assign(n, meta);
+      }
+    }
+
     return withAccessedNodes(
       {
         requested: cfg.ref_ids.length,
@@ -84,7 +93,15 @@ export default defineStep({
         nodes,
       },
       // Provenance: the nodes that resolved (an `error` entry touched nothing).
-      nodes.filter((n) => !n["error"]).map((n) => ({ ref_id: n["ref_id"] as string, node_type: n["node_type"] as string, name: n["name"] as string })),
+      nodes
+        .filter((n) => !n["error"])
+        .map((n) => ({
+          ref_id: n["ref_id"] as string,
+          node_type: n["node_type"] as string,
+          name: n["name"] as string,
+          ...(n["seeded"] ? { seeded: true as const } : {}),
+          ...(typeof n["seededRepo"] === "string" ? { seededRepo: n["seededRepo"] } : {}),
+        })),
     );
   },
 });

@@ -9,8 +9,10 @@ import { cn } from "@/lib/utils";
 import { nodeColor } from "../../lib/colors";
 import { errorText, fmtCost, fmtDuration, fmtTime } from "../../lib/format";
 import { getNodes } from "../../lib/graph-steps";
+import { useSeededConcepts } from "../../lib/graph";
 import { RunGraphNodeReader } from "../run-graph/NodeReader";
 import { ConceptNodeIcon } from "../ConceptNodeIcon";
+import { SeededConceptIcon, seededConceptTooltip } from "../SeededConceptIcon";
 import { RunStatus } from "../RunStatus";
 import type { ReplayClock } from "../../lib/replay-clock";
 import { atOf, buildViewRows, Chip, foldKeys, geometryFor, LANE_TEXT, LanesSvg, ROW_H, TOP_PAD, TraceRowItem, tokensOf, type TraceGeometry, type ViewRow } from "./TraceRows";
@@ -83,6 +85,18 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
   }, [events, givenTranscripts, reasoning, opts]);
   const read = useTranscripts(wf, runId, finished, { enabled: finished.length > 0 });
   const model = useMemo(() => (events ? foldAgentTrace(events, givenTranscripts ?? read, opts) : null), [events, givenTranscripts, read, opts]);
+  const missingConceptRefs = useMemo(() => {
+    const refs: string[] = [];
+    for (const a of model?.agents ?? []) {
+      for (const r of a.rows) {
+        if (r.kind === "node" && r.node.node_type === "Concept" && !r.node.peer && !r.node.seeded && r.node.ref_id) {
+          refs.push(r.node.ref_id);
+        }
+      }
+    }
+    return refs;
+  }, [model]);
+  const seededLookup = useSeededConcepts(missingConceptRefs);
 
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const toggle = useCallback((key: string) => setOpen((prev) => {
@@ -203,7 +217,7 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
     else batches.push([a]);
   }
   const section = (a: TraceAgent, head?: string) => (
-    <AgentSection key={a.session.path} head={head} agent={a} rows={viewRows.get(a.session.path) ?? []} geo={geo} current={current} startMs={s.startedAt} open={open} onToggle={toggle} onRead={onRead} onCall={onCall} onPeek={onPeek} peeking={peek?.state === "reading" ? peek.node.ref_id : null} />
+    <AgentSection key={a.session.path} head={head} agent={a} rows={viewRows.get(a.session.path) ?? []} geo={geo} current={current} startMs={s.startedAt} open={open} onToggle={toggle} onRead={onRead} onCall={onCall} onPeek={onPeek} peeking={peek?.state === "reading" ? peek.node.ref_id : null} seededMap={seededLookup.data} />
   );
 
   return (
@@ -254,7 +268,7 @@ export function AgentTrace({ workflow, runId, live, events: given, transcripts: 
               <WholeText text={reading.text} />
             </>
           ) : reading ? (
-            <CallView model={model} session={reading.session} order={reading.order} onPeek={(n) => { setReading(null); void onPeek(n); }} />
+            <CallView model={model} session={reading.session} order={reading.order} onPeek={(n) => { setReading(null); void onPeek(n); }} seededMap={seededLookup.data} />
           ) : null}
         </DialogContent>
       </Dialog>
@@ -292,7 +306,7 @@ function WholeText({ text }: { text: string }) {
 }
 
 /** One call, whole: the step it ran (and the tool that ran it), its input, its output, and the nodes it named — a click opens one. */
-function CallView({ model, session, order, onPeek }: { model: AgentTraceModel | null; session: string; order: number; onPeek: (node: AccessedNode) => void }) {
+function CallView({ model, session, order, onPeek, seededMap }: { model: AgentTraceModel | null; session: string; order: number; onPeek: (node: AccessedNode) => void; seededMap?: ReadonlyMap<string, { seeded: true; seededRepo?: string }> }) {
   const turns = model?.sessions.find((x) => x.path === session)?.turns ?? [];
   const call: TraceTurn | undefined = turns.find((t) => t.kind === "call" && t.order === order);
   const result = turns.find((t) => t.kind === "result" && t.order === order + 1);
@@ -318,17 +332,19 @@ function CallView({ model, session, order, onPeek }: { model: AgentTraceModel | 
             {call.nodes.map((n) => {
               const isConcept = n.node_type === "Concept";
               const typeLabel = isConcept ? "Concept Node" : (n.node_type ?? "node");
+              const sm = isConcept ? (n.seeded ? { seeded: true as const, seededRepo: n.seededRepo } : seededMap?.get(n.ref_id)) : undefined;
               return (
                 <button
                   key={n.peer ? `${n.peer}:${n.ref_id}` : n.ref_id}
                   type="button"
                   disabled={!!n.peer}
                   onClick={() => onPeek(n)}
-                  title={`${typeLabel} · ${n.ref_id}`}
+                  title={`${typeLabel} · ${n.ref_id}${sm?.seeded ? `\n${seededConceptTooltip(sm.seededRepo)}` : ""}`}
                   className="inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full border border-amber-600/45 bg-amber-500/10 px-2.5 py-0.5 font-mono text-[11px] text-amber-700 hover:border-amber-600 disabled:cursor-default dark:border-amber-400/45 dark:text-amber-400"
                 >
                   {isConcept && <ConceptNodeIcon size={12} strokeWidth={2} className="shrink-0" aria-hidden />}
                   <span className="truncate font-semibold">{n.name || n.ref_id.slice(0, 8)}</span>
+                  {sm?.seeded && <SeededConceptIcon seeded repository={sm.seededRepo} size={11} className="text-current opacity-80" />}
                   <span className="shrink-0 opacity-70">{typeLabel}</span>
                 </button>
               );
@@ -349,7 +365,7 @@ function CallView({ model, session, order, onPeek }: { model: AgentTraceModel | 
   );
 }
 
-function AgentSection({ head, agent, rows, geo, current, startMs, open, onToggle, onRead, onCall, onPeek, peeking }: {
+function AgentSection({ head, agent, rows, geo, current, startMs, open, onToggle, onRead, onCall, onPeek, peeking, seededMap }: {
   /** The heading the scroll goes to, when this agent runs alone. */
   head?: string;
   agent: TraceAgent;
@@ -363,6 +379,7 @@ function AgentSection({ head, agent, rows, geo, current, startMs, open, onToggle
   onCall: (session: string, order: number) => void;
   onPeek: (node: AccessedNode) => void;
   peeking: string | null;
+  seededMap?: ReadonlyMap<string, { seeded: true; seededRepo?: string }>;
 }) {
   const s = agent.session;
   const height = TOP_PAD + rows.length * ROW_H + (agent.live ? 40 : 8);
@@ -383,7 +400,7 @@ function AgentSection({ head, agent, rows, geo, current, startMs, open, onToggle
       <div className="relative" style={{ height }}>
         <LanesSvg rows={rows} height={height} live={agent.live} geo={geo} />
         {rows.map((vr, i) => (
-          <TraceRowItem key={vr.key} vr={vr} index={i} geo={geo} startMs={startMs} open={open} onToggle={onToggle} onRead={onRead} onCall={onCall} onPeek={onPeek} peeking={peeking} current={current !== null && atOf(vr) === current} />
+          <TraceRowItem key={vr.key} vr={vr} index={i} geo={geo} startMs={startMs} open={open} onToggle={onToggle} onRead={onRead} onCall={onCall} onPeek={onPeek} peeking={peeking} current={current !== null && atOf(vr) === current} seededMap={seededMap} />
         ))}
         {agent.live && (
           <div
