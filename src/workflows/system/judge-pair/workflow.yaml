@@ -1,5 +1,5 @@
 name: judge-pair
-description: Compares two deliverables made for the same request and says which is better.
+description: Compares two pieces of work made for the same request and says which is better.
 # The judge of a test made from past jobs (plans/job-evals.md item 4,
 # src/pair-judge.ts): one replay on today's pages and one on the changed
 # pages, labelled X and Y in a random order, and asked again with the order

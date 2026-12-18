@@ -17,17 +17,21 @@
  * - **The original's deliverables**, shown to the person ("this is what
  *   happened the first time"), never handed to a replay or the judge.
  */
-import { execFile } from "node:child_process";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import type { RunAttachment, RunEvent, RunSummary } from "./core.js";
 import type { CaseSource } from "./claims-schemas.js";
 import { jobRoot, readJobRecord, type JobRecord } from "./jobs.js";
 import { marksOf } from "./sample.js";
+import { runProcess } from "./shell.js";
 import { parseSymref } from "./steps/lib/git/_shared.js";
 import { deliveredOf } from "./work.js";
 
-const run = promisify(execFile);
+/** git in `cwd`, through strut's one door for a child (src/shell.ts): its stdout, or a throw on a non-zero exit. */
+const run = async (cmd: string, args: string[], o: { cwd: string; timeout?: number }): Promise<{ stdout: string }> => {
+  const r = await runProcess({ cmd, args, cwd: o.cwd, timeoutMs: o.timeout ?? 60_000 });
+  if (r.code !== 0) throw new Error(`${cmd} ${args[0]}: ${r.stderr.trim() || `exit ${r.code}`}`);
+  return { stdout: r.stdout };
+};
 
 /** A case made from a past job: the conversation's workflow, its first message, and its source. */
 export interface JobCase {
