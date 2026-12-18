@@ -1,7 +1,7 @@
 // A Concept's TEXT, on its card: read with its parents — the whole text of
 // each Concept up its PARENT_OF path, root first, then its own, so a reader
 // checks it fits with what its parents say — and, for an admin, written in
-// place (`knowledge/use { ref_id, docs, description }`: graph/edit-node's
+// place (`knowledge/use { ref_id, name, docs, description }`: graph/edit-node's
 // change; a page whose text comes from git is a proposal into its file, which
 // the admin's Save accepts, as Use does for a tested wording).
 import { useState } from "react";
@@ -81,28 +81,57 @@ function PathPage({ id, depth, own, name, seeded: treeSeeded, seededRepo: treeSe
   );
 }
 
-/** The page's one line and its docs as boxes to write in; Save puts them on the page. */
-export function EditText({ id, description, docs, onDone }: { id: string; description: string; docs: string; onDone: (note: string | null) => void }) {
+/** The page's name, one line and docs as boxes to write in; Save puts them on the page. */
+export function EditText({
+  id,
+  name,
+  description,
+  docs,
+  onDone,
+}: {
+  id: string;
+  name: string;
+  description: string;
+  docs: string;
+  onDone: (note: string | null, nextName?: string) => void;
+}) {
   const client = useStrutClient();
   const qc = useQueryClient();
+  const [title, setTitle] = useState(name);
   const [line, setLine] = useState(description);
   const [text, setText] = useState(docs);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const changed = line !== description || text !== docs;
+  const trimmedName = title.trim();
+  const nameChanged = trimmedName !== name.trim();
+  const changed = nameChanged || line !== description || text !== docs;
   const save = async () => {
+    if (!trimmedName) {
+      setError("Name cannot be empty.");
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      const r = (await client.run("knowledge/use", { ref_id: id, docs: text, description: line })) as { status?: string; proposal?: string; checkout?: string; note?: string };
+      const r = (await client.run("knowledge/use", {
+        ref_id: id,
+        ...(nameChanged ? { name: trimmedName } : {}),
+        docs: text,
+        description: line,
+      })) as { status?: string; proposal?: string; checkout?: string; note?: string };
       let note: string | null = null;
+      let renamed: string | undefined;
       if (r.status === "pending" && r.proposal) {
         // A page whose text comes from git: written to its file on an admin's yes, given by this Save.
         const out = (await client.run("proposal/decide", { id: r.proposal, action: "accept" })) as { status: string; result?: { error?: string } };
         note = out.status === "applied" ? `Written to the concept's file in ${r.checkout === "strut" ? "strut's checkout" : r.checkout}.` : `It could not be written: ${out.result?.error ?? "the step failed"}`;
-      } else if (r.status === "skipped") note = r.note ?? "Nothing changed.";
+      } else if (r.status === "skipped") {
+        note = r.note ?? "Nothing changed.";
+      } else if (nameChanged && r.status === "Success") {
+        renamed = trimmedName;
+      }
       await qc.invalidateQueries();
-      onDone(note);
+      onDone(note, renamed);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -111,13 +140,15 @@ export function EditText({ id, description, docs, onDone }: { id: string; descri
   };
   return (
     <section className="space-y-2" data-testid="edit-text">
+      <SectionLabel>Name</SectionLabel>
+      <Input value={title} onChange={(e) => setTitle(e.target.value)} aria-label="Name" data-testid="edit-name" />
       <SectionLabel>Description</SectionLabel>
-      <Input value={line} onChange={(e) => setLine(e.target.value)} aria-label="Description" />
+      <Input value={line} onChange={(e) => setLine(e.target.value)} aria-label="Description" data-testid="edit-description" />
       <SectionLabel>Docs</SectionLabel>
-      <Textarea value={text} onChange={(e) => setText(e.target.value)} aria-label="Docs" className="min-h-[50vh] font-mono text-xs leading-relaxed" />
-      {error && <p className="text-xs text-destructive">{error}</p>}
+      <Textarea value={text} onChange={(e) => setText(e.target.value)} aria-label="Docs" data-testid="edit-docs" className="min-h-[50vh] font-mono text-xs leading-relaxed" />
+      {error && <p className="text-xs text-destructive" data-testid="edit-error">{error}</p>}
       <div className="flex items-center gap-2">
-        <Button size="sm" onClick={() => void save()} disabled={!changed || saving} data-testid="edit-save">
+        <Button size="sm" onClick={() => void save()} disabled={!changed || !trimmedName || saving} data-testid="edit-save">
           {saving && <Loader2 className="size-3.5 animate-spin" />}
           Save
         </Button>

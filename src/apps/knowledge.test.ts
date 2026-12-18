@@ -1449,6 +1449,24 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     assert.equal(now["description"], "The apps.");
     assert.equal((await ada("knowledge/use", { ref_id: apps!.ref_id, docs: "Every app strut ships.\n\nAnd the ones it builds." })).result.status, "unchanged");
 
+    // Renaming a Concept in place through `knowledge/use`: updates name + key, refuses empty or duplicate names, and refuses non-admins.
+    assert.match((await mo("knowledge/use", { ref_id: apps!.ref_id, name: "Hacked" })).error!, /is an admin's/);
+    assert.match((await ada("knowledge/use", { ref_id: apps!.ref_id, name: "   " })).error!, /cannot be empty/);
+    const renamed = await ada("knowledge/use", { ref_id: apps!.ref_id, name: "Applications" });
+    assert.equal(renamed.error, undefined, renamed.error);
+    assert.equal(renamed.result.status, "Success");
+    const afterRename = await b.reader.getNode(apps!.ref_id);
+    assert.equal(afterRename!.name, "Applications");
+    assert.equal(afterRename!.properties["name"], "Applications");
+    assert.equal((await ada("knowledge/use", { ref_id: apps!.ref_id, name: "Applications" })).result.status, "unchanged");
+    // Duplicate name fails without overwriting the Concept.
+    const dup = await b.nodes.write({ type: "Concept", data: { name: "Existing Concept" } });
+    assert.match((await ada("knowledge/use", { ref_id: apps!.ref_id, name: "Existing Concept" })).error!, /already exists/i);
+    assert.equal((await b.reader.getNode(apps!.ref_id))!.name, "Applications");
+    assert.equal((await b.reader.getNode(dup.ref_id))!.name, "Existing Concept");
+    // Rename back to keep later assertions clean.
+    assert.equal((await ada("knowledge/use", { ref_id: apps!.ref_id, name: "Apps" })).result.status, "Success");
+
     // What the dream learned: granted, and an admin's alone (its lessons quote what people said); a member's page
     // is refused before anything is read, and sees no button. With no claims layer there is no dream to read.
     assert.equal(cyclesUnavailable((await mo(CYCLES_STEP, {})).error!), null);
