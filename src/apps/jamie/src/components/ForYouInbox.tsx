@@ -2,17 +2,21 @@
 // with a smooth "Show N more / Show less" toggle. Clicking any row opens the
 // split-pane triage panel (ForYouTriagePanel) on the right.
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { AppWindow, Check, ChevronDown, ChevronRight, ChevronUp, FileText, Film, GitPullRequest, Globe, HelpCircle, Image as ImageIcon, ShieldCheck, Table2, Video } from "lucide-react";
 import { useHost } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { FOR_YOU_INITIAL_CAP, buildForYouItems, candidateInboxPrs, forYouRowTag, nextTriageSelection, type DeliverableVisualKind, type ForYouItem } from "../lib/inbox";
-import type { ConversationListItem } from "../lib/types";
+import { FOR_YOU_INITIAL_CAP, buildForYouItems, candidateInboxPrs, forYouRowTag, nextTriageSelection, pruneSuppressed, type DeliverableVisualKind, type ForYouItem } from "../lib/inbox";
+import { prKey } from "../lib/pr";
+import type { ConversationListItem, ConversationPr } from "../lib/types";
 import { useNow, usePendingProposals } from "../hooks";
-import { usePullRequestStatuses } from "./PullRequestCard";
+import { useViewer } from "../viewer";
+import { prQueryKey, usePullRequestStatuses } from "./PullRequestCard";
 
 const DONE_BEAT_MS = 300;
 const ROW_EXIT_MS = 300;
 const SECTION_EXIT_MS = 400;
+const SUPPRESS_MAX_MS = 10_000;
 const TOAST_MS = 3200;
 
 interface SettledEntry {
@@ -28,18 +32,20 @@ export interface ForYouRow {
 
 export function useForYouState({ conversations, enabled }: { conversations: readonly ConversationListItem[]; enabled: boolean }) {
   const host = useHost();
+  const qc = useQueryClient();
+  const viewer = useViewer();
   const now = useNow();
   const proposals = usePendingProposals(enabled);
-  const candidatePrs = useMemo(() => (enabled ? candidateInboxPrs(conversations) : []), [conversations, enabled]);
+  const candidatePrs = useMemo(() => (enabled ? candidateInboxPrs(conversations, viewer) : []), [conversations, viewer, enabled]);
   const prStatuses = usePullRequestStatuses(candidatePrs);
 
   const liveItems = useMemo(
-    () => (enabled ? buildForYouItems({ proposals: proposals.data?.proposals, conversations, prStatuses, now, timeZone: host.timeZone }) : []),
-    [enabled, proposals.data?.proposals, conversations, prStatuses, now, host.timeZone],
+    () => (enabled ? buildForYouItems({ proposals: proposals.data?.proposals, conversations, prStatuses, viewer, now, timeZone: host.timeZone }) : []),
+    [enabled, proposals.data?.proposals, conversations, prStatuses, viewer, now, host.timeZone],
   );
 
   const [settled, setSettled] = useState<Record<string, SettledEntry>>({});
-  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const [suppressed, setSuppressed] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedAll, setExpandedAll] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [switching, setSwitching] = useState(false);
@@ -47,6 +53,47 @@ export function useForYouState({ conversations, enabled }: { conversations: read
   const lastSelectedRef = useRef<ForYouItem | null>(null);
   const timers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const enabledRef = useRef(enabled);
+  enabledRef.current = enabled;
+
+  // Server-backed IDs currently still present. While `enabled`, this is
+  // `liveItems`; while viewing a chat (`!enabled`), `conversations` still polls
+  // so we still clear temporary suppression once a PR's job starts running or a
+  // chat resolves, letting it reappear cleanly when the user returns to New chat.
+  const presentIds = useMemo<ReadonlySet<string>>(() => {
+    if (enabled) return new Set(liveItems.map((it) => it.id));
+    const ids = new Set(buildForYouItems({ conversations, viewer, now, timeZone: host.timeZone }).map((it) => it.id));
+    for (const p of candidateInboxPrs(conversations, viewer)) ids.add(`pr:${prKey(p)}`);
+    return ids;
+  }, [enabled, liveItems, conversations, viewer, now, host.timeZone]);
+  const presentIdsRef = useRef(presentIds);
+  presentIdsRef.current = presentIds;
+
+  useEffect(() => {
+    if (suppressed.size === 0) return;
+    setSuppressed((prev) => {
+      if (enabled) return pruneSuppressed(prev, presentIds);
+      const keep = new Set(presentIds);
+      for (const id of prev) if (id.startsWith("approval:")) keep.add(id);
+      return pruneSuppressed(prev, keep);
+    });
+  }, [enabled, presentIds, suppressed.size]);
+
+  // Refresh a job's PR statuses as soon as it stops running so a reappearing PR
+  // picks up its new commit/checks without waiting for React Query's staleTime.
+  const runningJobsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const nowRunning = new Set<string>();
+    const finishedPrs: ConversationPr[] = [];
+    for (const c of conversations) {
+      for (const j of c.jobs ?? []) {
+        if (j.running) nowRunning.add(j.job);
+        else if (runningJobsRef.current.has(j.job) && j.prs?.length) finishedPrs.push(...j.prs);
+      }
+    }
+    runningJobsRef.current = nowRunning;
+    for (const p of finishedPrs) void qc.invalidateQueries({ queryKey: prQueryKey(p) });
+  }, [conversations, qc]);
 
   const schedule = useCallback((fn: () => void, ms: number) => {
     const t = setTimeout(() => {
@@ -75,12 +122,12 @@ export function useForYouState({ conversations, enabled }: { conversations: read
   }, []);
 
   const allRows = useMemo<ForYouRow[]>(() => {
-    const merged: ForYouRow[] = liveItems.filter((it) => !dismissed.has(it.id) && !settled[it.id]).map((item) => ({ item }));
+    const merged: ForYouRow[] = liveItems.filter((it) => !suppressed.has(it.id) && !settled[it.id]).map((item) => ({ item }));
     for (const s of Object.values(settled).sort((a, b) => a.orderIndex - b.orderIndex)) {
       merged.splice(Math.max(0, Math.min(s.orderIndex, merged.length)), 0, { item: s.item, settled: s });
     }
     return merged;
-  }, [liveItems, dismissed, settled]);
+  }, [liveItems, suppressed, settled]);
 
   const pendingRows = useMemo(() => allRows.filter((r) => !r.settled), [allRows]);
   const sectionCollapsing = allRows.length > 0 && allRows.every((r) => r.settled?.phase === "exiting");
@@ -139,11 +186,23 @@ export function useForYouState({ conversations, enabled }: { conversations: read
       schedule(() => {
         const closingAll = rowsRef.current.every((r) => r.item.id === item.id || r.settled?.phase === "exiting");
         setSettled((prev) => (prev[item.id] ? { ...prev, [item.id]: { ...prev[item.id]!, phase: "exiting" } } : prev));
-        if (nextId) selectItem(nextId);
-        else closeTriage();
+        if (enabledRef.current) {
+          if (nextId) selectItem(nextId);
+          else closeTriage();
+        }
 
         schedule(() => {
-          setDismissed((prev) => new Set(prev).add(item.id));
+          if (presentIdsRef.current.has(item.id) || (!enabledRef.current && item.kind === "approval")) {
+            setSuppressed((prev) => (prev.has(item.id) ? prev : new Set(prev).add(item.id)));
+            schedule(() => {
+              setSuppressed((prev) => {
+                if (!prev.has(item.id)) return prev;
+                const next = new Set(prev);
+                next.delete(item.id);
+                return next;
+              });
+            }, SUPPRESS_MAX_MS);
+          }
           setSettled((prev) => {
             if (!prev[item.id]) return prev;
             const next = { ...prev };

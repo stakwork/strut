@@ -27,18 +27,18 @@ import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLocked, effortLockedTooltip, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
-import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
+import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
-import { canFix, canMerge, checksLine, fixLabel, fixPrompt, isPermanentPrError, prExternalLabel, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
+import { canFix, canMerge, checksLine, fixLabel, fixPrompt, isPermanentPrError, prExternalLabel, prFixState, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
 import { acceptLook, conceptGraphConfig, conceptProposalTarget, isUnifiedDiffText, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
 import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
 import { GAP_HEADER_MS, actorDisplayName, calendarDaysBetween, formatClockTime, formatDayDivider, formatDuration, formatExactDate, formatExactDateTime, hasUserMessage, isTurnVisible, localDayKey, relativeTime, relativeTimeLong, senderLabel, turnMarkers } from "./jamie/src/lib/time.js";
-import { FOR_YOU_INITIAL_CAP, NEW_CHAT_PLACEHOLDER, buildForYouItems, candidateInboxPrs, deliverableVisualKind, firstNameOf, greetingLine, greetingParts, nextTriageSelection, prRowDetail, timeOfDayGreeting } from "./jamie/src/lib/inbox.js";
+import { FOR_YOU_INITIAL_CAP, NEW_CHAT_PLACEHOLDER, buildForYouItems, candidateInboxPrs, deliverableVisualKind, firstNameOf, greetingLine, greetingParts, nextTriageSelection, prRowDetail, pruneSuppressed, timeOfDayGreeting } from "./jamie/src/lib/inbox.js";
 
 /**
  * `strut/jamie` (plans/jamie-app.md §5): the person's assistant as a
@@ -1857,6 +1857,248 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(items[2]?.kind === "pr" ? items[2].mergeable : false, true);
     // Plain recent chats and read prototypes never appear
     assert.deepEqual(buildForYouItems({ proposals: [], conversations: [conversations[0]!, conversations[2]!], now, timeZone: "UTC" }), []);
+  });
+
+  it("For you inbox: hides PRs/items while backing job or conversation is running, clears temporary suppression when server reflects it, and lets PR reappear when done", () => {
+    const now = Date.parse("2026-12-18T10:00:00.000Z");
+    const prUrl = "https://github.com/stakwork/strut/pull/1420";
+    const prRef = { url: prUrl, repo: "stakwork/strut", number: 1420, title: "Fix conflicts" };
+    const openStatus = {
+      url: prUrl,
+      repo: "stakwork/strut",
+      number: 1420,
+      title: "Fix conflicts",
+      state: "open" as const,
+      head: "fix/conflicts",
+      base: "main",
+      headSha: "sha1",
+      mergeable: false,
+      checks: [],
+      counts: { passed: 0, failed: 0, running: 0, skipped: 0, total: 0 },
+    };
+    const prStatuses = new Map([[prUrl, openStatus]]);
+
+    // 1. Before clicking Fix: job is idle, PR appears in both candidateInboxPrs and buildForYouItems
+    const idleConv = {
+      id: "tom/pr-fix",
+      title: "Fix PR",
+      createdAt: "2026-12-18T09:00:00.000Z",
+      updatedAt: "2026-12-18T09:50:00.000Z",
+      turns: 2,
+      unread: false,
+      jobs: [{ job: "j-fix", prs: [prRef] }],
+    };
+    assert.deepEqual(candidateInboxPrs([idleConv], "tom").map((p) => p.number), [1420]);
+    const beforeFix = buildForYouItems({ conversations: [idleConv], prStatuses, viewer: "tom", now, timeZone: "UTC" });
+    assert.deepEqual(beforeFix.map((i) => i.id), [`pr:${prUrl}`]);
+
+    // 2. Right after clicking Fix (before conversation/list polls j.running: true):
+    // local suppression keeps the item hidden while it is still in liveItems (no flicker)
+    const suppressedAfterClick = new Set([`pr:${prUrl}`]);
+    const stillSuppressed = pruneSuppressed(suppressedAfterClick, new Set(beforeFix.map((i) => i.id)));
+    assert.equal(stillSuppressed, suppressedAfterClick, "keeps suppression while server has not reflected running state yet");
+    assert.equal(beforeFix.filter((i) => !stillSuppressed.has(i.id)).length, 0);
+
+    // 3. Server polls j.running: true: PR disappears from candidateInboxPrs & buildForYouItems,
+    // and temporary local suppression clears automatically.
+    const runningJobConv = {
+      ...idleConv,
+      jobs: [{ job: "j-fix", running: true as const, prs: [prRef] }],
+    };
+    assert.deepEqual(candidateInboxPrs([runningJobConv], "tom"), []);
+    const whileJobRuns = buildForYouItems({ conversations: [runningJobConv], prStatuses, viewer: "tom", now, timeZone: "UTC" });
+    assert.deepEqual(whileJobRuns, []);
+    const cleared = pruneSuppressed(stillSuppressed, new Set(whileJobRuns.map((i) => i.id)));
+    assert.equal(cleared.size, 0, "clears local suppression once item leaves liveItems");
+
+    // 4. Also hidden while the backing conversation itself is running (e.g. wake turn)
+    const runningConv = { ...idleConv, running: true as const };
+    assert.deepEqual(candidateInboxPrs([runningConv], "tom"), []);
+    assert.deepEqual(buildForYouItems({ conversations: [runningConv], prStatuses, viewer: "tom", now, timeZone: "UTC" }), []);
+
+    // 5. Running job also hides its own deliverable/question
+    const runningDeliverableConv = {
+      id: "tom/deliv",
+      title: "Revise page",
+      createdAt: "2026-12-18T09:00:00.000Z",
+      updatedAt: "2026-12-18T09:51:00.000Z",
+      turns: 2,
+      unread: true,
+      jobs: [{ job: "j-deliv", running: true as const }],
+      deliverable: { id: "d-run", kind: "html", title: "Draft page", url: "/jobs/j-deliv/files/index.html", job: "j-deliv", path: "index.html", at: "2026-12-18T09:50:00.000Z" },
+      asking: { text: "Looks good?", at: "2026-12-18T09:50:00.000Z", job: "j-deliv" },
+    };
+    assert.deepEqual(buildForYouItems({ conversations: [runningDeliverableConv], viewer: "tom", now, timeZone: "UTC" }), []);
+
+    // 6. Fix finishes (j.running flips back off): PR reappears cleanly without needing reload
+    const afterFix = buildForYouItems({ conversations: [idleConv], prStatuses, viewer: "tom", now, timeZone: "UTC" });
+    assert.deepEqual(afterFix.filter((i) => !cleared.has(i.id)).map((i) => i.id), [`pr:${prUrl}`]);
+  });
+
+  it("For you inbox: never flashes unloaded, merged, or closed PRs — only shows confirmed live open or draft PRs", () => {
+    const now = Date.parse("2026-12-18T10:00:00.000Z");
+    const openUrl = "https://github.com/stakwork/strut/pull/1401";
+    const draftUrl = "https://github.com/stakwork/strut/pull/1402";
+    const mergedUrl = "https://github.com/stakwork/strut/pull/1403";
+    const closedUrl = "https://github.com/stakwork/strut/pull/1404";
+    const unloadedUrl = "https://github.com/stakwork/strut/pull/1405";
+    const conversations = [
+      {
+        id: "tom/prs",
+        title: "Many PRs",
+        createdAt: "2026-12-18T08:00:00.000Z",
+        updatedAt: "2026-12-18T09:55:00.000Z",
+        turns: 2,
+        unread: false,
+        jobs: [
+          {
+            job: "j1",
+            prs: [
+              // conversation/list does not carry live GitHub state (or may carry stale "open")
+              { url: openUrl, repo: "stakwork/strut", number: 1401, title: "Confirmed open" },
+              { url: draftUrl, repo: "stakwork/strut", number: 1402, title: "Confirmed draft" },
+              { url: mergedUrl, repo: "stakwork/strut", number: 1403, title: "Already merged on GitHub" },
+              { url: closedUrl, repo: "stakwork/strut", number: 1404, title: "Closed on GitHub" },
+              { url: unloadedUrl, repo: "stakwork/strut", number: 1405, title: "Still loading status", state: "open" },
+            ],
+          },
+        ],
+      },
+    ];
+
+    // Before live statuses arrive, candidateInboxPrs lists them to fetch, but buildForYouItems shows 0 PRs (no 22 -> 4 flash)
+    assert.deepEqual(candidateInboxPrs(conversations).map((p) => p.number), [1401, 1402, 1403, 1404, 1405]);
+    assert.deepEqual(buildForYouItems({ conversations, prStatuses: new Map(), now, timeZone: "UTC" }), []);
+    assert.deepEqual(buildForYouItems({ conversations, now, timeZone: "UTC" }), []);
+
+    // Once live statuses arrive, only confirmed open & draft PRs appear; merged, closed, and still-undefined stay hidden
+    const mkStatus = (url: string, number: number, title: string, state: "open" | "draft" | "merged" | "closed") => ({
+      url,
+      repo: "stakwork/strut",
+      number,
+      title,
+      state,
+      head: `b-${number}`,
+      base: "main",
+      headSha: `sha-${number}`,
+      mergeable: true,
+      checks: [],
+      counts: { passed: 0, failed: 0, running: 0, skipped: 0, total: 0 },
+    });
+    const prStatuses = new Map([
+      [openUrl, mkStatus(openUrl, 1401, "Confirmed open", "open")],
+      [draftUrl, mkStatus(draftUrl, 1402, "Confirmed draft", "draft")],
+      [mergedUrl, mkStatus(mergedUrl, 1403, "Already merged on GitHub", "merged")],
+      [closedUrl, mkStatus(closedUrl, 1404, "Closed on GitHub", "closed")],
+      [unloadedUrl, undefined],
+    ]);
+    const items = buildForYouItems({ conversations, prStatuses, now, timeZone: "UTC" });
+    assert.deepEqual(
+      items.map((i) => (i.kind === "pr" ? [i.pr.number, i.status?.state] : [])),
+      [
+        [1401, "open"],
+        [1402, "draft"],
+      ],
+    );
+  });
+
+  it("For you inbox: excludes shared chats started by another actor (even after opening), while keeping viewer's own and solo/local chats", () => {
+    const now = Date.parse("2026-12-18T10:00:00.000Z");
+    const evanPrUrl = "https://github.com/stakwork/strut/pull/1501";
+    const tomPrUrl = "https://github.com/stakwork/strut/pull/1502";
+    const soloPrUrl = "https://github.com/stakwork/strut/pull/1503";
+    const mkOpen = (url: string, number: number, title: string) => ({
+      url,
+      repo: "stakwork/strut",
+      number,
+      title,
+      state: "open" as const,
+      head: `b-${number}`,
+      base: "main",
+      headSha: `sha-${number}`,
+      mergeable: true,
+      checks: [],
+      counts: { passed: 0, failed: 0, running: 0, skipped: 0, total: 0 },
+    });
+    const conversations = [
+      // Opened shared chat started by Evan (c.team is gone because Tom opened it once)
+      {
+        id: "evanfeenstra-abc123/27d9264e98df",
+        title: "Evan's shared chat",
+        startedBy: "evanfeenstra-abc123",
+        shared: true as const,
+        createdAt: "2026-12-18T08:00:00.000Z",
+        updatedAt: "2026-12-18T09:58:00.000Z",
+        turns: 3,
+        unread: true,
+        asking: { text: "Evan's paused question?", at: "2026-12-18T09:58:00.000Z", job: "j-evan" },
+        deliverable: { id: "d-evan", kind: "html", title: "Evan's mockup", url: "/jobs/j-evan/files/index.html", job: "j-evan", path: "index.html", at: "2026-12-18T09:57:00.000Z" },
+        jobs: [{ job: "j-evan", prs: [{ url: evanPrUrl, repo: "stakwork/strut", number: 1501, title: "Evan PR" }] }],
+      },
+      // Viewer's own chat (startedBy === viewer), even if shared
+      {
+        id: "tomsmith-111/aaaa1111bbbb",
+        title: "Tom's chat",
+        startedBy: "tomsmith-111",
+        shared: true as const,
+        createdAt: "2026-12-18T08:00:00.000Z",
+        updatedAt: "2026-12-18T09:55:00.000Z",
+        turns: 2,
+        unread: true,
+        asking: { text: "Tom's question?", at: "2026-12-18T09:55:00.000Z" },
+        jobs: [{ job: "j-tom", prs: [{ url: tomPrUrl, repo: "stakwork/strut", number: 1502, title: "Tom PR" }] }],
+      },
+      // Solo/local chat where startedBy is absent
+      {
+        id: "local-chat-1",
+        title: "Local solo chat",
+        createdAt: "2026-12-18T08:00:00.000Z",
+        updatedAt: "2026-12-18T09:50:00.000Z",
+        turns: 2,
+        unread: true,
+        deliverable: { id: "d-solo", kind: "html", title: "Solo deliverable", url: "/jobs/j-solo/files/index.html", job: "j-solo", path: "index.html", at: "2026-12-18T09:50:00.000Z" },
+        jobs: [{ job: "j-solo", prs: [{ url: soloPrUrl, repo: "stakwork/strut", number: 1503, title: "Solo PR" }] }],
+      },
+    ];
+    const prStatuses = new Map([
+      [evanPrUrl, mkOpen(evanPrUrl, 1501, "Evan PR")],
+      [tomPrUrl, mkOpen(tomPrUrl, 1502, "Tom PR")],
+      [soloPrUrl, mkOpen(soloPrUrl, 1503, "Solo PR")],
+    ]);
+
+    assert.deepEqual(candidateInboxPrs(conversations, "tomsmith-111").map((p) => p.number), [1502, 1503]);
+    const items = buildForYouItems({ conversations, prStatuses, viewer: "tomsmith-111", now, timeZone: "UTC" });
+    assert.deepEqual(
+      items.map((i) => [i.kind, i.title]),
+      [
+        ["question", "Tom's question?"],
+        ["pr", "Tom PR"],
+        ["deliverable", "Solo deliverable"],
+        ["pr", "Solo PR"],
+      ],
+    );
+    // When viewer is absent (e.g. unauthenticated solo strut), nothing is filtered by startedBy
+    assert.deepEqual(candidateInboxPrs(conversations, undefined).map((p) => p.number), [1501, 1502, 1503]);
+  });
+
+  it("PullRequestCard Fix button state: disabled while backing job is busy or running (even after page refresh)", () => {
+    const conflictsPr = { mergeable: false as const, checks: [] };
+    const failedPr = { mergeable: true as const, checks: [{ name: "ci", status: "failed" as const }] };
+
+    assert.equal(isJobRunning(undefined), false);
+    assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "success" }] }), false);
+    assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "error" }, { workflow: "job", runId: "2", status: "stale" }] }), false);
+    assert.equal(isJobRunning({ busy: "run-123", runs: [{ workflow: "job", runId: "1", status: "success" }] }), true, "busy lock marks job running");
+    assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "running" }] }), true, "running turn marks job running");
+    assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "pending" }] }), true);
+    assert.equal(isJobRunning({ runs: [{ workflow: "job", runId: "1", status: "cancelling" }] }), true);
+
+    assert.deepEqual(prFixState(conflictsPr, {}), { disabled: false, label: "Fix conflicts", title: "Ask the job to fix it" });
+    assert.deepEqual(prFixState(failedPr, {}), { disabled: false, label: "Fix failing checks", title: "Ask the job to fix it" });
+    assert.deepEqual(prFixState(conflictsPr, { jobRunning: true }), { disabled: true, label: "Fixing…", title: "The job is already working on this" });
+    assert.deepEqual(prFixState(conflictsPr, { pending: true }), { disabled: true, label: "Asking…", title: "Asking the job to fix it" });
+    assert.deepEqual(prFixState(conflictsPr, { sent: true }), { disabled: true, label: "Asked the job to fix it", title: "The job has been asked to fix it" });
+    assert.deepEqual(prFixState(conflictsPr, { sent: true, jobRunning: true }), { disabled: true, label: "Fixing…", title: "The job is already working on this" });
   });
 });
 

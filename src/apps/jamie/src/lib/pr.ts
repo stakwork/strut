@@ -204,6 +204,17 @@ export function fixLabel(s: Pick<PrStatus, "mergeable" | "checks">): string {
   return "Fix";
 }
 
+/** Disabled state, label, and tooltip for the Fix button on PullRequestCard. */
+export function prFixState(
+  s: Pick<PrStatus, "mergeable" | "checks">,
+  opts: { pending?: boolean; sent?: boolean; jobRunning?: boolean },
+): { disabled: boolean; label: string; title: string } {
+  if (opts.pending) return { disabled: true, label: "Asking…", title: "Asking the job to fix it" };
+  if (opts.jobRunning) return { disabled: true, label: "Fixing…", title: "The job is already working on this" };
+  if (opts.sent) return { disabled: true, label: "Asked the job to fix it", title: "The job has been asked to fix it" };
+  return { disabled: false, label: fixLabel(s), title: "Ask the job to fix it" };
+}
+
 /** Label for opening a pull request externally in a new tab. */
 export function prExternalLabel(url: string): string {
   try {
