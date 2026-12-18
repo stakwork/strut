@@ -13,6 +13,8 @@ items:
   - id: pair-judge
     title: A judge compares the two deliverables
     after: [jobs-in-tests]
+    state: done
+    job: aed1a787-a2a6-4aab-b5eb-72283fdf327d
   - id: cleanup
     title: Nothing a test made stays behind
     after: [clean-room, jobs-in-tests]
@@ -513,4 +515,44 @@ Go given 2026-12-18.
   a replay whose child job names the original's PR is contaminated and
   gets no verdict. (Job c445632f.)
 
-Next: item 4 (`pair-judge`), then 5 (`cleanup`).
+- **Item 4, `pair-judge`: built** on `feature/job-evals`. src/pair-judge.ts
+  (`createPairJudge`, `trials.pairs`). When a test's replay ends (a test
+  from cases made from jobs: `batch.test` and a replay), trials takes a
+  screenshot of each app its deliverable names (`kind: "app"`, `app`;
+  `deliveredOf` now keeps `app`) as the replay's person, through `app/look`,
+  into `trials/shots/<sample>/`, and reads what it spent (its top-level
+  runs' `totals.cost`, first start to last end). It records the replay
+  after the leak check: a contaminated one is recorded as such and never
+  shown to the judge; a clean one right after its `verifyRun(…, { sampled:
+  true })`. Each case's k-th replay on a side pairs with the k-th on the
+  other (k counted in the test's file, so a base side topped up in a later
+  batch still pairs in order). When a pair's second replay lands, the
+  verifier's `judgePair` runs the new system workflow `judge-pair` twice:
+  the request and both deliverables as X and Y in a coin's order, then
+  swapped. Its one tool is `context/work-file`, over a work whose folders
+  are the pair's, labelled `X.job`, `X.shots`, `Y.job`, `Y.shots`: the same
+  capability, two works in it. Two answers that disagree are `same`.
+  Verdicts and replays are kept in `trials/pairs/<test>.json`, written one
+  change at a time per test. `TestView.pairs` gives the Knowledge app a row
+  per case: the request, won/lost/same and the sign test `p`, each side's
+  median time and cost, and each pair's two deliverables and the judge's
+  two reasons. The per-claim compare is unchanged beside it.
+  Tested in src/pair-judge.test.ts with a stand-in judge: each judged pair
+  asked twice with X and Y swapped, a judge that always picks the first
+  place counted as `same`, a contaminated pair never asked, wins, losses,
+  ties, `p` and the medians per case and overall as counted by hand,
+  concurrent replays all recorded, and the two folders read as `X.job/…`
+  and `Y.job/…`. Notes:
+  - The brief named it `knowledge/judge-pair`; it is the system workflow
+    `judge-pair`, run by the verifier, not a step a replay could call.
+  - A side is `base`/`change` as the sample ran (the test's page side at
+    that time). A test used between batches would mix them; item 6 should
+    not use a test mid-run.
+  - The judge's own cost is reported by `judgePair` but not yet added to
+    the verdict; item 6's estimate should count about two judge calls per
+    pair.
+  - The `test-done` wake's summary can read `pairs.summary(test)`; item 6
+    sends it.
+  (Job aed1a787.)
+
+Next: item 5 (`cleanup`): it must also remove `trials/shots/<sample>/`.

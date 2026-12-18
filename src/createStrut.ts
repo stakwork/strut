@@ -9,7 +9,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { serve } from "@hono/node-server";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -121,6 +121,7 @@ import { recordCaused } from "./work.js";
 import { noteSample, notesOf, STAND_IN_ANSWER, STAND_IN_MAX } from "./sample.js";
 import { createReplay, type Replay } from "./replay.js";
 import { caseFromJob } from "./job-case.js";
+import { createPairJudge, pairFolders, renderDeliverable } from "./pair-judge.js";
 import { CLAIMS_OFF, type ClaimsBlock } from "./claims-schemas.js";
 import { PERSON, claimsRoutes } from "./claims-routes.js";
 import { automationsRoutes } from "./automations-routes.js";
@@ -3251,6 +3252,28 @@ export async function createStrut<TServices = unknown>(
       },
       budget: async (job) => (services as { jobs?: Pick<JobsCapability, "budget"> }).jobs?.budget?.(job),
       replay,
+      // A test's replays judged in pairs (src/pair-judge.ts), by the verifier's judge.
+      pairs: createPairJudge({
+        dataDir,
+        judge: async (ask, o) =>
+          verifier.judgePair(
+            { request: ask.request, x: renderDeliverable("X", ask.x), y: renderDeliverable("Y", ask.y), folders: pairFolders(ask.x, ask.y) },
+            { ...(o.budgetJob ? { budgetJob: o.budgetJob } : {}), ...(o.principal ? { principal: o.principal } : {}) },
+          ),
+      }),
+      // An app a replay delivered, looked at as its person sees it, before the replay is cleared.
+      screenshot: async ({ app, actor, principal, dir }) => {
+        const looked = await runSingleStep("app/look", registry, services, { config: { name: app }, actor, ...(principal ? { principal } : {}) });
+        if (looked.status !== "success") throw new Error(looked.error?.message ?? "the look did not finish");
+        const out = looked.output as { dir: string; path: string; rendered: boolean; hostError?: string; stopped?: { message: string } };
+        const why = shotProblem(out as Parameters<typeof shotProblem>[0]);
+        if (why) throw new Error(why);
+        const name = `${app.replace(/[^A-Za-z0-9._-]/g, "_")}.png`;
+        await mkdir(dir, { recursive: true });
+        await copyFile(join(out.dir, out.path), join(dir, name));
+        if (looked.runId && out.dir.endsWith(looked.runId)) await rm(out.dir, { recursive: true, force: true });
+        return name;
+      },
       // A past job as a case: its conversation's first turn, read as an admin reads it.
       caseFromJob: (job) =>
         caseFromJob(

@@ -57,7 +57,7 @@ export interface ReplayDeliverable {
   /** The last job the replay started, when it started one. */
   job?: string;
   /** What that job's last turn declared it delivered. */
-  artifacts: Array<{ title?: string; kind?: string; path?: string; url?: string; peer?: string }>;
+  artifacts: Array<{ title?: string; kind?: string; path?: string; url?: string; peer?: string; app?: string }>;
   /** What that job pushed and the pull requests it opened, held. */
   held: HeldRecord[];
   /** The stand-in's answers and the proposals it declined. */

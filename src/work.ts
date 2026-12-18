@@ -237,7 +237,7 @@ export interface WorkRun {
   /** Where its files are: a label of `Work.files`. */
   files?: string;
   /** What its output declared it delivered (`artifacts`). */
-  delivered?: Array<{ title?: string; kind?: string; path?: string; url?: string; peer?: string }>;
+  delivered?: Array<{ title?: string; kind?: string; path?: string; url?: string; peer?: string; app?: string }>;
 }
 
 export interface Work {
@@ -281,7 +281,7 @@ export function deliveredOf(output: unknown): WorkRun["delivered"] {
     .filter((a): a is Record<string, unknown> => !!a && typeof a === "object")
     .slice(0, 50)
     .map((a) => {
-      const e = { title: str(a["title"]), kind: str(a["kind"]), path: str(a["path"]), url: str(a["url"]), peer: str(a["peer"]) };
+      const e = { title: str(a["title"]), kind: str(a["kind"]), path: str(a["path"]), url: str(a["url"]), peer: str(a["peer"]), app: str(a["app"]) };
       return Object.fromEntries(Object.entries(e).filter(([, v]) => v !== undefined)) as NonNullable<WorkRun["delivered"]>[number];
     });
   return out.length ? out : undefined;

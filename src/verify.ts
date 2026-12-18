@@ -98,6 +98,7 @@ import { budgetSpentMessage, jobRoot, type JobsCapability } from "./jobs.js";
 import { buildLedger, withoutSealed, type Ledger, type LedgerClaim } from "./ledger.js";
 import { runRef } from "./graph/projector.js";
 import { PREVIEW_MAX_CHARS } from "./graph/strut-schemas.js";
+import { PAIR_JUDGE_WORKFLOW } from "./pair-judge.js";
 import { RUN_STEP_FLOW, persistRunUnder, runSingleStep, type RunStepResult } from "./run-step.js";
 import { RunLogUnreadableError, checkRunKey, generateRunId, localRuns, stepRunKey, stepTypeOfRunKey, type RunStore } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
@@ -1619,6 +1620,40 @@ export function createVerifier(deps: VerifierDeps) {
   }
 
   /**
+   * Ask the pair judge once (plans/job-evals.md item 4, src/pair-judge.ts):
+   * the `judge-pair` workflow over two replays' deliverables, X and Y, with
+   * the pair's folders on its bag (`ctx.services.work`, `pairWork`), so its
+   * one tool reads them and nothing else. The other half of the sampled
+   * door: a test's sampler calls it after the leak check, for a pair whose
+   * replays both came through it, as it calls `verifyRun(…, { sampled })`.
+   * Spends the test's budget; refused once that is spent.
+   */
+  async function judgePair(
+    ask: { request: string; x: string; y: string; folders: Record<string, string> },
+    o: { budgetJob?: string; principal?: string } = {},
+  ): Promise<{ better: "X" | "Y" | "same"; reason: string; costUsd: number }> {
+    if (o.budgetJob) {
+      const b = await deps.jobs?.budget?.(o.budgetJob).catch(() => undefined);
+      if (b && b.leftUsd <= 0) throw new Error(budgetSpentMessage(o.budgetJob, b));
+    }
+    const work = { root: { workflow: PAIR_JUDGE_WORKFLOW, runId: "pair" }, runs: [], concepts: [], files: ask.folders };
+    const run = await runSingleStep("subflow", await deps.getRegistry(), { ...(deps.services() as object), work: workCapability(work) }, {
+      config: { workflow: PAIR_JUDGE_WORKFLOW, input: { request: ask.request, x: ask.x, y: ask.y } },
+      literalConfig: true,
+      workspace,
+      origin: "verify",
+      ...(o.budgetJob ? { budgetJob: o.budgetJob } : {}),
+      ...(o.principal ? { principal: o.principal } : {}),
+    });
+    if (run.status !== "success") throw new Error(`the pair judge did not answer: ${run.error?.message ?? run.status}`);
+    const out = (run.output ?? {}) as { better?: unknown; reason?: unknown; object?: { better?: unknown; reason?: unknown } };
+    const v = out.object ?? out;
+    const better = v.better === "X" || v.better === "Y" || v.better === "same" ? v.better : null;
+    if (!better) throw new Error("the pair judge answered no { better, reason }");
+    return { better, reason: typeof v.reason === "string" ? v.reason : "", costUsd: reportedCost(run.events) };
+  }
+
+  /**
    * Verify a JOB now (plans/job-claims.md §5): an explicit pass over the job
    * subject alone, with `runId` as the version when given — the agent's own
    * run, from `meta/verify-job` mid-turn; a run still in flight is accepted,
@@ -2104,7 +2139,7 @@ export function createVerifier(deps: VerifierDeps) {
   /** The contract of what a launch can execute, every runnable check `pending`. */
   const pendingLedger = (subjects: readonly SubjectRef[]): Promise<Ledger> => buildLedger(reader, subjects, { pending: true });
 
-  return { reader, verifyRun, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, verifyNode, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
+  return { reader, verifyRun, judgePair, verifyJob, jobLedger, verifyApp, appLedger, recordNodePlay, verifyNode, nodeLedger, verifyPublish, addEvidence, schedule, close, ledger, pendingLedger, costOf };
 }
 
 /** `step:<type>` for a step subject's kept runs; the workflow name otherwise. */

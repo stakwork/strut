@@ -17,8 +17,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { useChecks } from "../lib/read";
 import {
-  allSamples, askOf, capped, caseFor, caseLabel, countedOn, drawnOf, firstTimeWords, heldOf, messageOf, outcomeOf, pastJobLabel, pastJobsOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor,
-  type Check, type ChecksView, type PageTest, type PastJob, type Sample,
+  allSamples, askOf, capped, caseFor, caseLabel, costWords, countedOn, durationWords, medianWords, drawnOf, firstTimeWords, heldOf, messageOf, outcomeOf, pastJobLabel, pastJobsOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor,
+  type Check, type ChecksView, type PageTest, type PairsView, type Deliverable, type PastJob, type Sample,
 } from "../lib/checks";
 import { CLAIM_STATUS, byStatus, claimsUnavailable, evidenceLine } from "../lib/learning";
 import { SectionLabel } from "./bits";
@@ -293,7 +293,74 @@ function CheckCard({ check, view, acts }: { check: Check; view: ChecksView; acts
         )}
       </ul>
       {acts.picked?.at.startsWith(at) && <SamplePanel sample={acts.picked.sample} admin={acts.admin} />}
+      {test.pairs && <PairRows pairs={test.pairs} />}
     </li>
+  );
+}
+
+/** What one deliverable came to, in a few lines. */
+function DeliverableLines({ d }: { d: Deliverable }) {
+  return (
+    <div className="space-y-0.5 text-xs">
+      {d.artifacts.map((a, i) => (
+        <p key={i} className="truncate">
+          {a.title ?? a.path ?? a.url ?? a.app ?? "Untitled"}
+          {a.kind && <span className="text-muted-foreground"> · {a.kind}</span>}
+        </p>
+      ))}
+      {d.held.map((h, i) => (
+        <p key={`h${i}`} className="truncate">
+          {h.kind === "pull-request" ? `Pull request: ${h.title ?? h.branch ?? ""}` : `Push to ${h.branch ?? "a branch"}`}
+        </p>
+      ))}
+      {!d.artifacts.length && !d.held.length && <p className="line-clamp-3 text-muted-foreground">{d.text || "Nothing delivered"}</p>}
+    </div>
+  );
+}
+
+/** A test of past jobs: a row per case, each pair's deliverables and the judge's reasons. */
+function PairRows({ pairs }: { pairs: PairsView }) {
+  const words = (t: PairsView["overall"]) => [`won ${t.wins}`, `lost ${t.losses}`, `same ${t.same}`, ...(t.p !== undefined ? [`p ${t.p < 0.001 ? "< 0.001" : t.p.toFixed(3)}`] : [])].join(" · ");
+  return (
+    <div className="space-y-2 border-t pt-2" data-testid="test-pairs">
+      <p className="text-xs">
+        <span className="font-medium">After, against before:</span> <span className="tabular-nums">{words(pairs.overall)}</span>
+        {pairs.waiting > 0 && <span className="text-muted-foreground"> · {pairs.waiting} waiting</span>}
+      </p>
+      <ul className="space-y-2">
+        {pairs.cases.map((c) => (
+          <li key={c.case} className="rounded border p-2" data-testid="test-pair-case">
+            <p className="line-clamp-2 text-xs">{c.request ?? c.case}</p>
+            <p className="text-xs tabular-nums text-muted-foreground">
+              {words(c.tally)} · before {medianWords(c.tally, "base")} · after {medianWords(c.tally, "change")}
+            </p>
+            {c.pairs.map((p) => (
+              <details key={p.pair} className="mt-1">
+                <summary className="cursor-pointer text-xs">
+                  Pair {p.pair + 1}: {p.contaminated ? "not judged" : p.better === "change" ? "after is better" : p.better === "base" ? "before is better" : "same"}
+                </summary>
+                <div className="mt-1 grid grid-cols-2 gap-2">
+                  {(["base", "change"] as const).map((side) => (
+                    <div key={side} className="space-y-1">
+                      <p className="text-[11px] font-medium text-muted-foreground">
+                        {side === "base" ? "Before" : "After"} · <span className="tabular-nums">{durationWords(p.ms[side])} · {costWords(p.cost[side])}</span>
+                      </p>
+                      <DeliverableLines d={p.deliverables[side]} />
+                    </div>
+                  ))}
+                </div>
+                {!p.contaminated &&
+                  p.reasons.filter(Boolean).map((r, i) => (
+                    <p key={i} className="mt-1 text-xs text-muted-foreground">
+                      {r}
+                    </p>
+                  ))}
+              </details>
+            ))}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

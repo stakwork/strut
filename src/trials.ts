@@ -47,6 +47,7 @@ import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
 import type { RunResult, RunTrial, SampleScope, StepContext } from "./core.js";
 import { leaksIn } from "./sample.js";
 import type { Replay } from "./replay.js";
+import { requestText, spentOf, type PairJudge, type PairsView } from "./pair-judge.js";
 import { bootEnv } from "./env.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef } from "./graph/claims.js";
@@ -152,6 +153,8 @@ export interface TestView {
   page: TestSide;
   /** The other wording (or changed tree). */
   change: TestSide;
+  /** A test of cases made from past jobs: its replays judged in pairs, a row per case (src/pair-judge.ts). */
+  pairs?: PairsView;
   /** One of the two is live now (or chained off unmodified main), so it can be run again and the other used. */
   live: boolean;
   /** Which side is the wording the test tried, the other being what it was
@@ -309,6 +312,10 @@ export interface TrialsDeps {
   verifier: { verifyRun(key: string, runId: string, opts?: { sampled?: boolean }): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
   /** A test's REPLAY end to end (src/replay.ts): a sample with a `sample` scope runs through it. */
   replay?: Replay;
+  /** A test's replays judged in pairs (src/pair-judge.ts): each one recorded when it ends, each pair judged. */
+  pairs?: PairJudge;
+  /** A screenshot of an app a replay delivered, as the replay's person sees it, written into `dir`: the file's name there. */
+  screenshot?(o: { app: string; actor: string; principal?: string; dir: string }): Promise<string | undefined>;
   /** A past job as a case (src/job-case.ts): `setCases { fromJob }`. */
   caseFromJob?(job: string): Promise<Case | { error: string }>;
   /** `getRunEvents`: a replay's log, for the leak check (src/sample.ts). */
@@ -938,6 +945,24 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** The deliverables' bytes each batch's samples kept (`sampleRun`). */
   const retained = new Map<string, number>();
 
+  /** Where a replay's app screenshots are kept: beside its notes, until the test is cleared. */
+  const shotsDir = (sample: string) => join(deps.dataDir, "trials", "shots", encodeURIComponent(sample));
+  /** A screenshot of each app a replay delivered, by app name; one that cannot be taken is left out. */
+  const shotsOf = async (artifacts: ReadonlyArray<{ kind?: string; app?: string }>, actor: string, sample: string): Promise<Record<string, string>> => {
+    const apps = [...new Set(artifacts.filter((a) => a.kind === "app" && a.app).map((a) => a.app!))];
+    const out: Record<string, string> = {};
+    if (!apps.length || !deps.screenshot) return out;
+    const dir = shotsDir(sample);
+    for (const app of apps) {
+      const file = await deps.screenshot({ app, actor, dir }).catch((err) => {
+        console.warn(`[trials] ${sample}: no screenshot of the app ${app}: ${errorText(err)}`);
+        return undefined;
+      });
+      if (file) out[app] = file;
+    }
+    return out;
+  };
+
   /** One sample: the case run as a trial (a job's case as a job of its own), judged,
    *  deliverables retained into `artifacts/<runId>/`, then its job closed. */
   const sampleRun = async (batch: Batch, s: Sampled) => {
@@ -1004,6 +1029,30 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           });
       runId = res.runId;
       output = res.output;
+      // A test's replay is judged against the other side's: its apps are
+      // looked at now, before anything clears them, and what it spent is read.
+      const pairing = replayed && scope && batch.test && deps.pairs ? { test: batch.test, scope, replayed } : undefined;
+      const shots = pairing ? await shotsOf(pairing.replayed.deliverable.artifacts, pairing.replayed.person, scope!.sample) : {};
+      const record = pairing
+        ? async (contaminated: boolean) => {
+            const spent = await spentOf(deps.store, pairing.replayed.runs);
+            const job = pairing.replayed.deliverable.job;
+            await deps.pairs!.record({
+              test: pairing.test,
+              case: s.c.id,
+              side: pairing.scope.side,
+              request: requestText(s.c.input),
+              run: pairing.replayed.runId,
+              deliverable: pairing.replayed.deliverable,
+              dirs: { ...(job ? { job: jobRoot(deps.dataDir, job) } : {}), ...(Object.keys(shots).length ? { shots: shotsDir(scope!.sample) } : {}) },
+              shots,
+              ...spent,
+              ...(contaminated ? { contaminated: true } : {}),
+              ...(budgetJob ? { budgetJob } : {}),
+              ...(actors.get(batch.id) ? { principal: actors.get(batch.id)! } : {}),
+            });
+          }
+        : undefined;
       if (res.status !== "success") batch.errors.push(res.error?.message ?? `the run ended ${res.status}`);
       if (replayed && !replayed.done) batch.errors.push(`run ${res.runId}: its work was still going when the replay gave up on it`);
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
@@ -1013,9 +1062,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const leaked = replayed ? replayed.leaks : marks.length && deps.store.getRunEvents ? leaksIn(await deps.store.getRunEvents(s.c.workflow, res.runId), marks) : [];
       if (leaked.length) {
         batch.errors.push(`contaminated: run ${res.runId} named the original job (${leaked.slice(0, 3).join(", ")})`);
+        await record?.(true);
         return;
       }
       const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId, scope ? { sampled: true } : undefined);
+      // Through the same door, after the leak check: the pair this replay completes is judged.
+      await record?.(false);
       // A run that ended well and whose pass observed no such page never opened it: nothing judged it on the page.
       if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => x.kind === "concept" && x.name === batch.concept);
     } catch (err) {
@@ -1193,8 +1245,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           cases: cases.get(c.id) ?? [],
           samples: (byTree ? treeVerdicts.get(c.id)?.get(treeVersion!) : verdicts.get(c.id)?.get(page.version)) ?? [],
         })),
-        tests: tests.map((t) => {
+        tests: await Promise.all(tests.map(async (t) => {
           const multi = isMultiTest(t);
+          const pairs = await deps.pairs?.view(t.id).catch(() => null);
           const o = orientTest(t, page.version, treeVersion);
           return {
             id: t.id,
@@ -1207,8 +1260,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
             change: side(t.sides[o.page === 0 ? 1 : 0], multi),
             live: o.live,
             tried: o.page === 1 ? "page" : "change",
-          };
-        }),
+            ...(pairs ? { pairs } : {}),
+          } satisfies TestView;
+        })),
         running,
         ...(problem ? { problem: problem.line, ...(problem.unopened ? { unopened: problem.unopened } : {}) } : {}),
       };

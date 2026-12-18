@@ -100,6 +100,49 @@ export interface PageTest {
   live: boolean;
   /** The wording the test tried (the other is what it was tried against): `page` once it was used. */
   tried?: Side;
+  /** A test of past jobs: its replays judged in pairs, a row per case. */
+  pairs?: PairsView;
+}
+
+/** A replay's deliverable, as the judge saw it. */
+export interface Deliverable {
+  text?: string;
+  artifacts: Array<{ title?: string; kind?: string; path?: string; url?: string; app?: string }>;
+  held: Array<{ kind: "push" | "pull-request"; branch?: string; title?: string; message?: string }>;
+  notes: Array<{ kind: "asked" | "proposal"; question?: string; title?: string; answer: string }>;
+}
+
+/** The change's tally over some pairs: `base` is the page before, `change` after. */
+export interface PairTally {
+  wins: number;
+  losses: number;
+  same: number;
+  contaminated: number;
+  p?: number;
+  median: { costUsd: { base?: number; change?: number }; ms: { base?: number; change?: number } };
+}
+
+export interface PairVerdict {
+  pair: number;
+  better: "base" | "change" | "same";
+  reasons: [string, string];
+  contaminated?: "base" | "change" | "both";
+  cost: { base: number; change: number };
+  ms: { base: number; change: number };
+  deliverables: { base: Deliverable; change: Deliverable };
+}
+
+export interface PairsView {
+  cases: Array<{ case: string; request?: string; tally: PairTally; pairs: PairVerdict[] }>;
+  overall: PairTally;
+  waiting: number;
+}
+
+/** One side's median time and cost: "14 min · $0.66", or "—". */
+export function medianWords(t: PairTally, side: "base" | "change"): string {
+  const ms = t.median.ms[side];
+  const cost = t.median.costUsd[side];
+  return ms === undefined && cost === undefined ? "—" : [ms !== undefined ? durationWords(ms) : "", cost !== undefined ? costWords(cost) : ""].filter(Boolean).join(" · ");
 }
 
 export interface Batch {
