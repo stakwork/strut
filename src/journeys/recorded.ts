@@ -47,6 +47,10 @@ export class Recorder {
   readonly recorded: string[] = [];
   /** Dollars the real model calls cost (full mode), as each step reported. */
   cost = 0;
+  /** Dollars the apps' model calls cost in this play, real (full mode) or
+   *  as recorded (free mode): what one more person on the journey costs
+   *  (`calls.json`'s `cost`, a scale run's estimate). */
+  appCost = 0;
   private readonly seen = new Map<string, number>();
   private constructor(
     private readonly file: string,
@@ -91,7 +95,10 @@ export class Recorder {
     const key = `${place}#${n}`;
     if (this.mode === "free") {
       const hit = this.recording.calls[key];
-      if (hit) return hit.output;
+      if (hit) {
+        this.appCost += costOf(hit.output);
+        return hit.output;
+      }
       this.missing.push(key);
       throw new Error(`needs_recording: no recorded answer for the model call at ${key} — run this journey once in full mode`);
     }
@@ -101,12 +108,18 @@ export class Recorder {
       services,
       ...(this.access.principal ? { principal: this.access.principal } : {}),
     } as StepContext<unknown>);
-    const spent = (output as { cost?: unknown } | null)?.cost;
-    if (typeof spent === "number") this.cost += spent;
+    this.cost += costOf(output);
+    this.appCost += costOf(output);
     this.recording.calls[key] = { type, output: JSON.parse(JSON.stringify(output ?? null)) };
     this.recorded.push(key);
     return output;
   }
+}
+
+/** A model step's `cost` in its output, dollars; 0 when it says none. */
+function costOf(output: unknown): number {
+  const spent = (output as { cost?: unknown } | null)?.cost;
+  return typeof spent === "number" && Number.isFinite(spent) ? spent : 0;
 }
 
 /** The live secrets narrowed to model keys. */

@@ -265,6 +265,8 @@ import { BrowserService } from "./browser/service.js";
 import { createJourneys, type JourneyClaimsDeps, type JourneysCapability } from "./journeys/runner.js";
 import { sourcePackages } from "./journeys/copy.js";
 import { seedJourneyWorkflows } from "./journeys/seed.js";
+import { seedScaleApp, seedScaleWorkflow } from "./scale/seed.js";
+import { createScale } from "./scale/scale.js";
 import { BROWSER_MCP_SERVER, RunBrowser, browserFromEnv, playwrightOf, registeredBrowserIn } from "./browser/mcp.js";
 import { watchImages } from "./packages/images.js";
 import { seedBrowserWorkflows } from "./browser/seed.js";
@@ -705,6 +707,12 @@ export interface StrutOptions<TServices = unknown> {
   /** The `journeys` workflow strut ships beside `app/journey`
    *  (src/journeys/seed.ts), seeded at boot by content hash. `false` seeds it not. */
   journeyWorkflows?: false;
+  /** Scale runs from this strut, as `STRUT_SCALE=1` (the desktop's
+   *  default; plans/scale-tests.md item 6): the `scale` workflow and its wall,
+   *  `strut/scale`, are seeded at boot by hash, and `app/scale` runs. Off by
+   *  default: a box carries neither, and `app/scale` refuses. A box under
+   *  test needs none of it. */
+  scale?: boolean;
   /** The `private-ask` workflow strut ships beside the privacy/* steps
    *  (src/privacy/seed.ts), seeded at boot by content hash. `false` seeds none. */
   privacyWorkflows?: false;
@@ -1822,6 +1830,8 @@ export async function createStrut<TServices = unknown>(
   const localAgents = opts.localAgents ?? bootEnv()["STRUT_LOCAL_AGENTS"] === "1";
   // One person's strut: nobody else to share a conversation with.
   const solo = opts.solo ?? bootEnv()["STRUT_SOLO"] === "1";
+  // Scale runs start from a person's own machine (the desktop's default).
+  const scaleRuns = opts.scale ?? bootEnv()["STRUT_SCALE"] === "1";
   // Jamie's Connect (linking Peel): off when the host links it in its own
   // settings (`jamieConnect: false`), or where Peel cannot reach this strut
   // to link (`STRUT_JAMIE_CONNECT=0`: the desktop's default, on loopback).
@@ -2734,6 +2744,15 @@ export async function createStrut<TServices = unknown>(
     dataDir,
     modelAccess: { ...(secretsCap ? { secrets: secretsCap } : {}), ...(opts.llmAuth ? { llmAuth: opts.llmAuth } : {}) },
   });
+  // Scale runs (plans/scale-tests.md item 6, src/scale/): `app/scale` loads
+  // a box reached through a peer link, its phones in this server's browser,
+  // and `app/scale-wall` reads a run's wall. Only where scale runs are on.
+  if (scaleRuns) {
+    (services as Record<string, unknown>)["scale"] ??= createScale({
+      browser: () => playwrightOf((services as Record<string, unknown>)["browser"]),
+      dataDir,
+    });
+  }
   /** A package's Workers app, published by its install
    *  (src/apps/workers-app.ts): with no database of its own yet, it takes
    *  strut/workers' database and viewers' state before its migrations run,
@@ -3026,6 +3045,18 @@ export async function createStrut<TServices = unknown>(
   if (opts.journeyWorkflows !== false) {
     const w = await seedJourneyWorkflows(workspace);
     if (w?.changed) console.log(`[journeys] seeded workflow: ${w.name} @ ${w.version}`);
+  }
+
+  // `scale` and its wall, `strut/scale` (src/scale/seed.ts): a scale run.
+  if (scaleRuns) {
+    const w = await seedScaleWorkflow(workspace);
+    if (w?.changed) console.log(`[scale] seeded workflow: ${w.name} @ ${w.version}`);
+    try {
+      const r = await seedScaleApp({ workspace, ...(opts.kit ? { kit: opts.kit } : {}) });
+      if (r?.changed) console.log(`[scale] seeded app: strut/scale @ ${r.version}`);
+    } catch (err) {
+      console.warn(`[scale] could not seed strut/scale:`, err instanceof Error ? err.message : err);
+    }
   }
 
   // `private-ask` (src/privacy/seed.ts), seeded like the browser workflows.

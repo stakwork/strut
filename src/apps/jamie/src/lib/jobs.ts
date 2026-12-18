@@ -5,7 +5,7 @@
 // src/browser/captcha.ts, the job's `[captcha-answer]` turn).
 
 import { parseWalkthrough, type WalkthroughFrame } from "@strut/kit/folds";
-import { servedFile } from "./artifacts";
+import { appLink, servedFile } from "./artifacts";
 import type { JobHold, JobView, LastVerify, LedgerClaim, TokenUsage } from "./types";
 
 export type Tone = "running" | "ok" | "attention" | "failed" | "muted" | "merged";
@@ -139,7 +139,8 @@ function launchedBy(u: LiveUpdate, runId: string, until?: string): boolean {
 /** What the live strip says under a running job: its own line of what it
  *  is doing and its checklist (`status`, the newest, and its `items`), and
  *  how many of each other thing — recordings, shots, what it holds, the
- *  checks' verdicts — never a list of them. Only updates of the run in
+ *  checks' verdicts — never a list of them. `app`: the newest live page a
+ *  run put on the card to watch it by (`kind: "app"`, a scale run's wall). Only updates of the run in
  *  flight (`runId`) when it is known: its line and checklist its own, the
  *  other things its own or of the runs it started (`launchedBy`, before
  *  `until`, the job's next turn), so a journey's frames show while the
@@ -150,7 +151,7 @@ export function liveStrip(
   runId?: string,
   holds?: readonly JobHold[],
   until?: string,
-): { status?: string; items: LiveItem[]; tally: string[]; shot?: LiveUpdate } {
+): { status?: string; items: LiveItem[]; tally: string[]; shot?: LiveUpdate; app?: LiveApp } {
   const own = runId ? updates.filter((u) => !u.runId || u.runId === runId) : updates;
   const mine = runId ? updates.filter((u) => !u.runId || u.runId === runId || (u.kind !== "status" && launchedBy(u, runId, until))) : updates;
   let status: string | undefined;
@@ -191,7 +192,27 @@ export function liveStrip(
   // The newest picture it took (the store keeps the newest last).
   const visuals = things.filter((u) => (u.kind === "image" || u.kind === "walkthrough") && u.url);
   const shot = visuals[visuals.length - 1];
-  return { ...(status ? { status } : {}), items, tally, ...(shot ? { shot } : {}) };
+  const apps = things.flatMap((u) => liveApp(u) ?? []);
+  const app = apps[apps.length - 1];
+  return { ...(status ? { status } : {}), items, tally, ...(shot ? { shot } : {}), ...(app ? { app } : {}) };
+}
+
+/** A live page on the card: its title and where a click opens it. */
+export interface LiveApp {
+  title: string;
+  href: string;
+}
+
+/** An `app` update as the card's link (`detail: { app, input? }`): the app
+ *  by name, with its input as the page's (`appLink`). None for another kind,
+ *  or one with no app. */
+export function liveApp(u: LiveUpdate): LiveApp | null {
+  const app = u.kind === "app" ? u.detail?.["app"] : undefined;
+  if (typeof app !== "string" || !app) return null;
+  const raw = u.detail?.["input"];
+  const input: Record<string, string> = {};
+  if (raw && typeof raw === "object") for (const [k, v] of Object.entries(raw)) if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") input[k] = String(v);
+  return { title: u.title || app, href: appLink(app, input) };
 }
 
 /** The live strip's tile for `liveStrip`'s `shot`, from the job's own

@@ -11,7 +11,7 @@
 // title (PlanItems), collapsed or open.
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, Bot, ChevronRight, ExternalLink, Loader2, Monitor, Square } from "lucide-react";
+import { AppWindow, ArrowUpRight, Bot, ChevronRight, ExternalLink, Loader2, Monitor, Square } from "lucide-react";
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { PlanChart, WalkthroughStep } from "strut/views";
@@ -421,12 +421,27 @@ function HoldRow({ hold }: { hold: HoldView }) {
 /** What the job is doing while its turn runs: its own line, its plan with
  *  the Concepts it read, the newest shot, the rest counted. */
 function LiveStrip({ job, runId, workflow, strip, plan }: { job: string; runId: string; workflow?: string; strip: ReturnType<typeof liveStrip>; plan: ReactNode }) {
-  const { status, tally, shot } = strip;
-  if (!status && tally.length === 0 && !plan) return null;
+  const host = useHost();
+  const { status, tally, shot, app } = strip;
+  if (!status && tally.length === 0 && !plan && !app) return null;
   return (
     <div className="space-y-1 border-t px-3 py-2" data-testid="job-live">
       {status && <div className="truncate text-xs text-foreground/80" title={status}>{status}</div>}
       {plan}
+      {app && (
+        <button
+          type="button"
+          onClick={() => void host.openLink(app.href)}
+          title="Open beside the chat"
+          className="flex w-full cursor-pointer items-center gap-2 rounded-md border px-2 py-1.5 text-left text-xs hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          data-testid="job-live-app"
+        >
+          <AppWindow className="size-3.5 shrink-0 text-muted-foreground" />
+          <span className="min-w-0 flex-1 truncate font-medium">{app.title}</span>
+          <span className="shrink-0 text-muted-foreground">Live</span>
+          <ArrowUpRight className="size-3 shrink-0 text-muted-foreground" />
+        </button>
+      )}
       {shot && workflow && <LiveShot shot={shot} job={job} workflow={workflow} runId={runId} />}
       {tally.length > 0 && <div className="truncate text-xs text-muted-foreground">{tally.join(" · ")}</div>}
     </div>

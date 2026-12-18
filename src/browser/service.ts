@@ -72,6 +72,13 @@
  * It counts against `sessionsMax` with the kept pages, and has no budget
  * and no idle timer. Not over CDP either.
  *
+ * A SCALE page (`holdScalePage`, plans/scale-tests.md item 6) is a phone of
+ * a scale run: a hosted page (`hostApp`) under a key the run holds, with no
+ * budget and no idle timer, open until the run lets it go (`dispose`). Scale
+ * pages have a cap of their own, `SCALE_PAGES_MAX` (24), apart from
+ * `sessionsMax`. `screencast` hands on an open page's paints as JPEG, at
+ * most `STREAM_FPS` a second, as a look that streams does.
+ *
  * `playwright-core` is imported lazily, on the first connection, so a strut
  * that never opens a browser never loads it (the lib step convention).
  */
@@ -125,6 +132,8 @@ export interface BrowserServiceOptions {
   sessionIdleMs?: number;
   /** At most this many kept pages at once, default 4. */
   sessionsMax?: number;
+  /** At most this many scale pages at once, default `SCALE_PAGES_MAX`. */
+  scalePagesMax?: number;
   /** `BROWSER_URL_DENY` (see deny.ts). */
   deny?: string;
 }
@@ -422,6 +431,51 @@ export const STREAM_VIEWPORT: Viewport = { width: 1280, height: 720 };
 export const STREAM_FPS = 5;
 const STREAM_QUALITY = 80;
 
+/** Scale pages open at once (plans/scale-tests.md item 6): a scale run's
+ *  phones, 8×3 on its wall. Apart from `sessionsMax`. */
+export const SCALE_PAGES_MAX = 24;
+
+/** A screencast of an open page (`screencast`): why it ended when it ends
+ *  on its own, and how to end it. */
+export interface Screencast {
+  ended: Promise<string>;
+  close(): Promise<void>;
+  /** Frames at another size from now on (a scale wall's focused tile). */
+  resize(size: Viewport, quality?: number): Promise<void>;
+}
+
+/** At most `fps` frames a second reach `send`: one too soon waits, and a
+ *  newer one takes its place, so the last of a burst always goes. */
+export function frameThrottle(send: (jpeg: Buffer) => void, fps = STREAM_FPS, now: () => number = Date.now): { push(jpeg: Buffer): void; stop(): void } {
+  let last = 0;
+  let timer: NodeJS.Timeout | undefined;
+  let pending: Buffer | undefined;
+  let stopped = false;
+  const go = (jpeg: Buffer) => {
+    last = now();
+    if (!stopped) send(jpeg);
+  };
+  return {
+    push(jpeg) {
+      if (stopped) return;
+      const wait = last + 1000 / fps - now();
+      if (wait <= 0 && !timer) return go(jpeg);
+      pending = jpeg;
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        const next = pending;
+        pending = undefined;
+        if (next) go(next);
+      }, Math.max(0, wait));
+    },
+    stop() {
+      stopped = true;
+      clearTimeout(timer);
+      timer = undefined;
+    },
+  };
+}
+
 /** A look that streams: its frames' size, why it ended when it ends on its
  *  own, and how to end it. */
 export interface AppStream {
@@ -489,6 +543,9 @@ interface Run {
   /** Set on a look that streams (`streamApp`): no budget, no idle timer —
    *  open until its caller closes it. Counted with the kept pages. */
   stream?: true;
+  /** Set on a scale run's phone (`holdScalePage`): no budget, no idle
+   *  timer, open until `dispose`. Counted apart, against `scalePagesMax`. */
+  scale?: true;
 }
 
 /** The pause between two taps: a tile that fades as it is selected. */
@@ -519,6 +576,7 @@ export class BrowserService {
   readonly runBudgetMs: number;
   readonly sessionIdleMs: number;
   readonly sessionsMax: number;
+  readonly scalePagesMax: number;
   private readonly rules: DenyRule[];
   private readonly opts: BrowserServiceOptions;
   private browser?: Browser;
@@ -545,6 +603,7 @@ export class BrowserService {
     this.runBudgetMs = opts.runBudgetMs ?? 600_000;
     this.sessionIdleMs = opts.sessionIdleMs ?? 720_000;
     this.sessionsMax = opts.sessionsMax ?? 4;
+    this.scalePagesMax = opts.scalePagesMax ?? SCALE_PAGES_MAX;
     this.rules = parseDenyList(opts.deny);
   }
 
@@ -1488,66 +1547,127 @@ export class BrowserService {
     const key = `${STREAM_KEY}${++this.streamSeq}`;
     this.runs.set(key, { startedAt: Date.now(), exhausted: false, stream: true });
     let closed = false;
-    let timer: NodeJS.Timeout | undefined;
-    let pending: Buffer | undefined;
-    let last = 0;
     let endWith!: (why: string) => void;
     const ended = new Promise<string>((r) => (endWith = r));
-    let unwatch = () => {};
+    let cast: Screencast | undefined;
     const close = async () => {
       if (closed) return;
       closed = true;
-      clearTimeout(timer);
-      unwatch();
+      await cast?.close();
       await this.dispose(key);
     };
     try {
       const { page, hostError } = await this.openApp(key, strut, { ...input, viewport: STREAM_VIEWPORT });
       if (hostError) throw new Error(`browser: strut's UI shows no app: ${hostError}`);
-      const gone = (why: string) => () => {
+      cast = await this.castPage(page, (jpeg) => {
+        if (!closed) onFrame(jpeg);
+      }, STREAM_VIEWPORT, STREAM_QUALITY);
+      void cast.ended.then((why) => {
         if (closed) return;
         endWith(why);
         void close();
-      };
-      const onClose = gone("the page closed");
-      const onCrash = gone("the page crashed");
-      const onDrop = gone("the browser went away");
-      const browser = page.context().browser();
-      page.on("close", onClose);
-      page.on("crash", onCrash);
-      browser?.on("disconnected", onDrop);
-      unwatch = () => {
-        page.off("close", onClose);
-        page.off("crash", onCrash);
-        browser?.off("disconnected", onDrop);
-      };
-      const send = (jpeg: Buffer) => {
-        last = Date.now();
-        if (!closed) onFrame(jpeg);
-      };
-      const cdp = await page.context().newCDPSession(page);
-      cdp.on("Page.screencastFrame", ({ data, sessionId }) => {
-        void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
-        if (closed) return;
-        const jpeg = Buffer.from(data, "base64");
-        const wait = last + 1000 / STREAM_FPS - Date.now();
-        if (wait <= 0 && !timer) return send(jpeg);
-        // Too soon after the last: this one waits, and a newer one takes its place.
-        pending = jpeg;
-        timer ??= setTimeout(() => {
-          timer = undefined;
-          const next = pending;
-          pending = undefined;
-          if (next) send(next);
-        }, Math.max(0, wait));
       });
-      await cdp.send("Page.startScreencast", { format: "jpeg", quality: STREAM_QUALITY, maxWidth: STREAM_VIEWPORT.width, maxHeight: STREAM_VIEWPORT.height });
       return { ...STREAM_VIEWPORT, ended, close };
     } catch (err) {
       await close();
       throw err;
     }
   }
+
+  /**
+   * A SCALE page (plans/scale-tests.md item 6): `key` held for a scale run's
+   * phone, so `hostApp` on it opens a page with no budget and no idle timer,
+   * open until `dispose(key)`. Past `scalePagesMax` scale pages it throws.
+   */
+  holdScalePage(key: string): void {
+    if (this.cdp) throw new Error("browser: a scale run's phones do not run over CDP — the profile's pages are the human's");
+    if (this.runs.get(key)?.scale) return;
+    if (this.runs.has(key)) throw new Error(`browser: ${key} is already a page of another kind`);
+    const open = [...this.runs.values()].filter((r) => r.scale).length;
+    if (open >= this.scalePagesMax) throw new Error(`browser: ${this.scalePagesMax} scale pages are open — a scale run shows at most ${this.scalePagesMax} phones`);
+    this.runs.set(key, { startedAt: Date.now(), exhausted: false, scale: true });
+  }
+
+  /** The page under `key`'s paints, as JPEG at most `size`, at most
+   *  `STREAM_FPS` a second (`frameThrottle`), until `close` or the page
+   *  goes. Not over CDP. */
+  async screencast(key: string, onFrame: (jpeg: Buffer) => void, size: Viewport, quality = STREAM_QUALITY): Promise<Screencast> {
+    if (this.cdp) throw new Error("browser: a screencast does not apply over CDP — the profile's pages are the human's");
+    return this.castPage(this.live(key).page, onFrame, size, quality);
+  }
+
+  /** Chrome's screencast on `page` (`Page.startScreencast` on a CDP
+   *  session, which a Playwright server carries too): the page as it is
+   *  first, then each paint's frame, acked at once, at most `STREAM_FPS` a
+   *  second handed on. */
+  private async castPage(page: Page, onFrame: (jpeg: Buffer) => void, size: Viewport, quality: number): Promise<Screencast> {
+    let closed = false;
+    let cur = { size, quality };
+    let endWith!: (why: string) => void;
+    const ended = new Promise<string>((r) => (endWith = r));
+    const throttle = frameThrottle(onFrame);
+    const browser = page.context().browser();
+    const gone = (why: string) => () => {
+      if (closed) return;
+      endWith(why);
+      void stop();
+    };
+    const onClose = gone("the page closed");
+    const onCrash = gone("the page crashed");
+    const onDrop = gone("the browser went away");
+    page.on("close", onClose);
+    page.on("crash", onCrash);
+    browser?.on("disconnected", onDrop);
+    const cdp = await page.context().newCDPSession(page);
+    /** The page as it is now, at the frames' size. */
+    const shot = async (): Promise<Buffer> => {
+      const shown = page.viewportSize();
+      const scale = shown ? Math.min(1, cur.size.width / shown.width, cur.size.height / shown.height) : 1;
+      const { data } = await cdp.send("Page.captureScreenshot", { format: "jpeg", quality: cur.quality, ...(shown ? { clip: { x: 0, y: 0, width: shown.width, height: shown.height, scale } } : {}) });
+      return Buffer.from(data, "base64");
+    };
+    const stop = async () => {
+      if (closed) return;
+      closed = true;
+      throttle.stop();
+      page.off("close", onClose);
+      page.off("crash", onCrash);
+      browser?.off("disconnected", onDrop);
+      await cdp.send("Page.stopScreencast").catch(() => undefined);
+      await cdp.detach().catch(() => undefined);
+    };
+    cdp.on("Page.screencastFrame", ({ data, sessionId }) => {
+      void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined);
+      if (!closed) throttle.push(Buffer.from(data, "base64"));
+    });
+    const start = () => cdp.send("Page.startScreencast", { format: "jpeg", quality: cur.quality, maxWidth: cur.size.width, maxHeight: cur.size.height });
+    await start();
+    // Chrome sends a frame when the page paints, and a page already drawn
+    // may not paint again for a while: the page as it is goes first.
+    void shot().then((jpeg) => !closed && throttle.push(jpeg), () => undefined);
+    return {
+      ended,
+      async resize(size, quality = cur.quality) {
+        if (closed || (size.width === cur.size.width && size.height === cur.size.height && quality === cur.quality)) return;
+        cur = { size, quality };
+        await cdp.send("Page.stopScreencast").catch(() => undefined);
+        if (closed) return;
+        await start().catch(() => undefined);
+        // At the new size at once, not at the next paint.
+        const jpeg = await shot().catch(() => undefined);
+        if (jpeg && !closed) throttle.push(jpeg);
+      },
+      // The page's last look goes before it stops: a page that never
+      // painted while it was cast still shows where it ended.
+      async close() {
+        if (closed) return;
+        const last = await shot().catch(() => undefined);
+        if (last && !closed) onFrame(last);
+        await stop();
+      },
+    };
+  }
+
 
   /**
    * A HOSTED page (app/journey, src/journeys/driver.ts): strut's UI hosting
@@ -1559,12 +1679,13 @@ export class BrowserService {
    * `slow` answers it late). The first call opens the page and routes it;
    * a later one on the same key goes to the new app in the same page, a
    * history entry the host's Back returns through. Verbs then run in the
-   * app's frame (`withHosted`).
+   * app's frame (`withHosted`). `visitor`: the app as the public view
+   * serves it, a visitor's page (`&public=1`) — a scale run's phone.
    */
   async hostApp(
     key: string,
     host: { strut: StrutFetch; channelSocket?: StrutChannelSocket; init?: string; network?: () => HostedNetwork },
-    input: { name: string; version?: string; actor?: string; link?: Record<string, string>; viewport?: Viewport; timeoutMs?: number },
+    input: { name: string; version?: string; actor?: string; link?: Record<string, string>; viewport?: Viewport; timeoutMs?: number; visitor?: boolean },
   ): Promise<{ rendered: boolean; hostError?: string; url: string }> {
     const { page, ...shown } = await this.openApp(key, host.strut, { ...input, channelSocket: host.channelSocket ?? null, ...(host.init ? { init: host.init } : {}), ...(host.network ? { network: host.network } : {}) });
     this.live(key).scope = appFrame(page);
@@ -1609,6 +1730,8 @@ export class BrowserService {
       channelSocket?: StrutChannelSocket | null;
       init?: string;
       network?: () => HostedNetwork;
+      /** The public view's page of the app, as a visitor's (`&public=1`). */
+      visitor?: boolean;
     },
   ): Promise<{ page: Page; rendered: boolean; hostError?: string }> {
     const page = await this.page(key, { viewport: input.viewport });
@@ -1628,7 +1751,7 @@ export class BrowserService {
       const channelSocket = input.channelSocket === undefined ? this.channelSocket : input.channelSocket ?? undefined;
       if (channelSocket) await page.routeWebSocket(STRUT_CHANNEL_SOCKET, (ws) => answerChannelSocket(ws, channelSocket, input.actor));
     }
-    const q = new URLSearchParams({ app: input.version ? `${input.name}@${input.version}` : input.name, solo: "1" });
+    const q = new URLSearchParams({ app: input.version ? `${input.name}@${input.version}` : input.name, solo: "1", ...(input.visitor ? { public: "1" } : {}) });
     const link = new URLSearchParams(input.link ?? {}).toString();
     if (link) q.set("input", link);
     const { status } = await this.goto(key, { url: `${STRUT_ORIGIN}/?${q}`, timeoutMs: input.timeoutMs });
