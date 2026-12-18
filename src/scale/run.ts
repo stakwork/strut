@@ -17,7 +17,10 @@
  * 3. Each tile's PHONE (./phone.ts) plays its journey again and again
  *    while its COPIES (./replay.ts, the test's token) replay the recording,
  *    each play as new people, started across the `ramp`, until the `hold`
- *    ends — or the `goal` is clearly broken (./walls.ts `goalWatch`).
+ *    ends — or the `goal` is clearly broken (./walls.ts `goalWatch`). Each
+ *    start and each repeat is JITTERED (`copyStart`, `jittered`): real
+ *    people do not arrive on a clock, and copies in lockstep would hit the
+ *    box in bursts nobody makes.
  * 4. The PULSE (`GET /health/pulse?since=`) read every second over the
  *    link, and for `coolMs` after the load, so memory that does not come
  *    back down is seen.
@@ -60,6 +63,23 @@ const BEFORE_MS = 15_000;
 const CLOCK_SKEW_MS = 5_000;
 /** A play of a journey that kept no calls' timing takes this long, for an estimate. */
 const PLAY_MS_GUESS = 30_000;
+/** A copy's next play starts this share of its pace earlier or later, at random. */
+export const PACE_JITTER = 0.1;
+/** The phones start within this long of the load (and within the ramp), at random. */
+export const PHONE_SPREAD_MS = 5_000;
+
+/** When copy `k` of `n` starts, ms into the load: at a random point in its
+ *  own slot of the ramp, so the copies stay spread across it and no two
+ *  journeys' copies start together. */
+export function copyStart(k: number, n: number, rampMs: number, rand: () => number = Math.random): number {
+  const slot = rampMs / Math.max(1, n);
+  return slot * (k + rand());
+}
+
+/** `ms`, up to `PACE_JITTER` of it earlier or later, at random. */
+export function jittered(ms: number, rand: () => number = Math.random): number {
+  return ms * (1 + PACE_JITTER * (2 * rand() - 1));
+}
 
 export interface ScaleJourney {
   app: string;
@@ -176,6 +196,8 @@ export interface ScaleDeps {
   checkpoint?: () => Promise<void>;
   /** Tests shorten these. */
   timing?: { tickMs?: number; coolMs?: number; windowS?: number; brokenS?: number; deleteTriesMs?: number };
+  /** The jitter's random numbers in [0, 1); tests fix them. */
+  rand?: () => number;
 }
 
 interface Tile {
@@ -371,6 +393,7 @@ export async function runScale(input: ScaleInput, deps: ScaleDeps): Promise<Scal
 /** The load itself: recordings first, then phones and copies across the ramp and the hold. */
 async function load(t: Target, token: string, input: ScaleInput, tiles: Tile[], deps: ScaleDeps, live: LiveWall): Promise<Omit<ScaleResult, "test" | "wall">> {
   const tickMs = deps.timing?.tickMs ?? 1000;
+  const rand = deps.rand ?? Math.random;
   const coolMs = deps.timing?.coolMs ?? COOL_MS;
   const calls: Ended[] = [];
   const byTile: Ended[][] = tiles.map(() => []);
@@ -509,8 +532,10 @@ async function load(t: Target, token: string, input: ScaleInput, tiles: Tile[], 
       const pace = playMs(rec.calls);
       const replay = createReplay({ http: deps.http, target: t.base, testToken: token, onCall: tell(x) });
       if (deps.phones) {
+        const phoneAt = loadStart + rand() * Math.min(PHONE_SPREAD_MS, input.ramp * 1000);
         loops.push(
           (async () => {
+            await sleep(phoneAt - Date.now());
             while (going()) {
               const began = Date.now();
               const r = await phone(x).catch((err: unknown) => ({ pass: false, failed: { step: 0, verb: "setup", expected: "the phone's page", seen: message(err) } }) as const);
@@ -529,7 +554,7 @@ async function load(t: Target, token: string, input: ScaleInput, tiles: Tile[], 
         );
       }
       for (let k = 0; k < x.copies; k++) {
-        const startAt = loadStart + (x.copies > 1 ? (input.ramp * 1000 * k) / x.copies : 0);
+        const startAt = loadStart + copyStart(k, x.copies, input.ramp * 1000, rand);
         loops.push(
           (async () => {
             await sleep(startAt - Date.now());
@@ -546,8 +571,8 @@ async function load(t: Target, token: string, input: ScaleInput, tiles: Tile[], 
                 people[x.i]! += x.personas;
                 for (let p = 0; p < x.personas; p++) spans.push({ from: began, to: Date.now() });
               }
-              // At the recorded pace: a play that ended early waits out the rest.
-              await sleep(began + pace - Date.now());
+              // At about the recorded pace: a play that ended early waits out the rest.
+              await sleep(began + jittered(pace, rand) - Date.now());
             }
           })(),
         );

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import type { ScaleCapability } from "../../../scale/scale.js";
-import { WALL_WAIT_MAX_MS } from "../../../scale/live.js";
+import { SCALE_OFF, WALL_WAIT_MAX_MS } from "../../../scale/live.js";
 
 /**
  * A scale run's WALL as it stands (plans/scale-tests.md item 6), what the
@@ -26,7 +26,7 @@ export default defineStep({
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     const scale = (ctx.services as { scale?: ScaleCapability }).scale;
-    if (!scale) throw new Error("app/scale-wall needs the scale capability (ctx.services.scale), which createStrut builds");
+    if (!scale) throw new Error(SCALE_OFF);
     return scale.wall({ run: cfg.run, ...(cfg.seen ? { seen: cfg.seen } : {}), ...(cfg.since !== undefined ? { since: cfg.since } : {}), ...(cfg.wait !== undefined ? { wait: cfg.wait } : {}) });
   },
 });

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import type { ScaleCapability } from "../../../scale/scale.js";
-import { SCALE_COPIES_MAX, SCALE_JOURNEYS_MAX } from "../../../scale/live.js";
+import { SCALE_COPIES_MAX, SCALE_JOURNEYS_MAX, SCALE_OFF } from "../../../scale/live.js";
 
 /**
  * A SCALE RUN (plans/scale-tests.md item 6): many test people on a box at
@@ -41,7 +41,7 @@ export default defineStep({
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     const scale = (ctx.services as { scale?: ScaleCapability }).scale;
-    if (!scale) throw new Error("app/scale needs the scale capability (ctx.services.scale), which createStrut builds");
+    if (!scale) throw new Error(SCALE_OFF);
     return scale.run(
       {
         peer: cfg.peer,

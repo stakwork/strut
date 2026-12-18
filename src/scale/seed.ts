@@ -9,7 +9,8 @@
  *   from Jamie's job card (`{ kind: "app", app: "strut/scale", input: { run } }`),
  *   by tree hash. An admin's (`admin: true`): a load test is an admin's.
  *
- * `scale: false` seeds neither.
+ * Seeded only where scale runs are on (`createStrut({ scale })`, as
+ * `STRUT_SCALE=1`, the desktop's default); a box carries neither.
  */
 import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";

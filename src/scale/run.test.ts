@@ -30,9 +30,10 @@ import { httpCapability } from "../capabilities.js";
 import { FileSecretStore } from "../secret-store.js";
 import type { JourneyCalls } from "../journeys/calls.js";
 import { createScale, SCALE_APP } from "./scale.js";
-import { createWalls, type LiveWall } from "./live.js";
+import { createWalls, SCALE_OFF, type LiveWall } from "./live.js";
+import scaleStep from "../steps/lib/app/scale.js";
 import { sortHttp } from "./replay.js";
-import { runScale, type ScaleEstimate, type ScaleResult } from "./run.js";
+import { copyStart, jittered, PACE_JITTER, runScale, type ScaleEstimate, type ScaleResult } from "./run.js";
 import type { PhoneBrowser } from "./phone.js";
 
 const KEY = "scale-run-test-key";
@@ -48,7 +49,7 @@ async function openTarget(root: string, perMinute: number) {
   const strut = await createStrut({
     workspace, store: new MemoryRunStore(), kit: await kitForTests(), registry: await createRegistry([]), dataDir: join(root, "target-data"),
     scheduler: false, serveUi: false, views: false, jamie: false, knowledge: false, job: false, orchestrator: false, builder: false,
-    browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, journeyWorkflows: false, scale: false,
+    browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, journeyWorkflows: false,
     publicRequestsPerMinute: perMinute,
   });
   const dir = join(root, "apps", "game");
@@ -171,6 +172,25 @@ function fakePhones(o: { failExpect?: () => boolean; keys?: string[] } = {}): Ph
   return phones;
 }
 
+describe("jitter: copies spread across the ramp, never in lockstep", () => {
+  it("copy k starts somewhere in its own slot of the ramp, so two journeys' copies part", () => {
+    for (const r of [0, 0.5, 0.999]) {
+      for (let k = 0; k < 4; k++) {
+        const at = copyStart(k, 4, 8000, () => r);
+        assert.ok(at >= k * 2000 && at < (k + 1) * 2000, `copy ${k} at ${at}`);
+      }
+    }
+    assert.notEqual(copyStart(1, 4, 8000, () => 0.1), copyStart(1, 4, 8000, () => 0.7));
+    assert.equal(copyStart(3, 4, 0), 0, "no ramp: all at once");
+  });
+
+  it("a repeat comes up to a tenth of its pace early or late", () => {
+    assert.equal(jittered(1000, () => 0.5), 1000);
+    assert.equal(jittered(1000, () => 0), 1000 * (1 - PACE_JITTER));
+    assert.ok(jittered(1000, () => 0.999) <= 1000 * (1 + PACE_JITTER));
+  });
+});
+
 describe("the scale run (plans/scale-tests.md item 6): two struts in one process", () => {
   let root: string;
   let restore: () => void;
@@ -189,7 +209,7 @@ describe("the scale run (plans/scale-tests.md item 6): two struts in one process
     local = await createStrut({
       workspace: new WorkspaceManager(join(root, "local-ws")), store: new MemoryRunStore(), kit: await kitForTests(), dataDir: localData,
       scheduler: false, serveUi: false, views: false, jamie: false, knowledge: false, job: false, orchestrator: false, builder: false,
-      browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, journeyWorkflows: false,
+      browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, journeyWorkflows: false, scale: true,
       services: { scale: createScale({ browser: () => undefined, dataDir: localData, phones: () => phones, timing: TIMING }) },
     });
     const peer = await local.app.request("/peers/target", { method: "PUT", headers: auth, body: JSON.stringify({ baseUrl: target.base, token: KEY }) });
@@ -211,6 +231,12 @@ describe("the scale run (plans/scale-tests.md item 6): two struts in one process
     assert.ok(wall?.active, "the wall app is published");
     const files = await local.app.request(`/apps/${encodeURIComponent(SCALE_APP)}/${wall!.active}/files/dist/index.html`, { headers: auth });
     assert.equal(files.status, 200, "and built");
+  });
+
+  it("a box carries none of it by default: no workflow, no wall, and app/scale refuses", async () => {
+    assert.ok(!(await target.strut.workspace.listWorkflows()).some((w) => w.name === "scale"), "no workflow");
+    assert.equal(await target.strut.workspace.getApp(SCALE_APP), null);
+    await assert.rejects(scaleStep.run({ peer: "target", journeys: [{ app: "game", journey: "play", copies: 1 }], ramp: 0, hold: 1, keep: false, estimate: true }, { services: {} } as never), { message: SCALE_OFF });
   });
 
   it("an estimate starts nothing: no test, no person, no phone", async () => {

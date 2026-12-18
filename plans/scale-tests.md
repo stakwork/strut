@@ -487,8 +487,19 @@ Where: `src/concepts/`; docs/knowledge.md.
     as a job hands it on (`{ kind: "app", app: "strut/scale", input:
     { run } }`). No test can be handed in: the run always makes its own.
   - Every play, a phone's and a copy's, is new test people (a copy plays
-    again at the recorded pace until the hold ends): the same person
+    again at about the recorded pace until the hold ends): the same person
     playing again would meet what they did the first time.
+  - Starts are JITTERED: copy k of n at a random point in its slot of the
+    ramp, each repeat up to a tenth of its pace early or late, the phones
+    within the first 5 s. Evenly spaced and on the recorded clock, every
+    journey's copies started together and stayed in lockstep: bursts no
+    real crowd makes.
+  - Scale runs are OFF by default (`STRUT_SCALE=1`, `createStrut({ scale
+    })`), and desktop.js turns them on: the ruling's "start local". A box
+    seeds neither the workflow nor the wall, and `app/scale` refuses
+    there. The box under test needs none of it: what it answers (the test
+    pass, the pulse, its public view and claims) is already on every box.
+    A box that should run them later sets the variable.
   - Member personas are `admin` and `reviewer` (the copy's box people);
     a journey of an app not in the target's public view, or that opens
     one, is refused too. The view's apps are read from `GET /public-view`

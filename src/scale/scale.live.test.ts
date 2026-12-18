@@ -61,7 +61,7 @@ before(async () => {
   target = await createStrut({
     workspace: new WorkspaceManager(join(root, "target-ws")), dataDir: join(root, "target-data"), store: new MemoryRunStore(), kit: await kitForTests(), webDist: WEB_DIST,
     scheduler: false, enableChat: false, enableMcp: true, autoResume: false, job: false, orchestrator: false, builder: false, jamie: false, knowledge: false,
-    browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, journeyWorkflows: false, scale: false,
+    browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, journeyWorkflows: false,
     publicRequestsPerMinute: 30,
   });
   const dir = join(root, "apps", "game");
@@ -86,7 +86,7 @@ before(async () => {
   local = await createStrut({
     workspace: new WorkspaceManager(join(root, "local-ws")), dataDir: localData, store: new MemoryRunStore(), kit: await kitForTests(),
     scheduler: false, enableChat: false, autoResume: false, job: false, orchestrator: false, builder: false, jamie: false, knowledge: false, views: false,
-    browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, journeyWorkflows: false,
+    browserWorkflows: false, privacyWorkflows: false, mediaWorkflows: false, journeyWorkflows: false, scale: true,
     services: { browser, scale: createScale({ browser: () => browser, dataDir: localData, timing: { tickMs: 250, coolMs: 500, windowS: 2, brokenS: 4, deleteTriesMs: 10_000 } }) },
   });
   assert.equal((await local.app.request("/peers/target", { method: "PUT", headers: auth, body: JSON.stringify({ baseUrl: base, token: KEY }) })).status, 200);

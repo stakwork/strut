@@ -17,6 +17,10 @@
  */
 import type { PulsePoint, Wall } from "./walls.js";
 
+/** What `app/scale` and `app/scale-wall` answer on a strut with scale runs
+ *  off (every box, by default: they start from a person's own machine). */
+export const SCALE_OFF = "Scale runs are off on this strut (STRUT_SCALE=1 turns them on)";
+
 /** Tiles on the wall, at most: its 8×3 grid. */
 export const SCALE_JOURNEYS_MAX = 24;
 /** Copies a tile replays behind its phone, at most. */
