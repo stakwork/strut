@@ -314,6 +314,9 @@ export interface TrialsDeps {
   replay?: Replay;
   /** A test's replays judged in pairs (src/pair-judge.ts): each one recorded when it ends, each pair judged. */
   pairs?: PairJudge;
+  /** Clear replays (src/replay-cleanup.ts): a batch's that no judged pair
+   *  cleared, when the batch ends — one whose other side never came. */
+  clearReplays?(samples: string[]): Promise<unknown>;
   /** A screenshot of an app a replay delivered, as the replay's person sees it, written into `dir`: the file's name there. */
   screenshot?(o: { app: string; actor: string; principal?: string; dir: string }): Promise<string | undefined>;
   /** A past job as a case (src/job-case.ts): `setCases { fromJob }`. */
@@ -944,6 +947,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const problems = new Map<string, { line: string; unopened?: Record<string, number> }>();
   /** The deliverables' bytes each batch's samples kept (`sampleRun`). */
   const retained = new Map<string, number>();
+  /** Each batch's replays: what is cleared at its end that a judged pair did not clear. */
+  const replays = new Map<string, Set<string>>();
 
   /** Where a replay's app screenshots are kept: beside its notes, until the test is cleared. */
   const shotsDir = (sample: string) => join(deps.dataDir, "trials", "shots", encodeURIComponent(sample));
@@ -1004,6 +1009,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // A REPLAY of a past request runs as a whole work, as its own person
       // (src/replay.ts): its output is its deliverable, its leak check reads
       // every run of the work.
+      // A test's replay (judged in pairs) is cleared once judged; one left unpaired, at the batch's end.
+      if (scope && deps.replay && batch.test && deps.pairs) replays.get(batch.id)?.add(scope.sample);
       const replayed =
         scope && deps.replay
           ? await deps.replay({
@@ -1043,6 +1050,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
               side: pairing.scope.side,
               request: requestText(s.c.input),
               run: pairing.replayed.runId,
+              sample: pairing.scope.sample,
               deliverable: pairing.replayed.deliverable,
               dirs: { ...(job ? { job: jobRoot(deps.dataDir, job) } : {}), ...(Object.keys(shots).length ? { shots: shotsDir(scope!.sample) } : {}) },
               shots,
@@ -1122,11 +1130,16 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     batch.total = samples.length;
     batches.set(batch.id, batch);
     ran.set(batch.id, []);
+    replays.set(batch.id, new Set());
     problems.delete(batch.concept);
     if (from.by) actors.set(batch.id, from.by);
     if (from.budgetJob) budgets.set(batch.id, from.budgetJob);
     void Promise.all(samples.map((s) => limit(() => sampleRun(batch, s))))
       .then(() => after?.())
+      .then(async () => {
+        const left = [...(replays.get(batch.id) ?? [])];
+        if (left.length && deps.clearReplays) await deps.clearReplays(left).catch((err) => console.warn(`[trials] ${batch.id}: its replays were not cleared: ${errorText(err)}`));
+      })
       .then(() => unjudged(batch))
       .catch((err) => console.error(`[trials] ${batch.id}:`, err))
       .finally(() => {
@@ -1134,6 +1147,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         actors.delete(batch.id);
         budgets.delete(batch.id);
         ran.delete(batch.id);
+        replays.delete(batch.id);
         retained.delete(batch.id);
       });
   };

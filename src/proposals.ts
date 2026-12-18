@@ -354,6 +354,27 @@ async function writeProposal(root: string, p: Proposal): Promise<void> {
   for (const k of [...inflight.keys()]) if (k.startsWith(`${root}\0`)) inflight.delete(k);
 }
 
+/** Forget the proposals `people` made (`by.actor`), live and archived: a
+ *  test's people's (src/test-cleanup.ts). Their `StrutProposal` nodes go
+ *  with the graph's store (`graphOf`). How many went. */
+export async function forgetProposalsOf(root: string, people: readonly string[]): Promise<number> {
+  const who = new Set(people);
+  await loadIndex(root);
+  const ix = indexOf(root);
+  let n = 0;
+  for (const e of [...ix.entries.values()]) {
+    if (!e.by.actor || !who.has(e.by.actor)) continue;
+    await withLock(join(root, `${e.id}.json`), async () => {
+      await unlink(join(root, `${e.id}.json`)).catch(() => {});
+      await unlink(join(root, ARCHIVE, `${e.id}.json`)).catch(() => {});
+    });
+    ix.entries.delete(e.id);
+    n++;
+  }
+  if (n) for (const k of [...inflight.keys()]) if (k.startsWith(`${root}\0`)) inflight.delete(k);
+  return n;
+}
+
 /** Close the waiting proposal `id` that `rec` replaces: rejected by strut,
  *  "Replaced by a newer card", `replacedBy` the new one, and reported at
  *  once (the proposer made the replacement itself). Only a PENDING one of

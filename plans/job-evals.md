@@ -18,6 +18,8 @@ items:
   - id: cleanup
     title: Nothing a test made stays behind
     after: [clean-room, jobs-in-tests]
+    state: done
+    job: 4e125872-b226-4d40-8ddc-a5fe13083c28
   - id: jamie-runs-it
     title: Jamie runs a test and reports back
     after: [cases-from-jobs, pair-judge, cleanup]
@@ -555,4 +557,53 @@ Go given 2026-12-18.
     sends it.
   (Job aed1a787.)
 
-Next: item 5 (`cleanup`): it must also remove `trials/shots/<sample>/`.
+- **Item 5, `cleanup`: built** on `feature/job-evals`
+  (src/replay-cleanup.ts). Once a replay's pair is judged (the pair judge's
+  `judged` hook, after the verdict is on file), `clearReplay` takes, for
+  each of the two replays:
+  - its jobs `<sample>-<hex>`, closed as `DELETE /jobs/:id` closes one, so
+    their pods are released;
+  - every workflow, step and app whose first version its person wrote;
+  - what its person did, through the test-people cleanup: runs, sessions,
+    conversations and proposals (both new stores, which load tests now get
+    too), graph writes, app state, the person, and each package's
+    `provides.cleanup`;
+  - its Recent Work entries, its screenshots (`trials/shots/<sample>/`) and
+    the stand-in's notes (`trials/samples/<sample>.jsonl`; the verdict's
+    file carries them);
+  - its test record, last. A clearing that failed part-way keeps the
+    record, so the next try finds it.
+  Kept: `artifacts/<runId>/` (`runsOf` `keepArtifacts`) and
+  `trials/pairs/<test>.json`.
+  Graph writes are recorded **by work**. The clean room wraps each replay
+  run's graph and notes every node and edge it creates under the replay's
+  person, whatever `created_by` says. A node an agent's tool call writes
+  (stamped with the workflow's name) is therefore erased too.
+  A paired replay that never got its pair (the other side failed) is
+  cleared when its batch ends, beside the branches being dropped. At boot,
+  `sweepReplays` clears every replay record a restart left.
+  Tested in src/replay-cleanup.test.ts. A whole strut on a LadybugDB graph
+  and a stand-in model runs a replay that starts a job. The job publishes
+  a workflow and an app, writes a node stamped `job`, and writes a file to
+  its run's artifacts; the turn opens a conversation. After the first half
+  of the pair is recorded, everything is still there. After the second, the
+  job, app, workflow, node, conversation, runs, sessions and test record
+  are gone, while the artifact file and the verdict remain. The boot sweep
+  is tested too: it clears replays, leaves a load test's people alone, and
+  keeps a replay whose job would not close.
+  Notes:
+  - A **claim trial's** replay (a case from a job run by `trial`, not a
+    paired test) is not cleared at its batch's end, because its check view
+    reads its run. Its jobs and person stay until the boot sweep. Item 6
+    runs tests, not claim trials, so this only matters for a hand-run
+    trial.
+  - A **newer version** a replay published onto an older workflow or app
+    is not undone, because only things born to the person are removed. The
+    clean room already hides older things, so a replay could only reach
+    one by name.
+  - The screenshots and job folder the verdict names are gone after
+    clearing. The Knowledge card still shows the deliverables and reasons
+    from `trials/pairs/<test>.json`.
+  (Job 4e125872.)
+
+Next: item 6 (`jamie-runs-it`).

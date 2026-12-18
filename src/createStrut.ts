@@ -45,8 +45,10 @@ import { RunController, runLineage } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { principalRequired } from "./auth.js";
 import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, DEVICE_HOST, pairedOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
-import { createTests, testsPath, TEST_HEADER, TEST_MINUTES_MAX } from "./tests.js";
+import { createTests, testsPath, TEST_HEADER, TEST_MINUTES_MAX, type WroteRecord } from "./tests.js";
 import { appStateOf, clearTestPeople, graphOf, runsOf, sessionOfPeople, type CleanupDeps } from "./test-cleanup.js";
+import { clearReplay, publishedBy, sweepReplays, type ReplayCleanupDeps } from "./replay-cleanup.js";
+import { forgetRecentOf } from "./steps/lib/context/recent.js";
 import { VISITOR_SESSION_DAYS } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
@@ -250,7 +252,7 @@ import { listServerTools, parseMcpServers } from "./mcp-servers.js";
 import { fileMcpRegistry, gatedByDefault, mcpStepDef, parseRegistration, resolveRegistration, type McpRegistration } from "./mcp-registry.js";
 import { createTurnDoors, listenBase, sandboxListenBase } from "./turn-doors.js";
 import { PROPOSAL_FEED_READ_MAX, createProposalFeed } from "./proposal-feed.js";
-import { briefOf, decideProposal, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
+import { briefOf, decideProposal, forgetProposalsOf, proposalEnd, threadOf, visibleTo, listProposals, proposalsCapability, proposalsRoot, readProposal, DECIDED, PROPOSAL_LIST_DEFAULT, PROPOSAL_PARK_PREFIX, type Decision, type Proposal, type ProposalsCapability, type ProposalStatus } from "./proposals.js";
 import type { AssistantChatDoor } from "./ai/assistant-tools.js";
 import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
@@ -1100,6 +1102,9 @@ export interface Strut<TServices = unknown> {
   /** Run a test's REPLAY end to end (src/replay.ts, plans/job-evals.md item
    *  2): as a new test person, its jobs started, until its work is done. */
   replay: Replay;
+  /** Clear test replays (src/replay-cleanup.ts, item 5): what the pair
+   *  judge does once a pair is judged. */
+  clearReplays(samples: readonly string[]): Promise<void>;
 
   /** Boot the Hono server with `@hono/node-server`. Resolves once the
    *  socket is listening, to the *bound* port — so `listen(0)` (or
@@ -2277,6 +2282,8 @@ export async function createStrut<TServices = unknown>(
   const stopWatching = graph
     ? [graph.nodes.created.on((w) => tests.wrote(w.by, w)), graph.edges.created.on((w) => tests.wrote(w.by, w))]
     : [];
+  // …and what a test's replay's runs create, whoever the write names (src/sample.ts).
+  (services as Record<string, unknown>)["testWrites"] = (by: string, w: WroteRecord) => tests.wrote(by, w);
   // Withdraw (§8, src/payments/withdrawals.ts): pays through the payer —
   // `payments.payer()`, never on the services bag — and keeps a payment the
   // wallet answered `pending` on file beside the ledger until it settles
@@ -3252,9 +3259,12 @@ export async function createStrut<TServices = unknown>(
       },
       budget: async (job) => (services as { jobs?: Pick<JobsCapability, "budget"> }).jobs?.budget?.(job),
       replay,
-      // A test's replays judged in pairs (src/pair-judge.ts), by the verifier's judge.
+      clearReplays: (samples) => clearReplays(samples),
+      // A test's replays judged in pairs (src/pair-judge.ts), by the verifier's judge;
+      // a judged pair's two replays cleared (src/replay-cleanup.ts).
       pairs: createPairJudge({
         dataDir,
+        judged: (samples) => clearReplays(samples),
         judge: async (ask, o) =>
           verifier.judgePair(
             { request: ask.request, x: renderDeliverable("X", ask.x), y: renderDeliverable("Y", ask.y), folders: pairFolders(ask.x, ask.y) },
@@ -6459,15 +6469,16 @@ export async function createStrut<TServices = unknown>(
   };
   /** Every store strut keeps by person (docs/security.md "Load tests"),
    *  each cleared of a deleted test's people; and each package's own. */
+  const testRuns = {
+    store,
+    dataDir,
+    keys: async () => [...new Set([...(await workspace.listWorkflows()).map((w) => w.name), RUN_STEP_FLOW, ...Object.keys(registry).map((t) => stepRunKey(t))])],
+    live: (workflow: string, runId: string) => controllers.get(`${workflow}/${runId}`),
+    unpark: (workflow: string, runId: string) => waitingRuns.remove(workflow, runId),
+  };
   const testCleanup: CleanupDeps = {
     stores: {
-      runs: runsOf({
-        store,
-        dataDir,
-        keys: async () => [...new Set([...(await workspace.listWorkflows()).map((w) => w.name), RUN_STEP_FLOW, ...Object.keys(registry).map((t) => stepRunKey(t))])],
-        live: (workflow, runId) => controllers.get(`${workflow}/${runId}`),
-        unpark: (workflow, runId) => waitingRuns.remove(workflow, runId),
-      }),
+      runs: runsOf(testRuns),
       sessions: async (who) => {
         const set = new Set(who);
         let n = 0;
@@ -6478,6 +6489,8 @@ export async function createStrut<TServices = unknown>(
         }
         return n;
       },
+      conversations: (who) => conversations.forget(who),
+      proposals: (who) => forgetProposalsOf(proposalsRoot(dataDir), who),
       ...(graph ? { graph: graphOf(graph, { erased: (ref) => nodeFiles.remove(ref), recorded: (who) => tests.wroteBy(who) }) } : {}),
       ledger: async (who) => (await (await ledgerIfAny())?.forgetWorkers(who)) ?? 0,
       appState: appStateOf({ dataDir, apps: async () => (await apps.list()).map((a) => a.name) }),
@@ -6510,6 +6523,36 @@ export async function createStrut<TServices = unknown>(
     await tests.remove(test.id, VISITOR_SESSION_DAYS * 86_400_000);
     return c.json({ id: test.id, people: test.people.length, ...cleared });
   });
+
+  // A TEST'S REPLAY (plans/job-evals.md item 5, src/replay-cleanup.ts):
+  // cleared once its pair is judged, its `artifacts/<runId>/` and the
+  // verdict kept; at boot, the replays a restart left.
+  const replayCleanup: ReplayCleanupDeps = {
+    dataDir,
+    tests,
+    sessionMs: VISITOR_SESSION_DAYS * 86_400_000,
+    people: { ...testCleanup, stores: { ...testCleanup.stores, runs: runsOf({ ...testRuns, keepArtifacts: true }) } },
+    closeJob: async (id) => {
+      const shell = ((services as Record<string, unknown>)["shell"] as ShellCapability | undefined) ?? shellCapability();
+      await deleteJob(shell, jobRoot(dataDir, id), id, releaseWith(registry, services));
+    },
+    published: (who) => publishedBy(workspace, who),
+    unpublish: async (p) => {
+      if (p.kind === "workflow") {
+        await forgetWorkflow(p.name);
+        await store.deleteRuns(p.name);
+        publicSurface.forgetRuns(p.name);
+        await workspace.deleteWorkflow(p.name);
+      } else if (p.kind === "step") {
+        await workspace.deleteStep(p.name);
+        await rebuildRegistry();
+      } else await apps.delete(p.name);
+    },
+    forgetRecent: (sample) => void forgetRecentOf(registry, sample),
+  };
+  const clearReplays = async (samples: readonly string[]) => {
+    for (const s of samples) await clearReplay(s, replayCleanup);
+  };
 
   // ── Peel links to this strut (plans/people-and-hosts.md §2.1) ──────────
   //
@@ -14615,6 +14658,8 @@ export async function createStrut<TServices = unknown>(
   // it is the Workers app's own now, in the app's SQLite, and nothing of it
   // was copied (plans/people-and-hosts.md §5, ruling 7).
   if (!(store instanceof MemoryRunStore)) void rm(join(dataDir, "support"), { recursive: true, force: true }).catch((err) => console.warn(`[support] ${join(dataDir, "support")} could not be removed: ${err instanceof Error ? err.message : String(err)}`));
+  // The test replays a restart left behind: nothing of them is still going.
+  void sweepReplays(replayCleanup).catch((err) => console.warn(`[replays] the boot sweep failed: ${err instanceof Error ? err.message : String(err)}`));
   // Withdrawals the wallet answered `pending` (on file from a past process
   // too) are read every minute until they settle or fail.
   withdrawals.start();
@@ -14676,6 +14721,7 @@ export async function createStrut<TServices = unknown>(
     claims,
     verifier,
     replay,
+    clearReplays,
     listen,
     close,
     markCleanStop,

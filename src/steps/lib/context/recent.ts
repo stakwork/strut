@@ -146,6 +146,19 @@ const kept = new WeakMap<object, Map<string, { at: number; items: RecentItem[] }
  *  that comes while one runs waits on it, and starts no other. */
 const going = new WeakMap<object, Map<string, Promise<RecentItem[] | undefined>>>();
 
+/** A test's replay cleared (src/replay-cleanup.ts): what its steps
+ *  answered goes from this server's memory. How many entries went. */
+export function forgetRecentOf(registry: object, sample: string): number {
+  const m = kept.get(registry);
+  let n = 0;
+  for (const k of [...(m?.keys() ?? [])]) {
+    if (k.split("\n")[1] !== sample) continue;
+    m!.delete(k);
+    n++;
+  }
+  return n;
+}
+
 const perServer = <V>(m: WeakMap<object, Map<string, V>>, registry: object): Map<string, V> => {
   const found = m.get(registry);
   if (found) return found;

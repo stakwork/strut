@@ -1283,7 +1283,11 @@ the pass: a runnable item a test launches is charged as any launch is.
 **Limits.** The writers record what a write names as its `created_by`:
 the graph steps stamp the caller's actor, but an agent's tool call stamps
 its workflow's name (agent-tools.ts `writerOf`), so a node an agent in a
-test person's run wrote is not theirs to erase. A write the box made before
+load test person's run wrote is not theirs to erase. A test REPLAY's runs
+record what they create by their work instead (src/sample.ts), so its
+agent's nodes go with it (plans/job-evals.md item 5). A test person's
+conversations and proposals are cleared (`conversations.forget`,
+`forgetProposalsOf`). A write the box made before
 this release is found only by `created_by` (Neo4j: `OWN_CREATED_BY` types).
 The burst and volume counters in the app monitor (a minute's, an hour's)
 are left to expire.
@@ -1404,4 +1408,4 @@ LOAD TESTS (plans/scale-tests.md items 4 and 5; "Load tests" above): the record 
 
 ### `src/test-cleanup.ts`
 
-`clearTestPeople(people, deps)`: every store strut keeps by person, one after another, then each installed package's `provides.cleanup` step with `{ people }`; answers `cleared` (counts by store), `kept` (packages that name none) and `failed`. And the stores' clearers createStrut hands it: `runsOf` (a run still going is `StillRunning`, the DELETE's 409), `sessionOfPeople`, `appStateOf`, `graphOf` (what was recorded as written, and `created_by`).
+`clearTestPeople(people, deps)`: every store strut keeps by person, one after another, then each installed package's `provides.cleanup` step with `{ people }`; answers `cleared` (counts by store), `kept` (packages that name none) and `failed`. And the stores' clearers createStrut hands it: `runsOf` (a run still going is `StillRunning`, the DELETE's 409; `keepArtifacts` for a test's replay, whose `artifacts/<runId>/` stay), `sessionOfPeople`, conversations (`conversations.forget`: one whose every turn was theirs, with its viewers' rows), proposals (`forgetProposalsOf`, by `by.actor`), `appStateOf`, `graphOf` (what was recorded as written, `created_by`, and the `StrutRun` and `StrutProposal` nodes projected for them). A test's REPLAY is cleared through the same, by src/replay-cleanup.ts (docs/knowledge.md).

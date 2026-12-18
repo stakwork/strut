@@ -48,7 +48,7 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { appendFile, mkdir, readFile, readdir, rename, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { aboutNodes, changeLinks, liveLinks, type AboutBy, type AboutChange, type AboutLink } from "./about.js";
 import { promptCachePolicy, splitCanonicalModel } from "./aieo/cache.js";
@@ -750,6 +750,11 @@ export interface Conversations extends ConversationsCapability {
    *  or outside the index: `peer/…`, `app/…`). Built from the session the
    *  first time, as a read is. */
   mayContinue(id: string, actor: string): Promise<boolean | null>;
+  /** Forget a test's `people` (src/test-cleanup.ts): each conversation in
+   *  their lists whose every turn was theirs — its record, its row in each
+   *  viewer's list and the shared one — then their own lists. One someone
+   *  else took a turn in stays. How many conversations went. */
+  forget(people: readonly string[]): Promise<number>;
 }
 
 export interface ConversationsDeps {
@@ -1433,6 +1438,39 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     },
 
     record: conversationRecords(deps.dataDir).record,
+
+    async forget(people) {
+      const who = new Set(people);
+      const ids = new Set<string>();
+      for (const p of who) for (const id of Object.keys((await readJson<{ conversations: Record<string, ConversationEntry> }>(viewerFile(p)))?.conversations ?? {})) ids.add(id);
+      let n = 0;
+      for (const id of ids) {
+        const rec = await withLock(recordFile(id), async () => {
+          const r = await readRecord(id);
+          if (!r || !r.turns.every((t) => !t.by || who.has(t.by))) return null;
+          await rm(recordFile(id), { force: true });
+          return r;
+        });
+        if (!rec) continue;
+        revs.delete(id);
+        for (const v of rec.viewers) {
+          if (who.has(v)) continue;
+          await withLock(viewerFile(v), async () => {
+            const idx = await readJson<{ conversations: Record<string, ConversationEntry> }>(viewerFile(v));
+            if (!idx?.conversations[id]) return;
+            delete idx.conversations[id];
+            await writeJson(viewerFile(v), idx);
+          });
+        }
+        if (rec.shared) {
+          const { shared: _, ...unshared } = rec;
+          await putShared(unshared);
+        }
+        n++;
+      }
+      for (const p of who) await withLock(viewerFile(p), () => rm(viewerFile(p), { force: true }));
+      return n;
+    },
 
     delivered: deliveredBy,
 

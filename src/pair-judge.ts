@@ -42,6 +42,8 @@ export interface PairReplay {
   k: number;
   /** The replay's root run. */
   run: string;
+  /** Its id (`SampleScope.sample`): what is cleared once its pair is judged. */
+  sample?: string;
   /** Its job's directory and its screenshots', for the judge's reads. */
   dirs: { job?: string; shots?: string };
   deliverable: ReplayDeliverable;
@@ -246,6 +248,9 @@ export interface PairJudgeDeps {
   judge(ask: JudgeAsk, o: { test: string; budgetJob?: string; principal?: string }): Promise<JudgeAnswer>;
   /** Which side is X the first time. Default: a coin. */
   coin?(): boolean;
+  /** A pair judged and its verdict written: its two replays' samples, to
+   *  clear (src/replay-cleanup.ts). Awaited; a failure is logged, never the verdict's. */
+  judged?(samples: string[]): Promise<unknown>;
   now?(): string;
 }
 
@@ -258,6 +263,7 @@ export interface PairJudge {
     side: Side;
     request: string;
     run: string;
+    sample?: string;
     deliverable: ReplayDeliverable;
     dirs: PairReplay["dirs"];
     shots?: Record<string, string>;
@@ -332,6 +338,7 @@ export function createPairJudge(deps: PairJudgeDeps): PairJudge {
           side: o.side,
           k,
           run: o.run,
+          ...(o.sample ? { sample: o.sample } : {}),
           dirs: o.dirs,
           deliverable: o.deliverable,
           ...(o.shots && Object.keys(o.shots).length ? { shots: o.shots } : {}),
@@ -352,6 +359,9 @@ export function createPairJudge(deps: PairJudgeDeps): PairJudge {
         if (!f.verdicts.some((v) => v.case === verdict.case && v.pair === verdict.pair)) f.verdicts.push(verdict);
         await write(f);
       });
+      // Both folders read: the two replays go, their verdict and artifacts stay.
+      const samples = [ready.base.sample, ready.change.sample].filter((x): x is string => !!x);
+      if (samples.length && deps.judged) await deps.judged(samples).catch((err) => console.warn(`[pairs] ${o.test}: the judged replays were not cleared: ${err instanceof Error ? err.message : String(err)}`));
       return verdict;
     },
 

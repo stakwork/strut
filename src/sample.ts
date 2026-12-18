@@ -11,6 +11,12 @@
  * Not cut: a thing made before the cut and changed after (it shows as it is
  * now), graph data, installed packages, GitHub and the web. What names the
  * original anyway is caught after the run by the leak check (`leaksIn`).
+ *
+ * What the replay's runs CREATE in the graph is noted as theirs, under the
+ * replay's person (`testWrites`, src/tests.ts `wrote`), whoever the write
+ * names as its `created_by`: an agent's tool call stamps its workflow's name,
+ * yet the node is the replay's, and its cleanup (src/replay-cleanup.ts)
+ * erases it.
  */
 import { appendFile, mkdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -20,6 +26,9 @@ import type { AuthoringCapability } from "./authoring.js";
 import type { AppsCapability } from "./apps/apps.js";
 import type { ConversationsCapability } from "./conversations.js";
 import { versionLabelOrder } from "./workspace.js";
+import { reportingGraph, type NotedChange } from "./graph-writes.js";
+import { branchOf } from "./graph/scope.js";
+import type { WroteRecord } from "./tests.js";
 
 /** What `hidden` reads of a thing: when it was made, and which replay made it, when one did. */
 export interface SampleThing {
@@ -188,14 +197,27 @@ function sampleConversations(conversations: ConversationsCapability, scope: Samp
  */
 export function sampleView<TServices>(services: TServices, scope: SampleScope): TServices {
   if (services == null || typeof services !== "object") return services;
-  const bag = services as { jobs?: Partial<JobIndex>; authoring?: AuthoringCapability; apps?: AppsCapability; conversations?: ConversationsCapability };
+  const bag = services as { jobs?: Partial<JobIndex>; authoring?: AuthoringCapability; apps?: AppsCapability; conversations?: ConversationsCapability; graph?: object & { nodes?: object; edges?: object }; testWrites?: (by: string, w: WroteRecord) => void };
+  const note = bag.testWrites;
   return {
     ...(services as object),
+    ...(bag.graph && note && scope.person ? { graph: sampleWrites(bag.graph, scope.person, note) } : {}),
     ...(bag.jobs ? { jobs: sampleJobs(bag.jobs, scope) } : {}),
     ...(bag.authoring ? { authoring: sampleAuthoring(bag.authoring, scope) } : {}),
     ...(bag.apps ? { apps: sampleApps(bag.apps, scope) } : {}),
     ...(bag.conversations ? { conversations: sampleConversations(bag.conversations, scope) } : {}),
   } as TServices;
+}
+
+/** The graph, its creates noted as the replay person's: by the run's work, not by `created_by`. */
+function sampleWrites<G extends object>(graph: G, person: string, note: (by: string, w: WroteRecord) => void): G {
+  const ns = branchOf(graph);
+  return reportingGraph(graph, {
+    note(c: NotedChange) {
+      if (c.op === "created") note(person, { kind: c.kind, ref_id: c.ref_id, ...(ns ? { namespace: ns } : {}) });
+    },
+    flush: async () => {},
+  });
 }
 
 /**
