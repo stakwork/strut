@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { APP_STATE_STEP, filesData, useAppState, useStrutClient, type StrutClient } from "@strut/kit";
 import { DEFAULT_EFFORT, draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, validEffort, type Draft } from "./lib/chat";
+import { staleSentPrds } from "./lib/prd-sent";
 import { conversationJobIds } from "./lib/trace";
 import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
 
@@ -284,7 +285,8 @@ export function useDraftSweep() {
     void client
       .run<{ state: Record<string, unknown> }>(APP_STATE_STEP, {})
       .then(({ state }) => {
-        const stale = staleDrafts(state, Date.now());
+        const now = Date.now();
+        const stale = [...staleDrafts(state, now), ...staleSentPrds(state, now)];
         if (stale.length) return client.run(APP_STATE_STEP, { set: Object.fromEntries(stale.map((k) => [k, null])) });
       })
       .catch(() => undefined);

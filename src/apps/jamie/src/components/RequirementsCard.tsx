@@ -3,13 +3,23 @@
 // with the job's suggestions — whose Go is the job's next turn, the card as
 // it stands as its prompt, naming this conversation so that turn's end wakes
 // it (as a pull request's Fix does). Nothing is sent before Go.
-import { useContext } from "react";
+import { useContext, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useStrutClient } from "@strut/kit";
+import { parsePrd, useAppState, useStrutClient } from "@strut/kit";
 import { PrdCard } from "strut/views";
 import { threadCardKey, type FileRun } from "../lib/artifacts";
 import { modelParams, sendRefusal } from "../lib/chat";
 import { artifactAnswered } from "../lib/jobs";
+import {
+  makeSentPrdRecord,
+  newerSentPrdRecord,
+  parseSentPrdRecord,
+  prdSentStateKey,
+  readSentPrd,
+  sentPrdCovers,
+  writeSentPrd,
+  type SentPrdRecord,
+} from "../lib/prd-sent";
 import { jobViewQuery, useModelPick } from "../hooks";
 import type { ArtifactRef } from "../lib/types";
 import { useReadOnly } from "../viewer";
@@ -36,15 +46,47 @@ export function RequirementsCard({ artifact, job, path, run: given, conversation
     staleTime: Infinity,
     queryFn: () => client.run<RunFile | null>("run/files", { workflow: run!.workflow, runId: run!.runId, path }),
   });
+  // Persist "Go pressed" in both browser storage (instant across chat switches
+  // even before `run/launch` settles or `job/get` refreshes) and `app/state`
+  // (persists across reloads so re-delivered unfinished cards stay Sent).
+  const [localSent, setLocalSent] = useState<SentPrdRecord | null>(() => readSentPrd(job, path));
+  const [stateSent, setStateSent, stateMeta] = useAppState<SentPrdRecord | null>(prdSentStateKey(job, path), null);
+  const sentRecord = newerSentPrdRecord(localSent, parseSentPrdRecord(stateSent));
+
   // Its version: how many of the thread's turns the job delivered it in.
   const cards = useContext(ThreadCards);
   const key = threadCardKey(artifact);
   const version = (key && cards.get(key)?.count) || 1;
-  const answered = artifactAnswered(jobView.data, artifact.url, run?.runId);
+  const parsedPrd = useMemo(() => {
+    if (!file.data?.text) return null;
+    const r = parsePrd(file.data.text);
+    return r.ok ? r.prd : null;
+  }, [file.data?.text]);
+
+  const answeredByServer = artifactAnswered(jobView.data, artifact.url, run?.runId);
+  const answeredByRecord = sentPrdCovers(parsedPrd, version, run?.runId, sentRecord);
+  const answered = answeredByServer || answeredByRecord;
 
   if (file.isError) return <Notice tone="error">{errorText(file.error)}</Notice>;
-  if (!file.data?.text || jobView.isPending) return <Notice>{file.isPending || jobView.isPending || !run ? "Reading the requirements…" : "This requirements card is not on file here."}</Notice>;
+  if (jobView.isError && !answered) {
+    return (
+      <Notice tone="error">
+        <span>Could not check whether this requirements card was sent ({errorText(jobView.error)}).</span>{" "}
+        <button type="button" onClick={() => void jobView.refetch()} className="font-medium underline hover:no-underline">
+          Retry
+        </button>
+      </Notice>
+    );
+  }
+  if (!file.data?.text || (jobView.isPending && !answered)) {
+    return <Notice>{file.isPending || jobView.isPending || !run ? "Reading the requirements…" : "This requirements card is not on file here."}</Notice>;
+  }
   const go = async (message: string) => {
+    const prevLocal = readSentPrd(job, path);
+    const nextRecord = parsedPrd ? makeSentPrdRecord(parsedPrd, version, run?.runId) : null;
+    // Write to browser storage immediately so leaving and returning before
+    // `run/launch` finishes still shows the card as Sent.
+    if (nextRecord) writeSentPrd(job, path, nextRecord);
     try {
       await client.run("run/launch", {
         workflow: jobView.data?.workflow ?? "job",
@@ -55,8 +97,14 @@ export function RequirementsCard({ artifact, job, path, run: given, conversation
         // Its end wakes this conversation (plans/jamie-app.md §2.2).
         ...(conversation ? { conversation } : {}),
       });
+      if (nextRecord) {
+        setLocalSent(nextRecord);
+        setStateSent(nextRecord);
+        stateMeta.flush();
+      }
       void qc.invalidateQueries({ queryKey: jobViewQuery(client, job).queryKey });
     } catch (err) {
+      if (nextRecord) writeSentPrd(job, path, prevLocal);
       const r = sendRefusal(errorText(err));
       throw new Error(r.kind === "busy" ? "The job is still working — try again in a minute." : r.text);
     }

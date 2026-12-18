@@ -42,15 +42,15 @@ function answersLine(s: PrdStanding): string {
 const Heading = ({ children }: { children: ReactNode }) => <h3 className="mb-1 text-xs font-semibold text-muted-foreground">{children}</h3>;
 
 /** ✓ Keep and ✕ beside a requirement: one is always on. */
-function KeepDrop({ keep, onKeep }: { keep: boolean; onKeep: (keep: boolean) => void }) {
-  const mini = "rounded-md border px-1.5 py-px text-xs transition-colors";
+function KeepDrop({ keep, onKeep, disabled }: { keep: boolean; onKeep: (keep: boolean) => void; disabled?: boolean }) {
+  const mini = "rounded-md border px-1.5 py-px text-xs transition-colors disabled:cursor-default disabled:opacity-60";
   return (
     <span className="flex shrink-0 gap-1">
-      <button type="button" aria-pressed={keep} onClick={() => onKeep(true)} className={cn(mini, keep ? "border-success/40 bg-success/10 text-success" : "bg-card text-muted-foreground hover:border-foreground/30")}>
+      <button type="button" disabled={disabled} aria-pressed={keep} onClick={() => onKeep(true)} className={cn(mini, keep ? "border-success/40 bg-success/10 text-success" : "bg-card text-muted-foreground enabled:hover:border-foreground/30")}>
         <Check className="mr-0.5 inline size-3 align-[-2px]" />
         Keep
       </button>
-      <button type="button" aria-pressed={!keep} title="Drop" onClick={() => onKeep(false)} className={cn(mini, !keep ? "border-warning/40 bg-warning/10 text-warning" : "bg-card text-muted-foreground hover:border-foreground/30")}>
+      <button type="button" disabled={disabled} aria-pressed={!keep} title="Drop" onClick={() => onKeep(false)} className={cn(mini, !keep ? "border-warning/40 bg-warning/10 text-warning" : "bg-card text-muted-foreground enabled:hover:border-foreground/30")}>
         <X className="inline size-3 align-[-2px]" />
         <span className="sr-only">Drop</span>
       </button>
@@ -58,11 +58,11 @@ function KeepDrop({ keep, onKeep }: { keep: boolean; onKeep: (keep: boolean) => 
   );
 }
 
-function Requirement({ text, keep, onKeep }: { text: string; keep: boolean; onKeep: (keep: boolean) => void }) {
+function Requirement({ text, keep, onKeep, disabled }: { text: string; keep: boolean; onKeep: (keep: boolean) => void; disabled?: boolean }) {
   return (
-    <div className="flex items-start gap-2 rounded-md px-1.5 py-1 hover:bg-muted" data-testid="prd-requirement" data-state={keep ? "keep" : "drop"}>
+    <div className={cn("flex items-start gap-2 rounded-md px-1.5 py-1", !disabled && "hover:bg-muted")} data-testid="prd-requirement" data-state={keep ? "keep" : "drop"}>
       <span className={cn("min-w-0 flex-1 text-sm", !keep && "text-muted-foreground line-through")}>{text}</span>
-      <KeepDrop keep={keep} onKeep={onKeep} />
+      <KeepDrop keep={keep} onKeep={onKeep} disabled={disabled} />
     </div>
   );
 }
@@ -96,20 +96,27 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
   const withAdding: PrdPicks = adding.trim() ? { ...picks, added: [...(picks.added ?? []), { text: adding, keep: true }] } : picks;
   const standing = prdStanding(prd, withAdding);
   const shown = prdStanding(prd, picks);
-  const set = (patch: (p: PrdPicks) => PrdPicks) => setPicks((p) => patch(p));
+  const done = closed || sent.state === "sent";
+  const locked = done || sent.state === "busy";
+  const set = (patch: (p: PrdPicks) => PrdPicks) => {
+    if (locked) return;
+    setPicks((p) => patch(p));
+  };
   const add = () => {
-    if (!adding.trim()) return;
-    set((p) => ({ ...p, added: [...(p.added ?? []), { text: adding.trim(), keep: true }] }));
+    if (locked || !adding.trim()) return;
+    setPicks((p) => ({ ...p, added: [...(p.added ?? []), { text: adding.trim(), keep: true }] }));
     setAdding("");
   };
-  const done = closed || sent.state === "sent";
   const link = prd.canvas?.link;
   const go = async () => {
-    if (!onGo) return;
+    if (!onGo || locked) return;
     setSent({ state: "busy" });
     try {
       await onGo(prdAnswers(prd, withAdding, version));
-      if (adding.trim()) add();
+      if (adding.trim()) {
+        setPicks((p) => ({ ...p, added: [...(p.added ?? []), { text: adding.trim(), keep: true }] }));
+        setAdding("");
+      }
       setSent({ state: "sent" });
       setOpen(false);
     } catch (err) {
@@ -141,7 +148,7 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
             <div>
               <Heading>What it must do</Heading>
               {shown.requirements.map((r) => (
-                <Requirement key={r.id} text={r.text} keep={r.keep} onKeep={(keep) => set((p) => ({ ...p, keep: { ...p.keep, [r.id]: keep } }))} />
+                <Requirement key={r.id} text={r.text} keep={r.keep} disabled={locked} onKeep={(keep) => set((p) => ({ ...p, keep: { ...p.keep, [r.id]: keep } }))} />
               ))}
               {(picks.added ?? []).map((a, i) =>
                 a.text.trim() ? (
@@ -149,6 +156,7 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
                     key={`added-${i}`}
                     text={a.text}
                     keep={a.keep}
+                    disabled={locked}
                     onKeep={(keep) => set((p) => ({ ...p, added: (p.added ?? []).map((x, j) => (j === i ? { ...x, keep } : x)) }))}
                   />
                 ) : null,
@@ -157,6 +165,7 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
                 <Plus className="size-3.5 shrink-0" />
                 <input
                   value={adding}
+                  disabled={locked}
                   onChange={(e) => setAdding(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") {
@@ -166,7 +175,7 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
                   }}
                   placeholder="Add"
                   aria-label="Add a requirement"
-                  className="min-w-0 flex-1 border-0 border-b border-dashed border-border bg-transparent py-0.5 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-primary"
+                  className="min-w-0 flex-1 border-0 border-b border-dashed border-border bg-transparent py-0.5 text-sm text-foreground outline-none placeholder:text-muted-foreground focus:border-primary disabled:cursor-not-allowed disabled:opacity-60"
                 />
               </div>
             </div>
@@ -186,9 +195,13 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
                           <button
                             key={o.id}
                             type="button"
+                            disabled={locked}
                             aria-pressed={on}
                             onClick={() => set((p) => ({ ...p, chosen: { ...p.chosen, [decision.id]: o.id } }))}
-                            className={cn("rounded-lg border bg-card px-2.5 py-2 text-left transition-colors", on ? "border-primary ring-2 ring-ring" : "hover:border-foreground/30")}
+                            className={cn(
+                              "rounded-lg border bg-card px-2.5 py-2 text-left transition-colors disabled:cursor-default",
+                              on ? "border-primary ring-2 ring-ring" : "enabled:hover:border-foreground/30 disabled:opacity-60",
+                            )}
                           >
                             <span className="flex items-center gap-1.5 text-sm font-semibold">
                               <span className={cn("grid size-3 shrink-0 place-items-center rounded-full border-[1.5px]", on ? "border-primary" : "border-muted-foreground/60")}>
@@ -228,10 +241,11 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
                       <input
                         id={box}
                         type={q.type === "number" ? "number" : "text"}
+                        disabled={locked}
                         value={picks.values?.[q.id] ?? q.answer ?? q.default}
                         onChange={(e) => set((p) => ({ ...p, values: { ...p.values, [q.id]: e.target.value } }))}
                         className={cn(
-                          "rounded-md border bg-card px-2 py-1 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-ring",
+                          "rounded-md border bg-card px-2 py-1 text-sm outline-none focus:border-primary focus:ring-2 focus:ring-ring disabled:cursor-not-allowed disabled:opacity-70",
                           q.type === "number" ? "w-16 text-right" : "w-44",
                         )}
                       />

@@ -2442,6 +2442,9 @@ export function appDocumentPath(name: string, version: string, peer?: string): s
  *  cannot be read — a frame then gets what every app gets. */
 export interface AppBuildInfo {
   title?: string;
+  builtAt?: string;
+  hash?: string;
+  imports?: Array<{ name: string; version: string; hash: string }>;
   wallet?: ConnectionRequest;
   account?: { corner?: string; style?: string };
   permissions?: string[];

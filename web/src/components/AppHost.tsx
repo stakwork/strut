@@ -3,7 +3,8 @@ import * as api from "../api";
 import { useFileScope } from "../use-artifact-url";
 import { connectAppHost, hostWallet, sellerOf, type AppHostConnection, type WithdrawAsk } from "../app-host";
 import { nativeWalletOf } from "@strut/kit/wallet";
-import { appToolInput, artifactDownload, namesApp, peerAppLink, uiBaseAddress } from "../app-links";
+import { appToolInput, artifactDownload, isPreviewVersion, namesApp, peerAppLink, uiBaseAddress } from "../app-links";
+import { APP_UPDATE_MIN_GAP_MS, APP_UPDATE_POLL_MS, buildStamp, detectAppUpdate, updateKey, type AppUpdate } from "../app-update";
 import { frameAttributes, strangerFrameAttributes } from "../frame-permissions";
 import { nativeWalletApp, signInNote, type SignInAsk, type WalletAsk } from "../native-pay";
 import { strangerDocument } from "../remote-app";
@@ -125,9 +126,18 @@ export function AppHost(props: {
   /** The host client asked to suppress the visitor's account overlay widget
    *  (`?account=none`). */
   noAccount?: boolean;
+  /** True when the caller explicitly requested a specific version (`@vN`),
+   *  so update checks only look for in-place rebuilds, not newer versions. */
+  pinnedVersion?: boolean;
 }) {
   const words = useHostWords();
-  const app = props.app;
+  /** When the person clicks Refresh on an update notice that points to a newer
+   *  version, this overrides `props.app.version` in place until props change. */
+  const [overrideVersion, setOverrideVersion] = useState<string | null>(null);
+  useEffect(() => {
+    setOverrideVersion(null);
+  }, [props.app.name, props.app.version, props.app.peer]);
+  const app = overrideVersion ? { ...props.app, version: overrideVersion } : props.app;
   const from = app.from;
   const visitor = !!props.visitor || !!from;
   // The version's token comes from its (cached) listing; a visitor has none.
@@ -135,6 +145,11 @@ export function AppHost(props: {
   const ready = visitor || !!scope;
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [state, setState] = useState<{ status: "loading" | "ready" | "error"; error?: string }>({ status: "loading" });
+  /** Build stamp of the document currently running in the frame, for detecting
+   *  newer versions or in-place rebuilds while this tab stays open. */
+  const loadedBuildRef = useRef<{ version: string; stamp: string | null } | null>(null);
+  const [updateAvailable, setUpdateAvailable] = useState<AppUpdate | null>(null);
+  const dismissedUpdateRef = useRef<string | null>(null);
   /** A priced launch the visitor is asked to pay, and where its answer goes. */
   const [payment, setPayment] = useState<{
     p: PaymentRequired;
@@ -233,6 +248,9 @@ export function AppHost(props: {
           : visitor ? await api.fetchPublicAppDocument(app.name) : await api.fetchAppDocument(app.name, app.version, scope!.token, app.peer);
         const info = await infoRead;
         if (cancelled) return;
+        loadedBuildRef.current = { version: app.version, stamp: buildStamp(info as api.AppBuildInfo | null) };
+        setUpdateAvailable(null);
+        dismissedUpdateRef.current = null;
         // A stranger's version declares nothing this host grants: its
         // wallet request is the person's to grant, on the native host's
         // sheet, never this host's.
@@ -487,6 +505,61 @@ export function AppHost(props: {
     connRef.current?.setToolInput(toolInput.current);
   }, [inputKey]);
 
+  // Detect when a newer version of this app deploys or the running version is
+  // rebuilt in place (e.g. an imported kit like `strut/views` updated) while
+  // this tab stays open. Skips visitor/remote/preview frames and hidden tabs.
+  useEffect(() => {
+    if (visitor || from || isPreviewVersion(app.version) || state.status !== "ready" || !scope?.token) return;
+    let alive = true;
+    let lastCheckedAt = 0;
+    const token = scope.token;
+    const check = async () => {
+      if (!alive || (typeof document !== "undefined" && document.hidden)) return;
+      const loaded = loadedBuildRef.current;
+      if (!loaded || loaded.version !== app.version) return;
+      const now = Date.now();
+      if (now - lastCheckedAt < APP_UPDATE_MIN_GAP_MS) return;
+      lastCheckedAt = now;
+      try {
+        let liveVersion: string | null = null;
+        if (!props.pinnedVersion) {
+          const apps = await (app.peer ? api.listPeerApps(app.peer) : api.listApps());
+          if (!alive) return;
+          const found = apps.find((a) => a.name === app.name);
+          liveVersion = found?.activeVersion ?? null;
+        }
+        let latestStamp: string | null = null;
+        if (!liveVersion || liveVersion === app.version) {
+          const latestInfo = await api.fetchAppBuildInfo(app.name, app.version, token, app.peer);
+          if (!alive) return;
+          latestStamp = buildStamp(latestInfo);
+        }
+        const update = detectAppUpdate({
+          loadedVersion: app.version,
+          loadedStamp: loaded.stamp,
+          liveVersion,
+          latestStamp,
+          pinnedVersion: !!props.pinnedVersion,
+        });
+        if (!update) return;
+        if (dismissedUpdateRef.current === updateKey(update)) return;
+        setUpdateAvailable(update);
+      } catch {
+        // Ignore transient network errors during background update checks.
+      }
+    };
+    const timer = setInterval(() => void check(), APP_UPDATE_POLL_MS);
+    const onVisible = () => {
+      if (typeof document !== "undefined" && !document.hidden) void check();
+    };
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      alive = false;
+      clearInterval(timer);
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [visitor, from, app.name, app.version, app.peer, state.status, scope?.token, props.pinnedVersion]);
+
   // First-visit web link-safety card: check native host wallet and signed-in
   // visitor actor (never shown inside Peel or to non-p256 visitors).
   useEffect(() => {
@@ -528,6 +601,35 @@ export function AppHost(props: {
     <div class={`app-host${theme === "light" ? " light" : ""}`}>
       {/* Every app's attributes; the effect sets the version's before the srcdoc. */}
       <iframe ref={frameRef} class="app-frame" sandbox={BASE_FRAME.sandbox} allow={BASE_FRAME.allow} title={app.name} />
+      {updateAvailable && (
+        <div class="app-update-notice" role="status" data-testid="app-update-notice">
+          <span>A newer version is available.</span>
+          <button
+            type="button"
+            class="app-update-refresh"
+            onClick={() => {
+              const next = updateAvailable.version;
+              setUpdateAvailable(null);
+              dismissedUpdateRef.current = null;
+              if (next !== app.version) setOverrideVersion(next);
+              else setRestart((n) => n + 1);
+            }}
+          >
+            Refresh
+          </button>
+          <button
+            type="button"
+            class="app-update-dismiss"
+            aria-label="Dismiss update notice"
+            onClick={() => {
+              dismissedUpdateRef.current = updateKey(updateAvailable);
+              setUpdateAvailable(null);
+            }}
+          >
+            ×
+          </button>
+        </div>
+      )}
       <LiveVideoLayer spots={liveVideo} onStatus={(s) => connRef.current?.liveVideoStatus(s)} />
       {account && visitor && (
         <AccountWidget
