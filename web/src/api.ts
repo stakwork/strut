@@ -2109,7 +2109,7 @@ export type ProposalStatus = "pending" | "accepted" | "rejected" | "applied" | "
 export interface CardField {
   label: string;
   value: string;
-  kind?: "text" | "code" | "markdown" | "ref";
+  kind?: "text" | "code" | "markdown" | "ref" | "diff";
   danger?: boolean;
   /** Folded under "Details": a setting most people need not read. */
   detail?: boolean;

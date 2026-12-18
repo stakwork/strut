@@ -19,6 +19,7 @@ import type { CardField, EditableField, Proposal, ProposalBrief, ProposalStatus 
 import { ADMIN_MUST_APPROVE, acceptLook, conceptProposalTarget, isUnifiedDiffText, stepLabel, waitingFor } from "../lib/proposals";
 import { useReadOnly } from "../viewer";
 import { ConceptTreePreview } from "./ConceptTreePreview";
+import { DiffPreview } from "./DiffPreview";
 import { Notice, Pill, errorText } from "./bits";
 
 export { stepLabel };
@@ -70,7 +71,7 @@ function Fields({ fields }: { fields: CardField[] }) {
         <div key={i} className="contents">
           <dt className={cn("text-muted-foreground", f.danger && "text-rose-600")}>{f.label}</dt>
           <dd className="min-w-0 whitespace-pre-wrap break-words">
-            {f.kind === "markdown" ? <Markdown text={f.value} className="text-xs" /> : f.kind === "code" ? <CodeValue value={f.value} /> : f.value}
+            {f.kind === "markdown" ? <Markdown text={f.value} className="text-xs" /> : f.kind === "code" || f.kind === "diff" ? <CodeValue value={f.value} /> : f.value}
           </dd>
         </div>
       ))}
@@ -139,6 +140,24 @@ function EditFieldsForm({
   );
 }
 
+/** Extract full Concept markdown text keyed by diff field label, for the Full Concept toggle. */
+function fullTextsFor(step: string, input: unknown, editable?: EditableField[]): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  if (step === "knowledge/write-pages" && input && typeof input === "object" && !Array.isArray(input)) {
+    const pages = (input as Record<string, unknown>)["pages"];
+    if (Array.isArray(pages)) {
+      for (const p of pages) {
+        if (p && typeof p === "object" && typeof (p as Record<string, unknown>)["name"] === "string" && typeof (p as Record<string, unknown>)["text"] === "string") {
+          out[(p as Record<string, unknown>)["name"] as string] = (p as Record<string, unknown>)["text"] as string;
+        }
+      }
+    }
+  }
+  const docs = editable?.find((f) => f.key === "docs")?.value;
+  if (docs) out["Change text"] = docs;
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function ProposalCard({
   brief,
   isAdmin,
@@ -173,7 +192,8 @@ export function ProposalCard({
   const summary = card?.summary ?? brief.summary;
   const rationale = p?.rationale ?? brief.rationale;
   const dangers = card?.fields.filter((f) => f.danger) ?? [];
-  const details: CardField[] = [...(card?.fields.filter((f) => !f.danger) ?? []), ...(rationale ? [{ label: "Why", value: rationale }] : [])];
+  const diffs = card?.fields.filter((f) => !f.danger && f.kind === "diff") ?? [];
+  const details: CardField[] = [...(card?.fields.filter((f) => !f.danger && f.kind !== "diff") ?? []), ...(rationale ? [{ label: "Why", value: rationale }] : [])];
   const hasDetails = details.length > 0 || (summary?.length ?? 0) > SUMMARY_CLAMP;
   const others = p?.viewer?.decides === false;
   const canDecide = !readOnly && !others && (status === "pending" || status === "failed");
@@ -257,6 +277,7 @@ export function ProposalCard({
               )}
               {conceptTarget && <ConceptTreePreview target={conceptTarget} status={status} />}
               {dangers.length ? <Fields fields={dangers} /> : null}
+              {diffs.length > 0 && <DiffPreview fields={diffs} fullTexts={fullTextsFor(p?.step ?? brief.step, p?.input, editable)} />}
               {reason && <p className="text-xs text-muted-foreground">Reason: {reason}</p>}
               {p?.result?.error && <p className="text-xs text-rose-600 dark:text-rose-400">{p.result.error}</p>}
               {outcome && <Markdown text={outcome} className="text-xs" />}

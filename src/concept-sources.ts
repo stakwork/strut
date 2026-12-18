@@ -56,7 +56,7 @@ import {
   type ConceptFile,
   type ConceptSet,
 } from "./concept-seed.js";
-import { buildCard } from "./proposal-card.js";
+import { buildCard, formatDiff } from "./proposal-card.js";
 import { readProposal, proposalsRoot, type NewProposal, type Proposal, type ProposalsCapability } from "./proposals.js";
 import { conceptPageFile } from "./packages/build.js";
 import { conceptPrefix, type PackageHome } from "./packages/installed.js";
@@ -390,11 +390,31 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
           cause: o.cause,
         };
         const names = input.pages.map((p) => `${p.name}${p.text === undefined ? " (removed)" : ""}`);
-        const title = `Write ${input.pages.length === 1 ? `the Concept page ${input.pages[0]!.name}` : `${input.pages.length} Concept pages`} into ${label(checkout)}`;
+        const title = `Write ${input.pages.length === 1 ? `the Concept ${input.pages[0]!.name}` : `${input.pages.length} Concepts`} into ${label(checkout)}`;
         const summary =
           `${names.join(", ")}: ${input.pages.length === 1 ? "its text comes" : "their text comes"} from git, so ${o.cause} did not change ${input.pages.length === 1 ? "it" : "them"} in the graph. ` +
           `Accepting writes ${input.pages.length === 1 ? "the file" : "the files"} into ${label(checkout)} and reloads ${input.pages.length === 1 ? "it" : "them"} from there; ` +
           (checkout === STRUT_CHECKOUT ? "make the PR from that checkout yourself." : "the repo's Commit then makes the branch and the PR.");
+        const place = await placeOf(checkout);
+        const diffFields = await Promise.all(
+          input.pages.slice(0, 6).map(async (p) => {
+            const dir = !("refused" in place) ? place.dirs.get(p.set) : undefined;
+            const existing = dir && safeFile(p.file) ? await readFile(join(dir, p.file), "utf-8").catch(() => undefined) : undefined;
+            let diff = "";
+            if (p.text === undefined) {
+              diff = formatDiff(existing, undefined);
+            } else {
+              let after = p.text;
+              try {
+                after = fileText(p.file, parseConceptFile(p.file, p.text, p.set), existing);
+              } catch {
+                // fall back to raw text if frontmatter cannot be parsed
+              }
+              diff = formatDiff(existing, after);
+            }
+            return { label: p.name, value: diff || (p.text === undefined ? "(removed)" : "(no text change)"), kind: "diff" as const };
+          }),
+        );
         const card = buildCard({
           input,
           title,
@@ -402,9 +422,9 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
           described: {
             fields: [
               { label: "Checkout", value: label(checkout), kind: "ref" },
-              { label: "Pages", value: names.join(", ") },
+              { label: "Concepts", value: names.join(", ") },
               { label: "Why", value: o.cause },
-              ...input.pages.filter((p) => p.text !== undefined).slice(0, 3).map((p) => ({ label: p.name, value: p.text!, kind: "markdown" as const })),
+              ...diffFields,
             ],
             actions: { accept: "Write and reload", reject: "Leave them" },
           },

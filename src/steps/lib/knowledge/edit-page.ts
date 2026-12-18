@@ -1,6 +1,7 @@
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { defineStep, type EditableField, type StepContext } from "../../../core.js";
+import { defineStep, type CardField, type EditableField, type StepContext } from "../../../core.js";
 import { applyTextEdits } from "../../../graph/text-edits.js";
+import { formatDiff } from "../../../proposal-card.js";
 import { graphCtx } from "../graph/_shared.js";
 import editNode from "../graph/edit-node.js";
 import { requireTree } from "./_shared.js";
@@ -35,12 +36,17 @@ export default defineStep({
     const card = await editNode.describe?.(cfg, ctx);
     if (!card) return card;
     let editable: EditableField[] | undefined;
+    let docsDiff: string | undefined;
     try {
       const node = ctx.services?.graph ? await (await graphCtx(ctx)).reader.getNode(cfg.ref_id) : null;
       if (node) {
         const props = node.properties ?? {};
         const baseDocs = str(props["docs"]);
         const edited = cfg.edits?.length ? applyTextEdits({ ...props, docs: baseDocs }, cfg.edits) : {};
+        if (edited["docs"] !== undefined) {
+          const d = formatDiff(baseDocs, edited["docs"]);
+          if (d) docsDiff = d;
+        }
         editable = [
           { key: "name", label: "Name", value: typeof cfg.node_data?.["name"] === "string" ? cfg.node_data["name"] : (node.name ?? str(props["name"])), required: true },
           { key: "description", label: "Description", value: typeof cfg.node_data?.["description"] === "string" ? cfg.node_data["description"] : str(props["description"]) },
@@ -50,11 +56,25 @@ export default defineStep({
     } catch {
       // leave editable off if the current Concept cannot be read or edits don't apply
     }
+    let fields: CardField[] | undefined = card.fields;
+    if (fields) {
+      if (docsDiff) {
+        let inserted = false;
+        fields = fields.flatMap((f) => {
+          if (f.label !== "Change docs") return [f];
+          if (inserted) return [];
+          inserted = true;
+          return [{ label: "Change text", value: docsDiff!, kind: "diff" as const }];
+        });
+      } else {
+        fields = fields.map((f) => (f.label === "Change docs" ? { ...f, label: "Change text" } : f));
+      }
+    }
     return {
       ...card,
       ...(card.title ? { title: card.title.replace(/^Edit node /, "Edit Concept: ") } : {}),
       ...(card.summary ? { summary: card.summary.replace(/\bdocs\b/, "text") } : {}),
-      ...(card.fields ? { fields: card.fields.map((f) => (f.label === "Change docs" ? { ...f, label: "Change text" } : f)) } : {}),
+      ...(fields ? { fields } : {}),
       ...(editable ? { editable } : {}),
     };
   },

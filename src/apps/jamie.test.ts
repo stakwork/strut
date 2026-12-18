@@ -1627,6 +1627,31 @@ describe("strut/jamie — the pure parts", () => {
     ]);
   });
 
+  it("parseUnifiedDiff: parses hunk headers, section anchors, line numbers, gaps, and counts", async () => {
+    const { parseUnifiedDiff } = await import("./jamie/src/lib/proposals.js");
+    const parsed = parseUnifiedDiff(
+      [
+        "@@ -42,4 +42,5 @@ ## Milestones: names and order",
+        " ## Milestones: names and order",
+        " - Do not append a new milestone.",
+        "+- Organize features as a mini-roadmap inside each milestone.",
+        " - A milestone name is short.",
+        "@@ -80,2 +81,1 @@ ## Tools",
+        "-Old line",
+        " Keep line",
+      ].join("\n"),
+    );
+    assert.equal(parsed.adds, 1);
+    assert.equal(parsed.dels, 1);
+    assert.equal(parsed.section, "## Milestones: names and order");
+    assert.equal(parsed.hunks.length, 2);
+    assert.equal(parsed.hunks[0]!.gapBefore, 41);
+    assert.equal(parsed.hunks[0]!.rows[2]!.op, "add");
+    assert.equal(parsed.hunks[0]!.rows[2]!.b, 44);
+    assert.equal(parsed.hunks[1]!.gapBefore, 35);
+    assert.equal(parsed.truncated, false);
+  });
+
   it("an attached file: an image a thumbnail, text to read, the rest a chip; nothing without a path", () => {
     const at = (name: string, mediaType: string, path: string | null = `attachments/${name}`) => attachmentShow({ name, mediaType, ...(path ? { path } : {}) });
     assert.equal(at("a.png", "image/png"), "image");
