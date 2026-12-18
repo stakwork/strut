@@ -688,7 +688,16 @@ function Knowledge() {
   } else if (dreams) {
     canvas = <CyclesView tree={tree} onClose={() => setDreams(false)} lead={showRail} />;
   } else if (queryOpen && admin) {
-    canvas = <QueryView onClose={() => setQueryOpen(false)} lead={showRail} />;
+    canvas = (
+      <QueryView
+        onClose={() => setQueryOpen(false)}
+        onOpenNode={(n) => {
+          setQueryOpen(false);
+          pick(n);
+        }}
+        lead={showRail}
+      />
+    );
   } else if (ontologyMode) {
     canvas = (
       <OntologyView
