@@ -9,14 +9,14 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { serve } from "@hono/node-server";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { accessedNodesOf, type AnyStepDef, type Flow, type McpServer, type OnNodeMark, type OnWriteMark, type PeerOpen, type RunAttachment, type StepRegistry, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepContext } from "./core.js";
 import type { RunStore } from "./store.js";
-import { FileRunStore, MemoryRunStore, countSteps, generateRunId, localRuns, summarizeFromEvents } from "./store.js";
+import { FileRunStore, MemoryRunStore, countSteps, generateRunId, localRuns, stepRunKey, summarizeFromEvents } from "./store.js";
 import { RunArchiveError, archiveFromEnv, checkArchive, errorText, type RunArchive } from "./run-archive.js";
 import type { ChatStore, ChatEvent, ChatMeta } from "./chat-store.js";
 import {
@@ -44,7 +44,10 @@ import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from 
 import { RunController, runLineage } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { principalRequired } from "./auth.js";
-import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
+import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, DEVICE_HOST, pairedOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
+import { createTests, testsPath, TEST_HEADER, TEST_MINUTES_MAX } from "./tests.js";
+import { appStateOf, clearTestPeople, graphOf, runsOf, sessionOfPeople, type CleanupDeps } from "./test-cleanup.js";
+import { VISITOR_SESSION_DAYS } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
 import { archivedArtifacts, type ArchivedArtifacts } from "./artifacts-archive.js";
@@ -62,7 +65,7 @@ import { payoutLine } from "./steps/lib/support/_shared.js";
 import { readEarnings, type EarningsDeps, type EarningsQuery } from "./payments/earnings.js";
 import type { EarningsAdminDoor } from "./steps/lib/earnings/_door.js";
 import { EARNINGS_ROUTES, inProcessDoor, SELLING_ROUTES, STAFF_ROUTES, type AdminDoor } from "./steps/lib/_admin-door.js";
-import { createWithdrawals, WithdrawError, WITHDRAWALS_FILE } from "./payments/withdrawals.js";
+import { createWithdrawals, TEST_PERSON_REFUSAL, WithdrawError, WITHDRAWALS_FILE } from "./payments/withdrawals.js";
 import { browserKeyOf, createPayouts, PayoutError, payoutMessage, walletBalanceMsat, WORKER_ADDRESS, type Payouts, type PayoutTo } from "./payments/payouts.js";
 import { invoiceFromLightningAddress, LightningAddressError, LIGHTNING_ADDRESS_TIMEOUT_MS, parseLightningAddress } from "./payments/lightning-address.js";
 import { createInvites, fileInviteNotes, GRANT_LINK_PREFIX } from "./payments/invites.js";
@@ -74,6 +77,7 @@ import { guardedHttp as strangerHttp } from "./guarded-http.js";
 import type { Payer } from "./payments/payer.js";
 import { ledgerPath, openLedger, priceOf, type LedgerStore } from "./payments/ledger.js";
 import { MemoryLedgerStore } from "./payments/ledger-memory.js";
+import { createDevices, deviceAccount, deviceActor } from "./devices.js";
 import { ACCOUNT_HEADER, ACCOUNT_NAME_HEADER, accountAddress, accountKey, accountText, createPeople, ownName, parseAccount, placeInput, PEOPLE_IN_MEMORY, PEOPLE_READ_MAX, peoplePath, peopleReader, accountsCapability, placesCapability, type Account, type AccountActor, type People } from "./people.js";
 import { isPriced, listRunnable, recentCosts, runnableCan, runnableProblems, runnableSubject, salesOf, type RunnableDeps } from "./public-runnable.js";
 import { createCredit } from "./public-credit.js";
@@ -105,6 +109,7 @@ import { applyScreenshots, screenshotsProblem, type ScreenshotEntry } from "./ap
 import { shotProblem } from "./steps/lib/app/look.js";
 import { buildProvenance } from "./provenance.js";
 import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, listEntryOf, matchesRunFilter, runsPage, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
+import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
 import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
 import { isFirstParty, type AppRef, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
@@ -138,6 +143,7 @@ import { llmSummarizer } from "./apps/summary.js";
 import { appErrors, appManifests, createApps, watchAppWrites, type AppsCapability, type AppPublishOptions, type AppPublishResult } from "./apps/apps.js";
 import { fileAppGrants } from "./apps/grants.js";
 import { createAppMonitor, type AppCallStatus, type AppMonitor } from "./apps/monitor.js";
+import { pulse, waited } from "./pulse.js";
 import { seedViewsApp } from "./apps/views-seed.js";
 import { createAppDatabases } from "./apps/data.js";
 import { RETIRED_APP, seedJamieApp } from "./apps/jamie-seed.js";
@@ -151,7 +157,7 @@ import { boxWorkerPage, TASKS_APP } from "./apps/tasks-link.js";
 import { createKnowledge, type KnowledgeCapability } from "./knowledge.js";
 import type { KitLocation } from "./apps/kit.js";
 import { appsRoot, isPreviewLabel, listAppFiles, readAppFile, reservedAppName, validateAppName, writeAppFiles } from "./apps/files.js";
-import { createPeerPages, type PeerPagesReads } from "./apps/peer-pages.js";
+import { createPeerPages, type PeerPagesDoor } from "./apps/peer-pages.js";
 import { DOCUMENT_FILE, readBuildInfo, withFileLinks, withPublicIdentity, withToken, withoutTokenMeta } from "./apps/build.js";
 import { MAX_UNPACKED_BYTES, packArchive, packTar, packZip, readCapped, unpackZip } from "./packages/archive.js";
 import { packageTorrent } from "./packages/torrent.js";
@@ -245,7 +251,7 @@ import { shellCapability, type ShellCapability } from "./capabilities.js";
 import { launcherMode, launcherSettings, sandboxRule } from "./agent-launcher/runs.js";
 import { sandboxedSteps, type SandboxedSteps } from "./step-runner.js";
 import { inOwnSandbox, type RunSandbox, type SandboxFor } from "./shell.js";
-import { CARRIED_INPUTS, JOB_WORKFLOWS, deleteJob, jobBudgetOf, jobBudgetProblem, jobFilePath, jobRoot, jobsCapability, listJobFiles, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, settleJobChecklist, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobRun, type JobsCapability } from "./jobs.js";
+import { CARRIED_INPUTS, JOB_WORKFLOWS, archiveIdleJobs, deleteJob, jobBudgetOf, jobBudgetProblem, jobFileExists, jobFilePath, jobRoot, jobsCapability, listJobFiles, openJobFiles, useJobArchive, parseBudgetUsd, readJobRecord, recordingJobSessions, releaseWith, setJobBudget, setJobCallback, settleJobChecklist, turnOf, wakeJobFeeds, withLock, type JobRecord, type JobRun, type JobsCapability } from "./jobs.js";
 import { createPrChecks, type Reporter } from "./pr-checks.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import { createFollowUps } from "./follow-ups.js";
@@ -271,7 +277,7 @@ import { VOICE_POSTS, voiceConfig, voiceRoutes, warmSpeech, type VoiceConfig } f
 import { appOfDomain, createPublicSurface, normalizeSurface, signInOf, surfaceProblem, VISIT_HEADER, visitProblem, visitorOfVisit, visitorRefusal, visitorRuns, type PublicSurface } from "./public-surface.js";
 import { brandProblem, brandStyles, brandStylesFor, normalizeBrand, readBrand, writeBrand } from "./brand.js";
 import { PUBLIC_PATH, PUBLIC_POST, PUBLIC_REQUESTS_PER_MINUTE, publicRoutes } from "./public-routes.js";
-import { DEFAULT_TRUSTED_PROXIES, TRUSTED_PROXIES_ENV, trustedProxies, trustedProxiesFromEnv, visitorAddressFor } from "./visitor-address.js";
+import { DEFAULT_TRUSTED_PROXIES, plainAddress, TRUSTED_PROXIES_ENV, trustedProxies, trustedProxiesFromEnv, visitorAddressFor } from "./visitor-address.js";
 /** How long `GET /llms.txt` keeps a page it built, per base URL. */
 const LLMS_TXT_CACHE_MS = 30_000;
 /** The most an app door's MCP request may be when its caller is known — a
@@ -511,6 +517,10 @@ export interface StrutOptions<TServices = unknown> {
    *  src/public-runs.ts): a launch past it is a 429. `STRUT_HOST_CONFIG`'s
    *  `publicRuns` sets `principal`. */
   publicRuns?: { principal?: string; maxInFlight?: number };
+  /** Requests one visitor address may make to `/public` and the sign-in in
+   *  a minute (src/public-routes.ts `PUBLIC_REQUESTS_PER_MINUTE`, 1200): a
+   *  test sets a small one to meet the budget. */
+  publicRequestsPerMinute?: number;
   /** How strut reaches the Sphinx daemon on its MESSAGE token (a test's
    *  `fetch`): the `sphinx` capability (plans/people-and-hosts.md §4) and
    *  the account a link code is sent to. */
@@ -1297,6 +1307,9 @@ export async function createStrut<TServices = unknown>(
     store.useArchive(configured);
     return configured;
   })();
+  // An idle job's files go to the same bucket (plans/retention.md §7.3,
+  // src/jobs.ts `archiveIdleJobs`), and come back when something opens them.
+  useJobArchive(dataDir, archive);
   /** For a scan over many runs: it reads what is on this disk and never
    *  restores from the archive. */
   const localStore = localRuns(store);
@@ -1727,6 +1740,10 @@ export async function createStrut<TServices = unknown>(
         if (self) await postCallback(self.hook, { event: "places" }, { tag: `[places] ${host} nudge` });
       })().catch((err) => console.error(`[places] ${host} was not nudged:`, err)),
   });
+  // PAIRED DEVICES (src/devices.ts): a robot pairs with one app by a code it
+  // shows, which an admin types into the app; the pairing is a linked
+  // account (`device:<id>`) in the same people.db.
+  const pairedDevices = createDevices(people);
   // Each app's own SQLite (plans/apps.md §4.4, src/apps/data.ts):
   // `<dataDir>/apps/<name>/data.db`, what the `sqlite/*` steps run on and an
   // app's migrations are applied to. Memory where the run store is.
@@ -2036,6 +2053,10 @@ export async function createStrut<TServices = unknown>(
     // (`PUT /hosts/me`), as the run's person. `place/post` runs only as a
     // step of a workflow.
     places: placesCapability(people),
+    // An app's paired devices (`device/*`, src/devices.ts): an admin's own
+    // page call alone. A removed device's sockets close in the app's
+    // channels, which join the bag further down.
+    devices: pairedDevices.capability(() => (services as Record<string, unknown>)["channels"] as Channels | undefined),
     // The graph backend the server wired, for the graph/* steps (graphCtx
     // prefers it over opening one from env). Borrowed: a step's `close()`
     // must not close the connection the workspace and claims read through.
@@ -2222,6 +2243,20 @@ export async function createStrut<TServices = unknown>(
     rate: payments.rate,
     lightning: () => payments.lightning(),
   });
+  // LOAD TESTS (plans/scale-tests.md item 4, src/tests.ts): a test's people
+  // are never paid — each door below asks before the payer — and what they
+  // did is cleared when the test is deleted (`DELETE /tests/:id`).
+  const tests = createTests(store instanceof MemoryRunStore ? undefined : testsPath(dataDir), opts.payments?.now ? { now: opts.payments.now } : {});
+  const testPerson = (actor: string) => tests.isTestPerson(actor);
+  /** THE TEST PASS (item 5): does this request carry a live test's token
+   *  from the test's own address? Then the per-address budgets skip it.
+   *  Read live on every request: at `until` or DELETE they hold again. */
+  const testPass = (c: Context) => tests.passes(c.req.header(TEST_HEADER), visitorAddress(c));
+  // What a test person's calls create in the graph is noted as it is written
+  // (src/graph/written.ts), so DELETE /tests/:id erases it on Neo4j too.
+  const stopWatching = graph
+    ? [graph.nodes.created.on((w) => tests.wrote(w.by, w)), graph.edges.created.on((w) => tests.wrote(w.by, w))]
+    : [];
   // Withdraw (§8, src/payments/withdrawals.ts): pays through the payer —
   // `payments.payer()`, never on the services bag — and keeps a payment the
   // wallet answered `pending` on file beside the ledger until it settles
@@ -2244,6 +2279,7 @@ export async function createStrut<TServices = unknown>(
       void supportPayoutLine(p);
       onPayoutPaid?.(p);
     },
+    testPerson,
   });
   // A worker's withdrawal (plans/human-steps.md §8.2, src/payments/payouts.ts):
   // the payer's THIRD door — a keysend to the Sphinx address the worker's
@@ -2260,6 +2296,7 @@ export async function createStrut<TServices = unknown>(
     lightning: () => payments.lightning(),
     rate: () => payments.rate.read(),
     ...(opts.payments?.now ? { now: opts.payments.now } : {}),
+    testPerson,
   });
   // Add sats (§8, §9; src/payments/deposits.ts): an invoice INTO the wallet,
   // made by its receive side, for an admin to pay from their own, so this
@@ -2288,6 +2325,7 @@ export async function createStrut<TServices = unknown>(
     rate: () => payments.rate.read(),
     // A person's name here, sent with their sign-in at a seller (for showing).
     nameOf: async (person) => (await people.names([person]))[person]?.name,
+    testPerson,
     spendRefusal: (control) =>
       runLineage(control).some((c) => noRemoteSpend.has(c))
         ? "spend_refused: a stranger's public run, a run another strut launched without a person's credential, or a run either started never spends the credit this strut server bought (plans/paid-runs.md decision 16)"
@@ -2420,6 +2458,8 @@ export async function createStrut<TServices = unknown>(
     host: string;
     account?: Account;
     person?: AccountActor;
+    /** A paired device's (src/devices.ts): the one app it may call. */
+    app?: string;
   }
   const hostCalls = new WeakMap<Request, HostCall>();
   // A HOST key's request (auth.ts `hostOf`, plans/jamie-in-tribes.md §5.1)
@@ -2450,7 +2490,8 @@ export async function createStrut<TServices = unknown>(
   const resolveScope = (c: Context) => {
     const own = inProcessOf(c);
     if (own) return own.scope ?? ("full" as const);
-    return hostOf(c)
+    // A paired device's token is a host's call too (host `device`).
+    return hostOf(c) || pairedOf(c)
       ? ("host" as const)
       : memberOnly(c)
         ? ("member" as const)
@@ -2635,16 +2676,36 @@ export async function createStrut<TServices = unknown>(
     apps,
     worker: () => humanProvider?.package,
   });
-  // What the package that answers `human` reads of one peer's pages here:
-  // each one's last failed copy, so the customer whose page it is is told.
-  // On the server's bag; the fence hands that package `peerPages`, bound to
-  // it, and takes this off every package's bag (src/packages/fence.ts).
-  (services as Record<string, unknown>)["peerPageReads"] = {
+  // What the package that answers `human` reads of one peer's pages here
+  // (each one's last failed copy, so the customer whose page it is is told),
+  // and its door to put a page of theirs in the public view when their app
+  // declares its work. On the server's bag; the fence hands that package
+  // `peerPages`, bound to it, and takes this off every package's bag
+  // (src/packages/fence.ts).
+  const humanOnly = (pkg: string, what: string) => {
+    if (humanProvider?.package !== pkg) throw new Error(`peer_pages_fenced: ${pkg} does not answer the human step here, so it ${what}`);
+  };
+  (services as Record<string, unknown>)["peerPagesDoor"] = {
     async list(pkg, peer) {
-      if (humanProvider?.package !== pkg) throw new Error(`peer_pages_fenced: ${pkg} does not answer the human step here, so it reads no linked box's pages`);
+      humanOnly(pkg, "reads no linked box's pages");
       return peerPages.list(peer);
     },
-  } satisfies PeerPagesReads;
+    async show(pkg, peer, app) {
+      humanOnly(pkg, "puts no linked box's page in the public view");
+      if (!(await peersCap.list()).some((p) => p.id === peer)) throw new Error(`peer_unknown: this box has no link to "${peer}", so it serves no page of theirs`);
+      const name = `${peer}/${app}`;
+      const view = await publicSurface.get();
+      const listed = view.apps.find((a) => a.name === name);
+      if (listed?.peer === peer) return { name, added: false };
+      // A name that is an app of ours is ours: a page of theirs never takes
+      // it, as a copy never replaces it.
+      const here = await apps.manifestOf(name).catch(() => null);
+      if (listed || (here && !(await peerPages.of(name, here.version)))) throw new Error(`peer_page_taken: "${name}" is an app of this box, so ${peer}'s ${app} is not served under that name`);
+      const out = await savePublicView({ ...view, apps: [...view.apps, { name, peer }] }, {});
+      if (out.status !== 200) throw new Error(out.body.error ?? `the public view was not saved (${out.status})`);
+      return { name, added: true };
+    },
+  } satisfies PeerPagesDoor;
   // Journeys (plans/app-journeys.md, src/journeys/): `app/journey` plays an
   // app's journeys on a throwaway copy of this server, in its browser. On a
   // graph they are the app's claims (plans/journey-claims.md): the claims
@@ -3297,6 +3358,16 @@ export async function createStrut<TServices = unknown>(
   }
 
   const app = new Hono();
+  // Every request in the pulse (src/pulse.ts): in flight, its status class
+  // and its time — first, so the time is the whole of strut's.
+  app.use("*", async (c, next) => {
+    const end = pulse.httpStarted();
+    try {
+      await next();
+    } finally {
+      end(c.res.status);
+    }
+  });
   // `?key=` (below), a channel socket's `?ticket=` and a device's `?token=` never reach the log.
   app.use(logger((line, ...rest) => console.log(line.replace(/([?&](?:key|ticket|token)=)[^&\s]*/g, "$1…"), ...rest)));
   // gzip/br for a client that accepts it. A chat transcript is megabytes of
@@ -3472,6 +3543,7 @@ export async function createStrut<TServices = unknown>(
   ];
   /** A person's own place, which their token removes (§5.4). */
   const PERSON_PLACE = /^\/people\/places\/[^/]+\/[^/]+$/;
+  const TEST_ONE = /^\/tests\/[^/]+$/;
   const hostMay = (method: string, path: string) => HOST_ROUTES.some(([m, re]) => m === method && re.test(path));
   /** The sign-in routes: open to anyone, since signing in is how a visitor
    *  gets a credential (src/visitors.ts). */
@@ -3484,6 +3556,9 @@ export async function createStrut<TServices = unknown>(
   /** Peel's link (plans/people-and-hosts.md §2.1): open to anyone, since a
    *  link challenge and the key's signature over it are the credential. */
   const PEEL_POSTS = new Set(["/people/link", "/people/token"]);
+  /** A device's pairing (src/devices.ts): open to anyone, since the code an
+   *  admin types and the poll handle strut signed are the credential. */
+  const PAIR_POSTS = new Set(["/devices/pair", "/devices/pair/token"]);
   const PEEL_CHALLENGE_PATH = "/people/challenge";
   /** The requests of a token Peel holds on a link made as an admin's
    *  (`AccountLink.role`), marked in the gate as it reads the link. */
@@ -3496,7 +3571,16 @@ export async function createStrut<TServices = unknown>(
     // preflight for them.
     const open = read
       ? path === "/health" || path === "/llms.txt" || (serveUi && UI_FILE.test(path)) || (!!serveRef && path === SERVE_IMAGE_PATH) || carriesFileToken(c) || !!catalogTokenOf(c) || publicPackageRead(c) || (!!indexConfig && INDEX_READ.test(path)) || PUBLIC_PATH.test(path) || !!channelTicketOf(c) || !!deviceTokenOf(c) || VISITOR_OPEN_READ.test(path) || path === PEEL_CHALLENGE_PATH
-      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (((path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || indexKeptSend(c.req.method, path))) || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
+      : (path === "/auth/session" && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_SESSION_PATH && (c.req.method === "POST" || c.req.method === "DELETE")) || (path === VISITOR_WITHDRAW_PATH && c.req.method === "POST") || (!!indexConfig && (((path === INDEX_MCP || INDEX_POSTS.has(path)) && c.req.method === "POST") || indexKeptSend(c.req.method, path))) || (c.req.method === "OPTIONS" && (PUBLIC_PATH.test(path) || VISITOR_OPEN_READ.test(path) || path === VISITOR_SESSION_PATH || path === VISITOR_WITHDRAW_PATH)) || (c.req.method === "POST" && (PUBLIC_POST.test(path) || PEEL_POSTS.has(path) || PAIR_POSTS.has(path))) || (!!serveRef && c.req.method === "POST" && path === "/serve/sync");
+    // A load test's person whose test was deleted (src/tests.ts): a session
+    // they started before it was cleared opens nothing; signing in again
+    // starts a new one.
+    if (path !== VISITOR_SESSION_PATH && tests.anyCleared()) {
+      const visitor = visitorOf(c);
+      if (visitor && tests.clearedSession(visitor.actor, visitor.exp, VISITOR_SESSION_DAYS * 86_400_000)) {
+        return c.json({ error: "unauthorized: this session's load test was deleted — sign in again" }, 401);
+      }
+    }
     if (open) return next();
     // An outside agent's turn (src/turn-doors.ts): its token opens its own
     // door while the turn lasts, and nothing else.
@@ -3532,6 +3616,22 @@ export async function createStrut<TServices = unknown>(
       if (app !== undefined && !named.includes(app)) {
         return c.json({ error: `forbidden: this person token opens ${named.join(", ")} here and nothing else` }, 403);
       }
+    }
+    // A PAIRED DEVICE (src/devices.ts, auth.ts "Paired devices"): its token
+    // holds while the device is still paired with the app it names, not a
+    // request longer, and opens `POST /mcp` alone — a host's call, host
+    // `device`, as the device, to that app's `hosts.device` steps.
+    const paired = pairedOf(c);
+    if (paired) {
+      const link = await people.linkOf(deviceAccount(paired.device));
+      if (!link || link.actor !== deviceActor(paired.device) || link.host !== paired.app) {
+        return c.json({ error: `unauthorized: this device is no longer paired with ${paired.app} here — pair it again` }, 401);
+      }
+      if (c.req.method !== "POST" || path !== "/mcp") {
+        return c.json({ error: "forbidden: a paired device calls the steps its app lets devices call (POST /mcp) and nothing else" }, 403);
+      }
+      hostCalls.set(c.req.raw, { host: DEVICE_HOST, account: deviceAccount(paired.device), person: { actor: link.actor, linked: true }, app: paired.app });
+      return next();
     }
     // A HOST key (plans/jamie-in-tribes.md §5.1): `HOST_ROUTES` alone, as the
     // person its `x-strut-account` names. Read here once: `resolveActor`
@@ -3576,10 +3676,10 @@ export async function createStrut<TServices = unknown>(
     if (!read) {
       const scope = await scopeOf(c);
       const post = c.req.method === "POST";
-      const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places" || CHANNEL_TICKET_POST.test(path));
-      const personDelete = scope === "peer:person" && c.req.method === "DELETE" && PERSON_PLACE.test(path);
+      const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places" || CHANNEL_TICKET_POST.test(path) || path === "/tests");
+      const personDelete = scope === "peer:person" && c.req.method === "DELETE" && (PERSON_PLACE.test(path) || TEST_ONE.test(path));
       if (isPeerScope(scope) && !personDelete && !(post && (PEER_POST.test(path) || path === "/packages/subscriptions/sync" || personPost))) {
-        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, mint an app's channel ticket, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes" }, 403);
+        return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, mint an app's channel ticket, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes, and an admin's link starts and deletes a load test (/tests)" }, 403);
       }
     }
     return next();
@@ -3606,6 +3706,7 @@ export async function createStrut<TServices = unknown>(
       // the token, which a page framed by another site keeps and sends as a
       // bearer (ruled 4).
       if (redeemed.session.role === "visitor") {
+        if (redeemed.session.actor) await joinTest(c, redeemed.session.actor);
         c.header("set-cookie", visitorSessionCookie(redeemed.token, redeemed.session.exp, isSecureRequest(c)));
         return c.json({ ...redeemed.session, token: redeemed.token });
       }
@@ -3697,6 +3798,62 @@ export async function createStrut<TServices = unknown>(
     const actor = await accountsActor(c);
     if (actor instanceof Response) return actor;
     return c.json({ links: await requestAccounts(c).links(actor) });
+  });
+  app.get("/people/accounts/lookup", async (c) => {
+    if ((await scopeOf(c)) !== "full") return c.json({ error: "forbidden: account lookup is a host's read with the key, or an admin's own" }, 403);
+    const raw = c.req.query("account");
+    const account = parseAccount(raw);
+    if (!account) return c.json({ error: `"${raw ?? ""}" is not an account: <kind>:<key>, such as sphinx:<66 hex>` }, 400);
+    const link = await people.linkOf(account);
+    if (!link) return c.json({ linked: false });
+    return c.json({
+      linked: true,
+      actor: link.actor,
+      ...(link.role ? { role: link.role } : {}),
+      ...(link.name ? { name: link.name } : {}),
+      ...(link.address ? { address: link.address } : {}),
+      at: link.at,
+    });
+  });
+  app.post("/people/accounts", async (c) => {
+    const actor = await accountsActor(c);
+    if (actor instanceof Response) return actor;
+    const raw = (await c.req.json().catch(() => null)) as unknown;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return c.json({ error: "the body is JSON: { account, role?, name?, address? }" }, 400);
+    }
+    const body = raw as Record<string, unknown>;
+    const account = parseAccount(body["account"]);
+    if (!account) return c.json({ error: `"${typeof body["account"] === "string" ? body["account"] : ""}" is not an account: <kind>:<key>, such as sphinx:<66 hex>` }, 400);
+    const role = body["role"] ?? "member";
+    if (role !== "admin" && role !== "member") {
+      return c.json({ error: 'role must be "admin" or "member": an admin runs this strut server, a member uses its apps' }, 400);
+    }
+    if (body["name"] != null && typeof body["name"] !== "string") {
+      return c.json({ error: "name must be a string: the account's own name, as its holder wrote it" }, 400);
+    }
+    if (body["address"] != null && !accountAddress(account, body["address"])) {
+      return c.json(
+        {
+          error:
+            account.kind === "sphinx"
+              ? "address must be where this account is reached: <its key>_<the LSP's key>_<scid>"
+              : "address must be 1 to 300 printable characters with no space",
+        },
+        400,
+      );
+    }
+    const was = await people.linkOf(account);
+    if (was && was.actor !== actor) {
+      return c.json({ error: `linked_elsewhere: ${accountText(account)} is linked to another person here — they remove it from their settings first (Jamie's Connect on a strut with no host settings)` }, 409);
+    }
+    const link = await people.link(account, actor, {
+      name: body["name"] !== undefined ? body["name"] : was?.name,
+      address: body["address"] !== undefined ? body["address"] : was?.address,
+      ...(was?.host ? { host: was.host } : {}),
+      ...(role === "admin" ? { role: "admin" } : {}),
+    });
+    return c.json({ link });
   });
   app.post("/people/accounts/challenge", async (c) => {
     const actor = await accountsActor(c);
@@ -3939,6 +4096,23 @@ export async function createStrut<TServices = unknown>(
     }))),
   );
 
+  /** `value` from the run as `by` reads it: every secret its steps made
+   *  (`StepDef.secretOutput`) blanked, unless `by` launched the run
+   *  (src/run-secrets.ts `launchedBy`). `events`: the log, when the caller read it. */
+  const asReadBy = async <T>(workflow: string, runId: string, by: { actor?: string; app?: { name: string } } | undefined, value: T, events?: RunEvent[]): Promise<T> => {
+    const log = events ?? (await store.getRunEvents(workflow, runId).catch(() => [] as RunEvent[]));
+    const secrets = runSecrets(log, registry);
+    return secrets.size && !launchedBy(log, by) ? blankSecrets(value, secrets) : value;
+  };
+  /** Who reads a run over HTTP, for its secrets: undefined for the
+   *  deployment key's equal, who reads them all; else the request's actor,
+   *  who reads them in a run they launched (`asReadBy`). */
+  const httpReader = async (c: Context): Promise<{ actor?: string } | undefined> => {
+    if ((await scopeOf(c)) === "full") return undefined;
+    const actor = await resolveActor(c);
+    return actor ? { actor } : {};
+  };
+
   // A page of the workflow's runs, newest first: `?limit=` (50, at most 500)
   // after `?before=<runId>`, the last row of the page before (`runsPage`).
   // A workflow on a swarm has thousands of runs, and each row is a summary
@@ -3946,16 +4120,20 @@ export async function createStrut<TServices = unknown>(
   app.get("/workflows/:name/runs", async (c) => {
     const name = c.req.param("name");
     const page = runsPage(await store.listRuns(name), { limit: c.req.query("limit"), before: c.req.query("before") });
-    const runs = await Promise.all(page.map(async (runId) =>
-      (await store.getRunSummary(name, runId)) ??
-        { runId, workflow: name, status: liveStatus(name, runId), ...liveJob(controllers.get(`${name}/${runId}`)) }));
+    const reader = await httpReader(c);
+    const runs = await Promise.all(page.map(async (runId) => {
+      const summary = await store.getRunSummary(name, runId);
+      if (!summary) return { runId, workflow: name, status: liveStatus(name, runId), ...liveJob(controllers.get(`${name}/${runId}`)) };
+      return reader ? asReadBy(name, runId, reader, summary) : summary;
+    }));
     return c.json(runs);
   });
 
   app.get("/workflows/:name/runs/:runId", async (c) => {
     const { name, runId } = c.req.param();
+    const reader = await httpReader(c);
     const summary = await store.getRunSummary(name, runId);
-    if (summary) return c.json(summary);
+    if (summary) return c.json(reader ? await asReadBy(name, runId, reader, summary) : summary);
     // No run.json — in-flight, or orphaned before finalize (crash/restart).
     // The event log is durable per-step, so serve a summary reconstructed
     // from it (`partial: true` is the discriminator) instead of a 404: a
@@ -3965,7 +4143,7 @@ export async function createStrut<TServices = unknown>(
     if (!partial) {
       return c.json({ error: `Run "${runId}" not found for workflow "${name}"` }, 404);
     }
-    return c.json(partial);
+    return c.json(reader ? await asReadBy(name, runId, reader, partial, events) : partial);
   });
 
   /** An event as the run read endpoints serve it: an agent session (can be
@@ -3991,7 +4169,9 @@ export async function createStrut<TServices = unknown>(
       const held = (await store.getRunSummary(name, runId))?.parts?.log?.archive;
       if (held) return c.json({ error: `The log of run ${runId} of "${name}" is in a run archive (${held.key}), and this strut has no archive configured (STRUT_ARCHIVE_S3_BUCKET)` }, 503);
     }
-    return c.json(events.map((e) => withTranscriptLink(name, e)));
+    const served = events.map((e) => withTranscriptLink(name, e));
+    const reader = await httpReader(c);
+    return c.json(reader ? await asReadBy(name, runId, reader, served, events) : served);
   });
 
   // A run's declared deliverables (plans/jobs.md §3), resolved as the run
@@ -4045,7 +4225,9 @@ export async function createStrut<TServices = unknown>(
   app.get("/workflows/:name/runs/:runId/transcripts/:path{.+}", async (c) => {
     const { name, runId, path } = c.req.param();
     const t = await readTranscript(name, runId, path, c.req.query("full") === "1");
-    return "error" in t ? c.json({ error: t.error }, 404) : c.json(t.messages);
+    if ("error" in t) return c.json({ error: t.error }, 404);
+    const reader = await httpReader(c);
+    return c.json(reader ? await asReadBy(name, runId, reader, t.messages) : t.messages);
   });
 
   // Reattach to a run (live or completed) — SSE tail of its event log.
@@ -4064,6 +4246,15 @@ export async function createStrut<TServices = unknown>(
     if (!Number.isInteger(skip) || skip < 0) {
       return c.json({ error: "skip must be a non-negative integer" }, 400);
     }
+    // Anyone but the deployment key's equal and the run's launcher reads its
+    // secrets blanked (`asReadBy`), the ones made before `skip` too. Who
+    // launched it is known from `run.start`, once the log has it.
+    const reader = await httpReader(c);
+    const before = reader ? await store.getRunEvents(name, runId).catch(() => [] as RunEvent[]) : [];
+    const secrets = secretsReader(registry);
+    for (const e of before) secrets.see(e);
+    let launcher = !reader || launchedBy(before, reader);
+    const blank = <T>(v: T): T => (launcher ? v : blankSecrets(v, secrets.secrets));
     return streamSSE(c, async (stream) => {
       const ac = new AbortController();
       stream.onAbort(() => ac.abort());
@@ -4081,14 +4272,16 @@ export async function createStrut<TServices = unknown>(
         // the controller before the 202 that names the run.
         live: () => controllers.has(`${name}/${runId}`),
       })) {
-        await stream.writeSSE({ data: JSON.stringify(withTranscriptLink(name, event)) });
+        if (reader && event.type === "run.start") launcher = launchedBy([event], reader);
+        secrets.see(event);
+        await stream.writeSSE({ data: JSON.stringify(blank(withTranscriptLink(name, event))) });
       }
       if (ac.signal.aborted) return;
       const summary = await store.getRunSummary(name, runId);
       const result = summary
         ? { runId, status: summary.status, output: summary.output, error: summary.error }
         : { runId, status: liveStatus(name, runId) };
-      await stream.writeSSE({ event: "done", data: JSON.stringify(result) });
+      await stream.writeSSE({ event: "done", data: JSON.stringify(blank(result)) });
     });
   });
 
@@ -5228,10 +5421,12 @@ export async function createStrut<TServices = unknown>(
   // The invites service (made below), for a short link's redirect.
   let inviteService: ReturnType<typeof createInvites> | undefined;
   const publicDoors = publicRoutes(app, {
+    ...(opts.publicRequestsPerMinute !== undefined ? { ratePerMinute: opts.publicRequestsPerMinute } : {}),
     inviteLink: async (short, base) => inviteService?.resolveShort(short, base),
     surface: publicSurface,
     baseOf: (c) => baseOfRequest(c),
     visitorAddress,
+    passes: testPass,
     workspace,
     store: localStore,
     runnable: async () => {
@@ -5897,7 +6092,9 @@ export async function createStrut<TServices = unknown>(
   // out. LNURL-auth's wallet calls back on `GET /visitors/lnurl`. All open to
   // anyone: signing in is how a visitor gets a credential.
   const lnurlLogins = createLnurlLogins();
-  const visitorBudget = createVisitorBudget();
+  // A live load test's people are held to no day (plans/scale-tests.md
+  // item 5); at its `until` or DELETE the caps hold again.
+  const visitorBudget = createVisitorBudget(Date.now, (actor) => tests.inLiveTest(actor));
   /** The methods offered here, and whose key signs. */
   const visitorConfig = async (): Promise<{ methods: string[]; visitorKey: VisitorKeyMode }> => {
     const surface = await publicSurface.get();
@@ -5909,6 +6106,7 @@ export async function createStrut<TServices = unknown>(
    *  `name` the visitor gave is kept as their own (plans/people-and-hosts.md
    *  §1); one that cannot be kept never fails the sign-in. */
   const signVisitorIn = async (c: Context, actor: string, sphinxAddress?: string, name?: unknown) => {
+    await joinTest(c, actor);
     const started = startVisitorSession(actor, sphinxAddress)!;
     if (typeof name === "string") await people.setName(actor, name, "self").catch((err) => console.error(`[people] ${actor}'s name was not kept:`, err));
     c.header("set-cookie", visitorSessionCookie(started.token, started.session.exp, isSecureRequest(c)));
@@ -5922,7 +6120,7 @@ export async function createStrut<TServices = unknown>(
         "access-control-allow-origin": "*",
         "access-control-allow-methods": "GET, POST, DELETE",
         // `authorization`: the visitor's token (GET /visitors), or a NIP-98 event.
-        "access-control-allow-headers": "content-type, authorization, x-strut-ui",
+        "access-control-allow-headers": `content-type, authorization, x-strut-ui, ${TEST_HEADER}`,
         "access-control-max-age": "600",
       });
     }
@@ -5943,9 +6141,12 @@ export async function createStrut<TServices = unknown>(
   });
 
   /** The `/public` budget per address (1200 a minute): the sign-in routes
-   *  are open to anyone, and an LNURL login keeps state. */
-  const overVisitorBudget = (c: Context) =>
-    publicDoors.overBudget(visitorAddress(c)) ? c.json({ error: "too many requests from this address: try again in a minute" }, 429, { "retry-after": "60" }) : null;
+   *  are open to anyone, and an LNURL login keeps state. A load test's
+   *  token from its address skips it. */
+  const overVisitorBudget = (c: Context) => {
+    const over = publicDoors.overBudget(visitorAddress(c), testPass(c));
+    return over ? c.json({ error: "too many requests from this address: try again in a minute", budget: over.budget }, 429, { "retry-after": "60" }) : null;
+  };
 
   app.get("/visitors/challenge", async (c) => {
     const over = overVisitorBudget(c);
@@ -6074,7 +6275,10 @@ export async function createStrut<TServices = unknown>(
       return c.json({ error: "the body is JSON: { challenge, key, sig, invoice }, or { challenge, key, sig, address, msat }" }, 400);
     }
     const refuse = (error: string) => c.json({ error: `unauthorized: ${error}` }, 401);
-    const refused = (err: PayoutError) => c.json({ error: err.message, code: err.code, ...err.detail }, err.code === "bad_request" || err.code === "bad_invoice" ? 400 : 409);
+    const refused = (err: PayoutError) => c.json({ error: err.message, code: err.code, ...err.detail }, err.code === "bad_request" || err.code === "bad_invoice" ? 400 : err.code === "test_person" ? 403 : 409);
+    // A load test's person is never paid: refused before a stranger's
+    // Lightning address is even asked for an invoice.
+    if (testPerson(actor)) return refused(new PayoutError("test_person", TEST_PERSON_REFUSAL));
     const challenge = typeof body["challenge"] === "string" ? body["challenge"] : "";
     const key = fromHex(body["key"]);
     const sig = fromHex(body["sig"]);
@@ -6127,7 +6331,8 @@ export async function createStrut<TServices = unknown>(
   // its linking key for this domain. Its answer is the spec's.
   app.get("/visitors/lnurl", async (c) => {
     c.header("access-control-allow-origin", "*");
-    if (publicDoors.overBudget(visitorAddress(c))) return c.json({ status: "ERROR", reason: "too many requests from this address" }, 429);
+    const over = publicDoors.overBudget(visitorAddress(c), testPass(c));
+    if (over) return c.json({ status: "ERROR", reason: "too many requests from this address", budget: over.budget }, 429);
     const k1 = c.req.query("k1") ?? "";
     const sig = fromHex(c.req.query("sig"));
     const key = fromHex(c.req.query("key"));
@@ -6135,6 +6340,113 @@ export async function createStrut<TServices = unknown>(
     if (!sig || !key) return c.json({ status: "ERROR", reason: "sig and key are required (LUD-04)" }, 400);
     const got = await lnurlLogins.sign(k1, sig, key);
     return "error" in got ? c.json({ status: "ERROR", reason: got.error }) : c.json({ status: "OK" });
+  });
+
+  // ── Load tests (plans/scale-tests.md item 4, src/tests.ts) ─────────────
+  //
+  // An ADMIN starts one — the key, an admin's session, or an admin's own
+  // peer link (`linkedAdmins`) — and is told its token once. A sign-up
+  // carrying it (`x-strut-test`) makes a person this box has never seen one
+  // of its people (`joinTest`, from `signVisitorIn` and a visitor's ticket).
+  // DELETE clears what they did (src/test-cleanup.ts) and answers what was
+  // cleared and which packages kept their data. While it is live, its token
+  // from its address skips the per-address budgets (`testPass`, item 5).
+  const testAdmin = async (c: Context) => linkedAdmins.has(c.req.raw) || (await scopeOf(c)) === "full";
+  const testAdminRefused = (c: Context) => c.json({ error: "forbidden: a load test is an admin's (the key, an admin's session, or an admin's own link)" }, 403);
+  app.post("/tests", async (c) => {
+    if (!(await testAdmin(c))) return testAdminRefused(c);
+    const body = (await c.req.json().catch(() => undefined)) as Record<string, unknown> | undefined;
+    if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "the body is { minutes, address? }" }, 400);
+    const minutes = body["minutes"];
+    if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0 || minutes > TEST_MINUTES_MAX) {
+      return c.json({ error: `minutes is how long the test lasts: above 0, at most ${TEST_MINUTES_MAX}` }, 400);
+    }
+    const address = body["address"];
+    if (address !== undefined && (typeof address !== "string" || !address.trim() || address.length > 100)) return c.json({ error: "address is the address the test's requests come from" }, 400);
+    const by = (await resolveActor(c)) ?? personOf(c)?.actor ?? "key";
+    // No address: the one this POST came from, read as the budgets read a
+    // visitor's, so the pass holds for requests from where the admin is.
+    const { test, token } = await tests.create({ by, minutes, address: typeof address === "string" ? plainAddress(address) : visitorAddress(c) });
+    c.header("cache-control", "no-store");
+    return c.json({ ...test, token }, 201);
+  });
+  app.get("/tests", async (c) => {
+    if (!(await testAdmin(c))) return testAdminRefused(c);
+    return c.json({ tests: await tests.list() });
+  });
+  /** Has this box ever seen `actor`: a sign-in, a name or a link
+   *  (people.db), or earnings on the books? Only someone it has not may
+   *  become a test person. Indexed lookups alone, never the graph: a
+   *  sign-up under load must not scan (a test token only signs up fresh
+   *  keys). */
+  const knownPerson = async (actor: string): Promise<boolean> =>
+    (await people.knows(actor)) || ((await (await ledgerIfAny())?.payeeEarned(actor)) ?? 0) > 0;
+  /** A sign-up carrying a test's token (`x-strut-test`): a person this box
+   *  never saw joins the test. Never fails the sign-in. Then they are seen. */
+  const joinTest = async (c: Context, actor: string): Promise<void> => {
+    const token = c.req.header(TEST_HEADER)?.trim();
+    try {
+      if (token) {
+        const got = await tests.signUp(token, actor, knownPerson);
+        if ("test" in got) console.log(`[tests] ${actor} joined test ${got.test.id}`);
+      }
+      await people.saw(actor);
+    } catch (err) {
+      console.error(`[tests] the sign-up of ${actor} was not checked against a test:`, err);
+    }
+  };
+  /** Every store strut keeps by person (docs/security.md "Load tests"),
+   *  each cleared of a deleted test's people; and each package's own. */
+  const testCleanup: CleanupDeps = {
+    stores: {
+      runs: runsOf({
+        store,
+        dataDir,
+        keys: async () => [...new Set([...(await workspace.listWorkflows()).map((w) => w.name), RUN_STEP_FLOW, ...Object.keys(registry).map((t) => stepRunKey(t))])],
+        live: (workflow, runId) => controllers.get(`${workflow}/${runId}`),
+        unpark: (workflow, runId) => waitingRuns.remove(workflow, runId),
+      }),
+      sessions: async (who) => {
+        const set = new Set(who);
+        let n = 0;
+        for (const s of await sessionStore.list()) {
+          if (!sessionOfPeople(s, set)) continue;
+          await sessionStore.delete(s.id);
+          n++;
+        }
+        return n;
+      },
+      ...(graph ? { graph: graphOf(graph, { erased: (ref) => nodeFiles.remove(ref), recorded: (who) => tests.wroteBy(who) }) } : {}),
+      ledger: async (who) => (await (await ledgerIfAny())?.forgetWorkers(who)) ?? 0,
+      appState: appStateOf({ dataDir, apps: async () => (await apps.list()).map((a) => a.name) }),
+      appCalls: async (who) => appMonitor.forgetViewers(who),
+      visitorLimits: async (who) => visitorBudget.forget(who),
+      people: (who) => people.forget(who),
+    },
+    packages: async () =>
+      (await listInstalledPackages({ workspace, cache: packageStore, ...(graph ? { graph } : {}) })).filter(holdsItsOwn).map((p) => ({ package: p.package, ...(p.provides?.cleanup ? { cleanup: p.provides.cleanup } : {}) })),
+    runPackageStep: async (type, pkg, config) => {
+      const r = await runSingleStep(type, registry, services, { config, literalConfig: true, package: pkg });
+      if (r.status !== "success") throw new Error(r.error?.message ?? `${type}: ${r.status}`);
+      return r.output;
+    },
+  };
+  app.delete("/tests/:id", async (c) => {
+    if (!(await testAdmin(c))) return testAdminRefused(c);
+    const test = await tests.get(c.req.param("id"));
+    if (!test) return c.json({ error: `no test ${c.req.param("id")} here` }, 404);
+    const cleared = await clearTestPeople(test.people, testCleanup);
+    // Something not cleared: the test stays, so the same DELETE runs again.
+    // Runs still finishing (cancelled now) are a 409: try again once they ended.
+    if (cleared.failed) {
+      const running = cleared.failed.every((f) => f.running);
+      return c.json(
+        { id: test.id, people: test.people.length, ...cleared, error: running ? "the test's people still have runs finishing (cancelled now): send the DELETE again once they end" : "some of the test's people were not cleared: send the DELETE again" },
+        running ? 409 : 502,
+      );
+    }
+    await tests.remove(test.id, VISITOR_SESSION_DAYS * 86_400_000);
+    return c.json({ id: test.id, people: test.people.length, ...cleared });
   });
 
   // ── Peel links to this strut (plans/people-and-hosts.md §2.1) ──────────
@@ -6237,6 +6549,36 @@ export async function createStrut<TServices = unknown>(
     const link = await people.linkOf(signed.account);
     if (!link) return c.json({ error: `not_linked: ${accountText(signed.account)} is not linked to a person here — link Peel from your settings (Jamie's Connect on a strut with no host settings)` }, 403);
     return peelToken(c, link.actor, signed.account);
+  });
+
+  // ── A device pairs with an app (src/devices.ts) ────────────────────────
+  //
+  // A robot asks for a code and shows it on its own screen; an admin types
+  // it into the app (`device/pair`); the robot's poll then answers its paired
+  // token, once. Both open, budgeted per address as Peel's routes are: the
+  // code nobody but the admin types and the poll handle strut signed are
+  // the credential. One address has a few codes waiting at most, so no one
+  // client holds every code.
+  app.post("/devices/pair", peelBody, (c) => {
+    const over = overVisitorBudget(c);
+    if (over) return over;
+    const started = pairedDevices.start(visitorAddress(c));
+    if (started === "busy") return c.json({ error: "too many codes are waiting from this address: type one of them, or try again in a few minutes" }, 429, { "retry-after": "60" });
+    if (started === "full") return c.json({ error: "too many devices are waiting to pair here: try again in a few minutes" }, 503, { "retry-after": "60" });
+    c.header("cache-control", "no-store");
+    return c.json(started);
+  });
+
+  app.post("/devices/pair/token", peelBody, async (c) => {
+    const over = overVisitorBudget(c);
+    if (over) return over;
+    const body = (await c.req.json().catch(() => null)) as { poll?: unknown } | null;
+    const answer = await pairedDevices.poll(body?.poll);
+    c.header("cache-control", "no-store");
+    if (!answer) return c.json({ error: "unauthorized: this poll is not this server's, has expired or was answered already — ask for a new code (POST /devices/pair)" }, 401);
+    if ("pending" in answer) return c.json(answer, 202);
+    if ("gone" in answer) return c.json({ error: "gone: no code waits for this device any more — ask for a new one (POST /devices/pair)" }, 404);
+    return c.json(answer);
   });
 
   // ── A person's places (plans/jamie-in-tribes.md §4, §5.4) ──────────────
@@ -6416,7 +6758,10 @@ export async function createStrut<TServices = unknown>(
   // and makes the packages' schedules what they now ship (`syncSchedules`,
   // below, where the automations are made), and their `on:` (`syncOn`).
   const oneAtATime = <T>(fn: () => Promise<T>): Promise<T> => {
+    const queued = performance.now();
     const next = packageWrites.then(async () => {
+      // How long it waited behind the package writes before it (src/pulse.ts).
+      waited("package-writes", performance.now() - queued);
       try {
         return await fn();
       } finally {
@@ -8076,7 +8421,8 @@ export async function createStrut<TServices = unknown>(
    *  show, a 404. */
   const llmsCache = new Map<string, { at: number; text: string | null }>();
   const llmsPage = async (c: Context, build: (publicUrl: string) => Promise<string | null>) => {
-    if (publicDoors.overBudget(visitorAddress(c))) return c.json({ error: `too many requests: ${PUBLIC_REQUESTS_PER_MINUTE} a minute` }, 429, { "retry-after": "60" });
+    const over = publicDoors.overBudget(visitorAddress(c), testPass(c));
+    if (over) return c.json(over, 429, { "retry-after": "60" });
     const publicUrl = publicUrlOf(c);
     let hit = llmsCache.get(publicUrl);
     if (!hit || Date.now() - hit.at > LLMS_TXT_CACHE_MS) {
@@ -8588,6 +8934,8 @@ export async function createStrut<TServices = unknown>(
     if (at instanceof Response) return at;
     const relPath = c.req.param("path");
     try {
+      // Its files may be in the archive bucket: brought back first.
+      await openJobFiles(at.root);
       const bytes = new Uint8Array(await readFile(jobFilePath(at.root, relPath)));
       return c.body(
         bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
@@ -8598,7 +8946,8 @@ export async function createStrut<TServices = unknown>(
       if (err?.code === "ENOENT" || err?.code === "EISDIR") {
         return c.json({ error: `no file "${relPath}" in job "${at.id}"` }, 404);
       }
-      return c.json({ error: err instanceof Error ? err.message : String(err) }, 400);
+      const message = err instanceof Error ? err.message : String(err);
+      return c.json({ error: message }, message.startsWith("job_files:") ? 503 : 400);
     }
   });
 
@@ -11022,8 +11371,8 @@ export async function createStrut<TServices = unknown>(
     const job = /^\/jobs\/([^/]+)\/files\/(.+)$/.exec(url);
     if (job) {
       try {
-        await access(jobFilePath(jobRoot(dataDir, decodeURIComponent(job[1]!)), decodeURIComponent(job[2]!)));
-        return true;
+        const root = jobRoot(dataDir, decodeURIComponent(job[1]!));
+        return await jobFileExists(root, await readJobRecord(root), decodeURIComponent(job[2]!));
       } catch {
         return false;
       }
@@ -11077,10 +11426,13 @@ export async function createStrut<TServices = unknown>(
    *  to that app's pages, `scoped`: they reach only the runs the app
    *  launched for the same viewer (`ownRun`) — a sealed workflow's runs are
    *  its people's conversations. A FIRST-PARTY page (plans/jamie-app.md §3)
-   *  needs no grant: it opens the viewer's own runs, whoever launched them. */
+   *  needs no grant: it opens the viewer's own runs, whoever launched them.
+   *  A PAIRED DEVICE (src/devices.ts) is scoped on every workflow, sealed or
+   *  not: it reaches only the runs it launched, so one robot's token never
+   *  reads or cancels another robot's session, or a person's run. */
   const openFlow = async (name: string, by?: RunCaller): Promise<{ flow: Flow; scoped: boolean }> => {
     const flow = await workspace.getWorkflow(name);
-    if (!flow.sealed) return { flow, scoped: false };
+    if (!flow.sealed) return { flow, scoped: by?.host === DEVICE_HOST };
     if (isFirstParty(by?.app) && by?.actor) return { flow, scoped: true };
     if (by?.app && (await appGrants.has(by.app.name, name))) return { flow, scoped: true };
     throw new Error(
@@ -11118,6 +11470,19 @@ export async function createStrut<TServices = unknown>(
     if (!anyApp || !by?.actor || typeof session !== "string") return false;
     const rec = await conversations.record(session).catch(() => null);
     return !!rec && (!!rec.shared || rec.viewers.includes(by.actor) || by.app?.admin === true) && rec.turns.some((t) => t.runId === runId);
+  };
+  /** A ROBOT's run (launched by a paired device, src/devices.ts) is
+   *  cancelled by that robot, an admin, or this server itself (a caller
+   *  with no actor, app or host: the key, an automation) — never by a
+   *  member who reads it or drives the robot. Null when the caller may. */
+  const robotRunRefusal = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<string | null> => {
+    const live = controllers.get(`${workflow}/${runId}`);
+    const stamp: { actor?: string } | null =
+      (await store.getRunSummary(workflow, runId)) ?? (await store.getRunStart(workflow, runId)) ?? (live ? launchedAs.get(live) : undefined) ?? null;
+    const launcher = stamp?.actor;
+    if (!launcher?.startsWith(`${DEVICE_HOST}:`)) return null;
+    if (by?.actor === launcher || by?.admin === true || (!by?.actor && !by?.app && !by?.host)) return null;
+    return `run "${runId}" is a robot's: only that robot, an admin or this server's key cancels it`;
   };
   /** `openFlow` for one run: a scoped caller's own runs only — any other is
    *  not there, as a run that does not exist is not. */
@@ -11184,7 +11549,7 @@ export async function createStrut<TServices = unknown>(
         const summary = await store.getRunSummary(q.workflow, q.runId);
         if (summary) {
           const artifacts = (await artifactRefs(q.runId, summary.output, summary.job).catch(() => undefined)) ?? [];
-          return { ...summary, artifacts };
+          return asReadBy(q.workflow, q.runId, by, { ...summary, artifacts });
         }
         // In flight: hold while the caller's wait lasts, then answer with the
         // partial summary the log gives (the route's rule, `partial: true`).
@@ -11198,13 +11563,13 @@ export async function createStrut<TServices = unknown>(
           continue;
         }
         const partial = summarizeFromEvents(q.workflow, q.runId, events, liveStatus(q.workflow, q.runId));
-        return partial ? { ...partial, partial: true } : null;
+        return partial ? asReadBy(q.workflow, q.runId, by, { ...partial, partial: true }, events) : null;
       }
     },
     async events(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) return [];
       const events = await store.getRunEvents(q.workflow, q.runId);
-      return capEvents(events.map((e) => withTranscriptLink(q.workflow, e)), q.skip);
+      return asReadBy(q.workflow, q.runId, by, capEvents(events.map((e) => withTranscriptLink(q.workflow, e)), q.skip), events);
     },
     async launch(q, by) {
       const { flow, scoped } = await openFlow(q.workflow, by);
@@ -11291,6 +11656,8 @@ export async function createStrut<TServices = unknown>(
     },
     async cancel(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) return { ok: false, error: `Run "${q.runId}" not found for workflow "${q.workflow}"` };
+      const refused = await robotRunRefusal(q.workflow, q.runId, by);
+      if (refused) return { ok: false, error: refused };
       const r = await controlLiveRun(q.workflow, q.runId, "cancel", false, q.force === true);
       return r.ok ? { ok: true, runId: r.runId, state: r.state } : { ok: false, error: r.error };
     },
@@ -11320,6 +11687,7 @@ export async function createStrut<TServices = unknown>(
       try {
         // A job run's files are the job's; a plain run's, its artifacts —
         // what its artifact links point at. Each guard keeps the path inside.
+        if (job) await openJobFiles(jobRoot(dataDir, job));
         const bytes = job ? new Uint8Array(await readFile(jobFilePath(jobRoot(dataDir, job), q.path))) : artifacts ? await artifacts.read(q.runId, q.path) : null;
         return bytes ? fileResult(q.path, bytes) : null;
       } catch (err: any) {
@@ -11331,12 +11699,12 @@ export async function createStrut<TServices = unknown>(
       if (!(await openRun(q.workflow, q.runId, by)).visible) throw new Error(`Run "${q.runId}" not found for workflow "${q.workflow}"`);
       const t = await readTranscript(q.workflow, q.runId, q.path, !!q.full);
       if ("error" in t) throw new Error(t.error);
-      return { path: q.path, ...capTranscript(t.messages as RunTranscript["messages"]), ...(t.full ? { full: true as const } : {}) };
+      return asReadBy(q.workflow, q.runId, by, { path: q.path, ...capTranscript(t.messages as RunTranscript["messages"]), ...(t.full ? { full: true as const } : {}) });
     },
     async provenance({ workflow, runId, ...subject }, by) {
       if (!(await openRun(workflow, runId, by)).visible) return null;
       const events = await store.getRunEvents(workflow, runId);
-      return events.length ? buildProvenance(events, subject) : null;
+      return events.length ? asReadBy(workflow, runId, by, buildProvenance(events, subject), events) : null;
     },
   };
   if (!(services as Record<string, unknown>)["runs"]) (services as Record<string, unknown>)["runs"] = runsCap;
@@ -11410,6 +11778,18 @@ export async function createStrut<TServices = unknown>(
     workspace,
     ...(fleetRetention ? { fallback: fleetRetention.retention } : archive ? { fallback: ARCHIVE_LOCAL_WINDOW } : {}),
     ...(archive ? { archive: { check: () => checkArchive(archive) } } : {}),
+    // An idle job's files (plans/retention.md §7.3): the fleet window when
+    // it is one, else the archive's own; a run of the job holds it.
+    ...(archive
+      ? {
+          jobs: () =>
+            archiveIdleJobs(dataDir, {
+              windowMs: fleetRetention && "windowMs" in fleetRetention.retention ? fleetRetention.retention.windowMs : ARCHIVE_LOCAL_WINDOW.windowMs,
+              isLive: (job) => [...controllers.values()].some((c) => c.job?.id === job),
+              check: () => checkArchive(archive),
+            }),
+        }
+      : {}),
   });
   if (archive) {
     // Said once at boot, when the bucket has answered or refused.
@@ -13181,6 +13561,8 @@ export async function createStrut<TServices = unknown>(
       const { createMcpDoor, toolsetServer } = await import("./ai/mcp.js");
       const bag = services as Record<string, unknown>;
       const who = visitorAddress(c);
+      // A load test's token from its address: no per-address budget here.
+      const pass = testPass(c);
       const visit = c.req.header(VISIT_HEADER);
       const visitor = visitorOfVisit(visit);
       const visitRefusal = visitProblem(visit);
@@ -13207,6 +13589,7 @@ export async function createStrut<TServices = unknown>(
                   publicDoors.launch({
                     name: workflow,
                     who,
+                    pass,
                     authorization: c.req.header("authorization"),
                     readBody: async () => ({ body }),
                     scope: visitor ? `visit:${visitor}` : who,
@@ -13340,7 +13723,7 @@ export async function createStrut<TServices = unknown>(
       // `Authorization: L402`.
       const { buildPublicAgentTools, publicMcpInstructions } = await import("./public-agents.js");
       const publicUrl = publicUrlOf(c);
-      const agentTools = buildPublicAgentTools({ doors: publicDoors, who, authorization: c.req.header("authorization"), publicUrl });
+      const agentTools = buildPublicAgentTools({ doors: publicDoors, who, pass, authorization: c.req.header("authorization"), publicUrl });
       // A signed-in visitor's page may send files — a worker's photo with
       // an answer, a launch's attachments — so its request may be as large as
       // a public launch with files (plans/human-steps.md §5.6.7); an
@@ -13444,7 +13827,17 @@ export async function createStrut<TServices = unknown>(
         registry,
         services,
         actor: call.person.actor,
-        host: { ref: { name: call.host, account: accountText(call.account), unlinked: !call.person.linked }, outcome: (s) => void outcomes.push(s), app: hostAppName },
+        host: {
+          ref: { name: call.host, account: accountText(call.account), unlinked: !call.person.linked },
+          outcome: (s) => void outcomes.push(s),
+          // A paired device calls the app it paired with, and no other.
+          app: call.app
+            ? async (name) => {
+                if (name !== call.app) throw new Error(`this device is paired with ${call.app}, not "${name}"`);
+                return name;
+              }
+            : hostAppName,
+        },
         runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),
@@ -13513,6 +13906,27 @@ export async function createStrut<TServices = unknown>(
       workspace: { backend: wg?.kind ?? "fs", ...(wg?.kind === "ladybug" ? { path: wg.cfg.path } : {}) },
       ...(draining ? { drain: { ...draining, idle: drainView().idle } } : {}),
     });
+  });
+
+  // The pulse (src/pulse.ts, plans/scale-tests.md item 1): the box's health
+  // every second, the last ten minutes, from memory. Behind the gate like
+  // every route but `/health` itself: the key, a person's session or a
+  // peer's credential (a scale run on another strut polls it each second
+  // over its peer link). `since` (epoch ms): only the samples after it.
+  const unwatchPulse = pulse.watch({
+    dataDir,
+    runs: () => ({
+      inFlight: [...controllers.values()].filter((ctl) => ctl.state !== "paused").length,
+      public: publicRuns.inFlight(),
+      publicMax: publicRunsMax,
+      wakesPending: wakes.waiting(),
+    }),
+  });
+  app.get("/health/pulse", (c) => {
+    const raw = c.req.query("since");
+    const since = raw === undefined || raw === "" ? undefined : Number(raw);
+    if (since !== undefined && !Number.isFinite(since)) return c.json({ error: "since: epoch milliseconds, a number" }, 400);
+    return c.json({ samples: pulse.samples(since) });
   });
 
   // ── Drain (src/drain.ts) ─────────────────────────────────────────────────
@@ -13789,6 +14203,8 @@ export async function createStrut<TServices = unknown>(
   }
 
   async function close(): Promise<void> {
+    for (const stop of stopWatching) stop();
+    await tests.saved();
     // The verify passes in flight finish while every store is still open, and
     // none starts after: no Evidence is written once close returns. So do
     // the apps' journeys being recorded as their claims.
@@ -13803,6 +14219,7 @@ export async function createStrut<TServices = unknown>(
     bootTimer = undefined;
     if (ledgerSweepTimer) clearInterval(ledgerSweepTimer);
     ledgerSweepTimer = undefined;
+    unwatchPulse();
     if (nodeFilesSweepTimer) clearInterval(nodeFilesSweepTimer);
     nodeFilesSweepTimer = undefined;
     await nodeFilesSwept;

@@ -7,7 +7,7 @@ import { LANGS, StrutProvider, useStrutClient, useStrutHost, type HostState, typ
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import {
-  AgentTrace, ArtifactView, ConceptDiff, DocumentView, LaunchForm, PrdCard, TaskForm, WorkerTask, WorkHome, RunHealth, NodeCard, NodeGraph, NodeSearch, RunGraph, RunList, RunStatus, RunTimeline, SheetView, SHEETS_STEP, SpotCheck, Transcript, WalkView, WalkthroughPlayer, WorkProducts, type RunGraphSelection,
+  AgentTrace, ArtifactView, ConceptDiff, DocumentView, LaunchForm, PlanChart, PrdCard, TaskForm, WorkerTask, WorkHome, RunHealth, NodeCard, NodeGraph, NodeSearch, RunGraph, RunList, RunStatus, RunTimeline, SheetView, SHEETS_STEP, SpotCheck, Transcript, WalkView, WalkthroughPlayer, WorkProducts, type RunGraphSelection,
 } from "./index";
 import { editEntry, type ConceptPage } from "@strut/kit";
 import { createFixtureClient } from "./fixtures/client";
@@ -22,6 +22,7 @@ import { BIG_WALK_RUN_ID } from "./fixtures/walk-large";
 import { LARGE_RUN_HIGHLIGHTS, LARGE_RUN_ID, LARGE_RUN_WORKFLOW } from "./fixtures/run-large";
 import { SPOT_RUN_ID, SPOT_SUBJECTS, SPOT_WORKFLOW } from "./fixtures/provenance";
 import { CAKE_CARD, CANVAS_CAKE_CARD } from "./fixtures/prd";
+import { FORK_PLAN, LINE_PLAN, RUNNING_JOB } from "./fixtures/plan";
 import { HISTORY_COMMITS, HISTORY_FROM, HISTORY_TO, LIVE_PARENTS, PROPOSALS } from "./fixtures/history";
 
 interface Entry {
@@ -67,6 +68,26 @@ function PrdDemo() {
           <pre className="overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs" data-testid="prd-sent">{sent}</pre>
         </div>
       )}
+    </div>
+  );
+}
+
+/** A line of nine or a fork, its running job's item spinning; a tap picks an item that has a job. */
+function PlanDemo() {
+  const [fork, setFork] = useState(false);
+  const [picked, setPicked] = useState<string>();
+  const running = useMemo(() => new Set([RUNNING_JOB]), []);
+  return (
+    <div className="flex max-w-md flex-col gap-3">
+      <div className="flex gap-1">
+        {[false, true].map((f) => (
+          <button key={String(f)} type="button" onClick={() => { setFork(f); setPicked(undefined); }} className={cn("rounded-md border px-2.5 py-1 text-xs", fork === f ? "bg-muted font-medium" : "text-muted-foreground hover:bg-muted/60")}>
+            {f ? "a fork" : "a line"}
+          </button>
+        ))}
+      </div>
+      <PlanChart key={String(fork)} items={fork ? FORK_PLAN : LINE_PLAN} running={running} {...(picked ? { selected: picked } : {})} onOpen={(n) => setPicked((p) => (p === n.id ? undefined : n.id))} />
+      {picked && <p className="text-xs text-muted-foreground">Opens the job of “{(fork ? FORK_PLAN : LINE_PLAN).find((i) => i.id === picked)?.title}”</p>}
     </div>
   );
 }
@@ -424,7 +445,7 @@ const ENTRIES: Entry[] = [
   },
   {
     name: "AgentTrace",
-    what: "A run's agents as a nested cascade: one lane per agent step, the ones that ran together side by side, pills of tool calls that open into each call and the reasoning before it, the nodes a call read or wrote (a click opens one), sub-agents forking off and merging back. Live, it reads only what the log gained. Download HTML saves what is on screen as one file.",
+    what: "A run's agents as a nested cascade: one lane per agent step, the ones that ran together side by side, pills of tool calls that open into each call and the reasoning before it, the nodes a call read or wrote (a click opens one), sub-agents forking off and merging back. Live, it reads only what the log gained.",
     grants: "grants.workflows: the run's workflow · grants.steps: graph/graph-get-batched (to open a node)",
     usage: `<AgentTrace workflow="research" runId={runId} live />`,
     demo: () => <TraceDemo />,
@@ -449,6 +470,13 @@ const ENTRIES: Entry[] = [
     grants: "none: it draws the card it is given · the page's own launch sends the message",
     usage: `<PrdCard prd={prdJson} version={2} onGo={(message) => client.run("run/launch", { workflow: "job", job, input: { prompt: message } })} />`,
     demo: () => <PrdDemo />,
+  },
+  {
+    name: "PlanChart",
+    what: "A plan's items as a small chart, left to right: each item its title and a mark (done, running, started, not started, dropped struck through), an arrow from each item to the ones that come after it, two items after the same one side by side. Wider than its place it scrolls sideways, opened at the first item not done. A tap on an item that has a job hands it to `onOpen`; the plan's later items are one muted line under it.",
+    grants: "none: it draws the items it is given · `job/plan` reads a job's plan",
+    usage: `const plan = await client.run("job/plan", { job });  plan && <PlanChart items={plan.items} running={runningJobs} onOpen={(item) => open(item.job)} />`,
+    demo: () => <PlanDemo />,
   },
   {
     name: "TaskForm",

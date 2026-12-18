@@ -73,7 +73,9 @@
  *
  * And A LINKED BOX'S PAGES copied here (src/apps/peer-pages.ts): that
  * package alone has `ctx.services.peerPages`, to read one peer's pages here
- * and each one's last failed copy, so the customer whose page it is is told.
+ * and each one's last failed copy, so the customer whose page it is is told,
+ * and to put a page of theirs in the public view when their app declares
+ * its work.
  *
  * And the graph: its `graph` is the bag's view as ITS package (`ownedBy`,
  * src/graph/scope.ts), so the graph domains its package keeps to itself
@@ -101,7 +103,7 @@ import { nodeFilesAs, type NodeFilesCapability } from "../node-files.js";
 import type { PayDoor } from "../payments/package-pay.js";
 import type { InvitesDoor } from "../payments/package-invites.js";
 import type { HumanStart, HumanStarts } from "../human-provider.js";
-import type { PeerPagesRead, PeerPagesReads } from "../apps/peer-pages.js";
+import type { PeerPagesCapability, PeerPagesDoor } from "../apps/peer-pages.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { ownedBy } from "../graph/scope.js";
 import { checkedGraph } from "../graph/raw-writes.js";
@@ -202,8 +204,8 @@ export function graphTypesResolver(cache: Pick<PackageCache, "dirOf">): (u: Pick
  * raw graph writes name their types (src/graph/raw-writes.ts). Nor the
  * server's pay and invite doors (`payDoor`, `invitesDoor`): a package's
  * step holds its own `pay` and `invites` through its fence, and no other.
- * Nor a linked box's pages (`peerPageReads`): the package that answers
- * `human` reads them through its fence.
+ * Nor a linked box's pages (`peerPagesDoor`): the package that answers
+ * `human` reaches them through its fence.
  */
 export function holdStep(def: AnyStepDef): AnyStepDef {
   const out: Record<string, unknown> = { ...def };
@@ -220,10 +222,10 @@ function heldContext(ctx: StepContext<any> | undefined): StepContext<any> {
     !ctx ||
     !services ||
     typeof services !== "object" ||
-    (!("trials" in services) && !("nodeClaims" in services) && !services["graph"] && !("payDoor" in services) && !("invitesDoor" in services) && !("peerPageReads" in services))
+    (!("trials" in services) && !("nodeClaims" in services) && !services["graph"] && !("payDoor" in services) && !("invitesDoor" in services) && !("peerPagesDoor" in services))
   )
     return ctx as StepContext<any>;
-  const { trials: _trials, nodeClaims, payDoor: _payDoor, invitesDoor: _invitesDoor, peerPageReads: _peerPageReads, ...rest } = services;
+  const { trials: _trials, nodeClaims, payDoor: _payDoor, invitesDoor: _invitesDoor, peerPagesDoor: _peerPagesDoor, ...rest } = services;
   const held = { ...ctx, frame: undefined, app: undefined, agentTool: true } as StepContext<any>;
   const view = {
     ...rest,
@@ -347,7 +349,9 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
   // or `invites` on the bag: a package's is its own, bound below, or none;
   // the server's doors they are bound from (`payDoor`, `invitesDoor`); and
   // strut's `humanStarts`, which a package holds bound (`humanStart`), as
-  // it does `peerPageReads` (`peerPages`).
+  // it does `peerPagesDoor` (`peerPages`). Nor the paired devices
+  // (src/devices.ts): an admin pairs and removes one on an app's page
+  // through strut's own `device/*` steps, never a package's code.
   const {
     secretBlanks: _blanks,
     automations: _automations,
@@ -363,7 +367,8 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     humanStart: _humanStart,
     humanStarts: _humanStarts,
     peerPages: _peerPages,
-    peerPageReads: _peerPageReads,
+    peerPagesDoor: _peerPagesDoor,
+    devices: _devices,
     ...rest
   } = services;
   // The doors of the server this call is on: the run's own bag's, behind
@@ -406,13 +411,13 @@ function fencedServices(services: Record<string, unknown> & { secrets?: SecretsC
     // A linked box's pages copied here (src/apps/peer-pages.ts): one peer's
     // at a time, each its last failed copy, for the package that answers
     // `human` here alone.
-    ...(fence.provides?.human && services["peerPageReads"] ? { peerPages: boundPeerPages(services["peerPageReads"] as PeerPagesReads, fence.package) } : {}),
+    ...(fence.provides?.human && services["peerPagesDoor"] ? { peerPages: boundPeerPages(services["peerPagesDoor"] as PeerPagesDoor, fence.package) } : {}),
   };
 }
 
-/** The server's read of a linked box's pages, as a package holds it: as that package. */
-function boundPeerPages(reads: PeerPagesReads, pkg: string): PeerPagesRead {
-  return Object.freeze({ list: (peer: string) => reads.list(pkg, peer) });
+/** The server's door to a linked box's pages, as a package holds it: as that package. */
+function boundPeerPages(door: PeerPagesDoor, pkg: string): PeerPagesCapability {
+  return Object.freeze({ list: (peer: string) => door.list(pkg, peer), show: (peer: string, app: string) => door.show(pkg, peer, app) });
 }
 
 /** The server's starter of work a person starts, as a package holds it:

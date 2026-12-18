@@ -1876,6 +1876,9 @@ const agentStep = defineStep({
     const bankedSteps: any[] = [];
     let bankedUsage = emptyUsage();
     let bankedCost = 0;
+    // The tokens spent so far, after each model call: the job's feed keeps
+    // them for a live card, and never posts them to its host (jobs.ts
+    // `FEED_ONLY_KINDS`).
     const notifyUsage = () => {
       const notify = (ctx?.services as { jobs?: { notify?: (job: string, u: Record<string, unknown>) => void } } | undefined)?.jobs?.notify;
       if (!ctx?.job || !notify) return;
@@ -2328,6 +2331,7 @@ const agentStep = defineStep({
         const turn = [{ role: "system", content: system }, ...lead, task, ...messages];
         if (compactions) out = { ...out, compactions };
         if (stoppedBy) out = { ...out, stopped: { tool: stoppedBy } };
+        if (contextUsed) out = { ...out, context: { used: contextUsed, limit: resolved.contextLimit } };
         if (session) {
           const from = replayFrom();
           const line = await session.commit({

@@ -56,6 +56,7 @@ import { pickPage, type PageSession, type ServedBox } from "./page";
 import { AppsPage } from "./components/AppsPage";
 import { RunInputPopover } from "./components/RunInputPopover";
 import { ConfirmButton } from "./components/ConfirmButton";
+import { TestBanner } from "./components/TestBanner";
 import { useDismiss } from "./use-dismiss";
 import { applyLookups, bindingsFromInputBlock, deriveInputBindings, nodeLookups, stepTypesIn, type InputBinding } from "./run-inputs";
 import { installedTitle, nameInGroup, sidebarGroups } from "./package-release";
@@ -1983,6 +1984,7 @@ function Shell() {
           {selectedRun && <span class="topbar-run">{selectedRun.slice(0, 10)}</span>}
           {isDirty && <span class="dirty-dot" style="margin-left:8px;" />}
         </span>
+        <TestBanner />
         <div class="topbar-actions">
           {wf && !viewingOld && (
             <div class="run-anchor">

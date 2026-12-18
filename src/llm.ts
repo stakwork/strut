@@ -21,6 +21,7 @@ import type { SecretsCapability } from "./capabilities.js";
 import { workflowOf, type StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
 import { applyModelWrappers } from "./extensions.js";
+import { modelCall } from "./pulse.js";
 
 /** aieo, loaded on first use: its index imports every provider SDK, so a
  *  process that never calls a model never loads one (the lib step
@@ -260,6 +261,7 @@ export async function resolveModel(opts: ResolveModelOptions = {}): Promise<Reso
   if (grant?.explainError) model = await explaining(model, grant.explainError);
   if (grant?.baseUrl) model = await idleTimeoutOnce(model);
   model = await applyModelWrappers(model, { provider: r.provider, modelId: r.modelId, baseUrl: grant?.baseUrl, routed: !!grant?.baseUrl, ctx: opts.ctx, session: opts.session });
+  model = await counted(model);
   return {
     provider: r.provider,
     modelId: r.modelId,
@@ -494,6 +496,60 @@ async function explaining(model: any, explain: (err: unknown) => string | undefi
           return rethrow(err);
         }
       },
+    },
+  });
+}
+
+/** Every call of `model` counted in the pulse (src/pulse.ts): in flight
+ *  from its start until its answer ends — a stream's last part, its error
+ *  or its reader's cancel. */
+async function counted(model: any): Promise<any> {
+  const { wrapLanguageModel } = await import("ai");
+  return wrapLanguageModel({
+    model,
+    middleware: {
+      wrapGenerate: async ({ doGenerate }) => {
+        const end = modelCall();
+        try {
+          return await doGenerate();
+        } finally {
+          end();
+        }
+      },
+      wrapStream: async ({ doStream }) => {
+        const end = modelCall();
+        let r: Awaited<ReturnType<typeof doStream>>;
+        try {
+          r = await doStream();
+        } catch (err) {
+          end();
+          throw err;
+        }
+        return { ...r, stream: endsWith(r.stream, end) };
+      },
+    },
+  });
+}
+
+/** `stream` as it is, calling `end` once when it ends, fails or is cancelled. */
+export function endsWith<T>(stream: ReadableStream<T>, end: () => void): ReadableStream<T> {
+  const reader = stream.getReader();
+  return new ReadableStream<T>({
+    async pull(ctrl) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          end();
+          ctrl.close();
+        } else ctrl.enqueue(value);
+      } catch (err) {
+        end();
+        ctrl.error(err);
+      }
+    },
+    cancel(reason) {
+      end();
+      return reader.cancel(reason);
     },
   });
 }

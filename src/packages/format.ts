@@ -74,6 +74,11 @@
  * own step by its name inside the package. `readPackage` resolves them to
  * full types (`journey`) and refuses a name the package does not ship.
  *
+ * Its `provides.cleanup` names the step that clears what the package keeps
+ * of a load test's people when the test is deleted (plans/scale-tests.md
+ * ruling 7, src/test-cleanup.ts): the package's own, called with `{ people
+ * }`, resolved to its full type (`cleanup`) like `journey`'s.
+ *
  * Its `provides.worker` names the package's WORKER steps: each `worker:
  * true` on its definition, a step that decides from the person who called
  * it. A signed-in visitor's page that an app in the public view grants one
@@ -400,6 +405,10 @@ const manifestSchema = z
           .object({ read: z.string().min(1).optional(), seed: z.string().min(1) })
           .strict()
           .optional(),
+        // What it keeps of a load test's people, cleared when the test is
+        // deleted (plans/scale-tests.md ruling 7, src/test-cleanup.ts): its
+        // own step, by its name inside the package, called with `{ people }`.
+        cleanup: z.string().min(1).optional(),
       })
       .strict()
       .optional(),
@@ -514,6 +523,8 @@ export interface PackageInfo {
   workerSteps?: string[];
   /** The manifest's `provides.journey`, each step by its full type. */
   journey?: ProvidesJourney;
+  /** The manifest's `provides.cleanup`, by its full type. */
+  cleanup?: string;
   /** The manifest's `calls:`, its app by its full name. */
   calls?: PackageCalls;
 }
@@ -738,6 +749,12 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     }
     if (named.seed) journey = { seed: named.seed, ...(named.read ? { read: named.read } : {}) };
   }
+  // The step that clears a load test's people from its own data: the package's own.
+  let cleanup: string | undefined;
+  if (manifest.provides?.cleanup) {
+    if (ownSteps.has(`${pkg}/${manifest.provides.cleanup}`)) cleanup = `${pkg}/${manifest.provides.cleanup}`;
+    else problems.push(`${MANIFEST_FILE}: provides.cleanup: ${JSON.stringify(manifest.provides.cleanup)} is not a step of the package — name one of its own by <name> (steps/<name>.ts)`);
+  }
   const schedules = manifest.schedules ? resolveSchedules(pkg, manifest.schedules, items, manifest.provides?.secrets ?? [], problems) : undefined;
   const on = manifest.on ? resolveOn(pkg, manifest.on, items, problems) : undefined;
   const caps = manifest.maxRunCostUsd ? resolveCaps(pkg, manifest.maxRunCostUsd, items, problems) : undefined;
@@ -766,6 +783,7 @@ export async function readPackage(dir: string): Promise<PackageInfo> {
     ...(human ? { human } : {}),
     ...(workerSteps.length ? { workerSteps: [...new Set(workerSteps)].sort() } : {}),
     ...(journey ? { journey } : {}),
+    ...(cleanup ? { cleanup } : {}),
     ...(calls ? { calls } : {}),
   };
 }

@@ -132,7 +132,8 @@ export interface RunStepResult {
   runId: string;
   status: "success" | "error" | "cancelled";
   output?: unknown;
-  error?: { message: string; stack?: string };
+  /** `budget`: the budget that refused it, when one did (src/pulse.ts). */
+  error?: { message: string; stack?: string; budget?: string };
   /** Every event the step emitted (start/end/error, plus nested for containers). */
   events: RunEvent[];
   /** Number of recorded service calls (present when a cassette was used). */

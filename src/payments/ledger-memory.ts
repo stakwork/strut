@@ -778,6 +778,39 @@ export class MemoryLedgerStore implements LedgerStore {
     return out;
   }
 
+  async forgetWorkers(workers: readonly string[]): Promise<number> {
+    const who = new Set(workers);
+    let n = 0;
+    for (const [lease, e] of [...this.pays]) {
+      if (!who.has(e.worker)) continue;
+      const d = this.payDay(e);
+      d.answers -= 1;
+      d.msat -= e.msat;
+      if (e.takenBack !== undefined) {
+        d.takenBackAnswers -= 1;
+        d.takenBackMsat -= e.msat;
+      }
+      for (let i = this.restores.length - 1; i >= 0; i--) {
+        if (this.restores[i]!.lease === lease) {
+          this.restores.splice(i, 1);
+          n++;
+        }
+      }
+      this.pays.delete(lease);
+      this.payByTaskWorker.delete(k(e.task, e.worker));
+      n++;
+    }
+    for (const [key, a] of [...this.adjustments]) {
+      if (!who.has(a.worker)) continue;
+      this.payDay({ at: a.at, type: a.type }).msat -= a.msat;
+      this.adjustments.delete(key);
+      n++;
+    }
+    for (const [key, d] of [...this.payDays]) if (!d.answers && !d.msat && !d.takenBackAnswers && !d.takenBackMsat) this.payDays.delete(key);
+    for (const w of who) if (this.payeeRows.delete(w)) n++;
+    return n;
+  }
+
   private payDay(e: Pick<Earning, "at" | "type">): PayDailyRow {
     const day = dayOf(e.at);
     const key = k(day, e.type);

@@ -44,6 +44,7 @@ import { EDGE_TEXT_TYPE, SCHEMA_TYPE, ontologySeed } from "./registry.js";
 import { OWN_CREATED_AT } from "../strut-schemas.js";
 import { nodeTitleFor } from "../title.js";
 import { EXTENSION_NAMES, LADYBUG_EXTENSION_PINS, pinnedExtensions, type ExtensionName, type PinnedExtensions, type PinnedOptions } from "./extensions.js";
+import { graphQueried, ladybugPlan, waited } from "../../pulse.js";
 
 export type Query = (cypher: string, params?: Params) => Promise<Row[]>;
 
@@ -650,6 +651,23 @@ function queryOn(conn: Conn): Query {
   };
 }
 
+/** Statements the pulse never EXPLAINs: a write's EXPLAIN on the read
+ *  connection takes a write transaction, refused beside an open one. */
+const NOT_EXPLAINED = /\b(CREATE|MERGE|SET|DELETE|REMOVE|DROP|ALTER|COPY|INSTALL|LOAD|CHECKPOINT|BEGIN|COMMIT|ROLLBACK|EXPLAIN|PROFILE)\b/i;
+
+/** `q`'s statements timed for the pulse (src/pulse.ts); a slow read is
+ *  EXPLAINed on `explainOn`, which is not timed. */
+function timed(q: Query, explainOn: Query): Query {
+  return async (cypher, params = {}) => {
+    const t0 = performance.now();
+    try {
+      return await q(cypher, params);
+    } finally {
+      graphQueried(cypher, performance.now() - t0, NOT_EXPLAINED.test(cypher) ? undefined : () => explainOn(`EXPLAIN ${cypher}`, params).then(ladybugPlan));
+    }
+  };
+}
+
 function extensionPath(dir: string, name: string): string {
   const file = `lib${name}.lbug_extension`;
   for (const candidate of [join(dir, file), join(dir, name, file)]) if (existsSync(candidate)) return candidate;
@@ -672,8 +690,9 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
   const db = new lbug.Database(path, 0, true, false, ladybugMaxDbSize());
   const readConn = new lbug.Connection(db);
   const writeConn = new lbug.Connection(db);
-  const read = queryOn(readConn);
-  const write = queryOn(writeConn);
+  const plain = queryOn(readConn);
+  const read = timed(plain, plain);
+  const write = timed(queryOn(writeConn), plain);
   const closeAll = async () => {
     await readConn.close().catch(() => undefined);
     await writeConn.close().catch(() => undefined);
@@ -724,7 +743,12 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
     let closed = false;
     const exclusive = <T>(fn: (w: Query) => Promise<T>): Promise<T> => {
       if (closed) return Promise.reject(new Error("the graph is closing"));
-      const run = () => fn(write);
+      const queued = performance.now();
+      const run = () => {
+        // How long it waited behind the writes before it (src/pulse.ts).
+        waited("ladybug-writes", performance.now() - queued);
+        return fn(write);
+      };
       const next = queue.then(run, run);
       queue = next.catch(() => undefined);
       return next;
@@ -765,7 +789,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         // other reads; the extensions are the Database's, already loaded.
         const conn = new lbug.Connection(db);
         if (ro_opts.queryTimeoutMs) conn.setQueryTimeout(ro_opts.queryTimeoutMs);
-        const raw = queryOn(conn);
+        const raw = timed(queryOn(conn), plain);
         const readOnlyTx = async <T>(fn: () => Promise<T>): Promise<T> => {
           await raw("BEGIN TRANSACTION READ ONLY");
           try {
@@ -782,7 +806,10 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
           query: (cypher, params) => readOnlyTx(() => raw(cypher, params)),
           run: (cypher, params = {}, { maxRows = Infinity, graphMetadata = false } = {}) =>
             readOnlyTx(async () => {
-              const result = await execute(conn, cypher, params);
+              const t0 = performance.now();
+              const result = await execute(conn, cypher, params).finally(() =>
+                graphQueried(cypher, performance.now() - t0, NOT_EXPLAINED.test(cypher) ? undefined : () => plain(`EXPLAIN ${cypher}`, params).then(ladybugPlan)),
+              );
               try {
                 const columns = await result.getColumnNames();
                 const rows: Row[] = [];

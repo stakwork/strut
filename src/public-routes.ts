@@ -46,6 +46,7 @@ import type { PublicSurfaceService } from "./public-surface.js";
 import type { ListedRunnable, PublicSales } from "./public-runnable.js";
 import { appOfDomain, declaredPaths, outputOnlySummary as outputOnly, publicEvent, publicSummary, relativeFile, stepHelpers } from "./public-surface.js";
 import { runsPage } from "./runs.js";
+import { blankSecrets, runSecrets } from "./run-secrets.js";
 import { searchWorkflows } from "./search.js";
 import { resolveStep } from "./steps/registry.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
@@ -62,6 +63,8 @@ import { defaultVisitorAddress } from "./visitor-address.js";
 import { JOIN_EXPIRED_HEADERS, JOIN_HEADERS, joinClaimedPage, joinExpiredPage, joinLang, joinPage, joinQrScript } from "./public-join.js";
 import type { ShortInviteResolution } from "./payments/invites.js";
 import { renamedApp } from "./apps/renamed.js";
+import { budgetRefusal, type BudgetRefusal } from "./pulse.js";
+import { TEST_HEADER } from "./tests.js";
 
 export interface PublicRouteDeps {
   surface: PublicSurfaceService;
@@ -83,6 +86,10 @@ export interface PublicRouteDeps {
    *  `x-forwarded-for` read through the TRUSTED proxies createStrut was
    *  booted with. Absent: the default set. */
   visitorAddress?: (c: Context) => string;
+  /** Does this request carry a live load test's token from that test's
+   *  address (src/tests.ts `passes`)? Then the per-address budgets do not
+   *  hold for it. Absent: none does. */
+  passes?: (c: Context) => boolean;
   /** This server's base as the request reached it (an origin plus any
    *  mount path), for the apps' share links. Absent: the request's origin. */
   baseOf?: (c: Context) => string;
@@ -168,6 +175,9 @@ export interface PublicLaunchRequest {
   /** The caller's address (`visitorAddress`): the launch budget and the
    *  challenge's allowance. */
   who: string;
+  /** A live load test's token from its own address (`passes`): the
+   *  address's launch budget does not hold. */
+  pass?: boolean;
   /** `Authorization` as sent: a credit token as `L402 <macaroon>:<preimage>`. */
   authorization?: string | undefined;
   /** The body (`{ input?, key? }`, and `attachments` for an item that takes
@@ -200,6 +210,9 @@ export interface PublicCallRequest {
   type: string;
   /** The caller's address: the calls' budget, its share of calls in flight. */
   who: string;
+  /** A live load test's token from its own address (`passes`): neither
+   *  holds. */
+  pass?: boolean;
   /** `Authorization` as sent: a credit token as `L402 <macaroon>:<preimage>`. */
   authorization?: string | undefined;
   /** The body (`{ config }` and nothing else), read only once the budget,
@@ -238,9 +251,11 @@ export interface PublicDoors {
   /** `GET /public` itself: everything the public view shows. */
   listing(): Promise<PublicListing>;
   /** Count one request against `who`'s `/public` budget (1200 a minute):
-   *  true when it is over — for a read served outside the prefix
-   *  (`GET /llms.txt`). */
-  overBudget(who: string): boolean;
+   *  its refusal (`address.requests`, counted) when it is over, else null —
+   *  for a request served outside the prefix (`GET /llms.txt`, the sign-in
+   *  routes). `pass`: a live load test's token from its address, never
+   *  over. */
+  overBudget(who: string, pass?: boolean): BudgetRefusal | null;
 }
 
 /** `GET /public`: what the public view shows, and what anyone may run. */
@@ -400,8 +415,9 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
         // `x-strut-visitor`: a signed-in visitor's token beside a credit
         // token (plans/app-repos.md §5.2). `mcp-method` / `mcp-name`: what
         // an MCP client may send beside a request whose envelope names a
-        // newer protocol version.
-        "access-control-allow-headers": "content-type, accept, authorization, mcp-protocol-version, mcp-method, mcp-name, x-strut-visit, x-strut-visitor",
+        // newer protocol version. `x-strut-test`: a load test's token
+        // (src/tests.ts), which lifts the address's budgets.
+        "access-control-allow-headers": `content-type, accept, authorization, mcp-protocol-version, mcp-method, mcp-name, x-strut-visit, x-strut-visitor, ${TEST_HEADER}`,
         "access-control-max-age": "600",
       });
     }
@@ -409,11 +425,12 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     // launch and its cancel (plans/paid-runs.md §3).
     if (method !== "GET" && method !== "HEAD" && !(method === "POST" && PUBLIC_POST.test(c.req.path))) return next();
     // A file link's read counts against its run's link budget (a key no
-    // address can be), else the address's.
+    // address can be), else the address's, which a load test's token from
+    // its address skips.
     const linked = fileLinkOf(c);
     const own = linked ? { key: `files:${linked.runId}`, limit: FILE_LINK_READS_PER_MINUTE } : undefined;
-    if (own ? overRequestBudget(`\0${own.key}`, own.limit) : overRequestBudget(visitorAddress(c))) {
-      return c.json({ error: `too many requests: ${own?.limit ?? limit} a minute` }, 429, { "access-control-allow-origin": "*", "retry-after": "60" });
+    if (own ? overRequestBudget(`\0${own.key}`, own.limit) : !deps.passes?.(c) && overRequestBudget(visitorAddress(c))) {
+      return c.json(budgetRefusal(own ? "file-link.requests" : "address.requests", `too many requests: ${own?.limit ?? limit} a minute`), 429, { "access-control-allow-origin": "*", "retry-after": "60" });
     }
     c.header("access-control-allow-origin", "*");
     // A browser's L402 client reads the challenge's header.
@@ -721,7 +738,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const page = runsPage(await store.listRuns(got.name), { limit: c.req.query("limit"), before: c.req.query("before") });
     const runs = await Promise.all(page.map(async (runId) => {
       const summary = await store.getRunSummary(got.name, runId);
-      return summary ? publicSummary(summary) : { runId, workflow: got.name, status: deps.liveStatus(got.name, runId) };
+      if (!summary) return { runId, workflow: got.name, status: deps.liveStatus(got.name, runId) };
+      return blankSecrets(publicSummary(summary), runSecrets(await store.getRunEvents(got.name, runId), deps.registry()));
     }));
     return c.json(runs);
   });
@@ -730,10 +748,12 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const got = await publicRun(c);
     if (got instanceof Response) return got;
     if (got.launcher) return launcherView(c, got);
+    // Anyone but its launcher reads a secret a step made blanked (src/run-secrets.ts).
+    const secrets = runSecrets(got.events, deps.registry());
     const summary = await store.getRunSummary(got.name, got.runId);
-    if (summary) return c.json(publicSummary(summary));
+    if (summary) return c.json(blankSecrets(publicSummary(summary), secrets));
     const partial = summarizeFromEvents(got.name, got.runId, got.events, deps.liveStatus(got.name, got.runId));
-    return partial ? c.json(publicSummary(partial as unknown as Record<string, unknown>)) : c.json({ error: `no run "${got.runId}"` }, 404);
+    return partial ? c.json(blankSecrets(publicSummary(partial as unknown as Record<string, unknown>), secrets)) : c.json({ error: `no run "${got.runId}"` }, 404);
   });
 
   /** The launcher's view (plans/paid-runs.md §3): the run's status, input,
@@ -794,7 +814,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   app.get("/public/workflows/:name/runs/:runId/events", async (c) => {
     const got = await wholeRun(c);
     if (got instanceof Response) return got;
-    return c.json(got.events.map((e: RunEvent) => publicEvent(e, (path) => publicTranscriptUrl(got.name, got.runId, path))));
+    const events = got.events.map((e: RunEvent) => publicEvent(e, (path) => publicTranscriptUrl(got.name, got.runId, path)));
+    return c.json(got.launcher ? events : blankSecrets(events, runSecrets(got.events, deps.registry())));
   });
 
   // One agent session by step path. Never `?full=1`: a thread's earlier
@@ -804,7 +825,8 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     if (got instanceof Response) return got;
     const path = c.req.param("path");
     const end = got.events.filter((e) => e.type === "step.end" && e.path === path && e.messages).pop();
-    return end ? c.json(end.messages) : c.json({ error: `No transcript at "${path}" in run "${got.runId}"` }, 404);
+    if (!end) return c.json({ error: `No transcript at "${path}" in run "${got.runId}"` }, 404);
+    return c.json(got.launcher ? end.messages : blankSecrets(end.messages, runSecrets(got.events, deps.registry())));
   });
 
   // The run's own files (its artifacts directory). A job run's files live in
@@ -902,7 +924,9 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const launches = deps.launches;
     const { name, who } = r;
     const refuse = (status: PublicLaunchOutcome["status"], error: string, headers?: Record<string, string>): PublicLaunchOutcome => ({ status, body: { error }, ...(headers ? { headers } : {}) });
-    if (overLaunchBudget(who)) return refuse(429, `too many launches: ${launchLimit} a minute`, { "retry-after": "60" });
+    if (!r.pass && overLaunchBudget(who)) {
+      return { status: 429, body: { ...budgetRefusal("address.launches", `too many launches: ${launchLimit} a minute`) }, headers: { "retry-after": "60" } };
+    }
     const item = launches ? await surface.runnable("workflow", name) : undefined;
     const flow = item ? await workspace.getWorkflow(name).catch(() => null) : null;
     if (!launches || !item || !flow || flow.sealed) return refuse(404, `workflow "${name}" is not open to anyone to run on this strut server`);
@@ -988,7 +1012,9 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
       ...(typeof key === "string" ? { key, scope: presented ? `token:${presented.tokenId}` : (r.scope ?? (r.actor ? `actor:${r.actor}` : who)) } : {}),
     });
     if (admitted.ok === "existing") return { status: 202, body: { runId: admitted.runId, token: publicRunToken(name, admitted.runId), existing: true } };
-    if (!admitted.ok) return refuse(admitted.status as PublicLaunchOutcome["status"], admitted.error, { "retry-after": String(admitted.retryAfter) });
+    if (!admitted.ok) {
+      return { status: admitted.status, body: { error: admitted.error, ...(admitted.budget ? { budget: admitted.budget } : {}) }, headers: { "retry-after": String(admitted.retryAfter) } };
+    }
 
     // The price (§3 step 4, §4, §5). No token, or one that cannot cover the
     // reserve, is a 402: a new macaroon and an invoice for what is missing
@@ -1072,6 +1098,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const out = await launch({
       name: c.req.param("name"),
       who: visitorAddress(c),
+      pass: deps.passes?.(c) === true,
       ...(signedIn ? { actor: signedIn } : {}),
       authorization: c.req.header("authorization"),
       // Read only once the cheaper refusals have answered.
@@ -1128,7 +1155,9 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
   const callTool: PublicDoors["call"] = async (r) => {
     const tools = deps.tools;
     const { type, who } = r;
-    if (overCallBudget(who)) return { status: 429, body: { error: `too many calls: ${callLimit} a minute` }, headers: { "retry-after": "60" } };
+    if (!r.pass && overCallBudget(who)) {
+      return { status: 429, body: { ...budgetRefusal("address.calls", `too many calls: ${callLimit} a minute`) }, headers: { "retry-after": "60" } };
+    }
     if (!tools) return { status: 404, body: { error: `step "${type}" is not open to anyone to call on this strut server` } };
     const draining = tools.draining();
     if (draining) return { status: 503, body: { error: draining }, headers: { "retry-after": "60" } };
@@ -1140,11 +1169,11 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     const extra = Object.keys(body).filter((k) => k !== "config");
     if (extra.length) return { status: 400, body: { error: `a public call takes { config } alone — drop ${extra.join(", ")}` } };
     const presented = parseAuthorization(r.authorization);
-    const a = await tools.call({ type, config: body["config"], ...(presented ? { presented } : {}), address: who });
+    const a = await tools.call({ type, config: body["config"], ...(presented ? { presented } : {}), address: who, ...(r.pass ? { pass: true } : {}) });
     return { status: a.status, body: a.body as unknown as Record<string, unknown>, ...(a.headers ? { headers: a.headers } : {}) };
   };
   app.post("/public/steps/:type{.+}/run", async (c) => {
-    const a = await callTool({ type: c.req.param("type"), who: visitorAddress(c), authorization: c.req.header("authorization"), readBody: () => readJsonBody(c) });
+    const a = await callTool({ type: c.req.param("type"), who: visitorAddress(c), pass: deps.passes?.(c) === true, authorization: c.req.header("authorization"), readBody: () => readJsonBody(c) });
     return c.json(a.body, a.status as 200, a.headers);
   });
 
@@ -1399,5 +1428,5 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     return c.json({ ref_id: node.ref_id, node_type: node.node_type ?? null, name: node.name ?? null, title: node.title ?? null, properties: node.properties });
   });
 
-  return { launch, call: callTool, run: runByToken, credit: creditView, claim: claimCredit, runnable: async () => (await deps.runnable?.()) ?? [], listing, overBudget: (who) => overRequestBudget(who) };
+  return { launch, call: callTool, run: runByToken, credit: creditView, claim: claimCredit, runnable: async () => (await deps.runnable?.()) ?? [], listing, overBudget: (who, pass) => (!pass && overRequestBudget(who) ? budgetRefusal("address.requests", `too many requests: ${limit} a minute`) : null) };
 }

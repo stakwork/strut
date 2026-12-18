@@ -2,7 +2,7 @@ import { isAbsolute, resolve, sep } from "node:path";
 import type { StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import type { AppsCapability } from "../../../apps/apps.js";
-import { jobRoot } from "../../../jobs.js";
+import { jobRoot, openJobFiles } from "../../../jobs.js";
 import { idProblem } from "../../../session-store.js";
 import { pathInside } from "../../../links.js";
 
@@ -52,6 +52,9 @@ export async function resolveAppPath(ctx: StepContext<StrutCapabilities>, path: 
     if (problem) throw new Error(`job id "${jobId}" ${problem}`);
     if (!services?.dataDir) throw new Error("a job's directory needs the server's dataDir (ctx.services.dataDir)");
     base = jobRoot(services.dataDir, jobId);
+    // Another job's files may be in the archive bucket (src/jobs.ts):
+    // brought back before anything looks in its folder.
+    await openJobFiles(base);
   } else if (services?.artifacts && ctx.runId) {
     base = await services.artifacts.dir(ctx.runId);
   } else if (services?.dataDir) {

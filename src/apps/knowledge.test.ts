@@ -1010,7 +1010,7 @@ describe("strut/knowledge — seeded at boot beside strut/views", () => {
       // admin runs, adds to and uses; what the dream learned (an admin's), and its changes a person decides here.
       "knowledge/claims",
       "knowledge/checks", "knowledge/add-check", "knowledge/cases", "knowledge/trial", "knowledge/test", "knowledge/use", "knowledge/sample",
-      "knowledge/cycles", "knowledge/query", "proposal/list", "proposal/get", "proposal/decide",
+      "knowledge/cycles", "knowledge/query", "knowledge/schema-impact", "knowledge/delete-schema", "proposal/list", "proposal/get", "proposal/decide",
     ]);
     const info = JSON.parse(await readFile(join(app.dir, "dist", "build.json"), "utf8"));
     const views = (await first.apps.get(VIEWS_APP))!;
@@ -1344,5 +1344,55 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
     // is refused before anything is read, and sees no button. With no claims layer there is no dream to read.
     assert.equal(cyclesUnavailable((await mo(CYCLES_STEP, {})).error!), null);
     assert.equal(cyclesUnavailable((await ada(CYCLES_STEP, {})).error!), "This server keeps no claims, so there is no dream.");
+
+    // Admin-only schema impact, soft-delete, and permanent purge through the Knowledge app door.
+    await createNodeSchema(b, b.schemas, { type: "ParentArtifact", attributes: { label: "?string" }, domain: "entity" });
+    await createNodeSchema(b, b.schemas, { type: "ChildArtifact", parent: "ParentArtifact", attributes: { code: "?string" }, domain: "entity" });
+    const childNode = await b.nodes.write({ type: "ChildArtifact", data: { name: "c-one", code: "A1" } });
+    const otherNode = await b.nodes.write({ type: "ParentArtifact", data: { name: "p-one", label: "P1" } });
+    await b.schemas.createEdgeSchema("ChildArtifact", "RELATES_TO", "ParentArtifact");
+    await b.edges.write({ edge: "RELATES_TO", source_ref_id: childNode.ref_id, target_ref_id: otherNode.ref_id });
+
+    // Non-admin member is refused both schema-impact and delete-schema.
+    assert.match((await mo("knowledge/schema-impact", { type: "ChildArtifact" })).error!, /is an admin's/);
+    assert.match((await mo("knowledge/delete-schema", { type: "ChildArtifact", mode: "soft" })).error!, /is an admin's/);
+    assert.match((await mo("knowledge/delete-schema", { type: "ChildArtifact", mode: "permanent", confirm_permanent: true })).error!, /is an admin's/);
+
+    // Admin sees protected status on Strut system type and is refused deletion.
+    const sysImpact = await ada("knowledge/schema-impact", { type: "StrutRun" });
+    assert.equal(sysImpact.error, undefined, sysImpact.error);
+    assert.equal(sysImpact.result.protected, true);
+    assert.equal(sysImpact.result.system, true);
+    assert.equal(sysImpact.result.can_soft_delete, false);
+    assert.equal(sysImpact.result.can_permanent_delete, false);
+    assert.match((await ada("knowledge/delete-schema", { type: "StrutRun", mode: "soft" })).error!, /closed in-code registry/);
+
+    // Admin sees active child schemas blocking ParentArtifact deletion.
+    const parentImpact = await ada("knowledge/schema-impact", { type: "ParentArtifact" });
+    assert.equal(parentImpact.error, undefined, parentImpact.error);
+    assert.deepEqual(parentImpact.result.child_schemas, ["ChildArtifact"]);
+    assert.equal(parentImpact.result.can_soft_delete, false);
+    assert.match((await ada("knowledge/delete-schema", { type: "ParentArtifact", mode: "soft" })).error!, /active child schemas/);
+
+    // Admin previews and soft-deletes ChildArtifact.
+    const childImpact = await ada("knowledge/schema-impact", { type: "ChildArtifact" });
+    assert.equal(childImpact.error, undefined, childImpact.error);
+    assert.equal(childImpact.result.node_count, 1);
+    assert.equal(childImpact.result.edge_count, 1);
+    assert.equal(childImpact.result.can_soft_delete, true);
+
+    const softDel = await ada("knowledge/delete-schema", { type: "ChildArtifact", mode: "soft" });
+    assert.equal(softDel.error, undefined, softDel.error);
+    assert.equal(softDel.result.mode, "soft");
+    assert.equal(softDel.result.deleted_nodes, 1);
+    assert.equal(softDel.result.already_deleted, false);
+
+    // Permanent purge requires explicit confirm_permanent: true.
+    assert.match((await ada("knowledge/delete-schema", { type: "ChildArtifact", mode: "permanent" })).error!, /confirm_permanent/);
+    const purged = await ada("knowledge/delete-schema", { type: "ChildArtifact", mode: "permanent", confirm_permanent: true });
+    assert.equal(purged.error, undefined, purged.error);
+    assert.equal(purged.result.mode, "permanent");
+    assert.equal(purged.result.deleted_nodes, 1);
+    assert.equal(purged.result.purged_schema, true);
   });
 });

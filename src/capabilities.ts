@@ -4,6 +4,7 @@ import { jobsCapability, type JobsCapability } from "./jobs.js";
 import type { PeersCapability } from "./peers.js";
 import type { HistoryCapability } from "./history.js";
 import type { Channels } from "./channels.js";
+import type { DevicesCapability } from "./devices.js";
 import type { AppDatabases } from "./apps/data.js";
 import type { PackagesCapability } from "./packages/indexes.js";
 import type { TurnDoorsCapability } from "./turn-doors.js";
@@ -789,6 +790,11 @@ export interface StrutCapabilities {
    *  a workflow (run-step.ts `workflowStep`). A package's step holds it for
    *  its run's person. Set by the standard server. */
   places?: PlacesCapability;
+  /** PAIRED DEVICES (src/devices.ts): what the `device/*` steps reach —
+   *  pair the device showing a code with the app the step runs in, list its
+   *  devices, remove one (its sockets close with it). The steps run only as
+   *  an admin's own page call. Set by the standard server. */
+  devices?: DevicesCapability;
   /** What this server earned (plans/paid-runs.md §8, src/payments/earnings.ts):
    *  the read `GET /earnings` answers, what the `earnings/read` step is thin
    *  over. Reads only: nothing on it pays — the payer is never on the bag. */

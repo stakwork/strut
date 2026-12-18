@@ -12,6 +12,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { APP_STATE_STEP, filesData, useAppState, useStrutClient, type StrutClient } from "@strut/kit";
 import { DEFAULT_EFFORT, draftKey, draftOf, draftText, modelParams, sentModel, staleDrafts, validEffort, type Draft } from "./lib/chat";
+import { staleSentPrds } from "./lib/prd-sent";
 import { conversationJobIds } from "./lib/trace";
 import type { AccountLinks, AgentList, AgentModelList, ConversationList, ConversationListItem, ConversationTurn, ConversationView, JobView, LinkOffer, ModelCatalog } from "./lib/types";
 
@@ -68,13 +69,19 @@ export function useConversation(session: string | null, everyone = false) {
   const [view, setView] = useState<ConversationView | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [older, setOlder] = useState<{ turns: ConversationTurn[]; next?: number } | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [nudge, setNudge] = useState(0);
   const rev = useRef<number | undefined>(undefined);
+  const activeKey = useRef("");
+  activeKey.current = `${session ?? ""}:${everyone ? 1 : 0}`;
+  const loadingOlderRef = useRef(false);
 
   useEffect(() => {
     setView(null);
     setError(null);
     setOlder(null);
+    setLoadingOlder(false);
+    loadingOlderRef.current = false;
     rev.current = undefined;
   }, [session, everyone]);
 
@@ -116,9 +123,20 @@ export function useConversation(session: string | null, everyone = false) {
 
   const loadOlder = useCallback(async () => {
     const before = older ? older.next : view?.next;
-    if (!session || before === undefined) return;
-    const v = await client.run<ConversationView>("conversation/get", { session, limit: PAGE, before, ...(everyone ? { everyone: true } : {}) });
-    setOlder((o) => ({ turns: [...(o?.turns ?? []), ...v.turns], ...(v.next !== undefined ? { next: v.next } : {}) }));
+    if (!session || before === undefined || loadingOlderRef.current) return;
+    const key = activeKey.current;
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    try {
+      const v = await client.run<ConversationView>("conversation/get", { session, limit: PAGE, before, ...(everyone ? { everyone: true } : {}) });
+      if (activeKey.current !== key) return;
+      setOlder((o) => ({ turns: [...(o?.turns ?? []), ...v.turns], ...(v.next !== undefined ? { next: v.next } : {}) }));
+    } finally {
+      if (activeKey.current === key) {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }
+    }
   }, [client, session, everyone, older, view?.next]);
 
   return {
@@ -127,6 +145,7 @@ export function useConversation(session: string | null, everyone = false) {
     /** Newest first: the followed page, then what was paged in. */
     turns: [...(view?.turns ?? []), ...(older?.turns ?? [])],
     hasOlder: older ? older.next !== undefined : view?.next !== undefined,
+    loadingOlder,
     loadOlder,
     /** Read again now (after a send). */
     refresh: () => setNudge((n) => n + 1),
@@ -266,7 +285,8 @@ export function useDraftSweep() {
     void client
       .run<{ state: Record<string, unknown> }>(APP_STATE_STEP, {})
       .then(({ state }) => {
-        const stale = staleDrafts(state, Date.now());
+        const now = Date.now();
+        const stale = [...staleDrafts(state, now), ...staleSentPrds(state, now)];
         if (stale.length) return client.run(APP_STATE_STEP, { set: Object.fromEntries(stale.map((k) => [k, null])) });
       })
       .catch(() => undefined);

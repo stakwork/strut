@@ -2442,6 +2442,9 @@ export function appDocumentPath(name: string, version: string, peer?: string): s
  *  cannot be read — a frame then gets what every app gets. */
 export interface AppBuildInfo {
   title?: string;
+  builtAt?: string;
+  hash?: string;
+  imports?: Array<{ name: string; version: string; hash: string }>;
   wallet?: ConnectionRequest;
   account?: { corner?: string; style?: string };
   permissions?: string[];
@@ -2575,6 +2578,26 @@ export interface PublisherInfo {
   public?: string;
   /** The channels in the public catalog; every other channel is the fleet's alone. */
   publicChannels: string[];
+}
+
+/** A load test on this box (src/tests.ts `TestRecord`, specs/API.md §8.4). */
+export interface LoadTest {
+  id: string;
+  by: string;
+  address?: string;
+  /** ISO time it ends. */
+  until: string;
+  createdAt: string;
+  people: string[];
+}
+
+/** `GET /tests`: the load tests on this box, live or ended; null when it is
+ *  refused (an admin's read). Any other failure throws. */
+export async function listTests(): Promise<LoadTest[] | null> {
+  const res = await apiFetch("/tests");
+  if (res.status === 401 || res.status === 403) return null;
+  if (!res.ok) throw new Error(`GET /tests: ${res.status}`);
+  return ((await res.json()) as { tests: LoadTest[] }).tests;
 }
 
 export async function getPublisher(): Promise<PublisherInfo | null> {

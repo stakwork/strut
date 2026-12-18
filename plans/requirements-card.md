@@ -52,18 +52,50 @@ The same `id` each turn is a newer version of the same card.
 }
 ```
 
-`parsePrd` (kit/src/folds/prd.ts) holds a file to it: `status` is
-`proposed`, `accepted` or `dropped`; each decision has 2–4 options, each
-with at most two pros and two cons, and a `suggested` (and a `chosen`, once
-there is one) naming one of them; each question has a `default` (`type`
-`number` or `text`, `text` when absent); at most 5 decisions are open (no
-`chosen`); ids are unique (the card's across its parts, an option's within
-its decision); `canvas`, when there, names its initiative, and its `link`,
-when there, is text: an app deep link the card opens through its host as
-"Open on the canvas", drawn only when the canvas wrote one, so strut's card
-names no package's app. `short` is the
+`parsePrd` (kit/src/folds/prd.ts) reads a file as the card it means, and
+refuses only what is no card at all (not JSON, not an object, none of a
+card's parts): then the card is the file's words as written. A job writes
+the shape from the example on its page, so whatever it gets wrong is read,
+never refused; a card that will not draw is a wall of text again.
+
+- **Nothing is counted.** Any number of options, pros, cons and open
+  decisions. How short a card is belongs to the page a job reads (Plan,
+  Requirements First), never to the reader.
+- **Ids.** A part with no `id`, or one already used, is given one: `r1`,
+  `d1`, `q1` across the card's parts, an option's `a`, `b`, … within its
+  decision.
+- **Words alone.** A requirement, an option, a value or a left-out line may
+  be its words alone. A requirement's `status` is `proposed` unless it says
+  `accepted` or `dropped`.
+- **The suggestion.** `suggested` and `chosen` name an option by its id or
+  by its words, or the option says so itself (`recommended: true`). With no
+  suggestion it is the first option; a `chosen` naming none is no choice. A
+  decision with no options is a value to type, holding its suggestion.
+- **Values.** `default` is empty when absent; `type` is `number` only when
+  what the box holds reads as one, else `text`.
+- **Other names** real jobs wrote are read: `suggestion`, `recommended`,
+  `choices`, `label`, `values` for `questions`, `leftOut` for `out`.
+- **The file's JSON** may sit in a code fence or among words, with comments
+  or a comma before a closing bracket.
+- `canvas` is kept when it names its initiative. Its `link` is an app deep
+  link the card opens through its host as "Open on the canvas", drawn only
+  when the canvas wrote one, so strut's card names no package's app.
+
+A card written to the example comes back exactly as written. `short` is the
 option's word or two on the closed card's line (its `text` when absent).
 `meets` and `story` are the canvas's and are not drawn.
+
+Until 2026-12-17 the reader held a file to hard rules (`v` 1, 2–4 options,
+at most two pros and two cons, at most 5 open decisions, every id given and
+unique, a `suggested` naming an option) and drew nothing but "This
+requirements card could not be read" when one was broken. Jobs kept to them
+only where they could open this file: 40 cards of 40 on the box where the
+strut repository is at hand, 0 of 16 where it is not. Once Plan showed the
+shape as an example in place of pointing here, nothing told a job the
+counts, and the first card after it (five names to choose from, three pros
+on one) was refused whole. Jamie's journey `go-loose` holds the reader to
+it: a card of five options, no ids and other names for its fields draws,
+and its Go sends the answers.
 
 ## The message Go sends
 
@@ -88,13 +120,17 @@ file); a decision's pick is the person's, else its `chosen`, else its
 `default`. `keep: none` when nothing is kept; `drop` only when something
 is. Quoted words are JSON strings (a quote or a line break escaped). `N`
 is the card's version: how many of the conversation's turns the job
-delivered it in.
+delivered it in. A job lists its card on every turn, so a newer version is
+not by itself a question: one with nothing open (no requirement
+`proposed`, every decision `chosen`, every question `answer`ed,
+`prdSettled`) draws closed, its Go "Sent", as a card the job has answered
+since.
 
 ## What was built (item 2)
 
 | Delivers | Where |
 |---|---|
-| `parsePrd`, `prdStanding`, `prdAnswers` | `kit/src/folds/prd.ts`, tests beside it |
+| `parsePrd`, `prdStanding`, `prdAnswers`, `prdSettled` | `kit/src/folds/prd.ts`, tests beside it |
 | the kind in the vocabulary, declared only | `src/artifact-refs.ts`, `specs/CALLBACKS.md`, docs/jobs.md |
 | `PrdCard`, with the bakery's card in the gallery | `src/apps/views/src/components/PrdCard.tsx`, `fixtures/prd.ts` |
 | Jamie draws it in the chat, open, and Go launches the job's next turn naming the conversation (as a pull request's Fix does) | `placeArtifact`'s `show: "prd"`, `RequirementsCard.tsx` |
@@ -105,7 +141,13 @@ delivered it in.
 
 The card draws exactly what the contract holds and nothing else: no counts,
 badges, tags or help text. Closed, it is its title and a line of the
-answers. Each requirement has ✓ Keep (on) and ✕, which strikes it through;
+answers. Open, it is short whatever the job wrote (2026-12-17: the cards
+real jobs wrote ran to about 600 words, half of it pros and cons): the why
+is two lines until tapped; the first five requirements are drawn and the
+rest are behind "Show all N" (Plan asks a job for around five); an option
+tile is its name, and the pros and cons are drawn for the picked option
+alone, in a line under the tiles, so picking another shows that one's.
+Folding changes nothing Go sends (Jamie's journey `go-long`). Each requirement has ✓ Keep (on) and ✕, which strikes it through;
 a last row adds one, kept. Each decision is option tiles, the suggestion
 picked, "hard to change later" only when `reversible` is false. Each value
 is a box holding its default, its `unit` after it.

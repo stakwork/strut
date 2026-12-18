@@ -10,7 +10,7 @@ import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import type { StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { jobFileUrl } from "../../../artifact-refs.js";
-import { jobFilePath, jobRoot } from "../../../jobs.js";
+import { jobFilePath, jobRoot, openJobFiles } from "../../../jobs.js";
 import { readZip, writeZip, type ZipEntry } from "./_zip.js";
 import { attr, children, parseXml, rootOf, serializeXml, type XNode } from "./_xml.js";
 
@@ -163,8 +163,11 @@ export async function readDocFile(ctx: Ctx, path: string): Promise<DocFile & { b
   const { scope, rel, own } = await locate(ctx, path, false);
   let bytes: Buffer;
   try {
-    if (scope.job) bytes = await readFile(jobFilePath(scope.job.root, rel));
-    else {
+    if (scope.job) {
+      // Another job's files may be in the archive bucket: brought back first.
+      if (!own) await openJobFiles(scope.job.root);
+      bytes = await readFile(jobFilePath(scope.job.root, rel));
+    } else {
       const artifacts = ctx.services?.artifacts;
       if (!artifacts) throw new Error("no artifacts capability");
       bytes = Buffer.from(await artifacts.read(scope.runId, rel));

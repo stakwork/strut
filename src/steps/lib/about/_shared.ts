@@ -127,5 +127,20 @@ export async function changeAbout(
   const dataDir = (ctx.services as Partial<StrutCapabilities> | undefined)?.dataDir;
   if (!dataDir) throw new Error(`${type} needs the server's data directory (ctx.services.dataDir) to find the job`);
   if (idProblem(cfg.job!)) throw new Error(`${type}: no job "${cfg.job}"`);
-  return { about: await linkJob(jobRoot(dataDir, cfg.job!), cfg.job!, change, by) };
+  const about = await linkJob(jobRoot(dataDir, cfg.job!), cfg.job!, change, by);
+  await jobAboutInGraph(ctx, cfg.job!, about);
+  return { about };
+}
+
+/** The job's links as its `ABOUT` edges in the graph, at once, so a link on
+ *  a finished job is there without waiting for its next turn. Nothing when
+ *  there is no graph or no node for the job; a failure never costs the link. */
+async function jobAboutInGraph(ctx: StepContext, job: string, about: readonly AboutLink[]): Promise<void> {
+  try {
+    const b = await graphCtx(ctx as StepContext<StrutCapabilities>);
+    const { writeJobAboutOf } = await import("../../../graph/projector.js");
+    await writeJobAboutOf(b, job, about.map((l) => l.node));
+  } catch {
+    // No graph here, or the write failed: the record holds the link.
+  }
 }

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { nativeWalletOf } from "@strut/kit/wallet";
 import * as api from "../api";
-import { appPageAddress, appToolInput, namesApp, pageOpen, publicAppHop, soloPageAddress } from "../app-links";
+import { appPageAddress, appToolInput, namesApp, pageOpen, parseAppKey, publicAppHop, soloPageAddress } from "../app-links";
 import { embedPage, openInHost, replaceUrl, reportReady } from "../embed";
 import { followVisualViewport } from "../visual-viewport";
 import { useListedApp } from "../use-listed-app";
@@ -219,6 +219,7 @@ export function SoloApp(props: {
             {...(visitor ? { visitor: true } : {})}
             {...(props.theme ? { theme: props.theme } : {})}
             {...(props.noAccount ? { noAccount: true } : {})}
+            {...(!visitor && parseAppKey(props.app)?.version ? { pinnedVersion: true } : {})}
             {...(page ? { page } : {})}
             onReady={() => {
               reportReady();

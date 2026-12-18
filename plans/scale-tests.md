@@ -1,6 +1,6 @@
 # Scale tests: Jamie hammers a box and fixes what breaks
 
-Status: **plan, 2026-12-16.** Nothing built. Written against strut `main` @
+Status: **plan, 2026-12-16; items 1–5 built 2026-12-17** (see Progress). Written against strut `main` @
 c8692ec0. Companion to `app-journeys.md` and `journey-claims.md` (the journey
 file, its runner, its claims), which this reuses.
 
@@ -43,6 +43,9 @@ Afterwards everything the test people did is cleared, and nobody was paid.
    protect and no copy box is needed (a copy would also carry the treasury's
    seed and every outside token). First target: dev.stadeum.ai.
 6. **Test people are never paid, and what they did is cleared after.**
+7. **A package clears its own data** (2026-12-17). It names a cleanup step
+   in its manifest, and strut calls it with the test's people when the test
+   is deleted.
 
 ## What is there today
 
@@ -116,15 +119,22 @@ throwaway copy and on a real box. Kept as `calls.json` beside the
 walkthrough, on the same Evidence, so it belongs to that app version.
 
 ```json
-{ "app": "book-scanner", "version": "v8", "journey": "scan-a-book",
+{ "app": "book-scanner", "version": "v8", "journey": "scan-a-book", "untraced": 0,
   "calls": [
-    { "t": 0,    "as": "new-worker", "type": "run/launch",
-      "config": { "workflow": "book-isbn-lookup", "input": { "photo": "fixtures/cover.jpg" } },
+    { "t": 0,    "as": "new-worker", "app": "book-scanner", "type": "run/launch",
+      "config": { "workflow": "book-isbn-lookup", "input": { "photo": { "blob": "calls-3f2a….txt" } } },
       "ms": 140, "ok": true, "bytes": 64 },
-    { "t": 1200, "as": "new-worker", "type": "run/get",
+    { "t": 1200, "as": "new-worker", "app": "book-scanner", "type": "run/get",
       "config": { "workflow": "book-isbn-lookup", "runId": { "from": 0, "path": "runId" }, "wait": 5000 },
       "ms": 2900, "ok": true, "bytes": 1204 } ] }
 ```
+
+Each call keeps `step_run`'s other arguments too: `app` by NAME (the page
+sends this box's signed identity, which no other box takes), `public: true`
+for a call on `/public/mcp`, and `input` when the page sent one (what
+`{{ input.* }}` in the config is filled from), traced as `config` is.
+`t` counts from when the first page opened; `bytes` is the call's own
+answer, its message alone in a batch.
 
 - **Values carried forward:** a value in a later call's config that first
   appeared in an earlier answer (a task id) is written as `{ from, path }`;
@@ -149,6 +159,10 @@ the test's token, item 4), then the recorded calls at the recorded pace,
 values carried forward. Each call is timed and its end sorted: ok, refused
 (and by which budget), step error, 5xx, timeout.
 
+- Each call is sent with the TARGET's own identity for its `app` (a
+  recording names the app; the identity the page carries on the target, its
+  public view's for a `public` call), its `config` and its `input`, both
+  with values carried forward.
 - Up to 40 copies a journey, started across the ramp.
 - Runs in the local strut's process through `ctx.services.http`.
 
@@ -172,7 +186,8 @@ are ordinary (`p256:…`); the test lists them.
   apps, workflows and pages are untouched.
 - **A package's own data** (its SQLite under the data root) is the package's
   to clear: a package names a step in its manifest that strut calls with the
-  test's people when the test is deleted (open question 1).
+  test's people when the test is deleted (ruling 7). A package that names
+  none keeps its data, and the test's result says which packages those were.
 
 Where: `src/tests.ts` (the record, the check), the payer's doors, the
 cleanup; docs/security.md and docs/payments.md.
@@ -242,6 +257,216 @@ recipe.
 
 Where: `src/concepts/`; docs/knowledge.md.
 
+## Progress
+
+- **Item 1, the pulse: built (2026-12-17).** `src/pulse.ts`, `GET
+  /health/pulse?since=<ms>` (specs/API.md §8.3), docs/server.md and
+  docs/graph.md; tests in `src/pulse.test.ts`. As planned, with these
+  differences:
+  - Graph timing sits one layer below `GraphEngine.query`/`tx`: in
+    `Bolt.run` and `txRows` (Neo4j) and every LadybugDB connection's
+    statements, plus the model's own Cypher (`graph/query.ts`). Many
+    statements never pass `GraphEngine.query` (the node and edge engines,
+    the raw Neo4j modules), so the engine alone would miss them.
+  - On a LadybugDB file only reads are EXPLAINed: a write's EXPLAIN on the
+    read connection takes a write transaction and fails beside an open
+    one. Ladybug's whole-table scan is `SCAN_NODE_TABLE` (every node is
+    one table), flagged like Neo4j's `NodeByLabelScan`/`AllNodesScan`.
+  - `runs` has no "waiting for a slot": a public run past
+    `STRUT_PUBLIC_RUNS_MAX` is refused, not queued. It shows `public`
+    against `publicMax`, and each refusal is `refused["public-runs.full"]`.
+  - Waits named: `package-writes`, `projector`, `public-runs`,
+    `public-tools` (the tools' admission, the same pattern as the runs'),
+    `wake`, `ladybug-writes`. Refusals: `address.requests`,
+    `address.launches`, `address.calls`, `file-link.requests`,
+    `person.day`, `public-runs.full`, `public-tools.full`,
+    `public-tools.address`, `item.day`.
+  - Open question 3 (who reads the pulse) took its default: anyone the
+    one gate lets through (the key, a person's session, a peer's
+    credential), as item 1 says. Members and visitors are refused there.
+  - First reading, on a stakwork pod's strut (LadybugDB): 40 clients on six
+    admin read routes for 8 s gave about 105 requests a second, http p95
+    about 900 ms, event loop p99 under 25 ms, CPU about 120 %, and about
+    240 graph statements a second. The top fingerprint each second was the
+    workflow-versions join (`VERSION_OF`), up to 390 ms each and flagged
+    `readsEvery` (`SCAN_NODE_TABLE`): the first wall on that box is graph
+    reads that scan every node.
+- **Item 2, a journey play keeps its calls: built** (job bbd07451, branch
+  `feature/journey-calls`). `src/journeys/calls.ts`; docs/apps.md "JOURNEY
+  CALLS". Different from the plan:
+  - The recorder wraps the fetch the host answers the page with
+    (`StrutFetch`), not the browser's network. On a real box it records
+    when the page is hosted with a fetch that reaches that box: item 6 hosts
+    the target's app that way (over the peer link).
+  - A value written in the app's own files (a workflow's name in its code)
+    counts as traced, as one in the journey file does.
+  - A value over 4096 characters (a photo's base64) is a file of its own
+    beside `calls.json`, `{ blob: "calls-<hash>.txt" }`.
+  - Only the caller's own id is `{ person: "actor" }`; another persona's id
+    is traced only when an answer carried it.
+  - A value the page makes itself (a time, a random id) is untraced, and
+    stays so when played again on the target: items 3 and 6 decide how to
+    treat those.
+  - The claims card shows what a play cost the box as a line on its
+    evidence ("The page made 42 calls, 1.2 MB.").
+  - After review: each call keeps its `app` (by name: the replay builds the
+    target's own identity from it, and a two-app journey says which app
+    made which call), `public` for a call on `/public/mcp`, and its
+    `input`, traced like `config`; `untraced` paths say which
+    (`config.<path>`, `input.<path>`). `t` counts from when the first page
+    opened, not from the copy's boot. A batch's calls each count their own
+    answer's bytes.
+- **Item 3, replay a recording as new people: built** (job 4a01585e,
+  branch `feature/journey-replay`). `src/scale/replay.ts`; docs/apps.md
+  "JOURNEY REPLAY"; tests in `src/scale/replay.test.ts`. Different from the
+  plan:
+  - `calls.json` says where it was recorded: `recordedOn`, `copy` or a
+    box's origin (every play is `copy` until item 6 records on the
+    target). A copy's recording, or another box's, with untraced values is
+    refused naming the paths (`calls.<i>.config.<path>`). One recorded on
+    the target gives each person a fresh value of the same shape for each
+    untraced one: a UUID gets a new UUID, an ISO time gets now, anything
+    else is sent as recorded.
+  - The test token is an optional setting, sent as `x-strut-test` on every
+    request (sign-up included). Item 4 names the header it reads. Without
+    a token the per-address budgets hold.
+  - Refusals are named by the pulse's kinds, read off the words each
+    budget answers with (`refusalOf`), since a refusal inside `step_run`
+    comes back as the step's error text, not a status. A sign-up refused
+    by the address's budget is now counted in the pulse as
+    `address.requests` (it was not before).
+  - Two ends beside the plan's five: `unreachable` (no answer at all) and
+    `skipped` (a call whose carried answer never came, or whose person
+    never signed up). `step` also covers a door that said no for another
+    reason (401, 404).
+  - Calls go at their recorded `t` whether or not an earlier one has
+    answered; a call waits only for the answers it carries. Public pages'
+    identities are read before anyone starts, so no one waits on them.
+  - p50 and p95 are over the calls that ended `ok`.
+  - `createStrut({ publicRequestsPerMinute })` sets the per-address budget,
+    so a test can meet it.
+  - Open: a call that is not `public` (a member's page on `/mcp`) needs
+    the app's own page, read with the person's session. A person who just
+    signed up with a key is a visitor, not a member, so the target refuses
+    it and the call ends `step`. Recordings of member journeys need test
+    people who are members (item 4) before they can be replayed.
+- **Item 4, test people: built** (job 5d5936d6, branch
+  `feature/test-people`). `src/tests.ts`, `src/test-cleanup.ts`,
+  `POST /tests`, `GET /tests`, `DELETE /tests/:id` (specs/API.md §8.4);
+  docs/security.md "Load tests", docs/payments.md "Test people are never
+  paid"; tests in `src/tests.test.ts` and `src/test-people.test.ts`.
+  Different from the plan:
+  - The record is a file (`<dataDir>/tests.json`), not the graph: nothing
+    reads it but strut, and the payer's doors ask it synchronously. The
+    token is kept only as its hash.
+  - Only a person this box has NEVER SEEN becomes a test person (the plan
+    said anyone who signs in with the token). "Seen" is a new `seen` table
+    in people.db, written at every visitor sign-in from this release on,
+    plus a name, a linked account or earnings: indexed lookups, never the
+    graph (a test token only signs up fresh keys). A visitor who signed in
+    before this release and left nothing in those is not known.
+  - A sign-up never queues (review, 2026-12-17): `known` first, then one
+    synchronous check-and-add, so 200 at once all land, none twice.
+    `tests.json` is written at most one write in flight and one behind it
+    with the latest state, and the sign-in does not wait on it.
+  - The payer has more callers than the plan's three doors: `/visitors/
+    withdraw` (a browser key's payout, into `payouts.pay`), the payout's
+    own sends (`withdrawals.keysend` / `payout`) and the staff's Sphinx
+    invites. docs/payments.md lists each and why it is covered.
+  - Sessions are signed tokens, so "removing" them is refusing them: a
+    cleared person's sessions started before the delete get 401 for 30
+    days (a visitor session's life). Signing in again works.
+  - The ledger's tables refuse deletes by trigger. `forgetWorkers` is the
+    one delete it takes: the triggers stand down inside its transaction and
+    are restored before it commits. An owner account's charges for a test
+    person's answers stay (the owner's books): item 5 decides whether a
+    test's answers should charge an owner at all.
+  - A package's cleanup step is `provides.cleanup: <step>` in `strut.yaml`,
+    called with `{ people }`; it may answer `{ cleared: n }`. DELETE answers
+    `kept`: every installed package that names none. A cleanup step that
+    fails answers 502 and keeps the test, so the same DELETE runs again; a
+    run still going is cancelled and the DELETE answers 409 until it ended.
+  - What a test person creates in the graph is RECORDED AS IT IS WRITTEN
+    (review, 2026-12-17): the node and edge writers tell a listener of each
+    node or edge a write creates for a caller (`src/graph/written.ts`), and
+    the test appends its people's, one line each, to
+    `<dataDir>/tests-wrote.jsonl` (re-review: never in `tests.json`, whose
+    whole rewrite on every graph write would be event-loop delay the test
+    made itself). The file is read only at DELETE, which drops the deleted
+    test's people's lines. DELETE erases
+    those nodes with their edges and deletes those edges, on Neo4j as on
+    LadybugDB, whatever the type: Neo4j keeps `created_by` only on
+    `OWN_CREATED_BY` types. No schema change. An upsert onto someone
+    else's node finds it and is never recorded.
+  - Not cleared (docs/security.md lists why): a run's proposals and jobs, an
+    app made here's own SQLite (closed to visitors), and a node an AGENT in
+    a test person's run wrote (an agent's tool call stamps its workflow's
+    name, not the person).
+  - Item 3's open point stands: test people are visitors (ruled for v1), so
+    a recording of a member's journey still cannot be replayed.
+- **Item 5, the test pass: built** (job 13081cd9, branch
+  `feature/test-pass`). `tests.passes(token, address)` in `src/tests.ts`;
+  createStrut's `testPass(c)`, handed to `publicRoutes` (`passes`) and
+  asked once per request at each door (the `/public` middleware, the
+  launch and call routes, `overBudget` for the sign-in routes, `/visitors/
+  lnurl` and `llms.txt`, the `/public/mcp` door and its agent tools);
+  `pass?` on `PublicLaunchRequest`, `PublicCallRequest`, `ToolCall` and
+  `PublicAgentOptions`; `createVisitorBudget(now, exempt)` with
+  `inLiveTest` (a LIVE test's people: `isTestPerson` stays true after
+  `until` for the payer, so the caps read their own); `budgetRefusal` in `src/pulse.ts`; the banner
+  (`web/src/test-banner.ts`, `web/src/components/TestBanner.tsx`,
+  `api.listTests`, `/tests` in the Vite proxy). Docs: docs/security.md
+  "Load tests" (what the pass lifts, from which address, what it never
+  lifts), docs/public.md (every budget names itself; the test pass),
+  docs/web.md (the banner), docs/apps.md "JOURNEY REPLAY", specs/API.md
+  §8.3, §8.4, §17.2 "Budgets" and the visitor limits. Tests:
+  `src/test-pass.test.ts` (an in-process strut: each per-address budget
+  passed from the test's address and met from another, with the pulse's
+  counts equal to the answers' `budget` fields; DELETE restoring the
+  budget; `public-runs.full` during a test; a visitor meeting `person.day`
+  inside `step_run` and a test person not, through a replay; the name's
+  way back from a step), `src/tests.test.ts` (`passes`: address, token,
+  `until`, delete), `src/scale/replay.test.ts` (`sortHttp` by the field; a
+  budget met, then lifted by a token), `src/visitors.test.ts`,
+  `src/public-runs.test.ts`, `src/public-tools.test.ts` (`budget` on each
+  refusal; a pass lifts the share in flight, not the server's limit nor
+  the daily cap), `web/src/test-banner.test.ts`. Different from the plan
+  or the brief:
+  - `POST /tests` with no `address` takes the POST's own (`visitorAddress`);
+    one given is stored as `plainAddress` reads it. A test made before
+    this release has no address and passes nobody.
+  - A request that passes is not counted against its address's budget at
+    all, so the address's own requests without the token still have
+    their whole minute. Tool calls in flight under the pass are still
+    recorded with the address, so they count against a call from the same
+    address WITHOUT the token.
+  - Refusals carry `budget` beside `error` (and `code`). Inside `step_run`
+    the name rides the error result's `structuredContent.budget`. For a
+    launch refused by the doors, that meant the runner keeping a thrown
+    error's `budget` on the run's `error` (`RunResult.error.budget`, and
+    `RunStepResult`'s): a step's error was only `{ message, stack }`
+    before. `visitor.refusal` may answer a `BudgetRefusal`, and
+    `peerPages.refusal` answers one.
+  - `REFUSALS` and `refusalOf` are gone from `src/scale/replay.ts`: it reads
+    the JSON body's `budget`, or the JSON-RPC result's
+    `structuredContent.budget`; a 429 naming none is `refused`, and words
+    name nothing.
+  - The sign-in routes' 429 keeps its words (`too many requests from this
+    address: try again in a minute`) and adds `budget`; `llms.txt`'s is
+    the door's `{ error, budget }`; `/visitors/lnurl` keeps LUD-04's
+    `{ status, reason }` and adds `budget`. `PublicDoors.overBudget` now
+    answers the refusal (counted) or null, not a boolean.
+  - The banner is in the shell's topbar, between the title and the
+    actions; it is not on the apps page (`?apps=1`) or a solo page. It
+    reads `GET /tests` (unchanged: every test, live or ended) and shows
+    the LATEST live `until`; on 403 it stops asking. There is no web
+    component test harness here, so `testBannerLine(tests, now)` is
+    tested and the component is not.
+  - Item 4's open point (whether a test's answers should charge an owner
+    at all) was not changed: an owner account's charges for a test
+    person's answers stand, as any launch's. docs/security.md says so.
+  - Item 3's open point stands (test people are visitors).
+
 ## Not in v1
 
 - Copy boxes (a box restored from another's backup): not needed before
@@ -253,11 +478,9 @@ Where: `src/concepts/`; docs/knowledge.md.
 
 ## Open questions
 
-1. **A package's own data at cleanup.** The package names a step strut calls
-   with the test's people (proposed), or something else?
-2. **The apps' real model calls.** 960 people means 960 times each journey's
+1. **The apps' real model calls.** 960 people means 960 times each journey's
    model cost, on the target's keys. Jamie states the estimate (journeys
    already count a play's cost); is that enough, or should test people's
    model calls be answered from the recordings?
-3. **Who may read the pulse.** Any credential that passes the gate, or
+2. **Who may read the pulse.** Any credential that passes the gate, or
    admins and peers only?

@@ -87,7 +87,7 @@ export interface InstalledPackage {
    *  its steps that answer the `human` step (src/human-provider.ts);
    *  `journey`, the steps that set it up on a journey's copy
    *  (src/journeys/package-seed.ts). */
-  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman; worker?: string[]; journey?: ProvidesJourney };
+  provides?: { secrets?: string[]; git?: GitHost[]; human?: ProvidesHuman; worker?: string[]; journey?: ProvidesJourney; cleanup?: string };
   /** `calls` in its `strut.yaml`: what a group call on the box records
    *  onto — `kind`, the scribe's job kind (a Concept page of the package),
    *  and `app`, what Jamie's screen shows, by its full name

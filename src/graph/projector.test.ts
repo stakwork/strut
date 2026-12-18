@@ -38,6 +38,7 @@ import {
   runsThatRead,
   spawnedRunIds,
   wholeText,
+  writeJobAboutOf,
 } from "./projector.js";
 import { TEXT_MAX_CHARS, WORKFLOW_USAGE_FIELDS } from "./strut-schemas.js";
 import type { JobView } from "../job-index.js";
@@ -437,6 +438,23 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
     await chats.createChat({ id: "c1", title: "Deliver", model: "claude" });
     await chats.appendMessages("c1", [{ role: "user", content: "hi" }, { role: "assistant", content: "hello" }]);
     assert.deepEqual((await projectChats(backend, chats)).chats, 0);
+  });
+
+  it("a secret a step made for the run's launcher (StepDef.secretOutput) reads blanked in the graph, wherever the run copied it", async () => {
+    const hash = (await ws.getWorkflowHash(WF))!;
+    const secret = `tok-${"f".repeat(32)}`;
+    for (const e of [
+      ev(0, "run.start", WF, { input: {}, workflowHash: hash }),
+      ev(1, "step.start", `${WF}/mint`, { stepType: "test/mint", input: {} }),
+      ev(2, "step.end", `${WF}/mint`, { stepType: "test/mint", output: { token: secret }, secretOutput: ["token"] }),
+      ev(3, "run.end", WF, { output: { link: `https://x.example/?t=${secret}` } }),
+    ]) await store.append(WF, RUN, e);
+    await store.finalize(WF, RUN, {
+      runId: RUN, workflow: WF, startedAt: ts(0), finishedAt: ts(3), durationMs: 3000, status: "success", input: {}, output: { link: `https://x.example/?t=${secret}` },
+    });
+    assert.equal((await projectRuns(backend, store, { workflows: [WF] })).runs, 1);
+    const rows = await backend.query(`MATCH ${d().node("r", "StrutRun")} RETURN r.output_preview AS o`);
+    assert.equal(rows[0]?.["o"], '{"link":"https://x.example/?t=[secret]"}');
   });
 
   it("projects runs into StrutRun / StrutAgentSession / StrutToolCall with IN_RUN, IN_SESSION, EXECUTED edges", neoOnly("agent sessions, tool calls and ACCESSED are not in the file"), async () => {
@@ -1220,6 +1238,58 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
     assert.equal(await edges("DERIVED_FROM"), 1);
   });
 
+  it("a job's links: an ABOUT edge to each linked node the graph holds, set again at each turn's end; about/link's path writes them at once", async () => {
+    await seedConceptSchema(backend);
+    const [passkey, billing] = await backend.nodes.writeMany([{ type: "Concept", data: { name: "Passkey login" } }, { type: "Concept", data: { name: "Billing" } }], "create");
+    const gone = "00000000-0000-4000-8000-00000000dead";
+    const link = (node: string) => ({ node, by: "ann", at: ts(0) });
+    const [view] = await twoTurns();
+    let current: JobView = { ...view!, about: [link(passkey!.ref_id), link(gone)] };
+    const jobs = { get: async () => current };
+    const about = async () =>
+      (await backend.query(`MATCH ${d().node("j", "StrutJob")}-[r:ABOUT]->${d().node("c", "Concept")} WHERE ${d().edgeLive("r")} RETURN c.name AS name ORDER BY name`)).map((r) => r["name"]);
+    await projectRun(backend, store, WF, RUN, undefined, jobs);
+    assert.deepEqual(await about(), ["Passkey login"], "a node the graph does not hold gets no edge");
+    await projectRun(backend, store, WF, RUN, undefined, jobs);
+    assert.deepEqual(await about(), ["Passkey login"], "a re-projection adds none");
+    current = { ...view!, about: [link(billing!.ref_id)] };
+    await projectRun(backend, store, WF, RUN, undefined, jobs);
+    assert.deepEqual(await about(), ["Billing"], "a link removed loses its edge");
+    // about/link and about/unlink: by the job's id, at once.
+    assert.deepEqual(await writeJobAboutOf(backend, "j-a", [passkey!.ref_id, billing!.ref_id]), { written: 1, removed: 0 });
+    assert.deepEqual(await about(), ["Billing", "Passkey login"]);
+    assert.equal(await writeJobAboutOf(backend, "no-such-job", [passkey!.ref_id]), null, "no node for the job yet: its first run's end writes it");
+  });
+
+  it("a job's plan: the end of a top-level run writes its plan.md's items as a Plan and PlanSteps; an item's job is linked, written from the index when the graph has none", async () => {
+    const [view] = await twoTurns();
+    const file = "---\nitems:\n  - id: a\n    title: Order page\n    state: done\n    job: j-item\n  - id: b\n    title: A text for each order\n    after: [a]\n---\n# Cakes\n";
+    const reads: string[] = [];
+    const jobs = {
+      get: async (id: string) => (id === "j-a" ? { ...view!, files: ["plan.md", "notes.md"] } : { ...view!, job: id, title: "Item", artifacts: [], runs: [], files: [] }),
+      read: async (_job: string, path: string) => (reads.push(path), path === "plan.md" ? { path, kind: "markdown", text: file } : null),
+    };
+    const report = await projectRuns(backend, store, { workflows: [WF], jobs: jobs as never });
+    assert.equal(report.plans, 1);
+    assert.deepEqual(reads, ["plan.md"]);
+    assert.equal(await count("Plan"), 1);
+    assert.equal(await count("PlanStep"), 2);
+    assert.equal(await count("StrutJob"), 2, "the item's job, written from the index");
+    const [linked] = await backend.query(
+      `MATCH ${d().node("s", "PlanStep", { item_id: "$id" })}-[:IN_JOB]->${d().node("j", "StrutJob")} RETURN j.job_id AS job`,
+      { id: "a" },
+    );
+    assert.equal(linked?.["job"], "j-item");
+    const [plan] = await backend.query(`MATCH ${d().node("p", "Plan")}-[:IN_JOB]->${d().node("j", "StrutJob")} RETURN p.title AS title, j.job_id AS job`);
+    assert.deepEqual([plan?.["title"], plan?.["job"]], ["Cakes", "j-a"], "the file's heading, the job that keeps it");
+
+    // A job with no plan.md reads nothing.
+    reads.length = 0;
+    const none = { get: async (id: string) => ({ ...view!, job: id }), read: jobs.read };
+    assert.equal((await projectRuns(backend, store, { workflows: [WF], jobs: none as never, skipSettled: false })).plans, 0);
+    assert.deepEqual(reads, []);
+  });
+
   it("proposals: a StrutProposal per gated call — written when made, IN_RUN once the run is projected, moved by each decision; an applied one is ACCESSED to the nodes it wrote the graph holds", async () => {
     await seedConceptSchema(backend);
     const [rule] = await backend.nodes.writeMany([{ type: "Concept", data: { name: "Rate limits", description: "How the API limits callers" } }], "create");
@@ -1238,7 +1308,7 @@ for (const tb of testBackends()) describe(`projector on ${tb.name}`, { skip: tb.
       // The run ends: its projection links each of its proposals.
       const hash = (await ws.getWorkflowHash(WF))!;
       for (const e of sampleEvents(hash)) await store.append(WF, RUN, e);
-      const report = { runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, proposals: 0, workflowUsage: 0 };
+      const report = { runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, plans: 0, proposals: 0, workflowUsage: 0 };
       assert.ok(await projectRun(backend, store, WF, RUN, report, undefined, undefined, cap));
       assert.equal(report.proposals, 2);
       const inRun = async () =>
@@ -1585,7 +1655,7 @@ describe("orchestrator speaker (SENT edge)", () => {
   it("projectRun: SENT from the existing member to the turn's session; reprojecting adds none and creates no nodes", async () => {
     const f = fake([{ ref_id: "member-1", user_id: UID }, { ref_id: "member-2", user_id: UID }, { ref_id: "other", user_id: "c99999999999999999999999999" }]);
     const store = await seedRun(turnEvents({ actor: ACTOR }, "@someone"));
-    const report = { runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, proposals: 0, workflowUsage: 0 };
+    const report = { runs: 0, sessions: 0, toolCalls: 0, chats: 0, turns: 0, edges: 0, accessed: 0, unresolved: 0, skipped: 0, jobs: 0, plans: 0, proposals: 0, workflowUsage: 0 };
     await projectRun(f.backend, store, "orchestrator", "1", report);
     const session = "ref:StrutAgentSession:strutagentsession:1:orchestrator/turn";
     assert.deepEqual(sent(f.edges).map((e) => [e.source_ref_id, e.target_ref_id]).sort(), [["member-1", session], ["member-2", session]]);

@@ -9,6 +9,7 @@
  * failed, what was expected and seen, and the two choices a person has —
  * fix the app, or update the test.
  */
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { BrowserService } from "../browser/service.js";
 import { workflowOf, type StepContext } from "../core.js";
@@ -28,6 +29,7 @@ import { journeyDriver } from "./driver.js";
 import { LiveDataError } from "./guard.js";
 import { openCopy, type CopiedApp, type JourneySource } from "./copy.js";
 import { Recorder, type ModelAccess } from "./recorded.js";
+import { CALLS_FILE, CallRecorder, type CallsSummary } from "./calls.js";
 import type { JourneyMode, JourneyModel } from "./play.js";
 import { notPlayed, playInto, type JourneyResult, type JourneysRun } from "./result.js";
 export { FAILURE_CHOICES, type JourneyResult, type JourneysRun } from "./result.js";
@@ -65,11 +67,12 @@ export async function readJourneys(dir: string, only?: string, among?: readonly 
 
 /** Run an app's journeys, one after another, each on a copy of its own. */
 export async function runJourneys(deps: RunJourneysDeps, input: RunJourneysInput, runId: string): Promise<JourneysRun> {
-  const dir = input.path ?? (await deps.source.apps.versionDir(input.app, input.version))?.path;
+  const at = input.path ? undefined : await deps.source.apps.versionDir(input.app, input.version);
+  const dir = input.path ?? at?.path;
   if (!dir) throw new Error(`no app "${input.app}"${input.version ? ` at ${input.version}` : ""} on this server`);
   const { journeys, personas } = await readJourneys(dir, input.journey, input.journeys);
   const results: JourneyResult[] = [];
-  for (const [i, j] of journeys.entries()) results.push(await runOne(deps, input, dir, withSelf(j, input.app), personas, `${runId}/journey-${i + 1}`));
+  for (const [i, j] of journeys.entries()) results.push(await runOne(deps, input, dir, withSelf(j, input.app), personas, `${runId}/journey-${i + 1}`, at?.version));
   return { app: input.app, target: "app", results };
 }
 
@@ -89,7 +92,7 @@ export async function listJourneys(apps: JourneySource["apps"], o: { apps?: stri
   return out;
 }
 
-async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: string, j: Journey, personas: Record<string, Persona>, key: string): Promise<JourneyResult> {
+async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: string, j: Journey, personas: Record<string, Persona>, key: string, version?: string): Promise<JourneyResult> {
   const fixtures = join(dir, "journeys");
   for (const f of fixturesOf(j)) pathInside(fixtures, f); // a fixture outside journeys/ is refused before anything opens
   const recorder = await Recorder.open(join(deps.recordings, input.app, `${j.name}.json`), input.mode, deps.modelAccess);
@@ -101,6 +104,7 @@ async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: strin
   let copy: Awaited<ReturnType<typeof openCopy>> | undefined;
   let rec: Recording | undefined;
   let driver: ReturnType<typeof journeyDriver> | undefined;
+  const calls = new CallRecorder();
   try {
     copy = await openCopy(deps.source, { journey: j, apps, fixtures, recorder, personas });
     driver = journeyDriver({
@@ -111,6 +115,7 @@ async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: strin
       init: hostFakesScript(j.fakes),
       photos: Array.isArray(j.fakes?.camera) ? j.fakes.camera.map((f) => pathInside(fixtures, f)) : [],
       ...(j.timeoutMs ? { timeoutMs: j.timeoutMs } : {}),
+      calls,
     });
     rec = await Recording.start(deps.sink, { title: `${input.app} · ${j.name}: ${j.claim}`, url: `app/${input.app}` });
     const c = copy;
@@ -122,7 +127,8 @@ async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: strin
       persona: (name) => c.persona(name),
     });
     await recorder.save();
-    return { ...result, ...needsFullRun(), cost: result.cost + recorder.cost };
+    const kept = await keepCalls(rec, calls, { app: input.app, ...(version ? { version } : {}), journey: j, dir });
+    return { ...result, ...needsFullRun(), ...(kept ? { calls: kept } : {}), cost: result.cost + recorder.cost };
   } catch (err) {
     // The journey could not be played at all: the copy would not start, the
     // browser is gone. A result too, step 0, never a throw.
@@ -139,6 +145,57 @@ async function runOne(deps: RunJourneysDeps, input: RunJourneysInput, dir: strin
     await copy?.close();
   }
 }
+
+/** How long a play waits for answers still coming when it ends; a call
+ *  answered later is left out of `calls.json`. */
+export const CALLS_SETTLE_MS = 5_000;
+
+/** The play's calls as `calls.json` beside its walkthrough (./calls.ts),
+ *  each long value a file beside it; nothing when the page made none.
+ *  Best-effort: it never changes the play's verdict. A call still being
+ *  answered after `settleMs` is left out, and a file that cannot be
+ *  written leaves the play with no calls, said in the log. */
+export async function keepCalls(
+  rec: Pick<Recording, "addFile">,
+  calls: CallRecorder,
+  o: { app: string; version?: string; journey: Journey; dir: string },
+  settleMs = CALLS_SETTLE_MS,
+): Promise<CallsSummary | undefined> {
+  try {
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([calls.settle(), new Promise<void>((r) => (timer = setTimeout(r, settleMs)))]).finally(() => clearTimeout(timer));
+    if (!calls.calls.length) return undefined;
+    const known = [JSON.stringify(o.journey), ...(await appTexts(o.dir))];
+    const { calls: file, blobs } = calls.file({ app: o.app, ...(o.version ? { version: o.version } : {}), journey: o.journey.name, known });
+    for (const [name, text] of Object.entries(blobs)) await rec.addFile(name, text);
+    const url = await rec.addFile(CALLS_FILE, `${JSON.stringify(file, null, 2)}\n`);
+    return { url, count: file.calls.length, bytes: file.calls.reduce((n, c) => n + c.bytes, 0), untraced: file.untraced };
+  } catch (err) {
+    console.warn(`[journeys] ${o.app}/${o.journey.name}: its calls were not kept:`, err instanceof Error ? err.message : err);
+    return undefined;
+  }
+}
+
+/** An app directory's own text files (its code, its manifest), where a
+ *  value a page sends as it is (a workflow's name) is written. */
+async function appTexts(dir: string): Promise<string[]> {
+  const out: string[] = [];
+  const walk = async (at: string): Promise<void> => {
+    for (const e of await readdir(at, { withFileTypes: true }).catch(() => [])) {
+      if (e.name === "node_modules" || e.name.startsWith(".")) continue;
+      const p = join(at, e.name);
+      if (e.isDirectory()) await walk(p);
+      else if (e.isFile() && APP_TEXT.test(e.name)) {
+        const s = await stat(p);
+        if (s.size <= APP_TEXT_MAX) out.push(await readFile(p, "utf8"));
+      }
+    }
+  };
+  await walk(dir);
+  return out;
+}
+const APP_TEXT = /\.(?:[cm]?[jt]sx?|json|ya?ml|html)$/;
+const APP_TEXT_MAX = 5_000_000;
 
 /** What journeys need of the claims layer (plans/journey-claims.md), on a
  *  server that has it (a graph workspace): createStrut's, built after the

@@ -21,10 +21,10 @@ export function useNode(refId: string | undefined) {
   });
 }
 
-export function useNeighbors(refId: string | undefined, opts: { edgeTypes?: string[]; nodeTypes?: string[] } = {}) {
+export function useNeighbors(refId: string | undefined, opts: { edgeTypes?: string[]; nodeTypes?: string[]; direction?: "forward" | "reverse" } = {}) {
   const client = useStrutClient();
   return useQuery({
-    queryKey: ["strut", NEIGHBORS, refId, opts.edgeTypes ?? [], opts.nodeTypes ?? []],
+    queryKey: ["strut", NEIGHBORS, refId, opts.edgeTypes ?? [], opts.nodeTypes ?? [], opts.direction ?? ""],
     queryFn: () => getNeighbors(client, refId!, opts),
     enabled: !!refId,
     staleTime: 60_000,

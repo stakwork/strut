@@ -277,8 +277,16 @@ export interface TurnDetails {
   usage?: TokenUsage;
   /** Dollars. */
   cost?: number;
+  /** Context window occupancy at the end of the agent's last model call. */
+  context?: { used: number; limit: number };
+  /** Number of context compactions performed during the run. */
+  compactions?: number;
   /** Calls per tool. */
   tools?: Record<string, number>;
+  /** Steps that failed, after their retries. */
+  errors?: number;
+  /** Attempts a step made again after failing. */
+  retries?: number;
 }
 
 /** `conversation/get`. */
@@ -340,6 +348,8 @@ export interface JobView {
   /** What the job keeps alive beyond a run (a pod), as its tool wrote it. */
   holds?: JobHold[];
   urls?: Record<string, string>;
+  /** Every file in its directory, relative to it: `plan.md` when it keeps a plan. */
+  files?: string[];
 }
 
 /** One of a job's holds (src/jobs.ts `JobHold`), the fields the card reads. */

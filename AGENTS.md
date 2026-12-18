@@ -37,7 +37,7 @@ namespace `src/steps/lib/x/`.
 | --- | --- | --- |
 | The engine: workflows, steps, runs, run control, the services bag, artifacts, shell | [docs/engine.md](docs/engine.md) | `core.ts`, `runner.ts`, `expr.ts`, `journal.ts`, `run-control.ts`, `park.ts`, `store.ts`, `workspace.ts`, `closure.ts`, `runs.ts`, `run-view.ts`, `provenance.ts`, `capabilities.ts`, `extensions.ts`, `shell.ts`, `step-runner.ts`, `steps/core/`, `steps/registry.ts`, `run/*` |
 | The server: `createStrut()`, callbacks, rooms, the drain, the events sink, MCP servers, peers | [docs/server.md](docs/server.md) | `createStrut.ts`, `server.ts`, `callback.ts`, `rooms.ts`, `drain.ts`, `events-sink.ts`, `mcp-servers.ts`, `mcp-registry.ts`, `peers.ts`, `strut/*`, `specs/` |
-| Auth, people's names, secrets and the env boundary | [docs/security.md](docs/security.md) | `auth.ts`, `people.ts`, `secret-store.ts`, `actor-secrets.ts`, `env.ts`, `step-lint.ts`, `secret/*`, `people/*`, `account/*`, `place/*` |
+| Auth, people's names, paired devices, secrets and the env boundary | [docs/security.md](docs/security.md) | `auth.ts`, `people.ts`, `devices.ts`, `secret-store.ts`, `actor-secrets.ts`, `env.ts`, `step-lint.ts`, `secret/*`, `people/*`, `account/*`, `device/*`, `place/*` |
 | Models: aieo, LLM calls, media, the Mothership | [docs/models.md](docs/models.md) | `aieo/`, `llm.ts`, `media.ts`, `media-seed.ts`, `mothership.ts`, `llm/*`; the npm package in `aieo/` at the root |
 | The `agent` step and agent sessions | [docs/agent-step.md](docs/agent-step.md) | `steps/core/agent.ts`, `session-store.ts`, `acp/*` |
 | The agent launcher: a run's sandbox over Docker's API, and the programs started in it | [docs/agent-launcher.md](docs/agent-launcher.md) | `agent-launcher/` |
@@ -293,12 +293,16 @@ with that move.
    read in `secrets: [...]` (any one suffices; no optional settings) and whether it acts (`effect: "write"`) or only fetches
    (`effect: "read"`): `GET /steps` lists both, and a host builds its
    connector list and its `approve:` defaults from them.
-5. Shared helpers go in a leading-underscore file (`lib/<ns>/_shared.ts`) —
+5. A step a person approves (on an `approve:` list, with an `approver`, or
+   gated by a host) names its card with `describe`: what happens, in the
+   person's words ("Install the package acme/crm"). Without it the card's
+   title is the description's first sentence, which is written for the model.
+6. Shared helpers go in a leading-underscore file (`lib/<ns>/_shared.ts`) —
    imported by siblings, skipped by registry discovery.
-6. Map the type or its namespace to a `PALETTE` entry in `web/src/step-colors.ts` if you want a
+7. Map the type or its namespace to a `PALETTE` entry in `web/src/step-colors.ts` if you want a
    distinct node color (optional; the Add Step dialog discovers the type
    regardless via `/steps`).
-7. Write tests; run `npm test` and `cd web && npx tsc --noEmit && npx vite build`.
+8. Write tests; run `npm test` and `cd web && npx tsc --noEmit && npx vite build`.
 
 ## When changing how LLM calls or tools are built
 

@@ -71,7 +71,7 @@ import {
 } from "./ledger.js";
 import { sphinxAddressLsp, type Payer } from "./payer.js";
 import { levelOf, type Level } from "./levels.js";
-import { KEYSEND_STALE_MS, WithdrawError, type WithdrawAnswer, type Withdrawals } from "./withdrawals.js";
+import { KEYSEND_STALE_MS, TEST_PERSON_REFUSAL, WithdrawError, type WithdrawAnswer, type Withdrawals } from "./withdrawals.js";
 
 /** The key a door hands a worker step the session's Sphinx address under,
  *  on that call's bag alone (createStrut's `workerServicesOf`), beside the
@@ -95,6 +95,7 @@ export type PayoutErrorCode =
   | "wallet_unavailable"
   | "unknown_payout"
   | "not_here"
+  | "test_person"
   | PayoutRefusal;
 
 /** The payout on its way, as the worker and the staff see it. */
@@ -181,6 +182,9 @@ export interface PayoutsDeps {
   /** The exchange rate this server trusts (src/payments/rate.ts), for `view`'s
    *  `rate`; absent on a server that reads none. */
   rate?(): Promise<{ perBtc?: Record<string, number>; usdPerBtc: number; at: string; source: string }>;
+  /** A load test's person (src/tests.ts): never paid, refused before anything
+   *  is reserved or the payer asked. */
+  testPerson?(actor: string): boolean;
 }
 
 /** How long `view` waits on a rate the server has not read yet: as `<package>/me`. */
@@ -416,6 +420,8 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
     },
 
     async pay(actor, o) {
+      // 0. A load test's person is never paid (plans/scale-tests.md ruling 6).
+      if (deps.testPerson?.(actor)) throw new PayoutError("test_person", TEST_PERSON_REFUSAL);
       // 1. Where it goes: the session's address, the actor's own — or, for a
       // sign-in that carries none, the invoice their host page sent.
       const { msat, address, key, invoice } = o && "invoice" in o ? toInvoice(actor, o) : toAddress(actor, o);
