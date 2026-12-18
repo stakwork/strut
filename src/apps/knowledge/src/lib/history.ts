@@ -82,22 +82,30 @@ export function updateHistoryItem<T extends { ref_id: string }>(
   return changed ? { entries, index: h.index } : h;
 }
 
-/** Remove all occurrences of `refId`, keeping the cursor on a valid neighbour. */
-export function removeHistoryItem<T extends { ref_id: string }>(
+/** Remove all entries matching `predicate`, keeping the cursor on a valid neighbour. */
+export function removeHistoryWhere<T extends { ref_id: string }>(
   h: SelectionHistory<T>,
-  refId: string,
+  predicate: (entry: T) => boolean,
 ): { history: SelectionHistory<T>; current: T | null } {
   const entries: T[] = [];
   let index = -1;
   for (let i = 0; i < h.entries.length; i++) {
     const entry = h.entries[i]!;
-    if (entry.ref_id === refId) continue;
+    if (predicate(entry)) continue;
     entries.push(entry);
     if (i <= h.index) index = entries.length - 1;
   }
   if (entries.length === 0) return { history: emptyHistory(), current: null };
   if (index < 0) index = 0;
   return { history: { entries, index }, current: entries[index]! };
+}
+
+/** Remove all occurrences of `refId`, keeping the cursor on a valid neighbour. */
+export function removeHistoryItem<T extends { ref_id: string }>(
+  h: SelectionHistory<T>,
+  refId: string,
+): { history: SelectionHistory<T>; current: T | null } {
+  return removeHistoryWhere(h, (entry) => entry.ref_id === refId);
 }
 
 /** Slice a window of at most `max` entries around `h.index` for the trail bar. */

@@ -16,7 +16,8 @@ import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
 import { ConceptNodeIcon, edgeColor, MermaidDiagrams, NodeGraph, readableLabel } from "strut/views";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { useChanges, useClaimed, useConceptTree, useCycles, useOntology, useSearch } from "./lib/read";
+import { useChanges, useClaimed, useConceptTree, useCycles, useOntology, useSchemaImpact, useSearch } from "./lib/read";
+import { schemaDeleteGuard, type DeleteSchemaMode, type DeleteSchemaResult } from "./lib/schema-delete";
 import { changesByConcept, waitingAcross } from "./lib/learning";
 import { opening, pathToRoot, rowKey, TREE_TYPE } from "./lib/tree";
 import {
@@ -27,6 +28,7 @@ import {
   jumpHistory,
   pushHistory,
   removeHistoryItem,
+  removeHistoryWhere,
   stepHistory,
   updateHistoryItem,
   visibleTrail,
@@ -41,6 +43,7 @@ import { CreateNodePanel } from "./components/NodeForm";
 import { Changes } from "./components/Changes";
 import { CyclesView } from "./components/Cycles";
 import { OntologyView, type OntologyViewMode } from "./components/OntologyView";
+import { SchemaDeleteControls, useDeleteSchemaDialog } from "./components/DeleteSchemaDialog";
 import { WaitingMenu } from "./components/WaitingMenu";
 import { Dot, NodeRow, SectionLabel, type Picked } from "./components/bits";
 import "./styles.css";
@@ -96,6 +99,23 @@ function Notice({ children }: { children: React.ReactNode }) {
 
 function Centered({ children }: { children: React.ReactNode }) {
   return <div className="flex h-full flex-col items-center justify-center gap-1 p-6 text-center text-sm text-muted-foreground">{children}</div>;
+}
+
+/** Admin-only Soft Delete / Permanently Delete controls for a type header in the sidebar. */
+function TypeHeaderDeleteBar({
+  type,
+  onRequest,
+}: {
+  type: string;
+  onRequest: (type: string, mode: DeleteSchemaMode) => void;
+}) {
+  const impact = useSchemaImpact(type, true);
+  const guard = useMemo(() => schemaDeleteGuard({ type, impact: impact.data }), [type, impact.data]);
+  return (
+    <div className="border-b bg-muted/15 px-4 py-2">
+      <SchemaDeleteControls type={type} guard={guard} onRequest={onRequest} compact />
+    </div>
+  );
 }
 
 // A page's ```mermaid block is a diagram here: the workspace page's map of
@@ -219,6 +239,37 @@ function Knowledge() {
     },
     [tree, open, setOpenList, host, link, linked],
   );
+
+  const handleSchemaDeleted = useCallback(
+    (result: DeleteSchemaResult) => {
+      const deletedType = result.type;
+      setOpenType((cur) => (cur === deletedType ? null : cur));
+      setSearchType((cur) => (cur === deletedType ? null : cur));
+      setOpenSearchType((cur) => (cur === deletedType ? null : cur));
+      setHidden((prev) => {
+        if (!prev.has(deletedType)) return prev;
+        const next = new Set(prev);
+        next.delete(deletedType);
+        return next;
+      });
+      const { history: nextHistory, current } = removeHistoryWhere(history, (entry) => entry.node_type === deletedType);
+      setHistory(nextHistory);
+      if (sel?.node_type === deletedType) {
+        setCard(false);
+        setWide(false);
+        setSel(current);
+        setCentre(current?.ref_id ?? null);
+        try {
+          void host.openLink(link(current ? { node: current.ref_id } : {}));
+        } catch {
+          // No identity: nothing to report to.
+        }
+      }
+    },
+    [history, sel, host, link],
+  );
+
+  const { requestDelete: requestDeleteSchema, dialog: deleteSchemaDialog } = useDeleteSchemaDialog(handleSchemaDeleted);
 
   const openOntology = useCallback(
     (mode: OntologyViewMode, type: string | null = null) => {
@@ -541,6 +592,7 @@ function Knowledge() {
               <Dot type={activeSearchType} />
               <span className="flex-1 truncate text-xs font-medium uppercase tracking-wide text-muted-foreground">{typePlural(activeSearchType)}</span>
             </div>
+            {admin && <TypeHeaderDeleteBar type={activeSearchType} onRequest={requestDeleteSchema} />}
             {activeSearchType === TREE_TYPE && tree ? (
               <div className="pl-3">
                 <Tree
@@ -590,21 +642,25 @@ function Knowledge() {
                     <span className="flex-1 font-medium">{typePlural(t.type)}</span>
                     <span className="text-xs tabular-nums text-muted-foreground">{t.count.toLocaleString()}</span>
                   </button>
-                  {isOpen &&
-                    (t.type === TREE_TYPE && tree ? (
-                      <div className="pl-3">
-                        <Tree
-                          tree={tree}
-                          open={open}
-                          onToggle={toggleRow}
-                          selectedKey={selKey}
-                          onPath={onPath}
-                          onSelect={(r) => pick({ ref_id: r.id, node_type: TREE_TYPE, name: tree.nodes[r.id]!.name })}
-                        />
-                      </div>
-                    ) : (
-                      <TypeList type={t.type} selected={sel?.ref_id ?? null} onSelect={(n) => pick(n)} />
-                    ))}
+                  {isOpen && (
+                    <>
+                      {admin && <TypeHeaderDeleteBar type={t.type} onRequest={requestDeleteSchema} />}
+                      {t.type === TREE_TYPE && tree ? (
+                        <div className="pl-3">
+                          <Tree
+                            tree={tree}
+                            open={open}
+                            onToggle={toggleRow}
+                            selectedKey={selKey}
+                            onPath={onPath}
+                            onSelect={(r) => pick({ ref_id: r.id, node_type: TREE_TYPE, name: tree.nodes[r.id]!.name })}
+                          />
+                        </div>
+                      ) : (
+                        <TypeList type={t.type} selected={sel?.ref_id ?? null} onSelect={(n) => pick(n)} />
+                      )}
+                    </>
+                  )}
                 </div>
               );
             })}
@@ -631,9 +687,11 @@ function Knowledge() {
         mode={ontologyMode}
         onMode={setOntologyMode}
         initialType={ontologyType}
+        admin={admin}
         narrow={narrow}
         lead={showRail}
         onClose={() => setOntologyMode(null)}
+        onSchemaDeleted={handleSchemaDeleted}
         onBrowseType={(t) => {
           setOntologyMode(null);
           setOpenType(t);
@@ -835,6 +893,7 @@ function Knowledge() {
           </main>
         )}
       </div>
+      {deleteSchemaDialog}
     </div>
   );
 }

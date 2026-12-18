@@ -9,6 +9,7 @@ import { getEdges, getNeighbors, readLog, type GraphHit } from "strut/views";
 import { buildTree, conceptOf, TREE_TYPE, type Concept, type ConceptTree } from "./tree";
 import { groupEdgeTypes, groupLinks, orderTypes, typeDescription, type OntologyEdgeType, type OntologyType } from "./ontology";
 import { buildRawOntology, type GetOntologyRawPayload, type RawOntologyData } from "./raw-ontology";
+import type { DeleteSchemaMode, DeleteSchemaResult, SchemaImpact } from "./schema-delete";
 import type { EditPayload, TypeSchema } from "./attributes";
 import { DREAM, type ClaimedConcept, type PendingChange } from "./learning";
 import { CYCLES_STEP, cycleSpan, runsOf, type DreamCycle } from "./cycles";
@@ -214,6 +215,30 @@ export function useDeleteNode() {
   return useMutation({
     mutationFn: async (input: { ref_id: string }) => {
       return answer<DeleteNodeResult>("graph/delete-node", await client.run("graph/delete-node", input));
+    },
+    onSuccess: () => invalidateGraph(qc),
+  });
+}
+
+/** Admin-only impact preview for deleting a node type (`knowledge/schema-impact`). */
+export function useSchemaImpact(type: string | null, enabled = true) {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["knowledge", "schema-impact", type],
+    enabled: enabled && !!type,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => answer<SchemaImpact>("knowledge/schema-impact", await client.run("knowledge/schema-impact", { type: type! })),
+  });
+}
+
+/** Admin-only soft-delete or permanent purge of a node type (`knowledge/delete-schema`). */
+export function useDeleteSchema() {
+  const client = useStrutClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { type: string; mode: DeleteSchemaMode; confirm_permanent?: boolean }) => {
+      return answer<DeleteSchemaResult>("knowledge/delete-schema", await client.run("knowledge/delete-schema", input));
     },
     onSuccess: () => invalidateGraph(qc),
   });
