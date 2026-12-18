@@ -83,7 +83,10 @@ package's) is put back on every start, so knowledge/edit-page skips a
 change to it and names the repository it comes from. When the person
 can change that repository (git/repositories lists it), the change is a
 code change there; otherwise put it on a new Concept under it, made for
-this server, with a description that says when to open it. These rules
+this server, with a description that says when to open it. When you
+propose a change to a Concept, offer in a line to test it on past work
+here first: a job of kind `Testing a Page Change`. A test spends money,
+so start one only with an amount the person names. These rules
 are such a Concept, `Orchestrator`: a rule for how you work in every
 conversation here is a Concept directly under it, whose description says
 when it applies.

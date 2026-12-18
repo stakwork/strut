@@ -229,6 +229,17 @@ params:
     # accepts on a card (below), since a page is what an agent here is told.
     - knowledge/edit-page
     - knowledge/add-page
+    # A change to a page, tested on work here before anyone takes it (the
+    # `Testing a Page Change` page): the page's checks, past jobs as cases,
+    # the test and its result. Each but the two reads works only in a job
+    # with a budget the person gave (knowledge/_shared.ts), which the test's
+    # runs spend; a new check on a page is a card, as a page is (below).
+    - knowledge/checks
+    - knowledge/add-check
+    - knowledge/cases
+    - knowledge/test
+    - knowledge/test-result
+    - knowledge/sample
     # Nodes and edges by type, with the totals, on either backend: the
     # count an agent otherwise writes raw Cypher for.
     - graph/count
@@ -301,7 +312,8 @@ params:
   # to a repo with a person's credential), remote/buy-credit (this server's
   # sats to another strut), app/make-public (an app in the public view: what
   # anyone sees), app/grant (what an app's manifest may name past a model's
-  # publish: a sealed workflow, schedules it manages), a Concept page and
+  # publish: a sealed workflow, schedules it manages), a Concept page, a
+  # check on one (what every later run of the page is judged by) and
   # graph/create-schema (a node type in the server's ontology). A host
   # appends its gated writes (`createStrut({ job: { approve } })`).
   approve:
@@ -314,6 +326,7 @@ params:
     - app/grant
     - knowledge/edit-page
     - knowledge/add-page
+    - knowledge/add-check
     - graph/create-schema
   # The MECHANICS of a turn: the directory, the checkouts, the reply's
   # fields. How to work — the kinds of work, running a workflow, looking at

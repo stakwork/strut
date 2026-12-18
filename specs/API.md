@@ -3512,6 +3512,7 @@ a job's runs as a job of its own, closed once judged; a trial's
 `run.start` and summary carry `trial: { case, claims, cut? }`, and no launch
 body takes the field),
 `knowledge/cases { claim, cases?, fromJobs? }`, `knowledge/add-check { concept, text }`,
+`knowledge/test-result { concept, test }` (per check, how often it held before and after the change, and `settled`),
 `knowledge/test { concept, docs, n }` or `{ test, n }` (the page against a
 changed wording; nothing on the page changes), `knowledge/use { test }`
 (the page takes the other wording: `{ ok, landed }`, or `{ ok, proposed }`
