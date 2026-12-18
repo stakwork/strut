@@ -502,7 +502,7 @@ describe("mothership: routes and the delegation file", () => {
 // ── Grants: model calls for a machine outside strut (stakwork/pods PLAN.md §3.2) ──
 
 describe("mothership: grants for a machine outside strut", () => {
-  const GRANT_ENV = [...ENV, "STRUT_GRANT_MAX_COST_USD"];
+  const GRANT_ENV = [...ENV, "STRUT_GRANT_MAX_COST_USD", "STRUT_MOTHERSHIP_GRANTS_TOKEN"];
   let saved: Record<string, string | undefined> = {};
   beforeEach(() => {
     saved = Object.fromEntries(GRANT_ENV.map((k) => [k, process.env[k]]));
@@ -671,6 +671,15 @@ describe("mothership: grants for a machine outside strut", () => {
     await grants.revoke(g.id);
     await assert.rejects(() => grants.revoke("pk-broken"), /could not revoke grant pk-broken: .* answered 500 boom/);
     await assert.rejects(() => grants.revoke(""), /id/);
+  });
+
+  it("a grants token of its own: the host is asked with it, never the deployment key", async () => {
+    process.env["STRUT_API_KEY"] = "deploy-key";
+    process.env["STRUT_MOTHERSHIP_GRANTS_TOKEN"] = "grants-key";
+    const { grants, host } = await build();
+    const g = (await grants.forPrincipal!(ACTOR).grant({ name: "pod", hours: 1 }))!;
+    await grants.revoke(g.id);
+    assert.deepEqual(host.calls.map((c) => c.headers["authorization"]), ["Bearer grants-key", "Bearer grants-key"]);
   });
 
   it("no grants URL: no grants (the bag gets no llm)", () => {
