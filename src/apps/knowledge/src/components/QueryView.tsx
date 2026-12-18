@@ -2,7 +2,7 @@
 // Calls `knowledge/query` (server-enforced read-only + admin-only) and
 // exposes a result slot (`renderResult`) for graph and text viewers.
 import { useCallback, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
-import { AlertCircle, Check, Copy, Loader2, Play, ShieldAlert, SlidersHorizontal, Terminal, X } from "lucide-react";
+import { AlertCircle, Loader2, Play, ShieldAlert, SlidersHorizontal, Terminal, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useCypherQuery } from "../lib/read";
 import {
@@ -14,61 +14,23 @@ import {
   parseQueryParams,
   type QueryResult,
 } from "../lib/query";
+import { QueryResultViewer } from "./QueryResultViewer";
+import type { Picked } from "./bits";
 
 export type QueryResultRenderer = (result: QueryResult) => ReactNode;
 
 export interface QueryViewProps {
   onClose: () => void;
+  /** Optional callback to open a node from the query result in the main Knowledge graph. */
+  onOpenNode?: (node: Picked) => void;
   lead?: ReactNode;
-  /** Optional custom viewer for query results (e.g. graph and text viewers). */
+  /** Optional custom viewer for query results (defaults to QueryResultViewer). */
   renderResult?: QueryResultRenderer;
 }
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-function DefaultResultViewer({ result }: { result: QueryResult }) {
-  const [copied, setCopied] = useState(false);
-  const formatted = useMemo(() => JSON.stringify(result.rows, null, 2), [result.rows]);
-
-  const copyJson = useCallback(() => {
-    void navigator.clipboard?.writeText(formatted).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    });
-  }, [formatted]);
-
-  if (result.rowCount === 0) {
-    return (
-      <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground" data-testid="query-empty-result">
-        Query returned 0 rows.
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex h-full min-h-0 flex-col gap-2" data-testid="query-default-result">
-      <div className="flex shrink-0 items-center justify-between gap-2 text-xs text-muted-foreground">
-        <span className="font-mono">
-          Columns: {result.columns.length ? result.columns.join(", ") : "(none)"}
-        </span>
-        <button
-          type="button"
-          onClick={copyJson}
-          className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
-          data-testid="query-copy-json"
-        >
-          {copied ? <Check className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
-          {copied ? "Copied" : "Copy JSON"}
-        </button>
-      </div>
-      <pre className="min-h-0 flex-1 overflow-auto rounded-md border bg-muted/30 p-3 font-mono text-xs leading-relaxed text-foreground">
-        {formatted}
-      </pre>
-    </div>
-  );
-}
-
-export function QueryView({ onClose, lead, renderResult }: QueryViewProps) {
+export function QueryView({ onClose, onOpenNode, lead, renderResult }: QueryViewProps) {
   const [cypher, setCypher] = useState("");
   const [paramsText, setParamsText] = useState("");
   const [showParams, setShowParams] = useState(false);
@@ -285,9 +247,9 @@ export function QueryView({ onClose, lead, renderResult }: QueryViewProps) {
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-auto p-3" data-testid="query-result-slot">
+      <div className="min-h-0 flex-1 overflow-hidden" data-testid="query-result-slot">
         {result ? (
-          renderResult ? renderResult(result) : <DefaultResultViewer result={result} />
+          renderResult ? renderResult(result) : <QueryResultViewer result={result} onOpenNode={onOpenNode} />
         ) : !mutation.isPending && !errorInfo ? (
           <div className="flex h-full flex-col items-center justify-center gap-1 p-6 text-center text-sm text-muted-foreground">
             <p className="text-foreground">Run a read-only Cypher query</p>
