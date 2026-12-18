@@ -118,6 +118,8 @@ import { WAKE_MAX, artifactsOf, createWakes, parseWakeDoor, replyOf, unmarked, t
 import { createConversations, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
 import { createVerifier, type Verifier, type VerifyResult } from "./verify.js";
 import { recordCaused } from "./work.js";
+import { noteSample, notesOf, STAND_IN_ANSWER, STAND_IN_MAX } from "./sample.js";
+import { createReplay, type Replay } from "./replay.js";
 import { CLAIMS_OFF, type ClaimsBlock } from "./claims-schemas.js";
 import { PERSON, claimsRoutes } from "./claims-routes.js";
 import { automationsRoutes } from "./automations-routes.js";
@@ -1093,6 +1095,9 @@ export interface Strut<TServices = unknown> {
    *  `verifyRun` to wait for a run's evidence (single-flighted with the
    *  automatic pass), or `addEvidence` to report what it observed. */
   verifier: Verifier | null;
+  /** Run a test's REPLAY end to end (src/replay.ts, plans/job-evals.md item
+   *  2): as a new test person, its jobs started, until its work is done. */
+  replay: Replay;
 
   /** Boot the Hono server with `@hono/node-server`. Resolves once the
    *  socket is listening, to the *bound* port — so `listen(0)` (or
@@ -1164,6 +1169,9 @@ export interface StrutRunOptions<TServices = unknown> {
   /** The job whose budget the run spends, when not `job`
    *  (`RunOptions.budgetJob`): a trial's sample started by a job's run. */
   budgetJob?: string;
+  /** The twin of `POST …/run { wake: true }`: its jobs' ends wake its
+   *  conversation (src/wake.ts). A test's replay asks, as a person's host does. */
+  wakeAsked?: boolean;
 }
 
 // ── Run-output helpers ─────────────────────────────────────────────────────
@@ -2249,6 +2257,15 @@ export async function createStrut<TServices = unknown>(
   // did is cleared when the test is deleted (`DELETE /tests/:id`).
   const tests = createTests(store instanceof MemoryRunStore ? undefined : testsPath(dataDir), opts.payments?.now ? { now: opts.payments.now } : {});
   const testPerson = (actor: string) => tests.isTestPerson(actor);
+  // A test's REPLAY (src/replay.ts): run as a new test person with the
+  // starter's rights, its jobs started, done when its work is.
+  const replay = createReplay({
+    dataDir,
+    store,
+    run: (workflow, input, o) => run(workflow, input, o),
+    person: (o) => tests.replayPerson(o),
+    isLive: (workflow, runId) => controllers.has(`${workflow}/${runId}`),
+  });
   /** THE TEST PASS (item 5): does this request carry a live test's token
    *  from the test's own address? Then the per-address budgets skip it.
    *  Read live on every request: at `until` or DELETE they hold again. */
@@ -3176,15 +3193,16 @@ export async function createStrut<TServices = unknown>(
   // The WORK record (src/work.ts, plans/concept-evals.md): every run another
   // run caused is noted under its cause as it starts, so the verify pass
   // finds every run of a work and judges the Concepts it opened once all of
-  // it is done. Only where the claims layer is: nothing else reads it.
-  if (verifier) {
+  // it is done. Only where the claims layer is, and in a test's replay,
+  // which is done when its work is (src/replay.ts): nothing else reads it.
+  {
     const bag = services as Record<string, unknown>;
     const prior = (bag["onRunEvent"] as ((workflow: string, event: RunEvent) => unknown) | undefined)?.bind(bag);
     bag["onRunEvent"] = async (workflow: string, event: RunEvent) => {
       try {
         await prior?.(workflow, event);
       } finally {
-        if (event.type === "run.start") await recordCaused(dataDir, workflow, event).catch((err) => console.error(`[work] ${workflow}/${event.runId} was not recorded under what caused it:`, err));
+        if (event.type === "run.start" && (verifier || event.trial?.sample)) await recordCaused(dataDir, workflow, event).catch((err) => console.error(`[work] ${workflow}/${event.runId} was not recorded under what caused it:`, err));
       }
     };
   }
@@ -3231,6 +3249,7 @@ export async function createStrut<TServices = unknown>(
         return grantWidenedBy(flow, params, registry);
       },
       budget: async (job) => (services as { jobs?: Pick<JobsCapability, "budget"> }).jobs?.budget?.(job),
+      replay,
       run: async (workflow, input, o) => {
         if (o.params && Object.keys(o.params).length) {
           const flow = await workspace.getWorkflow(workflow);
@@ -10621,6 +10640,8 @@ export async function createStrut<TServices = unknown>(
       ...(extra?.origin === "public" && extra.visitor ? { visitor: extra.visitor } : {}),
     });
     const launchedAt = Date.now();
+    /** A test's replay: the stand-in's answer to the job's question, sent once the run lets go. */
+    let standIn: (() => Promise<void>) | undefined;
     const callback = extra?.callback;
     const mcp = extra?.mcp?.length ? extra.mcp : undefined;
     // The conversation it runs on: a wake waits while it is in flight.
@@ -10801,7 +10822,35 @@ export async function createStrut<TServices = unknown>(
         if (res.status === "waiting") return;
         extra?.onEnd?.(res);
         // A trial's end reaches nobody (src/trials.ts): no wake, no callback.
-        if (controller.trial) return;
+        // A test's REPLAY is a whole work (src/replay.ts): its job's end wakes
+        // its conversation inside it — unless the job asked the person: the
+        // stand-in answers, the job's next turn, in the same replay.
+        const sample = controller.trial?.sample;
+        if (controller.trial && !sample) return;
+        if (sample && body.job && res.status === "success") {
+          const asked = replyOf(res.output).ask;
+          const answered = asked ? (await notesOf(dataDir, sample.sample)).filter((n) => n.kind === "asked" && n.job === body.job).length : 0;
+          if (asked && answered < STAND_IN_MAX) {
+            const next = generateRunId();
+            // In the work NOW, before this run lets go: the work is never
+            // done between the question and its answer.
+            if (extra?.startedBy) await recordCaused(dataDir, flow.name, { runId: next, startedBy: extra.startedBy });
+            await noteSample(dataDir, sample.sample, { kind: "asked", job: body.job, runId: res.runId, question: asked, answer: STAND_IN_ANSWER });
+            const job = body.job;
+            standIn = async () => {
+              const record = await readJobRecord(jobRoot(dataDir, job));
+              const input = await carryJobInputs(turnOf(record?.runs), { prompt: STAND_IN_ANSWER });
+              launchDetached(flow, { input, job, runId: next, ...(body.params ? { params: body.params } : {}) }, {
+                ...(extra?.actor ? { actor: extra.actor } : {}),
+                ...(principal ? { principal } : {}),
+                ...(extra?.startedBy ? { startedBy: extra.startedBy } : {}),
+                trial: controller.trial!,
+                ...(extra?.budgetJob ? { budgetJob: extra.budgetJob } : {}),
+              });
+            };
+            return;
+          }
+        }
         // What strut does about the end — a job turn's wake, decided before
         // its run.end goes out, which says so; a wake turn's end — then the
         // host hears it.
@@ -10817,11 +10866,14 @@ export async function createStrut<TServices = unknown>(
           ...(session ? { session } : {}),
           ...(body.branch ? { branch: body.branch } : {}),
           ...(onWrite ? { onWrite } : {}),
+          ...(sample ? { trial: true } : {}),
         });
         if (callback) postRunCallback(callback.url, flow.name, res, launchedAt, body.job, extra?.startedBy, wake);
       })
       .finally(() => {
         untrack();
+        // The stand-in's answer, once this run of the job has let go of it.
+        if (standIn) void standIn().catch((err) => console.error(`[replay] the stand-in's answer to job ${body.job} did not start:`, err));
         // After the wake is decided and the run let go: verified where the
         // run-end hook would have, and asked whether it was the last of its work.
         const due = detachedEnds.get(`${flow.name}/${runId}`);
@@ -10885,6 +10937,8 @@ export async function createStrut<TServices = unknown>(
           ...(run.principal ? { principal: run.principal } : {}),
           ...(run.callback ? { callback: { url: run.callback } } : {}),
           ...(run.jobCallback ? { jobCallback: { url: run.jobCallback } } : {}),
+          ...(run.trial ? { trial: run.trial } : {}),
+          ...(run.budgetJob ? { budgetJob: run.budgetJob } : {}),
           wake: run.wake,
         },
       ),
@@ -11106,10 +11160,15 @@ export async function createStrut<TServices = unknown>(
     return typeof session === "string" && session ? session : undefined;
   }
   if (launchCap) {
-    launchCap.launch = async ({ job, title, input, from, actor, principal, mcp, attachments, workflow: wanted, budgetUsd }) => {
+    launchCap.launch = async ({ job, title, input, from, actor, principal, mcp, attachments, workflow: wanted, budgetUsd, budgetJob }) => {
       // A trial starts no job (src/trials.ts): job/start and job/continue
       // answer that it was held before they get here; this is the backstop.
-      if (controllersByRunId.get(from)?.trial) throw new Error(`trial_held: run ${from} is a trial, and a trial starts no job`);
+      // A test's REPLAY starts its own jobs, and only those (plans/job-evals.md
+      // item 2): the job runs in the same replay — its trial, person, budget.
+      const trial = controllersByRunId.get(from)?.trial;
+      if (trial && !trial.sample) throw new Error(`trial_held: run ${from} is a trial, and a trial starts no job`);
+      if (trial?.sample && !job.startsWith(`${trial.sample.sample}-`)) throw new Error(`trial_held: run ${from} is a test's replay, and job "${job}" is not one of its own`);
+      if (!trial) budgetJob = undefined;
       const problem = idProblem(job);
       if (problem) throw new Error(`job "${job}" ${problem}`);
       // Which job-shaped workflow runs the turn (plans/builder-job.md §2):
@@ -11186,12 +11245,14 @@ export async function createStrut<TServices = unknown>(
         // The launching turn's caller, reachable from the job's agents too.
         ...(mcp?.length ? { mcp } : {}),
         ...(attachments?.length ? { attachments } : {}),
+        ...(trial ? { trial } : {}),
+        ...(budgetJob ? { budgetJob } : {}),
       });
       // The WORK (src/work.ts): the job is recorded under the turn that
       // started it NOW, before this returns and the turn can end — never
       // only when its detached run reaches `run.start`, which can come after
       // the turn's end has found a work of one run, done, and judged it.
-      if (verifier && startedBy) await recordCaused(dataDir, flow.name, { runId, startedBy }).catch((err) => console.error(`[work] ${flow.name}/${runId} was not recorded under the turn that started it:`, err));
+      if ((verifier || trial?.sample) && startedBy) await recordCaused(dataDir, flow.name, { runId, startedBy }).catch((err) => console.error(`[work] ${flow.name}/${runId} was not recorded under the turn that started it:`, err));
       return { runId, callback: !!url, workflow };
     };
     // Stop the job's run in flight (`job/cancel`): its live top-level run,
@@ -14122,6 +14183,7 @@ export async function createStrut<TServices = unknown>(
         ...(runOpts?.mcp?.length ? { mcp: runOpts.mcp } : {}),
         ...(controller.branch ? { branch: controller.branch } : {}),
         ...(controller.trial ? { trial: controller.trial } : {}),
+        ...(runOpts?.wakeAsked ? { wakeAsked: true } : {}),
       });
     } finally {
       untrack();
@@ -14575,6 +14637,7 @@ export async function createStrut<TServices = unknown>(
     people,
     claims,
     verifier,
+    replay,
     listen,
     close,
     markCleanStop,

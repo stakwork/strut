@@ -46,6 +46,7 @@ import { renderConceptPage } from "./concept-seed.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
 import type { RunResult, RunTrial, SampleScope, StepContext } from "./core.js";
 import { leaksIn } from "./sample.js";
+import type { Replay } from "./replay.js";
 import { bootEnv } from "./env.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef } from "./graph/claims.js";
@@ -303,6 +304,8 @@ export interface TrialsDeps {
   claims: ClaimsAuthoring;
   /** The pass over a sample's run: `subjects`, what it observed that carries claims, says whether it opened the page. */
   verifier: { verifyRun(key: string, runId: string): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
+  /** A test's REPLAY end to end (src/replay.ts): a sample with a `sample` scope runs through it. */
+  replay?: Replay;
   /** `getRunEvents`: a replay's log, for the leak check (src/sample.ts). */
   store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents">>;
   branches?: BranchesCapability;
@@ -946,22 +949,40 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // never says which sealed claims judge it (the verifier finds those
       // from the case, src/verify.ts `trialClaimsOf`).
       const open = new Set(await reader.claimsOfTestCase(s.c.id));
-      const res = await deps.run(s.c.workflow, s.c.input, {
-        ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
-        ...(s.branch ? { branch: s.branch } : {}),
-        trial: { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}), ...(s.sample ? { sample: s.sample } : {}) },
-        ...(s.c.params ? { params: s.c.params } : {}),
-        ...(job ? { job } : {}),
-        ...(budgetJob ? { budgetJob } : {}),
-      });
+      const trial = { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}) };
+      // A REPLAY of a past request runs as a whole work, as its own person
+      // (src/replay.ts): its output is its deliverable, its leak check reads
+      // every run of the work.
+      const replayed =
+        s.sample && deps.replay
+          ? await deps.replay({
+              workflow: s.c.workflow,
+              input: s.c.input,
+              trial: { ...trial, sample: s.sample },
+              ...(actors.get(batch.id) ? { by: actors.get(batch.id)! } : {}),
+              ...(budgetJob ? { budgetJob } : {}),
+              ...(s.c.params ? { params: s.c.params } : {}),
+            })
+          : undefined;
+      const res: RunResult = replayed
+        ? { runId: replayed.runId, status: replayed.status, output: replayed.deliverable, ...(replayed.error ? { error: { message: replayed.error } } : {}) }
+        : await deps.run(s.c.workflow, s.c.input, {
+            ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
+            ...(s.branch ? { branch: s.branch } : {}),
+            trial: { ...trial, ...(s.sample ? { sample: s.sample } : {}) },
+            ...(s.c.params ? { params: s.c.params } : {}),
+            ...(job ? { job } : {}),
+            ...(budgetJob ? { budgetJob } : {}),
+          });
       runId = res.runId;
       output = res.output;
       if (res.status !== "success") batch.errors.push(res.error?.message ?? `the run ended ${res.status}`);
+      if (replayed && !replayed.done) batch.errors.push(`run ${res.runId}: its work was still going when the replay gave up on it`);
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
       ran.get(batch.id)?.push(sample);
       // A replay that named the original job is contaminated: no verdict.
       const marks = s.sample?.source?.marks ?? [];
-      const leaked = marks.length && deps.store.getRunEvents ? leaksIn(await deps.store.getRunEvents(s.c.workflow, res.runId), marks) : [];
+      const leaked = replayed ? replayed.leaks : marks.length && deps.store.getRunEvents ? leaksIn(await deps.store.getRunEvents(s.c.workflow, res.runId), marks) : [];
       if (leaked.length) {
         batch.errors.push(`contaminated: run ${res.runId} named the original job (${leaked.slice(0, 3).join(", ")})`);
         return;

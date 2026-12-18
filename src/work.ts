@@ -272,7 +272,7 @@ export interface WorkMember {
 
 const safe = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_");
 
-function deliveredOf(output: unknown): WorkRun["delivered"] {
+export function deliveredOf(output: unknown): WorkRun["delivered"] {
   const o = output && typeof output === "object" ? (output as Record<string, unknown>) : undefined;
   const list = Array.isArray(o?.["artifacts"]) ? o!["artifacts"] : Array.isArray((o?.["object"] as Record<string, unknown> | undefined)?.["artifacts"]) ? (o!["object"] as Record<string, unknown>)["artifacts"] : undefined;
   if (!Array.isArray(list)) return undefined;

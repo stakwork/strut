@@ -454,4 +454,25 @@ Go given 2026-12-18.
   as the jobs a replay starts (item 2).
   Tested in src/sample.test.ts.
 
-Next: item 2, `jobs-in-tests`.
+- **Item 2, `jobs-in-tests`: built** on `feature/job-evals`. A replay runs
+  through `createReplay` (src/replay.ts, `strut.replay`; trials uses it for
+  a sample with a `sample` scope). It makes a new test person first
+  (`tests.replayPerson`) and runs as them, with the starter as the runs'
+  `principal`: that is the replay-scoped grant of their rights, inherited by
+  every run the replay starts and gone with it. It spends the test's
+  `budgetJob`, and its turn asks for the wake as a person's host does. Inside
+  it `job/start` starts a job `<sample>-<hex>` in the same trial, person and
+  budget; a continue of a job outside the replay, peer runs and schedules
+  stay held. A job's end wakes the conversation inside the replay. A job
+  that asks is answered by the stand-in ("Use your best judgment and go with
+  your defaults."), its next turn in the same work, and a proposal is
+  declined "not applied in a test"; both are noted for the judge
+  (`notesOf`). Done when the whole work is (`workDone`, polled). The
+  deliverable is the last job's artifacts and held pushes and PRs, the last
+  turn's reply and the notes. The leak check reads every run of the work.
+  Recent Work's cache is keyed by replay as well as person. Tested in
+  src/replay.test.ts. Not done here: the stand-in is a fixed answer, not a
+  model (the brief's v1); cleanup of the replay's jobs, app and person is
+  item 5.
+
+Next: items 3 (`cases-from-jobs`) and 4 (`pair-judge`).

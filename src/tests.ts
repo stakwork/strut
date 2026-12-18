@@ -79,6 +79,11 @@ export const WROTE_FILE = "tests-wrote.jsonl";
 export interface Tests {
   /** A new test, and its token: the only time the token is told. */
   create(o: { by: string; minutes: number; address?: string }): Promise<{ test: TestRecord; token: string }>;
+  /** A test of one new person for a test's REPLAY (plans/job-evals.md item
+   *  2): the record is the replay's (`id` its sample), its token never told,
+   *  so no one signs up to it. The person, a new actor this box has never
+   *  seen. */
+  replayPerson(o: { sample: string; by: string; minutes: number }): Promise<string>;
   get(id: string): Promise<TestRecord | undefined>;
   list(): Promise<TestRecord[]>;
   /** The live test a token names (not past `until`), or undefined. */
@@ -211,6 +216,14 @@ export function createTests(file?: string, o: { now?: () => number } = {}): Test
       state.tests.push(rec);
       await save();
       return { test: view(rec), token };
+    },
+    async replayPerson({ sample, by, minutes }) {
+      const actor = `replay-${randomUUID()}`;
+      const at = now();
+      state.tests.push({ id: sample, by, until: new Date(at + minutes * 60_000).toISOString(), createdAt: new Date(at).toISOString(), people: [actor], tokenHash: hashOf(randomBytes(24).toString("base64url")) });
+      people.add(actor);
+      await save();
+      return actor;
     },
     async get(id) {
       const t = state.tests.find((x) => x.id === id);

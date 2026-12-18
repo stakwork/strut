@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { basename } from "node:path";
 import { z } from "zod";
 import type { JobIndex } from "../../../job-index.js";
@@ -140,7 +141,17 @@ export async function launchOnce(
 ): Promise<LaunchRecord> {
   // A trial starts nothing outside itself (src/trials.ts): the job is held,
   // and the caller goes on as if it had started — its brief is what is judged.
-  if (ctx.trial) return { job: opts.job, runId: "", callback: false, ...(opts.workflow ? { workflow: opts.workflow } : {}), held: true };
+  // A test's REPLAY (plans/job-evals.md item 2) is a whole work: its job
+  // starts for real, as a job of the same replay (its id under the sample's,
+  // its person, its budget). A continue of a job outside the replay is held.
+  const sample = ctx.trial?.sample;
+  const held = { job: opts.job, runId: "", callback: false, ...(opts.workflow ? { workflow: opts.workflow } : {}), held: true as const };
+  if (ctx.trial && !sample) return held;
+  if (sample) {
+    if (match && !opts.job.startsWith(`${sample.sample}-`)) return held;
+    if (!match) opts = { ...opts, job: `${sample.sample}-${randomBytes(4).toString("hex")}` };
+    if (ctx.budgetJob) opts = { ...opts, budgetJob: ctx.budgetJob };
+  }
   const key = journalKey(ctx, "launch");
   const prior = key ? (ctx.journal?.[key] as Partial<LaunchRecord> | undefined) : undefined;
   if (prior && typeof prior.job === "string" && typeof prior.runId === "string" && (!match || prior.job === match)) {

@@ -12,6 +12,8 @@
  * now), graph data, installed packages, GitHub and the web. What names the
  * original anyway is caught after the run by the leak check (`leaksIn`).
  */
+import { appendFile, mkdir, readFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { SampleScope } from "./core.js";
 import type { JobIndex, JobListing } from "./job-index.js";
 import type { AuthoringCapability } from "./authoring.js";
@@ -231,4 +233,43 @@ export function leaksIn(events: ReadonlyArray<{ type: string }>, marks: readonly
     if (hits.size === marks.length) break;
   }
   return [...hits];
+}
+
+// ── The stand-in (plans/job-evals.md item 2, ruling d2) ────────────────────
+
+/** What the stand-in tells a replay's job that asks the person: go on. */
+export const STAND_IN_ANSWER = "Use your best judgment and go with your defaults.";
+/** What a replay is told of a proposal: the stand-in declines it. */
+export const STAND_IN_DECLINED = "not applied in a test";
+/** A job that asks again and again is answered this many times; then its
+ *  question ends the replay as it would wait on a person. */
+export const STAND_IN_MAX = 3;
+
+/** What the stand-in answered in a replay, for the judge: a job's question,
+ *  or a proposal it declined. */
+export type SampleNote =
+  | { kind: "asked"; job: string; runId: string; question: string; answer: string }
+  | { kind: "proposal"; runId: string; job?: string; step: string; title: string; answer: string };
+
+const notesFile = (dataDir: string, sample: string) => join(dataDir, "trials", "samples", `${encodeURIComponent(sample)}.jsonl`);
+
+/** Note what the stand-in answered: one line appended, never a rewrite. */
+export async function noteSample(dataDir: string, sample: string, note: SampleNote): Promise<void> {
+  await mkdir(join(dataDir, "trials", "samples"), { recursive: true });
+  await appendFile(notesFile(dataDir, sample), `${JSON.stringify(note)}\n`, "utf-8");
+}
+
+/** What the stand-in answered in a replay, in order. */
+export async function notesOf(dataDir: string, sample: string): Promise<SampleNote[]> {
+  const raw = await readFile(notesFile(dataDir, sample), "utf-8").catch(() => "");
+  const out: SampleNote[] = [];
+  for (const l of raw.split("\n")) {
+    if (!l) continue;
+    try {
+      out.push(JSON.parse(l) as SampleNote);
+    } catch {
+      // A line a crash cut: skipped.
+    }
+  }
+  return out;
 }

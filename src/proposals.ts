@@ -15,6 +15,7 @@ import type { Scope } from "./auth.js";
 import { hostOfSession } from "./session-store.js";
 import { buildCard, cutValue, type ProposalCard } from "./proposal-card.js";
 import { fenceRefused } from "./packages/fence.js";
+import { noteSample, STAND_IN_DECLINED } from "./sample.js";
 
 /**
  * Proposals (plans/proposals.md): a tool call a person approves before it
@@ -535,9 +536,23 @@ export const PROPOSAL_PARK_PREFIX = "proposal";
  * `meta/run-step`, a free public run, a host's own proposals — it is
  * refused, as before. A trial asks no one.
  */
+/** Note a proposal the stand-in declined in a test's replay, for the judge. */
+async function declinedInReplay(ctx: StepContext, step: string, title: string): Promise<void> {
+  const sample = ctx.trial?.sample;
+  const dataDir = (ctx.services as { dataDir?: string } | undefined)?.dataDir;
+  if (!sample || !dataDir) return;
+  await noteSample(dataDir, sample.sample, { kind: "proposal", runId: ctx.runId, ...(ctx.job ? { job: ctx.job } : {}), step, title, answer: STAND_IN_DECLINED });
+}
+
 export async function requireApproval(type: string, input: unknown, ctx: StepContext): Promise<{ output: unknown } | undefined> {
   const cap = proposalsOf(ctx.services);
   if (ctx.proposal || !cap?.hostGates?.(type)) return undefined;
+  // A test's replay: the stand-in declines it, and the judge sees that
+  // (plans/job-evals.md item 2).
+  if (ctx.trial?.sample) {
+    await declinedInReplay(ctx, type, titleOf(type, ctx.registry?.[type]?.description));
+    throw new Error(`declined: ${type} was ${STAND_IN_DECLINED}`);
+  }
   if (ctx.trial) throw new Error(`${TRIAL_HELD} — ${type} needs the person's approval here, and a trial asks no one`);
   const def = ctx.registry?.[type];
   const cannotWait = !ctx.park
@@ -611,9 +626,15 @@ export async function proposeCall(
   rationale: string | undefined,
   ctx: StepContext,
   opts: ProposeCallOptions = {},
-): Promise<{ proposal: string; status: ProposalStatus; step: string; title: string; url: string; held?: true }> {
+): Promise<{ proposal: string; status: ProposalStatus; step: string; title: string; url: string; held?: true; reason?: string }> {
   // A trial proposes nothing (src/trials.ts): no card reaches a person, and
   // the model reads the answer a recorded proposal would have given it.
+  // In a test's replay the stand-in declines it, and the judge sees that.
+  if (ctx.trial?.sample) {
+    const title = titleOf(stepType, def.description);
+    await declinedInReplay(ctx, stepType, title);
+    return { proposal: "", status: "rejected", step: stepType, title, url: "", held: true, reason: STAND_IN_DECLINED };
+  }
   if (ctx.trial) return { proposal: "", status: "pending", step: stepType, title: titleOf(stepType, def.description), url: "", held: true };
   const cap = proposalsOf(ctx.services);
   if (!cap) throw new Error(`agent: "${stepType}" is in approve: but this strut server has no proposals capability (ctx.services.proposals).`);
