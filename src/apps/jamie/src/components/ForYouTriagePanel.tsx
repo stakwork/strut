@@ -1,11 +1,12 @@
-// Right-hand split-pane triage detail panel for Jamie's "For you" inbox:
-// renders real pull requests, proposals/approvals, inline artifact previews
-// (HTML documents, screenshots, playable walkthroughs, videos, tables, apps),
-// and paused questions with explicit, real actions — no fake snooze/dismiss.
+// Right-hand split-pane triage detail panel for Jamie's "For you" inbox.
+// Delegates directly to Jamie's existing shared primitives:
+// - Pull requests: `usePullRequest` + `usePullRequestActions` + `canMerge` / `mergeBlock` / `canFix` / `fixLabel`
+// - Approvals / Proposals: `useProposalState` + `EditFieldsForm` + `ConceptTreePreview`
+// - Deliverables / Artifacts: generic `ArtifactPreview` (with direct links for every artifact kind)
+// - Paused questions: inline reply via `run/launch` + `conversation/update`
 import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
-  AppWindow,
   Check,
   ChevronDown,
   ChevronRight,
@@ -20,15 +21,15 @@ import {
   GitPullRequest,
   Loader2,
   MessageSquare,
+  Pencil,
   RefreshCw,
   ShieldCheck,
   Wrench,
   X,
 } from "lucide-react";
-import { useHost, useStrutClient } from "@strut/kit";
-import { ArtifactView, SheetView, WalkthroughPlayer } from "strut/views";
+import { useHost, useStrutClient, useUiBase } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { servedFile } from "../lib/artifacts";
+import { artifactShareUrl } from "../lib/artifacts";
 import { modelParams, sendRefusal, turnContext } from "../lib/chat";
 import {
   deliverableTabHref,
@@ -41,16 +42,15 @@ import {
   type ForYouPr,
   type ForYouQuestion,
 } from "../lib/inbox";
-import { canFix, canMerge, checksLine, fixPrompt, mergeBlock, prPill } from "../lib/pr";
-import { ADMIN_MUST_APPROVE, acceptLook, conceptProposalTarget, stepLabel, waitingFor } from "../lib/proposals";
-import type { CardField, ConversationListItem, Proposal } from "../lib/types";
-import { ASSISTANT, jobViewQuery, useModelPick, useNow } from "../hooks";
-import { useJobRun } from "./ArtifactCard";
-import { CaptchaCard } from "./CaptchaCard";
+import { canFix, canMerge, checksLine, fixLabel, mergeBlock, prPill } from "../lib/pr";
+import { ADMIN_MUST_APPROVE, stepLabel, waitingFor } from "../lib/proposals";
+import type { ArtifactRef, CardField, ConversationListItem } from "../lib/types";
+import { ASSISTANT, useModelPick, useNow } from "../hooks";
+import { ArtifactPreview } from "./ArtifactCard";
 import { ConceptTreePreview } from "./ConceptTreePreview";
 import { Markdown } from "./Markdown";
-import { prQueryKey, usePullRequest } from "./PullRequestCard";
-import { RequirementsCard } from "./RequirementsCard";
+import { EditFieldsForm, useProposalState } from "./ProposalCard";
+import { usePullRequest, usePullRequestActions } from "./PullRequestCard";
 import { Notice, errorText } from "./bits";
 
 export interface ForYouTriagePanelProps {
@@ -93,7 +93,6 @@ export function ForYouTriagePanel({
   const now = useNow();
   const [detailsOpen, setDetailsOpen] = useState(false);
 
-  // Reset folded sections whenever the selected item changes.
   useEffect(() => {
     setDetailsOpen(false);
   }, [item.id]);
@@ -256,7 +255,7 @@ function DetailsSection({
   );
 }
 
-// ── 1. Pull Request triage body ─────────────────────────────────────────────
+// ── 1. Pull Request triage body (shares PullRequestCard's hooks & rules) ────
 
 function PrTriageBody({
   item,
@@ -270,55 +269,22 @@ function PrTriageBody({
   onResolved: (item: ForYouItem, note: string) => void;
 }) {
   const host = useHost();
-  const client = useStrutClient();
-  const qc = useQueryClient();
-  const { sent: model } = useModelPick();
   const status = usePullRequest(item.pr);
   const s = status.data ?? item.status;
-  const [fixSent, setFixSent] = useState(false);
-
-  const jobView = useQuery({
-    ...jobViewQuery(client, item.job),
-    enabled: !!item.job,
-    staleTime: 10_000,
-  });
-
-  const merge = useMutation({
-    mutationFn: () =>
-      client.run("git/merge-pull-request", {
-        url: item.pr.url,
-        ...(s?.headSha ? { sha: s.headSha } : {}),
-      }),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: prQueryKey(item.pr) });
-      void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
-      onResolved(item, `Merged ${item.repoRef}`);
-    },
-    onSettled: () => {
-      void qc.invalidateQueries({ queryKey: prQueryKey(item.pr) });
-    },
-  });
-
-  const fix = useMutation({
-    mutationFn: () =>
-      client.run("run/launch", {
-        workflow: jobView.data?.workflow ?? "job",
-        job: item.job,
-        input: { prompt: fixPrompt(s!) },
-        ...modelParams(model),
-        ...(item.session ? { conversation: item.session } : {}),
-      }),
-    onSuccess: () => {
-      setFixSent(true);
-      void qc.invalidateQueries({ queryKey: jobViewQuery(client, item.job).queryKey });
-      void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
-    },
+  const { merge, fix, fixSent } = usePullRequestActions({
+    pr: item.pr,
+    status: s,
+    job: item.job,
+    conversation: item.session,
+    onMerged: () => onResolved(item, `Merged ${item.repoRef}`),
+    onFixed: () => onResolved(item, `Asked Jamie to ${s ? fixLabel(s).toLowerCase() : "fix"} on ${item.repoRef}`),
   });
 
   const title = s?.title ?? item.title;
   const pill = prPill(s?.state);
   const block = s ? mergeBlock(s) : null;
   const mergeReady = !!s && canMerge(s) && !block;
+  const fixReady = !!s && !!item.job && canFix(s);
   const checkSummary = s ? checksLine(s.counts) : "";
   const externalLabel = prExternalLabel(item.pr.url);
 
@@ -406,6 +372,24 @@ function PrTriageBody({
           </button>
         )}
 
+        {fixReady && s && (
+          <button
+            type="button"
+            disabled={fix.isPending || fixSent}
+            onClick={() => fix.mutate()}
+            data-testid="triage-pr-fix"
+            className={cn(
+              "inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] px-4 text-[13.5px] font-medium transition-opacity disabled:opacity-50",
+              !mergeReady
+                ? "bg-foreground text-background hover:opacity-90"
+                : "border border-border bg-transparent text-foreground hover:bg-muted",
+            )}
+          >
+            {fix.isPending ? <Loader2 className="size-3.5 animate-spin" /> : <Wrench className="size-3.5" />}
+            {fixSent ? "Asked Jamie to fix" : fix.isPending ? "Asking…" : fixLabel(s)}
+          </button>
+        )}
+
         <a
           href={item.pr.url}
           target="_blank"
@@ -417,7 +401,7 @@ function PrTriageBody({
           data-testid="triage-pr-external-link"
           className={cn(
             "inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] px-3.5 text-[13.5px] font-medium no-underline transition-colors",
-            mergeReady
+            mergeReady || fixReady
               ? "border border-border bg-transparent text-foreground hover:bg-muted"
               : "bg-foreground text-background hover:opacity-90",
           )}
@@ -425,18 +409,6 @@ function PrTriageBody({
           <ExternalLink className="size-3.5" />
           {externalLabel}
         </a>
-
-        {s && item.job && canFix(s) && (
-          <button
-            type="button"
-            disabled={fix.isPending || fixSent}
-            onClick={() => fix.mutate()}
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] border border-border px-3.5 text-[13.5px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
-          >
-            <Wrench className="size-3.5" />
-            {fixSent ? "Asked Jamie to fix" : fix.isPending ? "Asking…" : "Ask Jamie to fix"}
-          </button>
-        )}
       </div>
 
       {merge.isError && (
@@ -495,7 +467,7 @@ function PrTriageBody({
   );
 }
 
-// ── 2. Approval / Proposal triage body ──────────────────────────────────────
+// ── 2. Approval / Proposal triage body (shares ProposalCard's hook & form) ──
 
 function DiffBlock({ text }: { text: string }) {
   return (
@@ -569,113 +541,127 @@ function ApprovalTriageBody({
   onToggleDetails: () => void;
   onResolved: (item: ForYouItem, note: string) => void;
 }) {
-  const client = useStrutClient();
-  const qc = useQueryClient();
-  const key = ["assistant", "proposal", item.proposal.id];
-  const live = useQuery({
-    queryKey: key,
-    queryFn: () => client.run<Proposal>("proposal/get", { id: item.proposal.id }),
-    staleTime: 10_000,
-    retry: false,
+  const {
+    live,
+    p,
+    status,
+    card,
+    step,
+    title,
+    summary,
+    rationale,
+    others,
+    accept,
+    editable,
+    canEdit,
+    conceptTarget,
+    deciding,
+    note,
+    setNote,
+    editing,
+    setEditing,
+    decide,
+  } = useProposalState(item.proposal, {
+    isAdmin,
+    onDecided: (action) => onResolved(item, action === "accept" ? `Approved — ${title}` : `Rejected — ${title}`),
   });
-  const [deciding, setDeciding] = useState<"accept" | "reject" | null>(null);
-  const [err, setErr] = useState<string | null>(null);
 
-  const p = live.data;
-  const card = p?.card ?? item.proposal.card;
-  const title = card?.title ?? p?.title ?? item.title;
-  const summary = card?.summary ?? p?.summary ?? item.proposal.summary;
-  const rationale = p?.rationale ?? item.proposal.rationale;
-  const step = p?.step ?? item.proposal.step;
   const fields = card?.fields ?? [];
-  const accept = acceptLook(p?.approver ?? item.proposal.approver, p?.viewer ?? (isAdmin ? { decides: true, admin: true } : undefined));
-  const others = p?.viewer?.decides === false;
-  const conceptTarget = conceptProposalTarget(step, p?.input, { resultOutput: p?.result?.output, edits: p?.decision?.edits });
-
-  const decide = async (action: "accept" | "reject") => {
-    setDeciding(action);
-    setErr(null);
-    try {
-      const out = await client.run<Proposal>("proposal/decide", { id: item.proposal.id, action });
-      qc.setQueryData(key, out);
-      void qc.invalidateQueries({ queryKey: ["assistant", "proposals"] });
-      void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
-      if (step.startsWith("knowledge/") || step === "graph/create-triplet") {
-        void qc.invalidateQueries({ queryKey: ["strut", "concept-tree"] });
-      }
-      if (action === "accept" && out.status === "failed") {
-        setErr(out.result?.error ?? "Failed to apply proposal.");
-        return;
-      }
-      onResolved(item, action === "accept" ? `Approved — ${title}` : `Rejected — ${title}`);
-    } catch (e) {
-      setErr(errorText(e));
-    } finally {
-      setDeciding(null);
-    }
-  };
+  const showEdit = editing && canEdit;
 
   return (
     <>
       <TriageHead title={title} pill={accept === "admin" ? "Admin required" : "Approval"} urgent />
       {summary && <p className="mt-2 mb-4 text-[13.5px] leading-relaxed text-muted-foreground">{summary}</p>}
 
-      {(fields.length > 0 || conceptTarget || live.isPending) && (
-        <div className="jamie-triage-embed">
-          {conceptTarget && (
-            <div className="border-b border-border/60 p-3">
-              <ConceptTreePreview target={conceptTarget} status={p?.status ?? item.proposal.status} />
+      {showEdit ? (
+        <div className="jamie-triage-embed p-3.5">
+          <EditFieldsForm
+            fields={editable!}
+            busy={deciding !== null}
+            error={note}
+            onCancel={() => {
+              setEditing(false);
+              setNote(null);
+            }}
+            onSave={(edits) => void decide("accept", edits)}
+          />
+        </div>
+      ) : (
+        <>
+          {(fields.length > 0 || conceptTarget || live.isPending) && (
+            <div className="jamie-triage-embed">
+              {conceptTarget && (
+                <div className="border-b border-border/60 p-3">
+                  <ConceptTreePreview target={conceptTarget} status={status} />
+                </div>
+              )}
+              {fields.length > 0 ? (
+                <ProposalFields fields={fields} />
+              ) : live.isPending ? (
+                <div className="p-3.5 text-xs text-muted-foreground">Loading proposal details…</div>
+              ) : null}
             </div>
           )}
-          {fields.length > 0 ? (
-            <ProposalFields fields={fields} />
-          ) : live.isPending ? (
-            <div className="p-3.5 text-xs text-muted-foreground">Loading proposal details…</div>
-          ) : null}
-        </div>
-      )}
 
-      {others ? (
-        <p className="mt-4 flex items-center gap-1.5 text-xs text-muted-foreground">
-          <ShieldCheck className="size-3.5" />
-          {accept === "admin" ? ADMIN_MUST_APPROVE : waitingFor(p?.by?.actor)}
-        </p>
-      ) : (
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          {accept === "admin" ? (
-            <span className="inline-flex h-9 items-center gap-1.5 rounded-[9px] border border-border bg-muted/50 px-3 text-xs text-muted-foreground">
+          {others ? (
+            <p className="mt-4 flex items-center gap-1.5 text-xs text-muted-foreground">
               <ShieldCheck className="size-3.5" />
-              {ADMIN_MUST_APPROVE}
-            </span>
+              {accept === "admin" ? ADMIN_MUST_APPROVE : waitingFor(p?.by?.actor)}
+            </p>
           ) : (
-            <button
-              type="button"
-              disabled={deciding !== null}
-              onClick={() => void decide("accept")}
-              data-testid="triage-approve"
-              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] bg-foreground px-4 text-[13.5px] font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50"
-            >
-              {deciding === "accept" && <Loader2 className="size-3.5 animate-spin" />}
-              {card?.actions.accept ?? "Approve"}
-            </button>
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              {accept === "admin" ? (
+                <span className="inline-flex h-9 items-center gap-1.5 rounded-[9px] border border-border bg-muted/50 px-3 text-xs text-muted-foreground">
+                  <ShieldCheck className="size-3.5" />
+                  {ADMIN_MUST_APPROVE}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={deciding !== null}
+                  onClick={() => void decide("accept")}
+                  data-testid="triage-approve"
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] bg-foreground px-4 text-[13.5px] font-medium text-background transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {deciding === "accept" && <Loader2 className="size-3.5 animate-spin" />}
+                  {card?.actions.accept ?? "Approve"}
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deciding !== null}
+                onClick={() => void decide("reject")}
+                data-testid="triage-reject"
+                className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] border border-border px-4 text-[13.5px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+              >
+                {deciding === "reject" && <Loader2 className="size-3.5 animate-spin" />}
+                {card?.actions.reject ?? "Reject"}
+              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  disabled={deciding !== null}
+                  onClick={() => {
+                    setNote(null);
+                    setEditing(true);
+                  }}
+                  data-testid="triage-edit"
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] border border-border px-3.5 text-[13.5px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+                >
+                  <Pencil className="size-3.5" />
+                  Edit
+                </button>
+              )}
+            </div>
           )}
-          <button
-            type="button"
-            disabled={deciding !== null}
-            onClick={() => void decide("reject")}
-            data-testid="triage-reject"
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] border border-border px-4 text-[13.5px] font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
-          >
-            {deciding === "reject" && <Loader2 className="size-3.5 animate-spin" />}
-            {card?.actions.reject ?? "Reject"}
-          </button>
-        </div>
-      )}
 
-      {err && (
-        <div className="mt-3">
-          <Notice tone="error">{err}</Notice>
-        </div>
+          {note && (
+            <div className="mt-3">
+              <Notice tone="error">{note}</Notice>
+            </div>
+          )}
+        </>
       )}
 
       <DetailsSection open={detailsOpen} onToggle={onToggleDetails}>
@@ -701,133 +687,7 @@ function ApprovalTriageBody({
   );
 }
 
-// ── 3. Deliverable / Artifact triage body ───────────────────────────────────
-
-function DeliverablePreview({ item }: { item: ForYouDeliverable }) {
-  const d = item.deliverable;
-  const host = useHost();
-  const served = d.url ? servedFile(d.url) : null;
-  const jobId = d.job ?? (served && "job" in served ? served.job : undefined);
-  const foundRun = useJobRun(jobId, d.url);
-  const relPath =
-    d.kind === "walkthrough" && served && !served.rel.endsWith("walkthrough.json")
-      ? `${served.rel.replace(/\/+$/, "")}/walkthrough.json`
-      : (served?.rel ?? d.path);
-
-  // Published app deliverable
-  if (d.app?.name || d.kind === "app") {
-    return (
-      <div className="jamie-triage-embed flex items-center gap-3 p-4">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
-          <AppWindow className="size-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="truncate text-sm font-medium text-foreground">{d.title}</div>
-          <div className="truncate text-xs text-muted-foreground">{d.app?.name ?? "Published app"}</div>
-        </div>
-        {item.openHref && (
-          <button
-            type="button"
-            onClick={() => void host.openLink(item.openHref!)}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-medium text-foreground hover:bg-muted"
-          >
-            Open app
-          </button>
-        )}
-      </div>
-    );
-  }
-
-  // Requirements card or Captcha
-  if (d.kind === "prd" && jobId && relPath) {
-    return (
-      <div className="jamie-triage-embed p-3">
-        <RequirementsCard
-          artifact={{ id: d.id, kind: d.kind, title: d.title, ...(d.url ? { url: d.url } : {}) }}
-          job={jobId}
-          path={relPath}
-          {...(foundRun.data ? { run: foundRun.data } : {})}
-          conversation={item.session}
-        />
-      </div>
-    );
-  }
-  if (d.kind === "captcha" && jobId && relPath) {
-    return (
-      <div className="jamie-triage-embed p-3">
-        <CaptchaCard
-          title={d.title}
-          job={jobId}
-          path={relPath}
-          {...(foundRun.data ? { run: foundRun.data } : {})}
-          conversation={item.session}
-        />
-      </div>
-    );
-  }
-
-  // Served file preview inline through `strut/views` (`ArtifactView` / `SheetView`)
-  if (served && relPath) {
-    const run = foundRun.data;
-    const tabHref = deliverableTabHref(item.openHref, item.external);
-    return (
-      <div className="jamie-triage-embed" data-testid="triage-artifact-preview" data-visual-kind={item.visualKind}>
-        <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-muted/35 px-3 py-2 text-[11.5px] text-muted-foreground">
-          <span className="min-w-0 truncate">
-            {item.kindLabel}
-            <span className="mx-1.5 opacity-50">·</span>
-            <span className="font-mono text-[11px]">{relPath}</span>
-          </span>
-          <div className="flex shrink-0 items-center gap-2">
-            {item.openHref && (
-              <button
-                type="button"
-                onClick={() => void host.openLink(item.openHref!)}
-                className="text-[11.5px] font-medium text-muted-foreground hover:text-foreground hover:underline"
-              >
-                Open full
-              </button>
-            )}
-            {tabHref && (
-              <button
-                type="button"
-                onClick={() => void host.openLink(tabHref)}
-                title="Open in a new tab"
-                aria-label={`Open ${d.title} in a new tab`}
-                className="inline-flex items-center gap-1 text-[11.5px] font-medium text-muted-foreground hover:text-foreground hover:underline"
-              >
-                <ExternalLink className="size-3" />
-                New tab
-              </button>
-            )}
-          </div>
-        </div>
-        <div className={cn("p-3", (item.visualKind === "html" || item.visualKind === "document") && "max-h-[44vh] overflow-y-auto")}>
-          {!run ? (
-            foundRun.isPending ? (
-              <div className="py-6 text-center text-xs text-muted-foreground">Loading preview…</div>
-            ) : (
-              <Notice>Preview unavailable inline — open the full deliverable to view it.</Notice>
-            )
-          ) : item.visualKind === "walkthrough" ? (
-            <WalkthroughPlayer workflow={run.workflow} runId={run.runId} path={relPath} mode="compact" />
-          ) : item.visualKind === "table" ? (
-            <SheetView workflow={run.workflow} runId={run.runId} path={relPath} maxHeight="44vh" />
-          ) : (
-            <ArtifactView
-              workflow={run.workflow}
-              runId={run.runId}
-              path={relPath}
-              title={d.title}
-            />
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  return null;
-}
+// ── 3. Deliverable / Artifact triage body (uses generic ArtifactPreview) ────
 
 function DeliverableTriageBody({
   item,
@@ -845,6 +705,7 @@ function DeliverableTriageBody({
   onResolved: (item: ForYouItem, note: string) => void;
 }) {
   const host = useHost();
+  const uiBase = useUiBase();
   const client = useStrutClient();
   const qc = useQueryClient();
   const { sent: model } = useModelPick();
@@ -865,6 +726,21 @@ function DeliverableTriageBody({
     const frame = requestAnimationFrame(() => replyRef.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, [replyOpen]);
+
+  const d = item.deliverable;
+  const artifactRef: ArtifactRef = {
+    id: d.id,
+    kind: d.kind,
+    title: d.title,
+    ...(d.label ? { label: d.label } : {}),
+    ...(d.summary ? { summary: d.summary } : {}),
+    ...(d.url ? { url: d.url } : {}),
+    ...(d.app ? { app: d.app } : {}),
+    ...(d.peer ? { peer: d.peer } : {}),
+    ...(d.via ? { via: d.via } : {}),
+    ...(d.job ? { job: d.job } : {}),
+    ...(d.path ? { path: d.path } : {}),
+  };
 
   const markReviewed = async () => {
     setBusy("review");
@@ -908,17 +784,24 @@ function DeliverableTriageBody({
     }
   };
 
-  const tabHref = deliverableTabHref(item.openHref, item.external);
+  const shareUrl = artifactShareUrl(artifactRef, uiBase);
+  const tabHref = deliverableTabHref(item.openHref, item.external) ?? (d.url && /^https?:\/\//i.test(d.url) ? d.url : undefined);
+  const primaryLinkHref = item.openHref ?? tabHref;
 
   return (
     <>
       <TriageHead title={item.title} pill={item.kindLabel} />
-      {item.deliverable.summary && (
-        <p className="mt-2 mb-4 text-[13.5px] leading-relaxed text-muted-foreground">{item.deliverable.summary}</p>
+      {d.summary && (
+        <p className="mt-2 mb-4 text-[13.5px] leading-relaxed text-muted-foreground">{d.summary}</p>
       )}
-      {!item.deliverable.summary && <div className="mb-3" />}
+      {!d.summary && <div className="mb-3" />}
 
-      <DeliverablePreview item={item} />
+      <ArtifactPreview
+        artifact={artifactRef}
+        {...(item.job ? { job: item.job } : {})}
+        conversation={item.session}
+        compactWalkthrough
+      />
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <button
@@ -931,16 +814,21 @@ function DeliverableTriageBody({
           {busy === "review" ? <Loader2 className="size-3.5 animate-spin" /> : <Check className="size-3.5" />}
           Mark reviewed
         </button>
-        {item.openHref ? (
-          <button
-            type="button"
-            onClick={() => void host.openLink(item.openHref!)}
+        {primaryLinkHref ? (
+          <a
+            href={shareUrl ?? tabHref ?? primaryLinkHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              void host.openLink(primaryLinkHref);
+            }}
             data-testid="triage-open-full"
-            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] border border-border px-3.5 text-[13.5px] font-medium text-foreground transition-colors hover:bg-muted"
+            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-[9px] border border-border px-3.5 text-[13.5px] font-medium text-foreground no-underline transition-colors hover:bg-muted"
           >
             <ExternalLink className="size-3.5" />
-            Open full
-          </button>
+            {item.external ? "Open link" : "Open full"}
+          </a>
         ) : (
           <button
             type="button"
@@ -1002,10 +890,10 @@ function DeliverableTriageBody({
 
       <DetailsSection open={detailsOpen} onToggle={onToggleDetails}>
         <div className="space-y-1.5">
-          {item.deliverable.path && (
+          {d.path && (
             <div>
               <span className="font-medium text-foreground">File: </span>
-              <span className="font-mono text-[11px]">{item.deliverable.path}</span>
+              <span className="font-mono text-[11px]">{d.path}</span>
             </div>
           )}
           <div>
@@ -1014,13 +902,18 @@ function DeliverableTriageBody({
           </div>
           {tabHref && (
             <div>
-              <button
-                type="button"
-                onClick={() => void host.openLink(tabHref)}
+              <a
+                href={shareUrl ?? tabHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={(e) => {
+                  e.preventDefault();
+                  void host.openLink(tabHref);
+                }}
                 className="text-foreground underline underline-offset-2 hover:opacity-80"
               >
                 Open in a new tab
-              </button>
+              </a>
             </div>
           )}
         </div>

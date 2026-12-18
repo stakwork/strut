@@ -66,7 +66,7 @@ function Fields({ fields }: { fields: CardField[] }) {
 }
 
 /** Generic inline edit form for any proposal whose card declares `editable`. */
-function EditFieldsForm({
+export function EditFieldsForm({
   fields,
   busy,
   error,
@@ -126,38 +126,41 @@ function EditFieldsForm({
   );
 }
 
-export function ProposalCard({ brief }: { brief: ProposalBrief }) {
+/** Shared live proposal query + decision state: used by both `ProposalCard`
+ *  in threads and `ForYouTriagePanel` on New chat so both surfaces share the
+ *  same `proposal/get`, `acceptLook`, inline edit support, and `proposal/decide`. */
+export function useProposalState(
+  brief: ProposalBrief,
+  opts?: { readOnly?: boolean; isAdmin?: boolean; onDecided?: (action: "accept" | "reject", out: Proposal) => void },
+) {
   const client = useStrutClient();
   const qc = useQueryClient();
-  const readOnly = useReadOnly();
-  const key = ["assistant", "proposal", brief.id];
-  const live = useQuery({ queryKey: key, queryFn: () => client.run<Proposal>("proposal/get", { id: brief.id }), staleTime: 10_000, refetchInterval: (q) => (q.state.data?.status === "accepted" ? 2_000 : false) });
+  const key = ["assistant", "proposal", brief.id] as const;
+  const live = useQuery({
+    queryKey: key,
+    queryFn: () => client.run<Proposal>("proposal/get", { id: brief.id }),
+    staleTime: 10_000,
+    refetchInterval: (q) => (q.state.data?.status === "accepted" ? 2_000 : false),
+  });
   const [deciding, setDeciding] = useState<"accept" | "reject" | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
-  const [open, setOpen] = useState(false);
+
   const p = live.data;
   const status: ProposalStatus = p?.status ?? brief.status;
   const card = p?.card ?? brief.card;
-  // Replaced by a newer card while it waited (the turn's brief may predate it).
   const replaced = !!(p?.replacedBy ?? brief.replacedBy);
-  // In place: the title, the summary, the dangers. The rest, and why the
-  // model asked, is behind Details. A summary longer than its two lines opens
-  // whole there too.
+  const step = p?.step ?? brief.step;
+  const title = card?.title ?? p?.title ?? brief.title;
   const summary = card?.summary ?? brief.summary;
   const rationale = p?.rationale ?? brief.rationale;
-  const dangers = card?.fields.filter((f) => f.danger) ?? [];
-  const details: CardField[] = [...(card?.fields.filter((f) => !f.danger) ?? []), ...(rationale ? [{ label: "Why", value: rationale }] : [])];
-  const hasDetails = details.length > 0 || (summary?.length ?? 0) > SUMMARY_CLAMP;
-  // Someone else's card (a shared conversation): not this viewer's to decide.
+  const readOnly = !!opts?.readOnly;
   const others = p?.viewer?.decides === false;
   const canDecide = !readOnly && !others && (status === "pending" || status === "failed");
-  const accept = acceptLook(p?.approver ?? brief.approver, p?.viewer);
+  const accept = acceptLook(p?.approver ?? brief.approver, p?.viewer ?? (opts?.isAdmin ? { admin: true } : undefined));
   const editable = card?.editable;
   const canEdit = canDecide && accept === "accept" && !!editable?.length;
-  const edited = status === "applied" && !!(p?.decision?.edits || p?.decision?.input);
-  const look =
-    status === "pending" && (readOnly || (others && accept !== "admin")) ? WAITING : status === "pending" && accept === "admin" ? WAITING_ON_ADMIN : (STATUS[status] ?? STATUS.pending);
+  const conceptTarget = conceptProposalTarget(step, p?.input, { resultOutput: p?.result?.output, edits: p?.decision?.edits });
 
   const decide = async (action: "accept" | "reject", edits?: Record<string, string>) => {
     setDeciding(action);
@@ -165,12 +168,19 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
     try {
       const out = await client.run<Proposal>("proposal/decide", { id: brief.id, action, ...(edits ? { edits } : {}) });
       qc.setQueryData(key, out);
+      void qc.invalidateQueries({ queryKey: ["assistant", "proposals"] });
+      void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
       if (out.status === "applied") {
         setEditing(false);
-        if ((p?.step ?? brief.step).startsWith("knowledge/") || p?.step === "graph/create-triplet") {
+        if (step.startsWith("knowledge/") || step === "graph/create-triplet") {
           void qc.invalidateQueries({ queryKey: ["strut", "concept-tree"] });
         }
-      } else if (edits && out.status === "failed") setNote(out.result?.error ?? "Failed to apply proposal.");
+      } else if (action === "accept" && out.status === "failed") {
+        setNote(out.result?.error ?? "Failed to apply proposal.");
+      }
+      if (!(action === "accept" && out.status === "failed")) {
+        opts?.onDecided?.(action, out);
+      }
     } catch (err) {
       setNote(errorText(err));
       void qc.invalidateQueries({ queryKey: key });
@@ -179,8 +189,68 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
     }
   };
 
+  return {
+    live,
+    p,
+    status,
+    card,
+    replaced,
+    step,
+    title,
+    summary,
+    rationale,
+    others,
+    canDecide,
+    accept,
+    editable,
+    canEdit,
+    conceptTarget,
+    deciding,
+    note,
+    setNote,
+    editing,
+    setEditing,
+    decide,
+  };
+}
+
+export function ProposalCard({ brief }: { brief: ProposalBrief }) {
+  const readOnly = useReadOnly();
+  const [open, setOpen] = useState(false);
+  const {
+    p,
+    status,
+    card,
+    replaced,
+    step,
+    title,
+    summary,
+    rationale,
+    others,
+    canDecide,
+    accept,
+    editable,
+    canEdit,
+    conceptTarget,
+    deciding,
+    note,
+    setNote,
+    editing,
+    setEditing,
+    decide,
+  } = useProposalState(brief, { readOnly });
+
+  // In place: the title, the summary, the dangers. The rest, and why the
+  // model asked, is behind Details. A summary longer than its two lines opens
+  // whole there too.
+  const dangers = card?.fields.filter((f) => f.danger) ?? [];
+  const details: CardField[] = [...(card?.fields.filter((f) => !f.danger) ?? []), ...(rationale ? [{ label: "Why", value: rationale }] : [])];
+  const hasDetails = details.length > 0 || (summary?.length ?? 0) > SUMMARY_CLAMP;
+  const edited = status === "applied" && !!(p?.decision?.edits || p?.decision?.input);
+  const look =
+    status === "pending" && (readOnly || (others && accept !== "admin")) ? WAITING : status === "pending" && accept === "admin" ? WAITING_ON_ADMIN : (STATUS[status] ?? STATUS.pending);
+
   if (replaced) return null;
-  const conceptTarget = conceptProposalTarget(p?.step ?? brief.step, p?.input, { resultOutput: p?.result?.output, edits: p?.decision?.edits });
   const showEdit = editing && canEdit;
   const reason = p?.decision?.reason && status === "rejected" ? p.decision.reason : undefined;
   const outcome = status === "applied" ? p?.result?.outcome : undefined;
@@ -192,20 +262,20 @@ export function ProposalCard({ brief }: { brief: ProposalBrief }) {
       data-status={status}
     >
       <div className="flex items-start gap-2 px-3 py-2.5">
-        {(p?.step ?? brief.step).startsWith("knowledge/") ? (
+        {step.startsWith("knowledge/") ? (
           <ConceptNodeIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
         ) : (
           <Lightbulb className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
         )}
         <div className="min-w-0 flex-1 space-y-1">
           <div className="flex items-center gap-1.5 text-[10px] uppercase tracking-wide text-muted-foreground">
-            <span className="font-medium">{stepLabel(p?.step ?? brief.step)}</span>
+            <span className="font-medium">{stepLabel(step)}</span>
             <span className="ml-auto flex items-center gap-1 normal-case tracking-normal">
               {edited && <Pill tone="running">Edited</Pill>}
               <Pill tone={look.tone} spin={status === "accepted"}>{look.label}</Pill>
             </span>
           </div>
-          <div className={cn("break-words text-sm font-medium", status === "rejected" && "line-through decoration-1")}>{card?.title ?? p?.title ?? brief.title}</div>
+          <div className={cn("break-words text-sm font-medium", status === "rejected" && "line-through decoration-1")}>{title}</div>
           {showEdit ? (
             <EditFieldsForm
               fields={editable!}

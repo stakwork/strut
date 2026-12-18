@@ -11,7 +11,7 @@ import { useRef, useState, type ComponentType } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, Check, ChevronDown, ChevronRight, Download, ExternalLink, FileCode, FileText, Film, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Share2, Table2, TriangleAlert, Video } from "lucide-react";
 import { artifactKind, useHost, useStrutClient, useUiBase } from "@strut/kit";
-import { ArtifactView, ConceptNodeIcon, DocumentView, SheetView } from "strut/views";
+import { ArtifactView, ConceptNodeIcon, DocumentView, SheetView, WalkthroughPlayer } from "strut/views";
 import { cn } from "@/lib/utils";
 import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord, downloadableFile, placeArtifact, servedFile, type ArtifactPlace, type FileRun } from "../lib/artifacts";
 import type { ArtifactRef, JobView } from "../lib/types";
@@ -252,7 +252,7 @@ function iconOf(artifact: ArtifactRef, place: ArtifactPlace): ArtifactIcon {
   }
 }
 
-function Inline({ place, url, title }: { place: ArtifactPlace; url?: string; title?: string }) {
+function Inline({ place, url, title, compactWalkthrough = false }: { place: ArtifactPlace; url?: string; title?: string; compactWalkthrough?: boolean }) {
   const needsRun = place.show === "file" && !place.run;
   const found = useJobRun(needsRun ? place.job : undefined, url);
   if (place.show === "content") return <DocumentView text={place.text} kind={place.kind} className="max-h-[60vh] overflow-auto text-sm" />;
@@ -262,5 +262,243 @@ function Inline({ place, url, title }: { place: ArtifactPlace; url?: string; tit
   const run = place.run ?? found.data;
   if (!run) return found.isPending ? <p className="text-xs text-muted-foreground">Reading…</p> : <Notice>This file's job is not on file here.</Notice>;
   if (place.kind === "table") return <SheetView workflow={run.workflow} runId={run.runId} path={place.path} maxHeight="60vh" />;
+  if (place.kind === "walkthrough" && compactWalkthrough) return <WalkthroughPlayer workflow={run.workflow} runId={run.runId} path={place.path} mode="compact" />;
   return <ArtifactView workflow={run.workflow} runId={run.runId} path={place.path} title={title} className="max-h-[70vh] overflow-auto" />;
+}
+
+const EMPTY_RUNS: TurnRuns = { byJob: new Map(), byRun: new Map() };
+
+/**
+ * Generic inline preview for ANY artifact (served file — HTML, image,
+ * walkthrough, video, audio, markdown, table, PDF, code, diff, JSON — Google
+ * Sheet, published app, peer artifact, external URL, Requirements card,
+ * Captcha, or Claims). Reuses `placeArtifact`, `useJobRun`, and `strut/views`,
+ * and always attaches a direct link (open beside / open in new tab + copy
+ * link + download when applicable) whenever the artifact has an address.
+ */
+export function ArtifactPreview({
+  artifact,
+  runs = EMPTY_RUNS,
+  job,
+  conversation,
+  compactWalkthrough = true,
+  className,
+}: {
+  artifact: ArtifactRef;
+  runs?: TurnRuns;
+  job?: string;
+  conversation?: string;
+  compactWalkthrough?: boolean;
+  className?: string;
+}) {
+  const host = useHost();
+  const uiBase = useUiBase();
+  const place = placeArtifact(artifact, runs);
+  const served = artifact.url ? servedFile(artifact.url) : null;
+  const jobId = job ?? artifact.job ?? (served && "job" in served ? served.job : undefined);
+  const foundRun = useJobRun(served ? jobId : undefined, artifact.url);
+  const relPath =
+    served && artifact.kind === "walkthrough" && !served.rel.endsWith("walkthrough.json")
+      ? `${served.rel.replace(/\/+$/, "")}/walkthrough.json`
+      : served?.rel;
+  const run = (served && ("job" in served ? runs.byJob.get(served.job) : runs.byRun.get(served.runId))) ?? foundRun.data;
+  const Icon = iconOf(artifact, place);
+  const word = wordOf(artifact, place);
+  const shareUrl = artifactShareUrl(artifact, uiBase);
+  const downloadPath = downloadableFile(artifact);
+
+  // Direct link for every artifact that has an address:
+  // - `besideHref`: opens in strut's side viewer (served file, app, peer file)
+  // - `tabHref`: opens in a new browser tab (`open=tab` for strut links, direct URL for external links)
+  const besideHref =
+    place.show === "link" && !place.external
+      ? place.href
+      : served
+        ? artifactLink(artifact.url!.split(/[?#]/, 1)[0]!, artifact.title)
+        : undefined;
+  const tabHref =
+    place.show === "link" && place.external
+      ? place.href
+      : artifact.url && /^https?:\/\//i.test(artifact.url)
+        ? artifact.url
+        : besideHref
+          ? `${besideHref}${besideHref.includes("?") ? "&" : "?"}open=tab`
+          : undefined;
+  const linkHrefAttr = shareUrl ?? (tabHref && /^https?:\/\//i.test(tabHref) ? tabHref : tabHref);
+
+  const fileKind = relPath ? (artifact.kind && artifact.kind !== "url" ? artifact.kind : artifactKind(relPath)) : undefined;
+  const isScrollableDoc =
+    place.show === "content" ||
+    (!!served && (fileKind === "html" || fileKind === "markdown" || fileKind === "text" || fileKind === "code" || fileKind === "diff" || fileKind === "json" || fileKind === "log"));
+  const subLabel = relPath ?? (place.show === "link" ? place.what : undefined);
+
+  const headerBar = (besideHref || tabHref || shareUrl || downloadPath || subLabel) && (
+    <div className="flex items-center justify-between gap-2 border-b border-border/60 bg-muted/35 px-3 py-2 text-[11.5px] text-muted-foreground">
+      <span className="flex min-w-0 items-center gap-1.5">
+        <Icon className="size-3.5 shrink-0" />
+        <span className="truncate font-medium text-foreground/85">{word ? `${word[0]!.toUpperCase()}${word.slice(1)}` : "Artifact"}</span>
+        {subLabel && (
+          <>
+            <span className="opacity-50">·</span>
+            <span className="truncate font-mono text-[11px]">{subLabel}</span>
+          </>
+        )}
+      </span>
+      <div className="flex shrink-0 items-center gap-2">
+        {besideHref && (
+          <button
+            type="button"
+            onClick={() => void host.openLink(besideHref)}
+            data-testid="artifact-preview-open-full"
+            className="text-[11.5px] font-medium text-muted-foreground hover:text-foreground hover:underline"
+          >
+            Open full
+          </button>
+        )}
+        {tabHref && (
+          <a
+            href={linkHrefAttr}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => {
+              e.preventDefault();
+              void host.openLink(tabHref);
+            }}
+            title={`Open ${artifact.title} in a new tab`}
+            aria-label={`Open ${artifact.title} in a new tab`}
+            data-testid="artifact-preview-link"
+            className="inline-flex items-center gap-1 text-[11.5px] font-medium text-muted-foreground no-underline hover:text-foreground hover:underline"
+          >
+            <ExternalLink className="size-3" />
+            New tab
+          </a>
+        )}
+        {shareUrl && (
+          <ShareArtifactButton
+            url={shareUrl}
+            title={artifact.title}
+            className="inline-flex items-center text-muted-foreground hover:text-foreground"
+            iconClassName="size-3"
+          />
+        )}
+        {downloadPath && (
+          <button
+            type="button"
+            onClick={() => void host.openLink(artifactDownloadLink(downloadPath))}
+            title={`Download ${artifact.title}`}
+            aria-label={`Download ${artifact.title}`}
+            data-testid="artifact-preview-download"
+            className="inline-flex items-center text-muted-foreground hover:text-foreground"
+          >
+            <Download className="size-3" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
+  // Specialized interactive artifacts (Requirements card, Captcha)
+  if (place.show === "prd") {
+    return (
+      <div className={cn("jamie-triage-embed", className)} data-testid="triage-artifact-preview" data-kind={artifact.kind}>
+        {headerBar}
+        <div className="p-3">
+          <RequirementsCard artifact={artifact} job={place.job} path={place.path} {...(place.run ? { run: place.run } : {})} {...(conversation ? { conversation } : {})} />
+        </div>
+      </div>
+    );
+  }
+  if (place.show === "captcha") {
+    return (
+      <div className={cn("jamie-triage-embed", className)} data-testid="triage-artifact-preview" data-kind={artifact.kind}>
+        {headerBar}
+        <div className="p-3">
+          <CaptchaCard title={artifact.title} job={place.job} path={place.path} {...(place.run ? { run: place.run } : {})} {...(conversation ? { conversation } : {})} />
+        </div>
+      </div>
+    );
+  }
+
+  // Inline content, Google Sheet, or Claims
+  if (place.show === "content" || place.show === "sheet" || place.show === "claims") {
+    return (
+      <div className={cn("jamie-triage-embed", className)} data-testid="triage-artifact-preview" data-kind={artifact.kind}>
+        {headerBar}
+        <div className={cn("p-3", isScrollableDoc && "max-h-[44vh] overflow-y-auto")}>
+          <Inline place={place} url={artifact.url} title={artifact.title} compactWalkthrough={compactWalkthrough} />
+        </div>
+      </div>
+    );
+  }
+
+  // Any served file (HTML, image, walkthrough, video, audio, markdown, table, PDF, code, diff, JSON, text)
+  if (served && relPath) {
+    const isTable = fileKind === "table" || /\.(csv|tsv)$/i.test(relPath);
+    const isWalkthrough = fileKind === "walkthrough" || artifactKind(relPath) === "walkthrough";
+    return (
+      <div className={cn("jamie-triage-embed", className)} data-testid="triage-artifact-preview" data-kind={fileKind ?? artifact.kind}>
+        {headerBar}
+        <div className={cn("p-3", isScrollableDoc && "max-h-[44vh] overflow-y-auto")}>
+          {!run ? (
+            foundRun.isPending ? (
+              <div className="py-6 text-center text-xs text-muted-foreground">Loading preview…</div>
+            ) : (
+              <Notice>Preview unavailable inline — open the link above to view it.</Notice>
+            )
+          ) : isWalkthrough ? (
+            <WalkthroughPlayer workflow={run.workflow} runId={run.runId} path={relPath} mode={compactWalkthrough ? "compact" : "full"} />
+          ) : isTable ? (
+            <SheetView workflow={run.workflow} runId={run.runId} path={relPath} maxHeight="44vh" />
+          ) : (
+            <ArtifactView workflow={run.workflow} runId={run.runId} path={relPath} title={artifact.title} />
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Published app, peer file, or external URL — clean link box with direct address
+  if (place.show === "link") {
+    return (
+      <div className={cn("jamie-triage-embed", className)} data-testid="triage-artifact-preview" data-kind={artifact.kind}>
+        {headerBar}
+        <div className="flex items-center gap-3 p-3.5">
+          <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-sky-500/12 text-sky-600 dark:text-sky-400">
+            <Icon className="size-4" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-medium text-foreground">{artifact.title}</div>
+            <div className="truncate text-xs text-muted-foreground">
+              {artifact.app?.name ?? (place.external ? place.href : place.what)}
+            </div>
+          </div>
+          {(besideHref || tabHref) && (
+            <a
+              href={linkHrefAttr}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => {
+                e.preventDefault();
+                void host.openLink((besideHref ?? tabHref)!);
+              }}
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-border px-3 text-xs font-medium text-foreground no-underline hover:bg-muted"
+            >
+              <ExternalLink className="size-3" />
+              {artifact.app?.name ? "Open app" : "Open"}
+            </a>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className={cn("jamie-triage-embed p-3.5", className)} data-testid="triage-artifact-preview" data-kind={artifact.kind}>
+      {place.show === "file" ? (
+        <Inline place={place} url={artifact.url} title={artifact.title} compactWalkthrough={compactWalkthrough} />
+      ) : (
+        <Notice>{place.text}</Notice>
+      )}
+    </div>
+  );
 }

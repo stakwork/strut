@@ -12,7 +12,7 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { ChevronDown, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, GitMerge, GitPullRequest, RefreshCw, Wrench } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
-import { canFix, canMerge, checksLine, mergeBlock, fixPrompt, prIconColor, prKey, prLive, prPill, prRefetchInterval, type PrRef, type PrStatus } from "../lib/pr";
+import { canFix, canMerge, checksLine, fixLabel, fixPrompt, mergeBlock, prIconColor, prKey, prLive, prPill, prRefetchInterval, type PrRef, type PrStatus } from "../lib/pr";
 import { modelParams, sendRefusal } from "../lib/chat";
 import { jobViewQuery, useModelPick } from "../hooks";
 import type { ConversationPr, JobView } from "../lib/types";
@@ -81,30 +81,50 @@ const CHECK_ICON = {
   skipped: <CircleMinus className="size-3.5 shrink-0 text-muted-foreground" />,
 };
 
-export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; title?: string; job?: string; conversation?: string }) {
-  const host = useHost();
+/** Shared Merge + Fix mutations for a pull request: used by both
+ *  `PullRequestCard` in threads and `ForYouTriagePanel` on New chat so both
+ *  surfaces follow the exact same merge/fix decision and invocation rules. */
+export function usePullRequestActions({
+  pr,
+  status,
+  job,
+  conversation,
+  onMerged,
+  onFixed,
+}: {
+  pr: PrRef;
+  status: PrStatus | undefined;
+  job?: string;
+  conversation?: string;
+  onMerged?: () => void;
+  onFixed?: () => void;
+}) {
   const client = useStrutClient();
-  const { sent: model } = useModelPick();
   const qc = useQueryClient();
-  const status = usePullRequest(pr);
-  const s = status.data;
-  const [described, setDescribed] = useState(false);
+  const { sent: model } = useModelPick();
   const [fixSent, setFixSent] = useState(false);
+
   const jobView = useQuery({
     ...jobViewQuery(client, job ?? ""),
     enabled: !!job,
     staleTime: 10_000,
   });
+
   const merge = useMutation({
-    mutationFn: () => client.run("git/merge-pull-request", { url: pr.url, ...(s?.headSha ? { sha: s.headSha } : {}) }),
+    mutationFn: () => client.run("git/merge-pull-request", { url: pr.url, ...(status?.headSha ? { sha: status.headSha } : {}) }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
+      onMerged?.();
+    },
     onSettled: () => qc.invalidateQueries({ queryKey: prQueryKey(pr) }),
   });
+
   const fix = useMutation({
     mutationFn: () =>
       client.run("run/launch", {
         workflow: jobView.data?.workflow ?? "job",
         job,
-        input: { prompt: fixPrompt(s!) },
+        input: { prompt: fixPrompt(status!) },
         // On the viewer's model, as their message would be.
         ...modelParams(model),
         // Its end wakes this conversation (plans/jamie-app.md §2.2).
@@ -112,10 +132,21 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
       }),
     onSuccess: () => {
       setFixSent(true);
-      // Its job's card shows the turn the fix started.
       if (job) void qc.invalidateQueries({ queryKey: jobViewQuery(client, job).queryKey });
+      void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
+      onFixed?.();
     },
   });
+
+  return { merge, fix, fixSent };
+}
+
+export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; title?: string; job?: string; conversation?: string }) {
+  const host = useHost();
+  const status = usePullRequest(pr);
+  const s = status.data;
+  const [described, setDescribed] = useState(false);
+  const { merge, fix, fixSent } = usePullRequestActions({ pr, status: s, ...(job ? { job } : {}), ...(conversation ? { conversation } : {}) });
   const pill = prPill(s?.state);
   const line = s ? checksLine(s.counts) : "";
 
@@ -220,10 +251,10 @@ export function PullRequestCard({ pr, title, job, conversation }: { pr: PrRef; t
               title="Ask the job to fix it"
             >
               <Wrench className="size-3.5" />
-              {fixSent ? "Asked the job to fix it" : fix.isPending ? "Asking…" : "Fix"}
+              {fixSent ? "Asked the job to fix it" : fix.isPending ? "Asking…" : fixLabel(s)}
             </button>
           )}
-                  </div>
+        </div>
       )}
       {merge.isError && <div className="border-t px-3 py-2"><Notice tone="error">{said(merge.error)}</Notice></div>}
       {fix.isError && (
