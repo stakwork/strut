@@ -3,7 +3,7 @@
 // Send — Stop while a turn runs. Enter sends; Shift+Enter is a new line. Its
 // text is each chat's own draft, kept until it is sent (`useDraft`); files
 // are not kept. A chat opened puts the focus in it, except on a touch screen.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Check, ChevronDown, FileText, Loader2, Lock, Paperclip, Square, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -189,11 +189,10 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
     setSlash(null);
   }, [draft]);
 
-  useEffect(() => {
-    if (!focusKey || touchScreen()) return;
-    const frame = requestAnimationFrame(() => focusEnd(area.current));
-    return () => cancelAnimationFrame(frame);
-  }, [focusKey]);
+  useLayoutEffect(() => {
+    if (!focusKey || disabled || touchScreen()) return;
+    focusEnd(area.current);
+  }, [focusKey, disabled]);
 
   const appliedRestore = useRef<string | null>(null);
   useEffect(() => {

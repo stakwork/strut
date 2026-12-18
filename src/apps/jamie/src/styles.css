@@ -20,16 +20,18 @@
   --jamie-composer-dock-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
-/* Header fades border & title cleanly when entering a thread from New chat */
-.jamie-header {
-  transition: border-color 260ms ease;
-}
+/* Header fades border & title cleanly ONLY during the first-send glide from New chat */
 .jamie-shell[data-mode="empty"] .jamie-header {
   border-bottom-color: transparent;
+}
+.jamie-shell[data-send-glide="true"] .jamie-header {
+  transition: border-color 260ms ease;
 }
 .jamie-header-content {
   opacity: 1;
   transform: translate3d(0, 0, 0);
+}
+.jamie-shell[data-send-glide="true"] .jamie-header-content {
   transition:
     opacity 240ms ease 90ms,
     transform 280ms var(--jamie-ease) 90ms;
@@ -38,30 +40,33 @@
   opacity: 0;
   transform: translate3d(0, -4px, 0);
   pointer-events: none;
-  transition: none;
 }
 
-/* Empty body smoothly shifts vertical breathing room as "For you" collapses into Centered */
+/* Empty body shifts vertical breathing room smoothly ONLY when "For you" collapses into Centered */
 .jamie-empty-stage {
   padding-top: 12px;
   padding-bottom: 11vh;
-  transition: padding-top 420ms var(--jamie-ease), padding-bottom 420ms var(--jamie-ease);
 }
 .jamie-empty-stage[data-has-inbox="true"] {
   padding-top: 20px;
   padding-bottom: 6vh;
 }
+.jamie-empty-stage[data-inbox-collapsing="true"] {
+  transition: padding-top 420ms var(--jamie-ease), padding-bottom 420ms var(--jamie-ease);
+}
 
-/* Elevated, calm composer surface (no loud focus ring on load) */
+/* Elevated, calm composer surface (no loud focus ring on load; morphs ONLY during first-send glide) */
 .jamie-composer {
   border-radius: 14px;
   border: 1px solid var(--border);
   background: var(--background);
   box-shadow: var(--jamie-composer-dock-shadow);
+}
+.jamie-shell[data-send-glide="true"] .jamie-composer {
   transition:
-    border-color 160ms ease,
-    box-shadow 180ms ease,
-    background-color 180ms ease,
+    border-color 220ms ease,
+    box-shadow 260ms ease,
+    background-color 220ms ease,
     border-radius 420ms var(--jamie-ease);
 }
 .jamie-composer[data-variant="centered"] {
@@ -82,7 +87,7 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 25%, transparent);
 }
 
-.jamie-composer-textarea {
+.jamie-shell[data-send-glide="true"] .jamie-composer-textarea {
   transition:
     min-height 360ms var(--jamie-ease),
     padding 360ms var(--jamie-ease),
@@ -102,9 +107,11 @@
   margin-right: auto;
   padding: 0 16px;
   flex-shrink: 0;
-  will-change: transform, max-width;
   position: relative;
   z-index: 20;
+}
+.jamie-shell[data-send-glide="true"] .jamie-composer-dock {
+  will-change: transform, max-width;
 }
 .jamie-shell[data-mode="thread"] .jamie-composer-dock {
   max-width: 800px;

@@ -123,7 +123,8 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
   const stoppedByUser = useRef<string | null>(null);
   const [restore, setRestore] = useState<{ id: string; text: string; force?: boolean } | null>(null);
   const [optimisticFirst, setOptimisticFirst] = useState<{ session: string; prompt: string; title: string } | null>(null);
-  const [inboxVisible, setInboxVisible] = useState(false);
+  const [sendGlide, setSendGlide] = useState(false);
+  const [inboxState, setInboxState] = useState<{ visible: boolean; collapsing: boolean }>({ visible: false, collapsing: false });
   const paneRef = useRef<HTMLDivElement>(null);
   const emptyTopRef = useRef<HTMLDivElement>(null);
   const emptyBottomRef = useRef<HTMLDivElement>(null);
@@ -301,13 +302,14 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     if (turns.length > 0 && optimisticFirst) setOptimisticFirst(null);
   }, [turns.length, optimisticFirst]);
 
-  // FLIP glide on the single persistent composer when leaving empty New chat.
+  // FLIP glide on the single persistent composer ONLY when leaving empty New chat on first send.
   useLayoutEffect(() => {
     if (isEmptyMode) {
       if (flipTimer.current) {
         clearTimeout(flipTimer.current);
         flipTimer.current = null;
       }
+      setSendGlide(false);
       const dock = dockRef.current;
       if (dock) {
         dock.style.transition = "";
@@ -316,11 +318,15 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
       }
       return;
     }
+    setInboxState((cur) => (cur.collapsing ? { ...cur, collapsing: false } : cur));
     const first = pendingFlip.current;
     const dock = dockRef.current;
     if (!first || !dock) return;
     pendingFlip.current = null;
-    if (prefersReducedMotion()) return;
+    if (prefersReducedMotion()) {
+      setSendGlide(false);
+      return;
+    }
     const last = dock.getBoundingClientRect();
     const dy = first.top - last.top;
     dock.style.transition = "none";
@@ -337,6 +343,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
       dock.style.transition = "";
       dock.style.transform = "";
       dock.style.maxWidth = "";
+      setSendGlide(false);
       flipTimer.current = null;
     }, 500);
     return () => cancelAnimationFrame(frame);
@@ -359,7 +366,10 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     const isFirstFromEmpty = draft && isEmptyMode;
     if (isFirstFromEmpty) {
       const rect = dockRef.current?.getBoundingClientRect();
-      if (rect) pendingFlip.current = { top: rect.top, width: rect.width };
+      if (rect && !prefersReducedMotion()) {
+        pendingFlip.current = { top: rect.top, width: rect.width };
+        setSendGlide(true);
+      }
       spawnExitGhost(emptyTopRef.current, paneRef.current, "fade-up");
       spawnExitGhost(emptyBottomRef.current, paneRef.current, "fade-down");
       setOptimisticFirst({ session, prompt: promptText, title: promptText.slice(0, 80) || "New conversation" });
@@ -382,6 +392,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     } catch (err) {
       if (isFirstFromEmpty) {
         pendingFlip.current = null;
+        setSendGlide(false);
         setOptimisticFirst(null);
       }
       setRefusal(sendRefusal(errorText(err)));
@@ -423,7 +434,12 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     if (row) onOpen(row.id);
   };
   return (
-    <div ref={paneRef} className="jamie-shell relative flex h-full min-h-0 flex-col overflow-hidden" data-mode={isEmptyMode ? "empty" : "thread"}>
+    <div
+      ref={paneRef}
+      className="jamie-shell relative flex h-full min-h-0 flex-col overflow-hidden"
+      data-mode={isEmptyMode ? "empty" : "thread"}
+      data-send-glide={sendGlide ? "true" : undefined}
+    >
       <header className="jamie-header flex h-11 shrink-0 items-center gap-2 border-b px-3">
         {onShowList && (
           <IconButton label="Show chats" onClick={onShowList}>
@@ -489,7 +505,8 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
             isEmptyMode && "jamie-empty-stage items-center overflow-y-auto overscroll-contain",
             panelExpanded && panel === "trace" && !panelNarrow && "hidden",
           )}
-          data-has-inbox={isEmptyMode && inboxVisible ? "true" : undefined}
+          data-has-inbox={isEmptyMode && inboxState.visible ? "true" : undefined}
+          data-inbox-collapsing={isEmptyMode && inboxState.collapsing ? "true" : undefined}
         >
           <div
             ref={emptyTopRef}
@@ -625,7 +642,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
                 conversations={conversations}
                 isAdmin={isAdmin}
                 onOpenChat={onOpen}
-                onHasVisibleChange={setInboxVisible}
+                onStateChange={setInboxState}
               />
             )}
           </div>

@@ -3,7 +3,7 @@
 // deliverables, open pull requests, and paused questions — never recent chats.
 // Every action (confirm, row height collapse, reply expand, and final section
 // collapse into the quiet Centered layout) transitions smoothly with no jumps.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, ExternalLink, Eye, GitPullRequest, HelpCircle, Loader2, ShieldCheck } from "lucide-react";
 import { useHost, useStrutClient } from "@strut/kit";
@@ -35,13 +35,14 @@ export interface ForYouInboxProps {
   conversations: readonly ConversationListItem[];
   isAdmin: boolean;
   onOpenChat: (id: string, job?: string) => void;
-  /** Fires immediately when the inbox enters/leaves its visible state (including
-   *  when the final collapse begins) so the surrounding centered stage glides
-   *  its vertical padding in lockstep. */
-  onHasVisibleChange?: (hasVisible: boolean) => void;
+  /** Synchronously reports whether the inbox is visible and whether its final
+   *  collapse into Centered is running, so the surrounding stage updates
+   *  without a first-load or chat-to-New-chat animation and glides padding
+   *  only while collapsing. */
+  onStateChange?: (state: { visible: boolean; collapsing: boolean }) => void;
 }
 
-export function ForYouInbox({ conversations, isAdmin, onOpenChat, onHasVisibleChange }: ForYouInboxProps) {
+export function ForYouInbox({ conversations, isAdmin, onOpenChat, onStateChange }: ForYouInboxProps) {
   const host = useHost();
   const client = useStrutClient();
   const qc = useQueryClient();
@@ -109,13 +110,16 @@ export function ForYouInbox({ conversations, isAdmin, onOpenChat, onHasVisibleCh
   const sectionCollapsing = allRows.length > 0 && allRows.every((r) => r.settled?.phase === "exiting");
   const hasVisible = allRows.length > 0 && !sectionCollapsing;
 
-  const prevHasVisible = useRef<boolean | null>(null);
-  useEffect(() => {
-    if (prevHasVisible.current !== hasVisible) {
-      prevHasVisible.current = hasVisible;
-      onHasVisibleChange?.(hasVisible);
+  const prevState = useRef<{ visible: boolean; collapsing: boolean } | null>(null);
+  useLayoutEffect(() => {
+    if (
+      prevState.current?.visible !== hasVisible ||
+      prevState.current?.collapsing !== sectionCollapsing
+    ) {
+      prevState.current = { visible: hasVisible, collapsing: sectionCollapsing };
+      onStateChange?.({ visible: hasVisible, collapsing: sectionCollapsing });
     }
-  }, [hasVisible, onHasVisibleChange]);
+  }, [hasVisible, sectionCollapsing, onStateChange]);
 
   const rowsRef = useRef(allRows);
   rowsRef.current = allRows;
