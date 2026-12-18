@@ -212,7 +212,7 @@ export default function App() {
           <aside
             className={cn(
               "shrink-0 border-r",
-              narrow ? "absolute inset-y-0 left-0 z-20 w-72 max-w-[85%] shadow-xl" : "jamie-sidebar",
+              narrow ? "absolute inset-y-0 left-0 z-20 w-72 max-w-[85%] shadow-xl" : "isolate jamie-sidebar",
             )}
             data-testid="chats"
             data-triage-collapsed={sidebarCollapsed ? "true" : undefined}
@@ -237,7 +237,7 @@ export default function App() {
             </div>
           </aside>
         )}
-        <main className="flex min-w-0 flex-1 flex-col">
+        <main className="isolate flex min-w-0 flex-1 flex-col">
           {list.isError && !list.data ? (
             <div className="p-6">
               <Notice tone="error">{errorText(list.error)}</Notice>
