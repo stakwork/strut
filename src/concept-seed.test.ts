@@ -273,11 +273,13 @@ describe("concept files (pure)", () => {
     // plans/requirements-card.md, which a job cannot open, 16 plan jobs of 16 wrote a card Jamie could
     // not draw (`suggestion`, options as strings, `values`, no `v`; 2026-12-17), and 16 of 16 could with
     // it. It is about none of the page's cases: a bakery example had the bakery case copy its decision.
-    // The page is read whole.
+    // The page is read whole. parsePrd reads whatever a job makes of the shape, so "it reads" says
+    // nothing of the example: it comes back exactly as written, every field the card's own.
     const card = plan.docs!.match(/```json\n([^]*?)\n```/)?.[1];
     assert.ok(card, "the card's example");
     const read = parsePrd(card!);
     assert.ok(read.ok, read.ok ? "" : read.problems.join("; "));
+    assert.deepEqual(read.prd, JSON.parse(card!));
     assert.ok(plan.docs!.length < 6000, `Plan is read whole as a job's kind: ${plan.docs!.length}`);
     // The items block's example is the same plan as the card's, about none of the cases: a cake plan
     // there had the bakery case title its plans "Custom cake orders" (2026-12-17). It reads as a plan.
