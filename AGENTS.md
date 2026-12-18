@@ -293,12 +293,16 @@ with that move.
    read in `secrets: [...]` (any one suffices; no optional settings) and whether it acts (`effect: "write"`) or only fetches
    (`effect: "read"`): `GET /steps` lists both, and a host builds its
    connector list and its `approve:` defaults from them.
-5. Shared helpers go in a leading-underscore file (`lib/<ns>/_shared.ts`) —
+5. A step a person approves (on an `approve:` list, with an `approver`, or
+   gated by a host) names its card with `describe`: what happens, in the
+   person's words ("Install the package acme/crm"). Without it the card's
+   title is the description's first sentence, which is written for the model.
+6. Shared helpers go in a leading-underscore file (`lib/<ns>/_shared.ts`) —
    imported by siblings, skipped by registry discovery.
-6. Map the type or its namespace to a `PALETTE` entry in `web/src/step-colors.ts` if you want a
+7. Map the type or its namespace to a `PALETTE` entry in `web/src/step-colors.ts` if you want a
    distinct node color (optional; the Add Step dialog discovers the type
    regardless via `/steps`).
-7. Write tests; run `npm test` and `cd web && npx tsc --noEmit && npx vite build`.
+8. Write tests; run `npm test` and `cd web && npx tsc --noEmit && npx vite build`.
 
 ## When changing how LLM calls or tools are built
 

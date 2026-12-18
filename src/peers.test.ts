@@ -1041,7 +1041,7 @@ describe("strut/run-workflow across two struts", () => {
       orchestrator: { approve: ["strut/run-workflow"] },
       job: { approve: ["strut/run-workflow"] },
     });
-    type Asked = { id: string; step: string; status: string; input: { peer: string; workflow: string; input: unknown }; by: { workflow: string; runId: string } };
+    type Asked = { id: string; step: string; status: string; title: string; summary?: string; input: { peer: string; workflow: string; input: unknown }; by: { workflow: string; runId: string } };
     const json = { ...auth, "content-type": "application/json" };
     const go = async (wf: string, body: Record<string, unknown>) => {
       const res = await gated.app.request(`/workflows/${wf}/run`, { method: "POST", headers: json, body: JSON.stringify(body) });
@@ -1076,6 +1076,9 @@ describe("strut/run-workflow across two struts", () => {
       const asked = await askedBy(yes.runId);
       assert.equal(asked.step, "strut/run-workflow");
       assert.equal(asked.status, "pending");
+      // The card names who is asked, not the step's tool description.
+      assert.equal(asked.title, "Run echo on @cloud");
+      assert.equal(asked.summary, undefined);
       assert.deepEqual([asked.input.peer, asked.input.workflow, asked.input.input], ["cloud", "echo", { name: "x" }]);
       assert.deepEqual([asked.by.workflow, asked.by.runId], ["call", yes.runId]);
       assert.equal(await echoRuns(), before, "nothing reached the peer before the yes");
@@ -1116,7 +1119,9 @@ describe("strut/run-workflow across two struts", () => {
       // job/start { peer } and meta/run-workflow do): it asks too.
       const build = await go("builder", { job: "b-1", input: { prompt: "Build hello on cloud", peer: "cloud" } });
       assert.equal(build.summary.status, "waiting", JSON.stringify(build.summary.error));
-      assert.equal((await askedBy(build.runId)).input.workflow, "builder");
+      const askedBuild = await askedBy(build.runId);
+      assert.equal(askedBuild.input.workflow, "builder");
+      assert.deepEqual([askedBuild.title, askedBuild.summary], ["Run builder on @cloud", "Build hello on cloud"]);
 
       // Where nothing could wake a run, the call is refused as before: an
       // agent's ungated tool call, and meta/run-step's one-step run.
@@ -1314,6 +1319,20 @@ describe("strut/run-workflow across two struts", () => {
 });
 
 // ── three struts: a spoke's deliverable from the laptop, through central ──
+
+describe("strut/run-workflow's card", () => {
+  it("asks the peer's assistant by name, with the message's first line under it", async () => {
+    const card = (cfg: Record<string, unknown>) => runWorkflowStep.describe!(runWorkflowStep.input.parse(cfg), {} as never);
+    assert.deepEqual(await card({ peer: "acme-web", workflow: "orchestrator", input: { prompt: "  Who owns billing?\nmore context", session: "alice/c1" } }), {
+      title: "Ask the assistant on @acme-web",
+      summary: "Who owns billing?",
+    });
+    const long = (await card({ peer: "acme-web", workflow: "orchestrator", input: { prompt: "x".repeat(200) } }))!.summary!;
+    assert.equal(long.length, 120);
+    assert.ok(long.endsWith("…"));
+    assert.deepEqual(await card({ peer: "acme-web", workflow: "explore", input: { question: "q" } }), { title: "Run explore on @acme-web" });
+  });
+});
 
 describe("a deliverable two hops away (plans/chained-orchestrators.md §5)", () => {
   const saved = { api: process.env["STRUT_API_KEY"], peer: process.env["STRUT_PEER_KEY"] };
