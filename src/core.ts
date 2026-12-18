@@ -249,6 +249,32 @@ export interface RunTrial {
    *  when the solver never opened it or missed a newly added child Concept
    *  (routing miss). */
   root?: string;
+  /** A REPLAY of a past request, in a clean room (`SampleScope`,
+   *  src/sample.ts): carried inside the trial so every run the trial starts
+   *  inherits it the way it inherits the trial. */
+  sample?: SampleScope;
+}
+
+/**
+ * One replay of a test (plans/job-evals.md item 1): the box as it was at
+ * `cut`, plus the replay's own work. The runner's `bindSample` hides the
+ * rest from the run's `jobs`, `authoring`, `apps` and `conversations`
+ * (`hidden`, src/sample.ts); `git/checkout` clones as of the cut, and
+ * `git/push` and `git/pull-request` are held.
+ */
+export interface SampleScope {
+  /** The test's id. */
+  test: string;
+  /** This replay's id: its job ids start with it. */
+  sample: string;
+  side: "base" | "change";
+  /** The replay's test person (src/tests.ts): what it makes is under them. */
+  person: string;
+  /** ISO time: the box is seen as it was then. */
+  cut: string;
+  /** The job the request came from, and what names it — its id, branches,
+   *  pull requests, deliverable links — for the leak check (`leaksIn`). */
+  source?: { job: string; marks?: string[] };
 }
 
 /**

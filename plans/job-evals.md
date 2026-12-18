@@ -1,0 +1,457 @@
+---
+title: Jamie tests a Concept change on real jobs
+items:
+  - id: clean-room
+    title: A test run never sees the original job, the other side or other test runs
+    state: planned
+  - id: jobs-in-tests
+    title: In a test, Jamie's reply starts its job and the job runs to the end
+    after: [clean-room]
+  - id: cases-from-jobs
+    title: A past job becomes a test case
+    after: [clean-room]
+  - id: pair-judge
+    title: A judge compares the two deliverables
+    after: [jobs-in-tests]
+  - id: cleanup
+    title: Nothing a test made stays behind
+    after: [clean-room, jobs-in-tests]
+  - id: jamie-runs-it
+    title: Jamie runs a test and reports back
+    after: [cases-from-jobs, pair-judge, cleanup]
+  - id: first-test
+    title: The Orchestrator split, measured on a Stadeum box
+    after: [jamie-runs-it]
+  - id: climb
+    title: Jamie runs several tests in a row, each from the best so far
+    state: later
+  - id: code-lab
+    title: Testing a change to strut's code (a second strut on a pod)
+    state: later
+---
+
+# Jamie tests a Concept change on real jobs
+
+## Overview
+
+When this is done, a person tells Jamie on a Stadeum box: *"Test this split
+of Orchestrator on my last five real jobs, $100."* Jamie picks the jobs,
+says what the test will cost and how long it will take, and starts it.
+Each past job's first message is replayed several times with today's pages
+and several times with the changed pages. Each replay is a normal turn,
+and when the turn starts a job, that job runs to the end. Every replay
+runs in a clean room. It sees the box as it was before the original
+request, plus its own work, and nothing else: not the original job, not
+the other side, not other replays. A model judge then compares the two
+sides' final deliverables, blind and in pairs. When the last pair is
+judged, Jamie hears about it and reports per-case wins, cost, time and the
+judge's reasons, with **Use it** as a card. Everything the replays made
+is cleared.
+
+**Smaller than it could be.** It builds on what exists:
+
+- multi-page `knowledge/test { changes, root, from }`, whole-tree
+  versions and the compare (#1168)
+- test cases that run as jobs, with their deliverables kept (#828)
+- Concept branches (concept-evals.md b–e)
+- job budgets (#872)
+- test people and their cleanup (#1399)
+- the earlier ruling that a job with a budget holds the test steps
+  (experiments.md, question 1)
+
+It leaves out:
+
+- climbing, meaning several tests in a row picked by Jamie (`climb`,
+  later; `from` already allows it by hand)
+- testing a change to strut's code (`code-lab`, later)
+- cases with more than one person
+- tests across peers
+
+### Branches on the box, or a fresh strut on a pod?
+
+**Branches on the box, with every replay in a clean room.** The reasons:
+
+- **It measures the box people use:** its packages, workflows, apps,
+  pods, models and peers. A fresh strut would measure a different server,
+  and setting it up (packages, secrets, pod access, model keys, the peer
+  link) would cost minutes per replay.
+- **A fresh strut doesn't fix the hardest leak.** The original job's
+  branch and PR are on GitHub, and a fresh server can read them just the
+  same. The clean room has to handle git either way.
+- **Concept branches already redirect pages without touching the live
+  tree,** and `knowledge/test` already makes both sides from main at the
+  same moment.
+
+A strut on a pod is the right lab only when the change is to strut's code
+itself (`code-lab`, later). experiments.md says the same ("The box is the
+lab").
+
+## What a test run can see today (audit, main @ 91689c96)
+
+Today a replay runs **as the person who started the test**. Only these
+are fenced off:
+
+- what it would start (`job/start` is held: `src/steps/lib/job/_shared.ts:143`)
+- proposals, wakes, schedules and peer runs
+
+Nothing in the list or read steps checks `ctx.trial`.
+
+| What | Seen by a replay today | Where |
+|---|---|---|
+| Every job on the box: titles, deliverables, files | **Yes.** `job/list` lists every job (each marked `whose`), and `job/get` and `job/read` open any of them. The orchestrator holds both as tools. | `src/steps/lib/job/list.ts`, `get.ts`, `read.ts`; `src/workflows/orchestrator.yaml:382` |
+| Recent Work at the head of every turn | **Yes.** It lists the *person's* recent jobs, apps and workflows, so the original job sits at the top. | `context/recent`, `job/recent.ts:23` (keyed by `ctx.actor`) |
+| The original conversation | Reachable through conversation and job reads as the same person. A replay's orchestrator starts a new session. | `src/steps/lib/conversation/*` |
+| Graph nodes | Every non-Concept node is live (concept-evals ruling 3). That includes the `StrutRun` nodes of the original's runs and anything its workflows wrote. Replays' own runs are not projected. | `src/graph/projector.ts:306` |
+| Workflows and apps the original published | **Yes, and usable.** `meta/list-workflows` and `app/list` filter nothing. | `src/authoring.ts` (it only tags the trial) |
+| Git | **Yes.** One shared bare cache per repository, fetched every run, so the original's pushed branch is in it. **`git/push` and `git/pull-request` are not held in a test**: a replay would push and open real PRs. | `src/steps/lib/git/checkout.ts:40`, `push.ts`, `pull-request.ts` |
+| PRs on GitHub | Readable by anything with network and a token. | outside strut |
+| Other jobs' folders from the agent's shell | Only the jobs its own conversation started, read-only. | docs/agent-launcher.md "the mounts" |
+| Other replays | Every replay's job is in `job/list` until it closes. Replays run 4 at a time. | `src/trials.ts:73` |
+
+So a replay can read the original job, the other side's replays, and its
+own siblings. It can also push to GitHub for real.
+
+## Work items
+
+All code goes on one branch in **stakwork/strut**, `feature/job-evals`,
+and ends as one pull request against `main`. Each item is a job that adds
+to that branch.
+
+### 1. clean-room: a test run never sees the original job, the other side or other test runs
+
+**Kind:** code change, stakwork/strut. **Starts from:** `bindTrial` in
+`src/runner.ts:568`, `src/tests.ts` (test people), and the capabilities the
+read steps go through.
+
+**The one place the check lives.** Every read step reaches the box through
+a capability on `ctx.services`:
+
+| Capability | Read steps that use it |
+|---|---|
+| `jobs` | job/list, get, read, recent (`requireJobIndex`) |
+| `authoring` | meta/list-workflows, list-runs, recent-workflows |
+| `apps` | app/list, recent |
+| `sessions` | conversations, and Recent Work's own reads |
+| `graph` | graph/*, raw queries already off in an eval run |
+
+The runner already wraps that bag for every run (`bindPrincipal`,
+`bindBranch`, `bindTrial`: `src/runner.ts:750`). A new `bindSample`, next to
+`bindTrial`, wraps those capabilities for a run carrying a
+`SampleScope`. It is inherited the way `trial` and `branch` are, through
+`trackRun`. Each wrapped list drops what `hidden(scope, thing)` says, and a
+get of a hidden thing answers "not found". No tool changes. Recent Work
+needs nothing extra: it runs `job/recent`, `app/recent` and
+`meta/recent-workflows`, so it goes through the same wrappers.
+
+**What `hidden` hides (v1):**
+
+- **Every test run's work but its own.** These are jobs `trial-*`, and
+  runs, workflows, apps and conversations started under another sample's
+  `trial`. Both sides are hidden from each other, and so are siblings.
+  Exact, because strut stamps all of these.
+- **Everything created at or after the cut.** The cut is when the original
+  request arrived, or the test's start for a case without one. This is a
+  `createdAt` filter, applied to:
+  - jobs (`JobRecord.createdAt`, `src/jobs.ts:82`)
+  - conversations (their first turn)
+  - workflows (their first version)
+  - apps (their first version, `at`)
+
+  It hides the original, its follow-ups, and anything anyone made after it.
+- **The person.** Each replay runs as a new test person (#1399), so lists
+  keyed by person start empty.
+
+**Steps that hold themselves** (from `ctx.sample`, as job/start holds from
+`ctx.trial` today):
+
+- `git/checkout` clones at each repository's default branch as of the cut
+  (`rev-list -1 --before`), without the shared cache's remote refs.
+- `git/push` and `git/pull-request` are held, and record what they would
+  have sent.
+
+**Not cut in v1, and why:**
+
+- **A thing made before the cut and changed after it.** For example, an
+  older app the original job republished, or an older job it continued.
+  The thing stays visible at its current state. Showing it as it was means
+  rewinding apps and workflows to an older version, and old job records
+  and files can't be rewound at all.
+- **Graph data** other than Concepts. Nodes carry `date_added_to_graph`,
+  but edits aren't versioned, and a date filter on every graph read is a
+  large change to `src/graph/scope.ts`.
+- **Installed packages.** They are the environment.
+- **GitHub and the web.** stakwork/strut is public. A replay's shell, its
+  web fetch and its browser can read the merged PR, or open the live site
+  that already has the change. Nothing on the box can stop that.
+- **What catches the rest is the leak check.** When a replay ends, it scans
+  the replay's tool calls and shell commands for the original job's id,
+  branch names, PR numbers and deliverable URLs. A hit marks the replay
+  **contaminated** and it gets no verdict. It only catches *named*
+  references: an agent that reads `main` on GitHub after the merge isn't
+  caught.
+
+**Why a leak that hits both sides alike matters less.** The test compares
+two sides, so seeing the original equally on both sides doesn't favour
+either. It makes both more likely to "already know" the answer, so the
+judge says "same" more often and real differences are harder to see. The
+leaks that would bias the result run one way, from one side to the other,
+and the first rule closes those exactly. Choose cases whose original PR is
+*not* merged yet, or whose repository is private, and the GitHub leak goes
+away.
+
+**Checked by:** a graph test. A job runs, then a later job, then a test
+replays the first one's request.
+- The replay's `job/list`, `job/get`, Recent Work, `app/list` and
+  `meta/list-workflows` show neither job, and no other sample's work.
+- Its checkout lacks the original's branch.
+- A push is held.
+- A replay that names the original's id is marked contaminated.
+
+### 2. jobs-in-tests: in a test, Jamie's reply starts its job and the job runs to the end
+
+**Kind:** code change, stakwork/strut. **Starts from:**
+`src/steps/lib/job/_shared.ts` (the hold), `src/work.ts` (when work counts
+as done), `src/wake.ts`.
+
+- Inside a test, `job/start` and `job/continue` really start a job. The
+  new job is a replay job (`trial-<batch>-<hex>`) of the **same replay**:
+  same trial, branch, sample person and budget. The hold stays for runs on
+  peers, schedules, and anything outside the replay.
+- The wake turn that reports a job's end runs inside the replay too, so
+  the conversation finishes the way it would for a person.
+- **A job that asks the person** (`ask`, the Requirements card) is
+  answered by a **stand-in** (open question d2): a model that knows only
+  the first message, and by default answers "use your best judgment; go
+  with your defaults" (the card's Go). The judge sees each question and
+  answer.
+- **Proposals** (a page edit, making an app public, a grant): the
+  stand-in declines them, the job is told "not applied in a test", and the
+  judge sees them.
+- A replay is done when its whole work is done (`src/work.ts`, ruling 9).
+  The **final deliverable** is the last job's `artifacts`, its held
+  diff/PR, and the reply's own text when no job was started.
+
+**Checked by:** a test with a stand-in model. An orchestrator turn starts a
+job, the job asks once and is answered, publishes an app (kept in the
+replay), finishes, and the replay's deliverable lists its artifacts and
+held PR.
+
+### 3. cases-from-jobs: a past job becomes a test case
+
+**Kind:** code change, stakwork/strut (the trials capability, a step and
+the Knowledge app). **Starts from:** `TestCase` nodes,
+`knowledge/cases`.
+
+- `knowledge/cases { fromJob }` makes a case out of a past job. It takes
+  the **first person message** of the conversation that started the job
+  (its attachments too) and records it as an `orchestrator` case.
+- The case carries `source` (Contracts): the job, the cut, the repositories
+  with their commits at the cut, and the original's cost and time (from
+  its runs' `totals`).
+- The original's deliverable is **not** handed to the judge or the replay.
+  It only lets the case show "this is what happened the first time".
+- In the Knowledge app, a test's case list gets **"Add a past job"**: a
+  job picker, with the person's own jobs listed first.
+
+**Checked by:** a graph test. A past job becomes a case whose input is the
+first message, with a cut and a commit for each repository.
+
+### 4. pair-judge: a judge compares the two deliverables
+
+**Kind:** code change, stakwork/strut. **Starts from:** `concept-check`,
+`context/work-file`, `src/graph/claim-stats.ts`.
+
+- Replays are **paired**: the first today's-pages replay of a case with
+  the first changed-pages replay, and so on. When both replays of a pair
+  are done (and neither is contaminated), `knowledge/judge-pair` runs.
+- **How it judges** (open question d3; default: side by side). It gets the
+  original request, and both deliverables labelled X and Y in a random
+  order. It reads them through `context/work-file`, extended to two works:
+  files, docx as text, images shown, an app as a screenshot taken when the
+  replay ends, and the held diff and PR. It answers
+  `{ better: "X" | "Y" | "same", reason }`. It is then asked again with
+  the order swapped. Two answers that disagree count as `same`, which
+  cancels the judge's habit of preferring one position.
+- **The result per case and overall:** wins, losses and ties for the
+  change; a sign test `p` over pairs that aren't ties; and median cost and
+  time per side, side by side, from each replay's summary. The existing
+  per-claim compare stays as it is beside it.
+- **In the Knowledge app**, a test card that came from jobs shows a row per
+  case: the request, the two deliverables, the judge's reason, cost and
+  time.
+
+**Checked by:** a test with a stand-in judge on two prepared deliverables.
+The order is swapped, a disagreement counts as `same`, and the sign test
+and the totals come out as expected.
+
+### 5. cleanup: nothing a test made stays behind
+
+**Kind:** code change, stakwork/strut. **Starts from:** `deleteJob`,
+`src/test-cleanup.ts` (#1399).
+
+When a replay has been judged, everything inside its scope goes:
+
+- its jobs (as today), their pods released
+- workflows, steps and apps it published
+- graph nodes and edges its runs wrote: the #1399 written-by log, now
+  recording by **work**, so a node an agent wrote is counted too, which
+  #1399 left out
+- its conversations, sessions and proposals
+- its sample person, using the test-people cleanup
+- a package's own data, through its `provides.cleanup`
+
+Deliverables stay in `artifacts/<runId>/` (as #828 already keeps them) so
+the judge can be run again. When a test is dropped, its branches go too
+(as today). At boot, a sweep clears replays that a restart left behind.
+Nothing was pushed, so nothing on GitHub needs undoing.
+
+**Checked by:** a replay publishes a workflow and an app, writes a node and
+opens a conversation. Once it is judged, all of them are gone and its
+`artifacts/` remain.
+
+### 6. jamie-runs-it: Jamie runs a test and reports back
+
+**Kind:** code change, stakwork/strut (the job tools, the wake, and one
+Concept page). **Starts from:** experiments.md rulings 1–2,
+`start.budgetUsd`.
+
+- **Starting a test.** The person asks in a Jamie chat. Jamie starts a job
+  of kind **`Experiment`** (a new page under `Job`, holding how to test
+  well) with the budget the person gave. If they gave none, Jamie asks for
+  one.
+- **The tools.** That job holds `knowledge/checks`, `cases` (with
+  `fromJob`), `test` (with `changes`), `sample` and `judge-pair`. They are
+  open to a job with a budget, as ruled on 12-03. **`knowledge/use` stays a
+  card the person accepts.**
+- **Where the change comes from.** The change is the text of the pages.
+  `knowledge/test` also takes `changes` from a git ref, so "test PR #1396"
+  means one call: the job reads the PR's `src/concepts/*.md` diff.
+- **Before it starts,** the test answers with an **estimate**: each case's
+  original cost and time × replays per case × 2 sides, plus the judge, and
+  the time in waves of 4. The job tells the person. Past the budget,
+  nothing more starts (built).
+- **Hearing that it finished.** When a test's last pair is judged, strut
+  **wakes the job that asked** (its `budgetJob`), the same way a job's end
+  wakes a conversation. The job writes the report (a page with a row per
+  case) and ends. The conversation's wake turn tells the person, with
+  **Use it** as a card.
+- **The winning wording of strut's own pages.** Strut's own pages, such as
+  `Orchestrator`, can't be written on a deployed box. In that case
+  **Use it** offers a pull request to stakwork/strut with the changed
+  `src/concepts/` files instead, made by a code-change job. Pages that are
+  not from git are written at once, as today.
+
+**Checked by:** a test with a stand-in model. A chat turn starts an
+`Experiment` job with $5, the job runs a two-case test, it is woken when
+the test finishes, and the chat shows the result and a Use it card.
+
+### 7. first-test: the Orchestrator split, measured on a Stadeum box
+
+**Kind:** a run, not code. It happens once the PR is merged and deployed
+to the box (open question q1).
+
+- Ask Jamie there to test #1396's split against 5 past jobs from that box,
+  3 replays a side, on a budget.
+- If the box has too few real jobs, run 5 there first as the originals.
+- Deliver the report page.
+- Note any leak the check found, any replay that got stuck, and the actual
+  cost and time against the estimate.
+
+Its result is the answer to "does the split work just as well".
+
+## Contracts
+
+```ts
+// On a replay's run.start, beside `trial` and `branch`; inherited by every run it starts.
+interface SampleScope {
+  test: string;            // the test's id
+  sample: string;          // this replay's id (also its job ids' prefix)
+  side: "base" | "change";
+  person: string;          // the sample person's actor id
+  cut: string;             // ISO time: the box is seen as it was then
+  source?: { job: string };
+}
+// src/runner.ts bindSample wraps jobs / authoring / apps / sessions with this one predicate.
+hidden(scope: SampleScope, thing: { createdAt?: string; trialSample?: string }): boolean
+  // true when another sample made it, or it was created at or after the cut and this sample did not make it
+
+// A case made from a past job (on the TestCase node, beside workflow and input).
+interface CaseSource {
+  job: string;
+  cut: string;
+  repos: { url: string; commit: string }[];   // each repository's default branch at the cut
+  original: { costUsd?: number; ms?: number; deliverables: string[] }; // shown to the person, never to a replay or the judge
+}
+
+// One judged pair.
+interface PairVerdict {
+  test: string; case: string; pair: number;
+  base: string; change: string;               // the two replays' root run ids
+  better: "base" | "change" | "same";
+  reasons: [string, string];                   // the two orders' reasons
+  contaminated?: "base" | "change" | "both";   // then there is no verdict
+  cost: { base: number; change: number }; ms: { base: number; change: number };
+}
+
+// The wake when a test finishes, to the job that asked (its budgetJob).
+{ kind: "test-done", test: string, summary: { wins: number; losses: number; same: number; p?: number; costUsd: number } }
+```
+
+## Open questions
+
+None. All were ruled on 2026-12-18 (below).
+
+## Decided
+
+- **d1:** tests run on the box itself, with the changed pages on a branch
+  and each test run in a clean room. *(the person, 2026-12-18)*
+- **d2:** a stand-in answers a replayed job's questions by telling it to go
+  with its own defaults. *(the person)*
+- **d3:** the judge compares the two deliverables side by side and picks
+  the better one, asked in both orders. *(the person)*
+- **d4:** the clean room hides other test runs exactly, and everything
+  created after the original request. Nothing is rewound. *(the person)*
+- **q1:** the first test runs on dev.stadeum.ai. *(the person)*
+- **q2:** 3 runs of each case, per side. *(the person)*
+- **q3:** the first test's budget is $100. *(the person)*
+- Runs on a Stadeum server, not the CLI harness. Jamie runs a test on his
+  own. The orchestrator in a test starts its job and the test runs through
+  it. The verdict is a model judge on the final deliverable. *(the
+  person)*
+- One branch in stakwork/strut, `feature/job-evals`, ending as one PR to
+  `main`. *(the plan)*
+- The clean room is one wrapper, `bindSample` in `src/runner.ts`, over the
+  `jobs`, `authoring`, `apps` and `sessions` capabilities. It hides every
+  other sample's work exactly, and everything *created* after the cut.
+  Nothing is rewound, and graph data, packages and the web are not cut in
+  v1. A blocklist of the original job's ids alone was weighed and not
+  chosen: it is the same wrapper with a weaker rule, and it misses
+  follow-ups and later work. Concepts are not cut. *(the plan)*
+- Git in a replay is a fresh clone as of the cut, and pushes and PRs are
+  held and become part of the deliverable. Leaks outside strut (reading
+  GitHub) are caught by the leak check, which marks the replay
+  contaminated. *(the plan)*
+- The two sides run interleaved, in pairs, 4 replays at a time, so a
+  change in the world outside hits both sides alike. *(the plan)*
+- A per-replay cost cap of 3× the original job's cost. A replay that hits
+  it counts as a loss for its side. *(the plan)*
+- The original's deliverable is never shown to the judge. *(the plan)*
+
+## Progress
+
+Go given 2026-12-18.
+
+- **Item 1, `clean-room`: built** on `feature/job-evals`. `SampleScope` is
+  carried inside the trial (`RunTrial.sample`), so every run a replay starts
+  inherits it the way it inherits the trial. `bindSample` (src/runner.ts)
+  applies `sampleView` (src/sample.ts) to `jobs`, `authoring`, `apps` and
+  `conversations`: the conversation steps read `conversations`, not
+  `sessions`, which only opens a session by id and needs no wrapper.
+  Workflows are dated by their first version (`authoring.workflowBorn`), runs
+  by their start (`authoring.runStamp`). The leak check (`leaksIn`) reads the
+  replay's own run log against `source.marks`, and a hit withholds its
+  verdict (src/trials.ts). It does not yet read the logs of child runs, such
+  as the jobs a replay starts (item 2).
+  Tested in src/sample.test.ts.
+
+Next: item 2, `jobs-in-tests`.
