@@ -9,11 +9,11 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
-import { EFFORTS, agentPick, detectSlash, effortLockedTooltip, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type SlashTrigger } from "../lib/chat";
+import { EFFORTS, agentPick, detectSlash, effortLockedTooltip, effortUnlockedTooltip, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type EffortLockReason, type SlashTrigger } from "../lib/chat";
 import { isImageMediaType } from "../lib/attachments";
 import { ConceptNodeIcon } from "strut/views";
 import { useAgentModels, useAgents, useClock, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
-import type { AgentModelList } from "../lib/types";
+import type { AgentModelList, PromptCacheMode } from "../lib/types";
 import { ImageThumbnail } from "./Attachments";
 import { IconButton } from "./bits";
 
@@ -55,7 +55,7 @@ export interface ComposerProps {
   disabled?: boolean;
   sending?: boolean;
   /** The conversation's effort; no `onChange` while it is held. */
-  effort?: { value: string; onChange?: (v: string) => void; cacheExpiresAt?: string };
+  effort?: { value: string; onChange?: (v: string) => void; cacheExpiresAt?: string; lockReason?: EffortLockReason; cacheMode?: PromptCacheMode };
   /** The conversation has started: its coding agent, when it has one. */
   started?: { agent?: string } | null;
   /** Visual presentation: elevated centered composer on empty New chat, or
@@ -333,7 +333,14 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
         <ModelPicker value={model} onChange={setModel} started={started} agentModels={agentModels} onOpen={setPicking} side={popoverSide} />
         {/* A coding agent thinks as it is set to: strut's effort never reaches it. */}
         {effort && !started?.agent && !pickedAgent(model) && (
-          <EffortPicker value={effort.value} onChange={effort.onChange} side={popoverSide} {...(effort.cacheExpiresAt ? { cacheExpiresAt: effort.cacheExpiresAt } : {})} />
+          <EffortPicker
+            value={effort.value}
+            onChange={effort.onChange}
+            side={popoverSide}
+            {...(effort.cacheExpiresAt ? { cacheExpiresAt: effort.cacheExpiresAt } : {})}
+            {...(effort.lockReason ? { lockReason: effort.lockReason } : {})}
+            {...(effort.cacheMode ? { cacheMode: effort.cacheMode } : {})}
+          />
         )}
         {fileError && <span className="truncate text-xs text-amber-700 dark:text-amber-300">{fileError}</span>}
         <div className="ml-auto shrink-0">
@@ -466,16 +473,32 @@ function ModelPicker({
 }
 
 /** The effort picker: how hard the model thinks, remembered per viewer
- *  (`useAppState`) for new conversations, held per conversation while its
- *  prompt cache is warm, and open again once that ran out. Without `onChange`
- *  the conversation holds one: shown, locked. */
-function EffortPicker({ value, onChange, cacheExpiresAt, side = "top" }: { value: string; onChange?: (v: string) => void; cacheExpiresAt?: string; side?: "top" | "bottom" }) {
+ *  (`useAppState`) for new conversations, held per conversation while a
+ *  guaranteed timed prompt cache is warm on the same model, and editable
+ *  otherwise (with cache-reset guidance on best-effort providers). Without
+ *  `onChange` the conversation holds one: shown, locked. */
+function EffortPicker({
+  value,
+  onChange,
+  cacheExpiresAt,
+  lockReason,
+  cacheMode,
+  side = "top",
+}: {
+  value: string;
+  onChange?: (v: string) => void;
+  cacheExpiresAt?: string;
+  lockReason?: EffortLockReason;
+  cacheMode?: PromptCacheMode;
+  side?: "top" | "bottom";
+}) {
   const [open, setOpen] = useState(false);
+  const [tipOpen, setTipOpen] = useState(false);
   const now = useClock(!onChange ? cacheExpiresAt : undefined);
   const name = EFFORTS.find((e) => e.value === value)?.name ?? value;
   const chip = "flex items-center gap-1 rounded-full px-2 py-0.5 text-xs text-muted-foreground";
   if (!onChange) {
-    const tooltip = effortLockedTooltip(cacheExpiresAt, now);
+    const tooltip = effortLockedTooltip(cacheExpiresAt, now, lockReason);
     return (
       <Tooltip>
         <TooltipTrigger asChild>
@@ -490,14 +513,28 @@ function EffortPicker({ value, onChange, cacheExpiresAt, side = "top" }: { value
       </Tooltip>
     );
   }
+  const tooltip = effortUnlockedTooltip(cacheMode);
   return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <button type="button" aria-label="Effort" title="Effort: how hard Jamie thinks. Held while the prompt cache is warm." data-testid="effort-chip" className={cn(chip, "transition-colors hover:bg-muted hover:text-foreground")}>
-          <span>{name}</span>
-          <ChevronDown className="size-3 shrink-0" />
-        </button>
-      </PopoverTrigger>
+    <Popover
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (next) setTipOpen(false);
+      }}
+    >
+      <Tooltip open={!open && tipOpen} onOpenChange={setTipOpen}>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <button type="button" aria-label="Effort" data-testid="effort-chip" className={cn(chip, "transition-colors hover:bg-muted hover:text-foreground")}>
+              <span>{name}</span>
+              <ChevronDown className="size-3 shrink-0" />
+            </button>
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top" sideOffset={6} className="max-w-72">
+          {tooltip}
+        </TooltipContent>
+      </Tooltip>
       <PopoverContent align="start" side={side} className="w-44 p-1">
         {EFFORTS.map((e) => (
           <button

@@ -32,7 +32,12 @@ export interface ConversationListItem {
   /** Its coding agent (`input.agent`), chosen by its first message: every
    *  turn of it runs on that one. Absent: strut's own agent. */
   agent?: string;
-  /** When its prompt cache runs out: its effort may be chosen again from then. */
+  /** Canonical `<provider>/<modelId>` that owns the active prompt cache. */
+  cacheModel?: string;
+  /** Prompt-cache mode for the active cache (`"timed"` when a guaranteed TTL
+   *  applies, `"implicit"` for automatic best-effort caching; omitted when none). */
+  cacheMode?: "timed" | "implicit";
+  /** When its guaranteed prompt cache runs out: omitted when no guaranteed TTL applies. */
   cacheExpiresAt?: string;
   /** Latest waiting question from the conversation or one of its jobs. */
   asking?: ConversationAsk;
@@ -434,8 +439,28 @@ export interface AgentModelList {
   models: Array<{ id: string; name: string }>;
 }
 
+/** Prompt cache behavior per provider and model (`src/aieo/cache.ts`). */
+export type PromptCacheMode = "timed" | "implicit" | "none";
+
+export interface PromptCachePolicy {
+  mode: PromptCacheMode;
+  ttlMs?: number;
+  effortInvalidates: boolean;
+}
+
+/** One entry from `llm/models`. */
+export interface ModelOption {
+  name: string;
+  provider: string;
+  modelId: string;
+  alias?: string;
+  default: boolean;
+  available: boolean;
+  cache?: PromptCachePolicy;
+}
+
 /** `llm/models`. */
 export interface ModelCatalog {
   default: string;
-  models: Array<{ name: string; provider: string; modelId: string; alias?: string; default: boolean; available: boolean }>;
+  models: ModelOption[];
 }
