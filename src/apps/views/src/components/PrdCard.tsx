@@ -9,6 +9,12 @@
 // filled-in values say it all. The file is read as the card it means
 // (`parsePrd`), however many options it gives; one that is no card at all is
 // drawn as its words.
+//
+// Open, it is short whatever the job wrote: the why is two lines until it is
+// tapped, the requirements are the first five with the rest behind "Show
+// all", and an option is its name, the pros and cons drawn for the picked one
+// alone (picking another shows that one's). Everything is a tap away, and Go
+// sends the same message either way.
 import { useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ListChecks, Loader2, Plus, X } from "lucide-react";
 import { parsePrd, prdAnswers, prdSettled, prdStanding, useHost, type PrdPicks, type PrdStanding } from "@strut/kit";
@@ -40,6 +46,9 @@ function answersLine(s: PrdStanding): string {
     ...s.questions.map(({ question, value }) => (question.unit ? `${value} ${question.unit}` : value)),
   ].join(" · ");
 }
+
+/** Requirements drawn before the rest fold behind "Show all" (Plan asks a job for around five). */
+const FOLD = 5;
 
 const Heading = ({ children }: { children: ReactNode }) => <h3 className="mb-1 text-xs font-semibold text-muted-foreground">{children}</h3>;
 
@@ -80,6 +89,8 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
   }, [closed]);
   const [picks, setPicks] = useState<PrdPicks>({});
   const [adding, setAdding] = useState("");
+  // What the person unfolded: the whole why, every requirement.
+  const [whole, setWhole] = useState({ why: false, requirements: false });
   const [sent, setSent] = useState<{ state: "idle" | "busy" | "sent" } | { state: "failed"; error: string }>({ state: "idle" });
   if (!read.ok) {
     // Not a card to lay out: the file's words as written, so nothing the job said is lost.
@@ -113,6 +124,8 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
     setAdding("");
   };
   const link = prd.canvas?.link;
+  // Folding is for a long list: one line behind a button its own height saves nothing.
+  const folded = !whole.requirements && shown.requirements.length > FOLD + 1;
   const go = async () => {
     if (!onGo || locked) return;
     setSent({ state: "busy" });
@@ -148,13 +161,22 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
       {open && (
         <>
           <div className="flex flex-col gap-4 border-t px-3 py-3">
-            {prd.why && <p className="text-sm">{prd.why}</p>}
+            {prd.why && (
+              <button type="button" onClick={() => setWhole((w) => ({ ...w, why: !w.why }))} aria-expanded={whole.why} className="text-left" data-testid="prd-why">
+                <span className={cn("text-sm", !whole.why && "line-clamp-2")}>{prd.why}</span>
+              </button>
+            )}
 
             <div>
               <Heading>What it must do</Heading>
-              {shown.requirements.map((r) => (
+              {shown.requirements.slice(0, folded ? FOLD : undefined).map((r) => (
                 <Requirement key={r.id} text={r.text} keep={r.keep} disabled={locked} onKeep={(keep) => set((p) => ({ ...p, keep: { ...p.keep, [r.id]: keep } }))} />
               ))}
+              {folded && (
+                <button type="button" onClick={() => setWhole((w) => ({ ...w, requirements: true }))} className="px-1.5 py-1 text-xs text-muted-foreground hover:text-foreground hover:underline" data-testid="prd-more">
+                  Show all {shown.requirements.length}
+                </button>
+              )}
               {(picks.added ?? []).map((a, i) =>
                 a.text.trim() ? (
                   <Requirement
@@ -204,7 +226,7 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
                             aria-pressed={on}
                             onClick={() => set((p) => ({ ...p, chosen: { ...p.chosen, [decision.id]: o.id } }))}
                             className={cn(
-                              "rounded-lg border bg-card px-2.5 py-2 text-left transition-colors disabled:cursor-default",
+                              "rounded-lg border bg-card px-2.5 py-1.5 text-left transition-colors disabled:cursor-default",
                               on ? "border-primary ring-2 ring-ring" : "enabled:hover:border-foreground/30 disabled:opacity-60",
                             )}
                           >
@@ -214,26 +236,26 @@ export function PrdCard({ prd: value, version = 1, onGo, answered = false, defau
                               </span>
                               {o.text}
                             </span>
-                            {(o.pros.length > 0 || o.cons.length > 0) && (
-                              <ul className="mt-1 ml-[18px] text-xs text-muted-foreground">
-                                {o.pros.map((t) => (
-                                  <li key={`+${t}`} className="flex gap-1">
-                                    <span className="font-bold text-success">+</span>
-                                    {t}
-                                  </li>
-                                ))}
-                                {o.cons.map((t) => (
-                                  <li key={`-${t}`} className="flex gap-1">
-                                    <span className="font-bold text-warning">−</span>
-                                    {t}
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
                           </button>
                         );
                       })}
                     </div>
+                    {(picked.pros.length > 0 || picked.cons.length > 0) && (
+                      <ul className="mt-1.5 flex flex-wrap gap-x-3 gap-y-0.5 px-0.5 text-xs text-muted-foreground" data-testid="prd-points">
+                        {picked.pros.map((t) => (
+                          <li key={`+${t}`} className="flex gap-1">
+                            <span className="font-bold text-success">+</span>
+                            {t}
+                          </li>
+                        ))}
+                        {picked.cons.map((t) => (
+                          <li key={`-${t}`} className="flex gap-1">
+                            <span className="font-bold text-warning">−</span>
+                            {t}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                 ))}
                 {shown.questions.map(({ question: q }) => {

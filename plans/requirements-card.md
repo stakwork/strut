@@ -141,7 +141,13 @@ since.
 
 The card draws exactly what the contract holds and nothing else: no counts,
 badges, tags or help text. Closed, it is its title and a line of the
-answers. Each requirement has ✓ Keep (on) and ✕, which strikes it through;
+answers. Open, it is short whatever the job wrote (2026-12-17: the cards
+real jobs wrote ran to about 600 words, half of it pros and cons): the why
+is two lines until tapped; the first five requirements are drawn and the
+rest are behind "Show all N" (Plan asks a job for around five); an option
+tile is its name, and the pros and cons are drawn for the picked option
+alone, in a line under the tiles, so picking another shows that one's.
+Folding changes nothing Go sends (Jamie's journey `go-long`). Each requirement has ✓ Keep (on) and ✕, which strikes it through;
 a last row adds one, kept. Each decision is option tiles, the suggestion
 picked, "hard to change later" only when `reversible` is false. Each value
 is a box holding its default, its `unit` after it.
