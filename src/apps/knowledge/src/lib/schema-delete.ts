@@ -160,13 +160,42 @@ export function schemaDeleteGuard(opts: {
   };
 }
 
-/** Whether the confirmation dialog's submit button should be enabled. */
+export interface DeleteModeCopy {
+  label: string;
+  badge: string;
+  summary: string;
+  action: string;
+}
+
+/** User-facing contrast between Soft Delete (recoverable tombstone) and Permanent Delete (irreversible purge). */
+export const DELETE_MODE_COPY: Record<DeleteSchemaMode, DeleteModeCopy> = {
+  soft: {
+    label: "Soft delete",
+    badge: "Recoverable tombstone",
+    summary: "Tombstones the node type and soft-deletes live nodes so they no longer appear in normal queries.",
+    action: "Soft delete",
+  },
+  permanent: {
+    label: "Permanent delete",
+    badge: "Irreversible purge",
+    summary: "Permanently deletes the node type, all live and soft-deleted nodes, incident edges, and search vectors. Cannot be undone.",
+    action: "Permanently delete",
+  },
+};
+
+/** Whether the confirmation dialog's submit button should be enabled (exact case-sensitive match required for both modes). */
 export function canConfirmSchemaDelete(
   mode: DeleteSchemaMode,
   guard: SchemaDeleteGuard,
   typedName: string,
   typeName: string,
 ): boolean {
-  if (mode === "soft") return guard.canSoftDelete;
-  return guard.canPermanentDelete && typedName.trim() === typeName;
+  const allowed = mode === "soft" ? guard.canSoftDelete : guard.canPermanentDelete;
+  return allowed && typedName.trim() === typeName;
+}
+
+/** Strip internal step-name prefixes so backend errors read cleanly in the dialog. */
+export function formatSchemaDeleteError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err ?? "Unknown error");
+  return raw.replace(/^knowledge\/(?:delete-schema|schema-impact):\s*/i, "").trim() || "Deletion failed.";
 }

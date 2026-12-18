@@ -221,13 +221,15 @@ export function useDeleteNode() {
   });
 }
 
-/** Admin-only impact preview for deleting a node type (`knowledge/schema-impact`). */
+/** Admin-only impact preview for deleting a node type (`knowledge/schema-impact`). Always fetches fresh live counts on open. */
 export function useSchemaImpact(type: string | null, enabled = true) {
   const client = useStrutClient();
   return useQuery({
     queryKey: ["knowledge", "schema-impact", type],
     enabled: enabled && !!type,
-    staleTime: 30_000,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: "always",
     retry: false,
     queryFn: async () => answer<SchemaImpact>("knowledge/schema-impact", await client.run("knowledge/schema-impact", { type: type! })),
   });
