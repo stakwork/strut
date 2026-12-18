@@ -555,6 +555,53 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.deepEqual(of(now, reworded.id).cases.map((c) => c.id), [setup!.id]);
   });
 
+  it("a past job is a case: its first turn, run again seeing only the jobs from before it was asked", async () => {
+    // What a job's lookups show the turn (job/list, job/get).
+    const look = defineStep({
+      type: "trialtest/look",
+      input: z.object({}),
+      output: z.any(),
+      async run(_cfg, ctx: StepContext) {
+        const jobs = (ctx.services as { jobs: JobsCapability }).jobs;
+        return { listed: (await jobs.list!()).jobs.map((j) => j.job), original: !!(await jobs.get!("original")), cut: ctx.trial?.cut };
+      },
+    });
+    const strut = await boot([look] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    const jobs = (strut.services as unknown as { jobs: JobsCapability }).jobs;
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } }]);
+    await strut.workspace.publishWorkflowByContent(
+      "job",
+      ["name: job", "steps:", "  - id: page", "    type: context/concept", "    config: { name: Tone, frame: false }", "  - id: look", "    type: trialtest/look", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}", look: "{{ look }}" }', ""].join("\n"),
+    );
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    // One job before, the job a person asked for, and one after.
+    await jobs.recordRun!("earlier", { workflow: "job", runId: "r-earlier" });
+    await tick();
+    await jobs.recordRun!("original", { workflow: "job", runId: "r-original" });
+    await store.append("job", "r-original", { type: "run.start", runId: "r-original", workflow: "job", ts: new Date().toISOString(), input: { prompt: "Plan a cake order form.", kind: "Plan", session: "original" } } as never);
+    await tick();
+    await jobs.recordRun!("later", { workflow: "job", runId: "r-later" });
+
+    const added = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    const [made] = ok(await trials.setCases({ claim: added.id, fromJobs: ["original"] })).cases;
+    const original = (await readJobRecord(jobRoot(dir, "original")))!;
+    assert.deepEqual([made!.workflow, made!.input, made!.cut], ["job", { prompt: "Plan a cake order form.", kind: "Plan" }, original.createdAt], "its request, without the job's own thread, as of when it was asked");
+    assert.match((await trials.setCases({ claim: added.id, fromJobs: ["nope"] }) as { error: string }).error, /no job "nope"/);
+    assert.deepEqual(ok(await trials.setCases({ claim: added.id, fromJobs: ["original"] })).cases.map((c) => c.id), [made!.id], "the same job again is the same case");
+
+    ok(await trials.trial({ claim: added.id, n: 1 }));
+    const [sample] = of(await settled(strut, "Tone"), added.id).samples;
+    assert.equal(sample?.case, made!.id);
+    const summary = (await store.getRunSummary("job", sample!.run))!;
+    assert.equal(summary.trial?.cut, made!.cut);
+    const end = (await store.getRunEvents("job", sample!.run)).find((e) => e.type === "step.end" && e.path === "job/look") as { output?: { listed: string[]; original: boolean; cut?: string } } | undefined;
+    const seen = end?.output;
+    assert.equal(seen?.cut, made!.cut);
+    assert.equal(seen?.original, false, "the job being tested is not there");
+    assert.deepEqual(seen?.listed.sort(), ["earlier", summary.job!].sort(), "the job from before, and its own");
+  });
+
   it("a trial a job asked for spends that job's budget: each sample's cost and its judging are on the job's ledger after the samples' own jobs are gone, and a spent budget runs no more", async () => {
     // A step that spent on model calls, as an agent does.
     const spend = defineStep({

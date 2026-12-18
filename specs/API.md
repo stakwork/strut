@@ -3509,9 +3509,9 @@ calls `knowledge/trial { claim, n }` (each case `n` times, as trials, each
 judged by every claim its case tests: the jobs, proposals and runs on
 other servers a trial would start are held, and a case whose workflow is
 a job's runs as a job of its own, closed once judged; a trial's
-`run.start` and summary carry `trial: { case, claims }`, and no launch
+`run.start` and summary carry `trial: { case, claims, cut? }`, and no launch
 body takes the field),
-`knowledge/cases { claim, cases }`, `knowledge/add-check { concept, text }`,
+`knowledge/cases { claim, cases?, fromJobs? }`, `knowledge/add-check { concept, text }`,
 `knowledge/test { concept, docs, n }` or `{ test, n }` (the page against a
 changed wording; nothing on the page changes), `knowledge/use { test }`
 (the page takes the other wording: `{ ok, landed }`, or `{ ok, proposed }`

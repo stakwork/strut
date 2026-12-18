@@ -51,6 +51,7 @@ import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, t
 import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
 import { budgetSpentMessage, jobRoot, readJobRecord, type JobBudget } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
+import { caseFromJob } from "./job-case.js";
 import { pathInside } from "./links.js";
 import { isAdminPage, sealedCaller } from "./sealed.js";
 import type { Proposal } from "./proposals.js";
@@ -248,7 +249,9 @@ export interface TrialsCapability {
   ): Promise<{ ok: true; id: string; existing?: true } | Fail>;
   /** The cases a claim is tested by, replaced whole: a case already written is the same
    *  node, linked; one taken away is unlinked from this claim alone. A `budgetJob` with budget left raises `CASES_MAX` to `BUDGETED_MAX`. */
-  setCases(input: { claim: string; cases: Case[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
+  /** `cases` replaces the claim's cases whole (absent: it keeps its own);
+   *  `fromJobs`: past jobs, each made a case and added (src/job-case.ts). */
+  setCases(input: { claim: string; cases?: Case[]; fromJobs?: string[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
   /** Run a claim's cases `n` times each on the Concept as it is. Returns at once.
    *  `budgetJob`: the job whose budget the samples spend — the job of the run
    *  that asked (`ctx.budgetJob`), so an experiment's trials are held to its
@@ -300,7 +303,8 @@ export interface TrialsDeps {
   claims: ClaimsAuthoring;
   /** The pass over a sample's run: `subjects`, what it observed that carries claims, says whether it opened the page. */
   verifier: { verifyRun(key: string, runId: string): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
-  store: Pick<RunStore, "getRunSummary">;
+  /** `getRunEvents`: what a past job's first turn was launched with, to make a case of it. */
+  store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents">>;
   branches?: BranchesCapability;
   sources?: ConceptSources;
   history?: { touch(t: { cause: string; actor?: string }): void };
@@ -328,10 +332,15 @@ export interface TrialsDeps {
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
-/** A case in a line, for the node's name: its one string, else its input as JSON. */
+/** A case's `TestCase` id. */
+const caseIdOf = (c: Case): string => testCaseId(c.workflow, c.input, c.params, c.cut);
+/** A case in a line, for the node's name: its `prompt` (a past job's case
+ *  carries its kind and repositories beside it), else its one string, else
+ *  its input as JSON. */
 const labelOf = (c: Case): string => {
   const strings = Object.values(c.input).filter((v): v is string => typeof v === "string" && !!v.trim());
-  const line = (strings.length === 1 ? strings[0]! : JSON.stringify(c.input)).replace(/\s+/g, " ").trim();
+  const prompt = typeof c.input["prompt"] === "string" && c.input["prompt"].trim() ? (c.input["prompt"] as string) : undefined;
+  const line = (prompt ?? (strings.length === 1 ? strings[0]! : JSON.stringify(c.input))).replace(/\s+/g, " ").trim();
   return line.length > 200 ? `${line.slice(0, 199)}…` : line;
 };
 
@@ -590,14 +599,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
   const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
   const casesOf = async (claim: string): Promise<TestCase[]> =>
-    (await linkedTo(claim)).map(({ id, workflow, input, params }) => ({ id, workflow, input, ...(params ? { params } : {}) }));
+    (await linkedTo(claim)).map(({ id, workflow, input, params, cut }) => ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}) }));
   /** Each case written (in the default namespace; the same one again is the node it was)
    *  and linked to the claim; none unlinked. */
   const link = async (claim: string, cases: readonly Case[]) => {
     const row = await reader.getClaim(claim, { includeSealed: true });
     if (!row) throw new Error(`no claim "${claim}"`);
     const have = new Set((await linkedTo(claim)).map((t) => t.id));
-    const added = cases.filter((c) => !have.has(testCaseId(c.workflow, c.input, c.params)));
+    const added = cases.filter((c) => !have.has(caseIdOf(c)));
     if (!added.length) return;
     const written = await graph.nodes.writeMany(
       added.map((c) => {
@@ -605,11 +614,12 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         return {
           type: TESTCASE_TYPE,
           data: {
-            id: testCaseId(c.workflow, c.input, c.params),
+            id: caseIdOf(c),
             name: labelOf(c),
             case_workflow: c.workflow,
             case_input: JSON.stringify(c.input),
             ...(p ? { case_params: p } : {}),
+            ...(c.cut ? { case_cut: c.cut } : {}),
           },
         };
       }),
@@ -945,7 +955,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const res = await deps.run(s.c.workflow, s.c.input, {
         ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
         ...(s.branch ? { branch: s.branch } : {}),
-        trial: { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}) },
+        trial: { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}), ...(s.c.cut ? { cut: s.c.cut } : {}) },
         ...(s.c.params ? { params: s.c.params } : {}),
         ...(job ? { job } : {}),
         ...(budgetJob ? { budgetJob } : {}),
@@ -1178,17 +1188,24 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       return "ok" in made ? { ok: true, id: made.id } : { error: made.error };
     },
 
-    async setCases({ claim, cases, budgetJob }) {
+    async setCases({ claim, cases, fromJobs, budgetJob }) {
       if (!(await conceptOf(claim))) return { error: `claim "${claim}" is not about a Concept: cases test a claim on a Concept` };
-      const parsed = caseSchema.array().safeParse(cases);
-      if (!parsed.success) return { error: "cases is a list of { workflow, input, params? }" };
-      const kept = parsed.data.filter(
-        (c, i, all) => all.findIndex((x) => testCaseId(x.workflow, x.input, x.params) === testCaseId(c.workflow, c.input, c.params)) === i,
-      );
+      const jobCases: Case[] = [];
+      for (const job of fromJobs ?? []) {
+        const getRunEvents = deps.store.getRunEvents?.bind(deps.store);
+        if (!getRunEvents) return { error: "this server cannot read a past job's turns" };
+        const made = await caseFromJob({ dataDir: deps.dataDir, getRunEvents }, job);
+        if ("error" in made) return { error: made.error };
+        jobCases.push(made);
+      }
+      const base = cases ?? (await casesOf(claim)).map(({ id: _id, ...c }) => c);
+      const parsed = caseSchema.array().safeParse([...base, ...jobCases]);
+      if (!parsed.success) return { error: "cases is a list of { workflow, input, params?, cut? }" };
+      const kept = parsed.data.filter((c, i, all) => all.findIndex((x) => caseIdOf(x) === caseIdOf(c)) === i);
       const problem = await validCases(kept, budgetJob);
       if (problem) return { error: problem };
       // Taken away: this claim's edge alone. The case, its other claims and every verdict on it stay.
-      const wanted = new Set(kept.map((c) => testCaseId(c.workflow, c.input, c.params)));
+      const wanted = new Set(kept.map(caseIdOf));
       for (const t of await linkedTo(claim)) if (!wanted.has(t.id)) await graph.edges.delete({ ref_id: t.edge_ref_id, edge: CLAIM_EDGES.TESTS });
       await link(claim, kept);
       return { ok: true, cases: await casesOf(claim) };
@@ -1746,7 +1763,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
             }
             // The file's cases are added to whatever the claim has; none is taken away.
             const linked = new Set((await linkedTo(id)).map((t) => t.id));
-            const added = c.cases.filter((x) => !linked.has(testCaseId(x.workflow, x.input, x.params)));
+            const added = c.cases.filter((x) => !linked.has(caseIdOf(x)));
             if (added.length) await link(id, added.slice(0, Math.max(0, CASES_MAX - linked.size)));
           }
         } catch (err) {
