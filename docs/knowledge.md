@@ -515,7 +515,13 @@ index. A change in this area updates this file, not AGENTS.md.
   release) is kept with a warning, and the idle sweep tries again. What
   the job would start is held like any trial's.
   A PAST JOB IS A CASE too (src/job-case.ts `caseFromJob`; `setCases({
-  fromJobs })`, knowledge/cases `fromJobs`): its first turn's workflow and
+  fromJobs })`, knowledge/cases `fromJobs`; or KEPT AS A TEST,
+  knowledge/keep-job { job, concepts, rule? } → `trials.keepJob`: the case on
+  every check of the pages the job used, at most `CASES_MAX` a check, kept
+  again adding nothing, and with `rule` a new check on that page with the
+  job as its first case; it runs nothing, so `requireKeeper` lets the job's
+  own person keep it from strut's own page (Jamie: the opened job's "Keep as
+  a test"), and a rule stays an admin's): its first turn's workflow and
   the input it was launched with, without `session` (the job's own thread)
   and `cwd`, and `cut`, when it was asked (the earliest of the job's
   `createdAt`, its first run's `at` and that run's `run.start`). The cut is

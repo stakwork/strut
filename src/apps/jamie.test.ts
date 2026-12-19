@@ -29,6 +29,7 @@ import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARE
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
+import { keepPages, keptLine, rulePage } from "./jamie/src/lib/keep.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -2810,5 +2811,25 @@ describe("a test's card: how often each check held, and whether that is more tha
     ];
     assert.deepEqual(testTotals({ checks }), { runs: 3, costUsd: 0.6 });
     assert.deepEqual(testTotals({}), { runs: 0, costUsd: 0 });
+  });
+});
+
+describe("keep as a test: the pages a job used, and the line once kept", () => {
+  const concept = (name: string, peer?: string) => ({ ref_id: `r-${name}`, name, uses: [], at: "", ...(peer ? { peer } : {}) });
+  it("lists the pages a job's runs used, oldest run first, once each, never another server's", () => {
+    const runs = [
+      { workflow: "job", runId: "2", status: "success", at: "2026-12-18T10:05:00Z", concepts: [concept("Plan"), concept("Requirements First")] },
+      { workflow: "job", runId: "1", status: "success", at: "2026-12-18T10:00:00Z", concepts: [concept("Job"), concept("Plan"), concept("Theirs", "acme")] },
+    ];
+    assert.deepEqual(keepPages({ runs } as never), ["Job", "Plan", "Requirements First"]);
+    assert.deepEqual(keepPages(undefined), []);
+    assert.equal(rulePage(["Job", "Plan"]), "Plan", "the page read last: the root comes first");
+    assert.equal(rulePage([]), undefined);
+  });
+
+  it("says where it is a test now, or that nothing can judge it yet", () => {
+    assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 3 }, { concept: "Job", checks: 0 }, { concept: "Tone", checks: 1 }] }), "Kept as a test · Plan (3 rules), Tone (1 rule)");
+    assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 0 }] }), "Kept as a test, but the pages it used have no rules to judge it by yet");
+    assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 4 }], rule: "c9" }), "Kept as a test · Plan (4 rules) · with your rule");
   });
 });

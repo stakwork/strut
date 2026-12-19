@@ -249,6 +249,12 @@ export interface TrialsCapability {
   ): Promise<{ ok: true; id: string; existing?: true } | Fail>;
   /** The cases a claim is tested by, replaced whole: a case already written is the same
    *  node, linked; one taken away is unlinked from this claim alone. A `budgetJob` with budget left raises `CASES_MAX` to `BUDGETED_MAX`. */
+  /** A past job KEPT AS A TEST (src/job-case.ts): its case added to every
+   *  check on each of `concepts` (the pages it used: a check that is not
+   *  about a run gives no verdict on it), and, with `rule`, a new check on
+   *  that page, the job its first case. Runs nothing and spends nothing.
+   *  `pages`: on how many checks of each the case now is. */
+  keepJob(input: { job: string; concepts: string[]; rule?: { concept: string; text: string } }, caller: StepContext): Promise<{ ok: true; case: string; pages: Array<{ concept: string; checks: number }>; rule?: string } | Fail>;
   /** `cases` replaces the claim's cases whole (absent: it keeps its own);
    *  `fromJobs`: past jobs, each made a case and added (src/job-case.ts). */
   setCases(input: { claim: string; cases?: Case[]; fromJobs?: string[]; budgetJob?: string }): Promise<{ ok: true; cases: TestCase[] } | Fail>;
@@ -1197,6 +1203,39 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         { publisher, scoped: false, concepts: true },
       );
       return "ok" in made ? { ok: true, id: made.id } : { error: made.error };
+    },
+
+    async keepJob({ job, concepts, rule }, caller) {
+      const getRunEvents = deps.store.getRunEvents?.bind(deps.store);
+      if (!getRunEvents) return { error: "this server cannot read a past job's turns" };
+      const made = await caseFromJob({ dataDir: deps.dataDir, getRunEvents }, job);
+      if ("error" in made) return { error: made.error };
+      const problem = await validCases([made]);
+      if (problem) return { error: problem };
+      const opts = sealedCaller(caller) ? { includeSealed: true } : {};
+      const pages: Array<{ concept: string; checks: number }> = [];
+      // On a check: one a claim keeps at most CASES_MAX of, and has room for.
+      const keepOn = async (claim: string): Promise<boolean> => {
+        const linked = await linkedTo(claim);
+        if (linked.some((t) => t.id === caseIdOf(made))) return true;
+        if (linked.length >= CASES_MAX) return false;
+        await link(claim, [made]);
+        return true;
+      };
+      for (const concept of [...new Set(concepts)]) {
+        let on = 0;
+        for (const c of await claimsOn(concept, opts)) if (await keepOn(c.id)) on++;
+        pages.push({ concept, checks: on });
+      }
+      if (!rule) return { ok: true, case: caseIdOf(made), pages };
+      // What the person said it should have done: a check of its own, this job its first case.
+      const added = await cap.addCheck({ concept: rule.concept, text: rule.text }, caller);
+      if (!("ok" in added)) return { error: added.error };
+      await keepOn(added.id);
+      const page = pages.find((p) => p.concept === rule.concept);
+      if (page && !added.existing) page.checks++;
+      else if (!page) pages.push({ concept: rule.concept, checks: 1 });
+      return { ok: true, case: caseIdOf(made), pages, rule: added.id };
     },
 
     async setCases({ claim, cases, fromJobs, budgetJob }) {

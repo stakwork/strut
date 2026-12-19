@@ -33,6 +33,7 @@ grants:
     - app/claims
     - journeys/claims
     - knowledge/test-result
+    - knowledge/keep-job
     - people/names
     - proposal/list
     - proposal/get

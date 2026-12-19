@@ -602,6 +602,35 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.deepEqual(seen?.listed.sort(), ["earlier", summary.job!].sort(), "the job from before, and its own");
   });
 
+  it("a job kept as a test is a case on every check of the pages it used, once, and what it should have done a check of its own", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    const jobs = (strut.services as unknown as { jobs: JobsCapability }).jobs;
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } }]);
+    await strut.workspace.publishWorkflowByContent("job", ["name: job", "steps:", "  - id: result", "    type: pack", '    config: { text: "ok" }', ""].join("\n"));
+    const polite = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    const brief = ok(await trials.addCheck({ concept: "Tone", text: "The reply is brief" }, asAdmin("ada")));
+    await jobs.recordRun!("ann-job", { workflow: "job", runId: "r-ann", actor: "ann" });
+    await store.append("job", "r-ann", { type: "run.start", runId: "r-ann", workflow: "job", ts: new Date().toISOString(), input: { prompt: "Write the welcome email.", session: "ann-job" } } as never);
+
+    const kept = ok(await trials.keepJob({ job: "ann-job", concepts: ["Tone", "Nowhere"] }, asAdmin("ann")));
+    assert.deepEqual(kept.pages, [{ concept: "Tone", checks: 2 }, { concept: "Nowhere", checks: 0 }]);
+    const view = (await trials.checks("Tone"))!;
+    for (const id of [polite.id, brief.id]) assert.deepEqual(of(view, id).cases.map((c) => c.id), [kept.case], "on every check of the page");
+    assert.deepEqual(of(view, polite.id).cases[0]!.input, { prompt: "Write the welcome email." }, "its request, without the job's own thread");
+    assert.ok(of(view, polite.id).cases[0]!.cut, "seen as of when it was asked");
+
+    // Kept again: the same case, nothing more.
+    assert.equal(ok(await trials.keepJob({ job: "ann-job", concepts: ["Tone"] }, asAdmin("ann"))).case, kept.case);
+    assert.equal(of((await trials.checks("Tone"))!, polite.id).cases.length, 1);
+
+    // What it should have done: a check of its own, this job its first case.
+    const ruled = ok(await trials.keepJob({ job: "ann-job", concepts: ["Tone"], rule: { concept: "Tone", text: "It greets the person by name" } }, asAdmin("ann")));
+    assert.deepEqual(of((await trials.checks("Tone"))!, ruled.rule!).cases.map((c) => c.id), [kept.case]);
+    assert.deepEqual(ruled.pages, [{ concept: "Tone", checks: 3 }]);
+    assert.match((await trials.keepJob({ job: "nope", concepts: ["Tone"] }, asAdmin("ann")) as { error: string }).error, /no job "nope"/);
+  });
+
   it("a trial a job asked for spends that job's budget: each sample's cost and its judging are on the job's ledger after the samples' own jobs are gone, and a spent budget runs no more", async () => {
     // A step that spent on model calls, as an agent does.
     const spend = defineStep({

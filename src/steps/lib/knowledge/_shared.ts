@@ -1,5 +1,6 @@
-import { workflowOf, type StepContext } from "../../../core.js";
-import type { JobBudget, JobsCapability } from "../../../jobs.js";
+import { isFirstParty, workflowOf, type StepContext } from "../../../core.js";
+import { jobRoot, readJobRecord, type JobBudget, type JobsCapability } from "../../../jobs.js";
+import { pageCall } from "../../../run-step.js";
 import { isAdminPage, sealedCaller } from "../../../sealed.js";
 import type { TrialsCapability } from "../../../trials.js";
 import type { GraphBackend } from "../../../graph/backend.js";
@@ -96,6 +97,29 @@ export async function requireAdminOrBudget(ctx: StepContext | undefined, step: s
     return { budgeted: true };
   }
   throw new Error(`${step} is an admin's, or a budgeted job's: only strut's own page shown to an admin, or a run whose job has a budget (budgetUsd), may call it`);
+}
+
+/**
+ * Who may keep a past job as a test (knowledge/keep-job): it adds a case and
+ * runs nothing, so besides those who may give cases at all (an admin's
+ * page, a budgeted job, an accepted proposal), the job's OWN person may, on
+ * strut's own page (Jamie: a page's own call, never a run inside it).
+ */
+export async function requireKeeper(ctx: StepContext | undefined, step: string, job: string): Promise<void> {
+  if (ctx?.trial) throw new Error(`${step} is refused inside a trial`);
+  if (isAdminPage(ctx) || ctx?.proposal || (await budgetOf(ctx))) return;
+  if (ctx?.app && isFirstParty(ctx.app) && pageCall(ctx) && ctx.actor) {
+    const rec = await readJobRecord(jobRoot(dataDirOf(ctx), job)).catch(() => null);
+    if (rec && (rec.createdBy === ctx.actor || rec.actors?.includes(ctx.actor))) return;
+  }
+  throw new Error(`${step} is the job's own person's, on strut's own page, or an admin's`);
+}
+
+/** The server's data folder, as a step reads it. */
+function dataDirOf(ctx: StepContext | undefined): string {
+  const dir = (ctx?.services as { dataDir?: string } | undefined)?.dataDir;
+  if (!dir) throw new Error("this step needs the server's data folder (ctx.services.dataDir)");
+  return dir;
 }
 
 /** Who a proposal a step makes is by: the run (or, applying an accepted
