@@ -16,8 +16,8 @@ index. A change in this area updates this file, not AGENTS.md.
   `workspace.graph`). A `Claim` states how a step or workflow should BEHAVE, a `Check`
   is an instrument that tests it (a registry step run over the subject, or
   an external check answered through a planned slot), `Evidence` is what
-  one check observed on one run — all three are jarvis types, written
-  through the ordinary node/edge writers. Status (`supported | refuted |
+  one check observed on one run — all three are seed types
+  (`seed-types.ts`), written through the ordinary node/edge writers. Status (`supported | refuted |
   stale | unknown`) is COMPUTED ON READ per (claim, subject) by
   `claimStatus()` and never stored. Authoring: the `claims` arg on the
   publish tools + `add_claim` / `edit_claim` / … and their `meta/*` twins
@@ -710,8 +710,9 @@ index. A change in this area updates this file, not AGENTS.md.
   ""` while the thread's last line has the same hash and the turn that sent
   it is still replayed (no compaction since). The page names are `Recent …`
   because a Concept's name is its identity: a deployment's own `Apps` page
-  is left alone. On a jarvis-seeded graph (a swarm) `Concept` has no `step`,
-  so the pages render their docs with no items. A page's docs say what its
+  is left alone. A `Concept` Schema with no `step` gains it at the next
+  boot (schema-seed.ts, add-only); until then the pages render their docs
+  with no items. A page's docs say what its
   lines mean and name the tools that find the rest, by step type
   (`app/list`), as every seeded page does; what to do with an item is in
   the reader's own page (`Job`, `Orchestrator`), since both agents read

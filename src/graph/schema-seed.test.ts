@@ -2,12 +2,10 @@ import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { Bolt } from "./bolt.js";
-import { seedStrutDomain, flattenSchema, STRUT_MIGRATION_ID, DOMAIN_VECTOR_INDEX, DOMAIN_FULLTEXT_INDEX_V2, GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX } from "./schema-seed.js";
+import { seedStrutDomain, flattenSchema, STRUT_MIGRATION_ID, DOMAIN_VECTOR_INDEX, GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX, domainSearchTextIndex } from "./schema-seed.js";
 import { SchemaResolver } from "./schema-resolver.js";
-import { TESTCASE_TYPE } from "./claims.js";
-import { ACCOUNT_TYPE, CONTENT_TYPE, PLAN_STEP_TYPE, PLAN_TYPE, SEED_DOMAINS, SEED_EDGES, SEED_TYPES, SOCIAL_MEDIA_ACCOUNT_TYPE, VIDEO_TYPE, VOCABULARY_TYPES } from "./seed-types.js";
-import { seedJarvisOntology } from "./__fixtures__/jarvis-seed.js";
-import { THING_SCHEMA, STRUT_EDGES, STRUT_SCHEMAS, assertLibraryWellFormed, searchableAttributes, vectorIndexName } from "./strut-schemas.js";
+import { CONTENT_TYPE, SEED_DOMAINS, SEED_EDGES, SEED_TYPES, VOCABULARY_TYPES } from "./seed-types.js";
+import { THING_SCHEMA, STRUT_EDGES, STRUT_SCHEMAS, assertLibraryWellFormed, vectorIndexName } from "./strut-schemas.js";
 import { graphSnapshot, schemaObjectNames, testGraphConfig, wipeGraph } from "./test-util.js";
 
 const cfg = testGraphConfig();
@@ -16,7 +14,7 @@ describe("strut-schemas (pure)", () => {
   it("library is well-formed", () => {
     assertLibraryWellFormed();
     assert.equal(STRUT_SCHEMAS.length, 15);
-    assert.equal(STRUT_EDGES.length, 31, "31 since a job's ABOUT edge to what it is linked to");
+    assert.equal(STRUT_EDGES.length, 30, "30 since PUBLISHED_BY, which nothing wrote, went");
     assert.deepEqual(STRUT_EDGES.filter((e) => e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ["StrutRun-[ACCESSED]->Thing"]);
     const wfStep = STRUT_SCHEMAS.find((s) => s.type === "StrutWorkflowStep")!;
     assert.equal(wfStep.key_spec, "strutworkflowstep-workflow_name-content_hash-step_path");
@@ -73,22 +71,18 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     const r1 = await seedStrutDomain(bolt);
     assert.equal(r1.mode, "standalone");
     assert.deepEqual(r1.createdSchemas.sort(), [...STRUT_SCHEMAS, ...SEED_TYPES, ...VOCABULARY_TYPES].map((s) => s.type).sort());
-    // Only the member's SENT is skipped (no member type in standalone);
-    // Person is a seed type, so PUBLISHED_BY → Person and Person's SENT are
-    // seeded.
-    assert.deepEqual(r1.skippedEdgeSchemas, ["HiveWorkspaceMember-[SENT]->StrutAgentSession"]);
     // Every row but the Ladybug-only one: Neo4j's seed as before. Then every
-    // seed type's rule (no jarvis here, so no allowlist) but CHILD_OF's: on
+    // seed type's rule but CHILD_OF's: on
     // Neo4j the type tree's own CHILD_OF links (Concept to Thing) already
     // allow it, through the ancestor walk. 21 since an app's claims
     // (plans/journey-claims.md): ABOUT StrutApp, and ABOUT and HAS_SOURCE
     // StrutAppVersion; 23 since a Person's LAUNCHED and STARTED; 27 since a
     // plan's IN_JOB, HAS_STEP and AFTER and a step's IN_JOB. A package
     // node's two rules are registered when its first claim is, never seeded
-    // (plans/workspace-journey-claims.md).
+    // (plans/workspace-journey-claims.md). Last, a Jamie turn's speaker.
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
     assert.equal(seedRows.length, 29);
-    assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), "Person-[SENT]->StrutAgentSession", ...seedRows]);
+    assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ...seedRows, "Person-[SENT]->StrutAgentSession"]);
     assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));
 
@@ -151,8 +145,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     const accessed = snap1.rels.filter((r) => r.type === "ACCESSED");
     assert.deepEqual(accessed.map((r) => (r.from as { type: string }).type).sort(), ["StrutProposal", "StrutToolCall"]);
     for (const r of accessed) assert.equal((r.to as { type: string }).type, "Thing");
-    // Person is a seed type now, so PUBLISHED_BY's rule to it is seeded too.
-    assert.deepEqual(snap1.rels.filter((r) => r.type === "PUBLISHED_BY").map((r) => [(r.from as { type: string }).type, (r.to as { type: string }).type]), [["StrutStepVersion", "Person"]]);
+    assert.deepEqual(snap1.rels.filter((r) => r.type === "PUBLISHED_BY"), []);
     const ledger = snap1.nodes.find((n) => n.labels.includes("Migration"))!;
     assert.equal(ledger.properties["migration_id"], STRUT_MIGRATION_ID);
     assert.equal(typeof ledger.properties["executed_at"], "number");
@@ -168,16 +161,13 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     assert.ok(names.constraints.includes("migration_id_unique"));
     assert.ok(names.indexes.includes(DOMAIN_VECTOR_INDEX));
     assert.ok(names.indexes.includes(GLOBAL_VECTOR_INDEX));
-    assert.ok(names.indexes.includes(DOMAIN_FULLTEXT_INDEX_V2));
-    // No jarvis here: one keyword index over every node's search text, and
-    // none per domain for the seed types.
+    // One keyword index over every node's search text, the same text per
+    // domain, and no attribute index.
     assert.ok(names.indexes.includes(SEARCH_TEXT_INDEX));
-    assert.ok(!names.indexes.includes("domain_epistemic_attribute_index_v2") && !names.indexes.includes("domain_general_attribute_index_v2"));
+    for (const d of ["content", "entity", "epistemic", "general", "strut"]) assert.ok(names.indexes.includes(domainSearchTextIndex(d)), d);
+    assert.deepEqual(names.indexes.filter((i) => i.endsWith("_attribute_index_v2")), []);
     assert.ok(names.indexes.includes(vectorIndexName("StrutWorkflowVersion", "input_schema")));
     assert.ok(names.indexes.includes(vectorIndexName("StrutStep", "output_schema")));
-    const ft = (snap1.indexes as Array<Record<string, unknown>>).find((i) => i["name"] === DOMAIN_FULLTEXT_INDEX_V2)!;
-    assert.deepEqual(ft["labelsOrTypes"], ["Domain_strut"]);
-    assert.deepEqual(ft["properties"], [...searchableAttributes(), "node_key"]);
     const vec = (snap1.indexes as Array<Record<string, unknown>>).find((i) => i["name"] === DOMAIN_VECTOR_INDEX)!;
     assert.deepEqual(vec["labelsOrTypes"], ["Domain_strut"]);
     assert.deepEqual(vec["properties"], ["text_embeddings"]);
@@ -211,27 +201,27 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     assert.deepEqual((await seedStrutDomain(bolt)).reconciled, {});
   });
 
-  it("shared: tolerates a jarvis DB whose Data_Bank(ref_id) is a plain index, not a constraint", async () => {
+  it("tolerates a graph whose Data_Bank(ref_id) is a plain index, not a constraint", async () => {
     await bolt.run(`CREATE INDEX data_bank_ref_id_plain IF NOT EXISTS FOR (n:Data_Bank) ON (n.ref_id)`);
     const r = await seedStrutDomain(bolt);
     assert.equal(r.mode, "standalone");
     assert.equal(r.skippedSchemaObjects.length, 1, JSON.stringify(r.skippedSchemaObjects));
     assert.match(r.skippedSchemaObjects[0]!, /cannot be created until the index has been dropped|already exists/);
     const names = await schemaObjectNames(bolt);
-    assert.ok(names.indexes.includes("data_bank_ref_id_plain"), "jarvis-owned index left in place");
+    assert.ok(names.indexes.includes("data_bank_ref_id_plain"), "the graph's own index left in place");
     assert.equal(names.constraints.filter((c) => /data_bank/i.test(c)).length, 0);
     const r2 = await seedStrutDomain(bolt);
     assert.equal(r2.skippedSchemaObjects.length, 1, "still skipped, still no throw");
   });
 
-  it("shared: leaves a jarvis-seeded Thing/Person untouched and add-only reconciles an existing Strut schema", async () => {
-    // Simulate what jarvis would already have: its own Thing (different
-    // colours, extra key), a Person schema, the global constraints, and a
-    // pre-existing StrutRun schema missing one attribute + carrying a
-    // jarvis-only key.
+  it("shared: leaves a held Thing and a Person keyed by its name untouched, and add-only reconciles an existing Strut schema", async () => {
+    // A graph that has its own Thing (different colours, extra key), a
+    // Person a box declared keyed by its name, the global constraints, and
+    // a pre-existing StrutRun schema missing one attribute + carrying an
+    // extra key.
     const thingRef = randomUUID();
-    const jarvisThing = { ...flattenSchema(THING_SCHEMA), primary_color: "#000000", some_jarvis_key: "x" };
-    await bolt.run(`CREATE (s:Schema) SET s = $t, s.ref_id = $r`, { t: jarvisThing, r: thingRef });
+    const heldThing = { ...flattenSchema(THING_SCHEMA), primary_color: "#000000", some_extra_key: "x" };
+    await bolt.run(`CREATE (s:Schema) SET s = $t, s.ref_id = $r`, { t: heldThing, r: thingRef });
     const personRef = randomUUID();
     await bolt.run(
       `CREATE (s:Schema {type: "Person", parent: "Thing", node_key: "person-name", name: "string", index: ["name"], ref_id: $r})
@@ -241,25 +231,22 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     await bolt.run(`CREATE CONSTRAINT unique_node_key_global IF NOT EXISTS FOR (n:Node) REQUIRE (n.node_key, n.namespace) IS UNIQUE`);
     const runSchema = STRUT_SCHEMAS.find((s) => s.type === "StrutRun")!;
     const { summary: _dropped, ...partialAttrs } = runSchema.attributes;
-    const staleRun = { ...flattenSchema({ ...runSchema, attributes: partialAttrs }), jarvis_extra: 1, index: ["workflow_name"] };
+    const staleRun = { ...flattenSchema({ ...runSchema, attributes: partialAttrs }), extra_key: 1, index: ["workflow_name"] };
     const staleRef = randomUUID();
     await bolt.run(`CREATE (s:Schema) SET s = $t, s.ref_id = $r`, { t: staleRun, r: staleRef });
 
     const before = await graphSnapshot(bolt);
     const r = await seedStrutDomain(bolt);
     assert.equal(r.mode, "shared");
-    // Every seed type but jarvis's Person, which is keyed by its name: not ours.
+    // Every seed type but the Person keyed by its name: not ours.
     assert.equal(r.createdSchemas.length, STRUT_SCHEMAS.length - 1 + SEED_TYPES.length - 1 + VOCABULARY_TYPES.length);
     assert.ok(!r.createdSchemas.includes("StrutRun") && !r.createdSchemas.includes("Person"));
     assert.deepEqual(r.foreign, { Person: "Person: keyed by person-name, not ref_id" });
-    assert.ok(!r.createdEdgeSchemas.some((e) => e.startsWith("Person-[LAUNCHED]") || e.startsWith("Person-[STARTED]")), "no rule of ours on a Person that is not ours");
+    assert.ok(!r.createdEdgeSchemas.some((e) => e.startsWith("Person-")), "no rule of ours on a Person that is not ours");
     assert.deepEqual(r.reconciled, { StrutRun: ["summary"] });
-    assert.deepEqual(r.skippedEdgeSchemas, ["HiveWorkspaceMember-[SENT]->StrutAgentSession"], "no member type in this jarvis");
-    assert.ok(r.createdEdgeSchemas.includes("StrutStepVersion-[PUBLISHED_BY]->Person"));
-    assert.ok(r.createdEdgeSchemas.includes("Person-[SENT]->StrutAgentSession"));
 
     const after = await graphSnapshot(bolt);
-    // jarvis-owned nodes are byte-identical.
+    // The held nodes are byte-identical.
     const thingBefore = before.nodes.find((n) => n.properties["type"] === "Thing");
     const thingAfter = after.nodes.find((n) => n.properties["type"] === "Thing");
     assert.deepEqual(thingAfter, thingBefore);
@@ -267,11 +254,11 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     const personAfter = after.nodes.find((n) => n.properties["type"] === "Person");
     assert.deepEqual(personAfter, personBefore);
     // Pre-existing StrutRun: only the missing key was added; ref_id, index,
-    // and the jarvis-only key survive.
+    // and the extra key survive.
     const runAfter = after.nodes.find((n) => n.properties["type"] === "StrutRun")!;
     assert.equal(runAfter.properties["ref_id"], staleRef);
     assert.equal(runAfter.properties["summary"], "?string");
-    assert.equal(runAfter.properties["jarvis_extra"], 1);
+    assert.equal(runAfter.properties["extra_key"], 1);
     assert.deepEqual(runAfter.properties["index"], ["workflow_name"]);
     // Every pre-existing schema object still exists.
     const names = await schemaObjectNames(bolt);
@@ -284,41 +271,25 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     assert.deepEqual(await graphSnapshot(bolt), after);
   });
 
-  it("shared: a graph jarvis seeded keeps its Claim, Check, Evidence and Concept, and gets no rule of ours beside theirs", async () => {
-    // A swarm: jarvis's library, and its About node (its migrations make one).
-    await seedJarvisOntology(bolt);
-    await bolt.run(`CREATE (:About {hidden_domains: []})`);
-    // jarvis's own: Claim, Check, Evidence, Concept, Content, Video — plus
-    // Person (checked on its own below). Subtypes of jarvis's foreign Content
-    // / Video are skipped so we never graft our subtypes onto jarvis's types.
-    const ours = new Set([TESTCASE_TYPE, PLAN_TYPE, PLAN_STEP_TYPE, ACCOUNT_TYPE, SOCIAL_MEDIA_ACCOUNT_TYPE]);
-    const foreignContentSubtypes = new Set(
-      SEED_TYPES.map((t) => t.type).filter((t) => SEED_DOMAINS[t] === "Content" && t !== CONTENT_TYPE && t !== VIDEO_TYPE),
+  it("a Content a box declared keyed by its name is left as it is, with every seed type under it", async () => {
+    await seedStrutDomain(bolt);
+    // A graph where `Content` was declared before it was a seed type.
+    await bolt.run(`MATCH (s:Schema) WHERE s.domain = "Content" DETACH DELETE s`);
+    await bolt.run(
+      `CREATE (s:Schema {type: "Content", parent: "Thing", node_key: "content-name", name: "string", index: ["name"], ref_id: $r})
+       WITH s MATCH (t:Schema {type: "Thing"}) MERGE (s)-[:CHILD_OF {ref_id: $e}]->(t)`,
+      { r: randomUUID(), e: randomUUID() },
     );
-    const jarvis = new Set(SEED_TYPES.map((t) => t.type).filter((t) => !ours.has(t) && !foreignContentSubtypes.has(t) && t !== "Person"));
-    const typeOf = (end: unknown) => String((end as { type?: string }).type);
-    const touching = (snap: Awaited<ReturnType<typeof graphSnapshot>>) => ({
-      nodes: snap.nodes.filter((n) => n.labels.includes("Schema") && jarvis.has(String(n.properties["type"]))),
-      rels: snap.rels.filter((r) => (jarvis.has(typeOf(r.from)) || jarvis.has(typeOf(r.to))) && !ours.has(typeOf(r.from)) && !ours.has(typeOf(r.to))),
-    });
-    const before = touching(await graphSnapshot(bolt));
-    assert.equal(before.nodes.length, jarvis.size);
+    const before = (await graphSnapshot(bolt)).nodes.find((n) => n.properties["type"] === CONTENT_TYPE);
     const r = await seedStrutDomain(bolt);
-    for (const t of jarvis) assert.ok(!r.createdSchemas.includes(t), t);
-    for (const t of foreignContentSubtypes) {
-      assert.ok(!r.createdSchemas.includes(t), `subtype of foreign Content/Video is skipped: ${t}`);
-      assert.match(r.foreign[t] ?? "", /parent .* is foreign/);
+    const under = SEED_TYPES.map((t) => t.type).filter((t) => SEED_DOMAINS[t] === "Content" && t !== CONTENT_TYPE);
+    assert.ok(under.length > 0);
+    assert.match(r.foreign[CONTENT_TYPE] ?? "", /keyed by content-name, not ref_id/);
+    for (const t of under) {
+      assert.ok(!r.createdSchemas.includes(t), t);
+      assert.match(r.foreign[t] ?? "", /parent .* is foreign/, t);
     }
-    for (const t of ours) assert.ok(r.createdSchemas.includes(t), `strut's own type, which a swarm lacks, is made: ${t}`);
-    assert.ok(r.createdEdgeSchemas.includes(`${PLAN_TYPE}-[HAS_STEP]->${PLAN_STEP_TYPE}`), "and a plan's rules with it");
-    const seedRows = new Set(SEED_EDGES.filter((e) => !ours.has(e.source)).map((e) => `${e.source}-[${e.edge}]->${e.target}`));
-    assert.deepEqual(r.createdEdgeSchemas.filter((e) => seedRows.has(e)), [], "jarvis's rules already allow every seed edge between its types");
-    assert.ok(!r.createdEdgeSchemas.includes(`${TESTCASE_TYPE}-[TESTS]->Claim`), "TESTS is on jarvis's allowlist: a test case needs no rule of its own there");
-    assert.deepEqual(touching(await graphSnapshot(bolt)), before);
-    // jarvis's Person is keyed by its name: not ours, so neither made nor
-    // given LAUNCHED, STARTED, or HAS_ACCOUNT.
-    assert.ok(!r.createdSchemas.includes("Person"));
-    assert.match(r.foreign["Person"] ?? "", /keyed by person-name, not ref_id/);
-    assert.ok(!(await schemaObjectNames(bolt)).indexes.includes(SEARCH_TEXT_INDEX), "jarvis's per-domain keyword indexes stay the ones read");
+    assert.ok(!r.createdEdgeSchemas.some((e) => e.includes("AUTHORED_BY")), "no rule of ours on a Content that is not ours");
+    assert.deepEqual((await graphSnapshot(bolt)).nodes.find((n) => n.properties["type"] === CONTENT_TYPE), before);
   });
 });

@@ -6,12 +6,12 @@
  */
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reservedAppType } from "../apps/graph-types.js";
 import { createStrut, type Strut } from "../createStrut.js";
-import { seedJarvisOntology } from "../graph/__fixtures__/jarvis-seed.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { createNodeSchema } from "../graph/schema-crud.js";
 import { seedStrutDomain } from "../graph/schema-seed.js";
@@ -136,6 +136,18 @@ for (const tb of testBackends()) {
       const res = await s.app.request("/packages/install", json({ ref }));
       return { status: res.status, body: (await res.json()) as InstallResult & { error?: string } };
     };
+    /** Schema rows as an older Neo4j graph holds them (openlaw1's, written
+     *  while jarvis shared it), written raw: shapes `createNodeSchema`
+     *  refuses today — a keyless anchor, settings that name fields the type
+     *  never declares. */
+    const rawTypes = async (g: GraphBackend, types: Array<Record<string, unknown>>, edges: Array<[string, string, string]> = []) => {
+      for (const t of types) {
+        await g.schemaSource.createSchema({ parent: "Thing", ...t, ref_id: randomUUID() });
+        await g.schemaSource.ensureChildOf(String(t["type"]), String(t["parent"] ?? "Thing"), randomUUID());
+      }
+      for (const [s, e, t] of edges) await g.schemaSource.ensureEdgeSchema(s, e, t, { ref_id: randomUUID() });
+      g.schemas.invalidate();
+    };
 
     before(async () => {
       source = await tb.open();
@@ -162,8 +174,8 @@ for (const tb of testBackends()) {
       await createNodeSchema(source, source.schemas, { type: "Agreement", parent: "Legal", attributes: { effective: "?string", ref: "string" }, key_spec: "ref", domain: "Legal", untyped_search: false, erase_on_delete: true });
       await createNodeSchema(source, source.schemas, { type: "Advocate", attributes: {} });
       // An edge rule of its own, and edges the graph holds under a wildcard
-      // rule — as a Jarvis graph holds its allowlisted edges, with no rule
-      // between the two types.
+      // rule — as an older graph holds edges written with no rule between
+      // the two types.
       await source.schemas.createEdgeSchema("Agreement", "AMENDS", "Agreement");
       await source.schemas.createEdgeSchema("*", "PARTY_TO", "*");
       await source.schemas.createEdgeSchema("*", "REPRESENTED_BY", "*");
@@ -226,16 +238,24 @@ for (const tb of testBackends()) {
       assert.deepEqual(again.body.packages[0]!.items.map((i) => i.status), ["present", "present", "present"]);
     });
 
-    // openlaw1's legal desk: types a jarvis graph holds under jarvis's domain
-    // anchor (`Legal`), which declares no key of its own and inherits Thing's
-    // `thing-name` (and `Document` under `Content`, which strut now seeds),
-    // installed on a graph strut alone holds (a self-hosted box on Neo4j, no jarvis).
-    it("exports types under jarvis's keyless parents, and installs them on a graph without jarvis", { skip: tb.kind === "neo4j" ? false : "jarvis's ontology is a Neo4j graph's" }, async () => {
+    // openlaw1's legal desk: a domain anchor (`Legal`) that declares no key
+    // of its own and inherits Thing's `thing-name`, and `Document` under
+    // `Content`, which strut now seeds — installed on a graph that has only
+    // strut's seed.
+    it("exports types under a keyless parent, and installs them on a fresh graph", { skip: tb.kind === "neo4j" ? false : "Schema rows written raw: a Neo4j graph's" }, async () => {
       await tb.wipe(source);
-      await seedJarvisOntology(source);
       await seedStrutDomain(source);
-      source.schemas.invalidate();
-      const legal = ["Figure", "ContractClause", "DefinedTerm", "Excerpt", "Deadline", "DataAnomalyRecord", "Document", "LegalParty", "TimelineEntry", "Agreement", "Jurisdiction", "Regulation"];
+      await rawTypes(
+        source,
+        [
+          { type: "Legal", domain: "Legal" },
+          { type: "Figure", parent: "Legal", domain: "Legal", node_key: "figure-matter_slug-source_ref-locator", label: "?string", matter_slug: "string", source_ref: "string", locator: "string", value_as_stated: "?string" },
+          { type: "DataAnomalyRecord", parent: "Legal", domain: "Legal", node_key: "dataanomalyrecord-source_doc_ref-field_name", anomaly_type: "?string", field_name: "string", source_doc_ref: "string", detected_at: "?datetime", resolved: "?boolean" },
+          { type: "Document", parent: "Content", domain: "Content", node_key: "document-source_link", index: ["source_link", "title"], source_link: "string", title: "?string" },
+        ],
+        [["Figure", "EXTRACTED_FROM", "Document"], ["DataAnomalyRecord", "FLAGS", "Concept"]],
+      );
+      const legal = ["Figure", "DataAnomalyRecord", "Document"];
       const fig = { label: "Fee", matter_slug: "m1", source_ref: "msa.pdf", locator: "p1§2", value_as_stated: "$10" };
       const writeDesk = async (g: GraphBackend) => {
         const doc = (await g.nodes.write({ type: "Document", data: { source_link: "file://msa.pdf", title: "MSA" } }, "create")).ref_id;
@@ -260,7 +280,7 @@ for (const tb of testBackends()) {
       assert.equal((loadYaml(await readFile(join(built.dir, "graph/Figure.yaml"), "utf-8")) as Record<string, unknown>)["key_spec"], "matter_slug-source_ref-locator");
       assert.deepEqual((loadYaml(await readFile(join(built.dir, "graph/DataAnomalyRecord.yaml"), "utf-8")) as { edges: string[][] }).edges.filter(([, t]) => t === "Concept"), [["FLAGS", "Concept"]]);
 
-      // A graph strut alone holds: no jarvis ontology, strut's seed only.
+      // A graph with strut's seed only.
       const buyerGraph = await freshGraph();
       assert.equal(await buyerGraph.schemas.resolveType("Legal"), null);
       const buyer = await strutOn(buyerGraph, "buyer");
@@ -275,16 +295,25 @@ for (const tb of testBackends()) {
       assert.equal(again.ref_id, figure);
     });
 
-    // jarvis's ontology names fields its types never declare: ComputedFigure's
-    // index lists `matter_slug`, Hint's index and title read `ref_id`. The
-    // install refuses such a setting, so the build leaves it out — its
-    // default in its place — and says so, rather than refusing jarvis's own
-    // inconsistency (openlaw1's legal desk, 2026-11-09).
-    it("exports jarvis's types whose settings name attributes they never declare, and installs and writes them on a graph without jarvis", { skip: tb.kind === "neo4j" ? false : "jarvis's ontology is a Neo4j graph's" }, async () => {
+    // A graph's ontology may name fields its types never declare
+    // (openlaw1's: ComputedFigure's index lists `matter_slug`, Hint's index
+    // and title read `ref_id`). The install refuses such a setting, so the
+    // build leaves it out — its default in its place — and says so, rather
+    // than refusing the graph's own inconsistency (2026-11-09).
+    it("exports types whose settings name attributes they never declare, and installs and writes them on a fresh graph", { skip: tb.kind === "neo4j" ? false : "Schema rows written raw: a Neo4j graph's" }, async () => {
       await tb.wipe(source);
-      await seedJarvisOntology(source);
       await seedStrutDomain(source);
-      source.schemas.invalidate();
+      // A Person a box declared keyed by its name, with a `title` of its own
+      // (a job title), in place of the seed's.
+      await source.query(`MATCH (s:Schema {type: "Person"}) DETACH DELETE s`);
+      await rawTypes(source, [
+        { type: "Person", domain: "Entity", node_key: "person-name", index: ["name"], title: "?string" },
+        { type: "Legal", domain: "Legal" },
+        { type: "KnowledgeArtifact", domain: "KnowledgeArtifact" },
+        { type: "ComputedFigure", parent: "Legal", domain: "Legal", node_key: "computedfigure-label", index: ["label", "matter_slug", "discrepancy_flag"], label: "string", discrepancy_flag: "?string" },
+        { type: "Hint", parent: "KnowledgeArtifact", domain: "KnowledgeArtifact", node_key: "ref_id", index: ["question", "ref_id", "answer"], title_key: "ref_id", question: "?string", answer: "?string" },
+        { type: "EvalTriggerOutput", domain: "Eval", node_key: "evaltriggeroutput-id", index: "evaltriggeroutput-id", id: "string", result: "?string" },
+      ]);
 
       // Every such type, read off the ontology: a key token, an index field,
       // a title_key field or the description_key that is not an attribute.
@@ -303,15 +332,13 @@ for (const tb of testBackends()) {
         if (named.length) odd[type] = named.map(([k, f]) => `${k} ${f}`);
       }
       assert.deepEqual(odd, {
-        AISystem: ["index ref_id"],
         ComputedFigure: ["index matter_slug"],
         EvalTriggerOutput: ["index evaltriggeroutput-id"],
         Hint: ["index ref_id", "title_key ref_id"],
-        InvestigationLog: ["index matter_slug"],
       });
 
       // Built with their parents, and Person: it declares its own `title`
-      // (a job title) and jarvis titles it by name.
+      // (a job title) and the graph titles it by name.
       const named = [...Object.keys(odd), "Person"];
       const src = await strutOn(source, "source");
       const built = await build(src, source, { types: named });
@@ -326,8 +353,6 @@ for (const tb of testBackends()) {
       assert.match(warned, /graph\/Person\.yaml: Person declares its own title attribute and this graph titles it by name/);
       const file = async (t: string) => loadYaml(await readFile(join(built.dir, `graph/${t}.yaml`), "utf-8")) as Record<string, unknown>;
       assert.deepEqual((await file("ComputedFigure"))["index"], ["label", "discrepancy_flag"]);
-      assert.deepEqual((await file("InvestigationLog"))["index"], ["status", "investigation_type"]);
-      assert.deepEqual((await file("AISystem"))["index"], ["name", "risk_tier", "regulatory_regime"]);
       assert.equal((await file("EvalTriggerOutput"))["index"], undefined);
       const hint = await file("Hint");
       assert.deepEqual([hint["key_spec"], hint["index"], hint["title_key"]], ["ref_id", ["question", "answer"], undefined]);
@@ -338,8 +363,8 @@ for (const tb of testBackends()) {
       const builtOthers = await build(src, source, { types: others });
       const otherFiles = builtOthers.files.filter((f) => f.startsWith("graph/"));
 
-      // A graph strut alone holds keeps its own Person, keyed by its ref_id:
-      // jarvis's, keyed by its name, is refused, and nothing installs.
+      // A graph with strut's seed keeps its own Person, keyed by its
+      // ref_id: one keyed by its name is refused, and nothing installs.
       const buyerGraph = await freshGraph();
       assert.equal(await buyerGraph.schemas.resolveType("ComputedFigure"), null);
       const buyer = await strutOn(buyerGraph, "buyer");

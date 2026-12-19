@@ -20,8 +20,8 @@
  * off this graph's ontology as it is, with its parents up to a type every
  * strut has (Thing, the seed's) or a required package carries, and the
  * edges among them: the ontology's edge rules, and every edge the graph
- * HOLDS between two of them — so an edge a Jarvis graph let through on its
- * allowlist, with no rule, travels as a rule. The same graph and the same
+ * HOLDS between two of them — so an edge written with no rule (under
+ * jarvis's old allowlist, on an older Neo4j graph) travels as a rule. The same graph and the same
  * names give the same bytes. Edge rules carry no `temporal`, `cardinality`
  * or aliases yet. An edge between a named type and a type the package does
  * not carry is a warning: the package's runs may need it. A setting that

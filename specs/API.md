@@ -4355,11 +4355,11 @@ What goes in:
   come along up to a type every strut has (`Thing`, strut's own, the
   seed's Claim / Check / Evidence / Concept) or one a required package
   carries. Its `key_spec` is the attributes after the key's type prefix,
-  whoever declared the key: a type with none of its own (jarvis's
-  `Content`, `Legal`, which inherit Thing's `thing-name`) is keyed by
+  whoever declared the key: a type with none of its own (an older graph's
+  `Legal`, which inherits Thing's `thing-name`) is keyed by
   `name`, the default, and writes no `key_spec`. The edges are the ontology's rules among the carried types and
-  every edge the graph HOLDS between two of them — so an edge a Jarvis
-  graph let through on its allowlist, with no rule, travels as a rule.
+  every edge the graph HOLDS between two of them — so an edge an older
+  graph holds with no rule (jarvis's old allowlist) travels as a rule.
   Rules carry no `temporal`, `cardinality` or aliases yet. An edge the
   graph holds between a carried type and one the package does not carry
   is a warning. A type no package carries (strut's own, the seed's) or

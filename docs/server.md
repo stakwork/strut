@@ -102,8 +102,8 @@ index. A change in this area updates this file, not AGENTS.md.
   the first time (`personNode`, one at a time per actor), named by
   `people.db`'s name, else the actor; a name still the bare actor takes
   the person's name once one is known, and one the graph gave them since
-  is kept. A graph whose `Person` is not strut's (jarvis's, keyed by its
-  name, with no `actor`) gets none. `people.db` stays the record of who
+  is kept. A graph whose `Person` is not strut's (a box's own, keyed by
+  its name, with no `actor`) gets none. `people.db` stays the record of who
   someone is (docs/security.md "People"). What the graph held before
   these links gets them ONCE PER GRAPH at boot (`backfillPeople`,
   detached): every live `StrutRun` with an `actor` (its `run.start` read

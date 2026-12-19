@@ -44,7 +44,7 @@ export function nodeTitleFor(schema: Pick<NodeSchema, "title_key">, values: Reco
  *  `name`) over its properties, else the `title` the writer stored (its
  *  first-line fallback, on Ladybug). A stored `title` is the node's title
  *  only where `title_key` reads it, or where the key gives nothing: on
- *  Neo4j a jarvis Person's `title` is a job title, not its name. "" when
+ *  Neo4j a type may keep a `title` of its own (a job title), not its name. "" when
  *  neither gives one; callers keep their own fallback. */
 export function nodeTitle(props: Record<string, unknown>, titleKey?: string): string {
   const own = composeTitle(titleKey || "name", props);

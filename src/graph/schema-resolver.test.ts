@@ -1,45 +1,61 @@
 /**
- * Live tests for jarvis-typed data: the bundled ontology seed, the live
- * schema resolver, and node/edge writes of jarvis types (Document, the
- * EvalSet chain the harvey pipeline persists, …) validated the way jarvis
- * validates them — from the `:Schema` meta-graph.
+ * Live tests for types outside strut's own: the live schema resolver, and
+ * node/edge writes of runtime types (Document, the EvalSet chain the harvey
+ * pipeline persists, …) validated from the `:Schema` meta-graph, whoever
+ * wrote the Schema rows.
  */
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { Bolt } from "./bolt.js";
 import { seedStrutDomain } from "./schema-seed.js";
-import { seedJarvisOntology } from "./__fixtures__/jarvis-seed.js";
-import { searchableAttributesOf } from "./schema-crud.js";
-import { JARVIS_ONTOLOGY } from "./__fixtures__/jarvis-ontology.js";
-import { EDGE_TYPES_ALLOWLIST, SchemaResolver } from "./schema-resolver.js";
+import { SchemaResolver } from "./schema-resolver.js";
 import { GraphValidationError, NodeWriter, buildSearchText } from "./node-writer.js";
 import { EdgeWriter } from "./edge-writer.js";
+import { asEngine } from "./neo4j-engine.js";
 import { Neo4jReader } from "./search.js";
 import type { GraphBackend } from "./backend.js";
 import { createNodeSchema } from "./schema-crud.js";
-import { graphSnapshot, rawEdge, schemaObjectNames, testBackends, testGraphConfig, wipeGraph } from "./test-util.js";
+import { rawEdge, testBackends, testGraphConfig, wipeGraph } from "./test-util.js";
 
 const cfg = testGraphConfig();
 
-describe("ontology fixture (pure)", () => {
-  it("is the jarvis default library with its wildcard sentinel", () => {
-    assert.equal(JARVIS_ONTOLOGY.schemas.length, 153);
-    assert.ok(JARVIS_ONTOLOGY.schemas.some((s) => s["type"] === "*"));
-    for (const t of ["Thing", "Document", "Concept", "EvalSet", "EvalRequirement", "EvalTrigger", "EvalTriggerOutput", "CriterionResult", "ScratchpadEntry"]) {
-      assert.ok(JARVIS_ONTOLOGY.schemas.some((s) => s["type"] === t), t);
-    }
-    assert.ok(JARVIS_ONTOLOGY.edge_schemas.some((e) => e.source === "EvalSet" && e.edge === "HAS_TRIGGER" && e.target === "EvalTrigger"));
-    assert.deepEqual(JARVIS_ONTOLOGY.hidden_domains, ["Scratchpad"]);
-  });
-  it("searchable attributes follow jarvis's tier-1 / string-scrape rules", () => {
-    const doc = JARVIS_ONTOLOGY.schemas.find((s) => s["type"] === "Document")!;
-    assert.deepEqual([...searchableAttributesOf(doc)].sort(), ["source_link", "summary", "title"]);
-    const noIndex = { type: "X", node_key: "x-name", name: "string", note: "?string", count: "?int", title_key: "name" };
-    assert.deepEqual([...searchableAttributesOf(noIndex)].sort(), ["name", "node_key", "note"]);
-  });
-});
+/** Schema rows as a Neo4j graph holds them — a flat property map on a
+ *  `:Schema` node, `CHILD_OF` its parent — and their edge rules: what an
+ *  older graph, a package or an import may have written, read the same way
+ *  as the ones `createNodeSchema` makes. */
+async function seedRuntimeTypes(bolt: Bolt): Promise<void> {
+  const src = asEngine(bolt).schemaSource;
+  const types: Array<Record<string, unknown>> = [
+    { type: "Record", parent: "Thing", domain: "Library", node_key: "record-name", summary: "?string" },
+    { type: "Document", parent: "Record", domain: "Library", node_key: "document-source_link", index: ["source_link", "title"], source_link: "string", title: "?string", status: "?string" },
+    { type: "Fluent", parent: "Thing", domain: "Library", node_key: "fluent-name" },
+    { type: "Turn", parent: "Thing", domain: "Library", node_key: "turn-turn_id", index: ["content", "tool"], turn_id: "string", content: "?string", tool: "?string" },
+    { type: "EvalSet", parent: "Thing", domain: "Eval", node_key: "evalset-id", index: ["name", "description"], id: "string", recursion: "?boolean" },
+    { type: "EvalRequirement", parent: "Thing", domain: "Eval", node_key: "evalrequirement-id", id: "string", contested: "?boolean" },
+    { type: "EvalTrigger", parent: "Thing", domain: "Eval", node_key: "evaltrigger-id", id: "string", agent: "?string", environment: "?string", source: "?string", workflow_id: "?string", workflow_input: "?string", run_count: "?int" },
+    // An index stored as one string naming no field: verbatim, and unusable.
+    { type: "EvalTriggerOutput", parent: "Thing", domain: "Eval", node_key: "evaltriggeroutput-id", index: "evaltriggeroutput-id", id: "string", result: "?string", verdict: "?string", score: "?float", max_score: "?float", n_total: "?int", n_passed: "?int", report_url: "?string" },
+    { type: "CriterionResult", parent: "Thing", domain: "Eval", node_key: "criterionresult-id", id: "string", criterion_id: "?string", title: "?string", verdict: "?string", reasoning: "?string" },
+  ];
+  for (const t of types) {
+    await src.createSchema({ ...t, ref_id: randomUUID() });
+    await src.ensureChildOf(String(t["type"]), String(t["parent"]), randomUUID());
+  }
+  for (const [s, e, t] of [
+    ["Thing", "HAS_FLUENT", "Fluent"],
+    ["EvalSet", "HAS_REQUIREMENT", "EvalRequirement"],
+    ["EvalSet", "HAS_TRIGGER", "EvalTrigger"],
+    ["EvalRequirement", "HAS_TRIGGER", "EvalTrigger"],
+    ["EvalTrigger", "HAS_OUTPUT", "EvalTriggerOutput"],
+    ["EvalTriggerOutput", "HAS_CRITERION_RESULT", "CriterionResult"],
+    ["Document", "RELATED_TO", "Document"],
+  ] as const) {
+    await src.ensureEdgeSchema(s, e, t, { ref_id: randomUUID() });
+  }
+}
 
-describe("jarvis ontology + resolver + jarvis-typed writes (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J_URI not set" }, () => {
+describe("the live resolver + writes of runtime types (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J_URI not set" }, () => {
   let bolt: Bolt;
   let resolver: SchemaResolver;
   let nodes: NodeWriter;
@@ -48,13 +64,8 @@ describe("jarvis ontology + resolver + jarvis-typed writes (live Neo4j)", { skip
     bolt = new Bolt(cfg!);
     await bolt.verify();
     await wipeGraph(bolt);
-    const r = await seedJarvisOntology(bolt);
-    assert.equal(r.createdSchemas.length, 153);
-    assert.ok(r.createdEdgeSchemas >= 300, `edge schemas ${r.createdEdgeSchemas}`);
-    assert.ok(r.domains.includes("content") && r.domains.includes("legal"));
     await seedStrutDomain(bolt);
-    // jarvis's About node hides the Scratchpad domain by default.
-    await bolt.run(`CREATE (:About {hidden_domains: ["Scratchpad"]})`);
+    await seedRuntimeTypes(bolt);
     resolver = new SchemaResolver(bolt);
     nodes = new NodeWriter(bolt, { resolver });
     edges = new EdgeWriter(bolt, { resolver });
@@ -63,48 +74,30 @@ describe("jarvis ontology + resolver + jarvis-typed writes (live Neo4j)", { skip
     await bolt?.close();
   });
 
-  it("re-seeding is a graph no-op, and a Thing seeded by the ontology is reused by the Strut domain", async () => {
-    const snap = await graphSnapshot(bolt);
-    const r = await seedJarvisOntology(bolt);
-    assert.deepEqual(r.createdSchemas, []);
-    assert.equal(r.createdEdgeSchemas, 0);
-    const v = await seedStrutDomain(bolt);
-    assert.equal(v.mode, "shared");
-    assert.deepEqual(await graphSnapshot(bolt), snap);
-    const things = await bolt.run(`MATCH (s:Schema {type: "Thing"}) RETURN s.ref_id AS r`);
-    assert.equal(things.length, 1);
-    assert.equal(things[0]!["r"], JARVIS_ONTOLOGY.schemas.find((s) => s["type"] === "Thing")!["ref_id"]);
-    const names = await schemaObjectNames(bolt);
-    for (const i of ["data_bank_attribute_index_v2", "domain_content_attribute_index_v2", "domain_legal_vector_index", "domain_strut_vector_index", "text_embeddings_vector_index"]) {
-      assert.ok(names.indexes.includes(i), i);
-    }
-    assert.ok(names.constraints.includes("unique_document_node_key"));
-  });
-
   it("resolves types case-insensitively (Schema.type → labels), Strut types exactly", async () => {
     assert.equal(await resolver.resolveType("evalset"), "EvalSet");
     assert.equal(await resolver.resolveType(" document "), "Document");
     assert.equal(await resolver.resolveType("StrutRun"), "StrutRun");
-    assert.equal(await resolver.resolveType("strutrun"), "StrutRun", "falls through to Schema.type like jarvis");
+    assert.equal(await resolver.resolveType("strutrun"), "StrutRun", "falls through to Schema.type");
     assert.equal(await resolver.resolveType("Nope"), null);
     assert.equal(await resolver.resolveType("*"), null);
   });
 
   it("a LEGACY case-variant label with no Schema never shadows the real type (swarm38's Evalset/EvalSet)", async () => {
-    // A long-lived jarvis graph carries labels from earlier node generations
+    // A long-lived graph carries labels from earlier node generations
     // next to the schema-backed ones (swarm38 lists Evalset/Evaltrigger/…
     // with zero nodes; Neo4j 5 drops label tokens once unused, so keep one
     // legacy node per label alive here — the resolver must not be fooled
     // either way).
     await bolt.run(`CREATE (a:Evalset {ref_id: "legacy-1"}), (b:Evaltrigger {ref_id: "legacy-2"})`);
     const labels = await bolt.run(`CALL db.labels() YIELD label WHERE toLower(label) = "evalset" RETURN collect(label) AS l`);
-    assert.deepEqual([...(labels[0]!["l"] as string[])].sort(), ["EvalSet", "Evalset"], "both spellings are registered labels");
+    assert.ok((labels[0]!["l"] as string[]).includes("Evalset"), "the legacy spelling is a registered label");
     resolver.invalidate();
     assert.equal(await resolver.resolveType("EvalSet"), "EvalSet");
     assert.equal(await resolver.resolveType("evalset"), "EvalSet");
     assert.equal(await resolver.resolveType("EvalTrigger"), "EvalTrigger");
     assert.ok(await resolver.schema("EvalSet"), "the EvalSet Schema resolves through the legacy label");
-    // A jarvis-typed write — the exact call that failed on swarm38.
+    // A write of the type — the exact call that failed on swarm38.
     const r = await nodes.write({ type: "EvalSet", data: { id: "legacy-label-probe", name: "probe" } }, "create");
     assert.ok(r.ref_id);
     const written = await bolt.run(`MATCH (n:EvalSet {id: "legacy-label-probe"}) RETURN labels(n) AS l`);
@@ -113,7 +106,7 @@ describe("jarvis ontology + resolver + jarvis-typed writes (live Neo4j)", { skip
   });
 
   it("reads the no-embed mark: a Schema's `embed: false` is a mark, not an attribute; strut's two execution records carry it in code only", async () => {
-    assert.equal((await resolver.schema("Turn"))!.embed, true, "the bundled fixture predates the jarvis PR");
+    assert.equal((await resolver.schema("Turn"))!.embed, true, "unmarked");
     await bolt.run(`MATCH (s:Schema {type: "Turn"}) SET s.embed = false`);
     resolver.invalidate();
     try {
@@ -126,7 +119,7 @@ describe("jarvis ontology + resolver + jarvis-typed writes (live Neo4j)", { skip
       assert.equal((await resolver.schema("StrutRun"))!.embed, true);
       assert.equal((await resolver.schema("Document"))!.embed, true);
       const seeded = await bolt.run(`MATCH (s:Schema) WHERE s.type IN ["StrutToolCall", "StrutTurn"] RETURN collect(s.embed) AS e`);
-      assert.deepEqual(seeded[0]!["e"], [], "never flattened onto the Schema node (an older jarvis would read a required attribute)");
+      assert.deepEqual(seeded[0]!["e"], [], "never flattened onto the Schema node");
     } finally {
       await bolt.run(`MATCH (s:Schema {type: "Turn"}) REMOVE s.embed`);
       resolver.invalidate();
@@ -136,47 +129,36 @@ describe("jarvis ontology + resolver + jarvis-typed writes (live Neo4j)", { skip
   it("merges CHILD_OF ancestors, exposes index/domain, forces name optional", async () => {
     const doc = (await resolver.schema("document"))!;
     assert.equal(doc.type, "Document");
-    assert.equal(doc.parent, "Content");
+    assert.equal(doc.parent, "Record");
     assert.equal(doc.key_spec, "document-source_link");
     assert.deepEqual(doc.index, ["source_link", "title"]);
-    // `source_link` is in jarvis's SCHEMA_KNOWN_PROPERTIES, so its required
-    // check skips it (optional here); presence is enforced via node_key.
+    // `source_link` is a Schema core key (SCHEMA_CORE_PROPERTIES), so its
+    // required check skips it (optional here); presence is enforced via
+    // node_key.
     assert.equal(doc.attributes["source_link"], "?string");
     assert.equal(doc.attributes["title"], "?string");
-    assert.equal(doc.attributes["name"], "?string", "Thing's `name: string` is never required by jarvis");
+    assert.equal(doc.attributes["summary"], "?string", "the parent's attribute, inherited");
+    assert.equal(doc.attributes["name"], "?string", "Thing's `name: string` is never required");
     assert.equal(doc.attributes["description"], "?string", "core-key description still validates as an attribute");
-    assert.equal(doc.attributes["weight"], "?float");
     assert.ok(!("index" in doc.attributes) && !("icon" in doc.attributes));
-    assert.deepEqual(doc.domainLabels, ["Domain_content"]);
+    assert.deepEqual(doc.domainLabels, ["Domain_library"]);
     assert.equal(doc.isStrut, false);
     const eto = (await resolver.schema("EvalTriggerOutput"))!;
-    assert.deepEqual(eto.index, ["evaltriggeroutput-id"], "string index kept verbatim (jarvis get_index_fields)");
+    assert.deepEqual(eto.index, ["evaltriggeroutput-id"], "string index kept verbatim (get_index_fields)");
     const strut = (await resolver.schema("StrutRun"))!;
     assert.equal(strut.isStrut, true);
     assert.deepEqual(strut.domainLabels, ["Domain_strut"]);
     assert.equal(await resolver.schema("Nope"), null);
   });
 
-  it("hidden domains drop the Domain_* label (About.hidden_domains), with cache invalidation", async () => {
-    const sp = (await resolver.schema("ScratchpadEntry"))!;
-    assert.deepEqual(sp.domainLabels, []);
-    await bolt.run(`MATCH (a:About) SET a.hidden_domains = []`);
-    assert.deepEqual((await resolver.schema("ScratchpadEntry"))!.domainLabels, [], "cached");
-    resolver.invalidate();
-    assert.deepEqual((await resolver.schema("ScratchpadEntry"))!.domainLabels, ["Domain_scratchpad"]);
-    await bolt.run(`MATCH (a:About) SET a.hidden_domains = ["Scratchpad"]`);
-    resolver.invalidate();
-  });
-
-  it("edge schemas: exact, ancestor walks, wildcard, allowlist, and rejection", async () => {
+  it("edge schemas: exact, ancestor walks, wildcard, and rejection", async () => {
     assert.equal((await resolver.edgeSchema("HAS_TRIGGER", "EvalSet", "EvalTrigger"))?.via, "exact");
-    assert.equal((await resolver.edgeSchema("has_trigger", "evalset", "EVALTRIGGER"))?.via, "exact", "case-insensitive like jarvis");
+    assert.equal((await resolver.edgeSchema("has_trigger", "evalset", "EVALTRIGGER"))?.via, "exact", "case-insensitive");
     // Thing -[HAS_FLUENT]-> Fluent is declared on the root: any type inherits it.
     const anc = await resolver.edgeSchema("HAS_FLUENT", "Document", "Fluent");
     assert.equal(anc?.via, "ancestor");
     assert.equal(anc?.source, "Document");
-    assert.ok(EDGE_TYPES_ALLOWLIST.has("RELATED_TO"));
-    assert.equal((await resolver.edgeSchema("RELATED_TO", "Document", "EvalSet"))?.via, "allowlist");
+    assert.equal(await resolver.edgeSchema("RELATED_TO", "Document", "EvalSet"), null, "an edge needs a rule: no allowlist");
     assert.equal(await resolver.edgeSchema("HAS_CRITERION_RESULT", "EvalSet", "CriterionResult"), null);
     assert.equal(await resolver.edgeSchema("MAPS_TO", "Document", "EvalSet"), null);
     const w = await resolver.createEdgeSchema("*", "MAPS_TO", "*");
@@ -192,14 +174,14 @@ describe("jarvis ontology + resolver + jarvis-typed writes (live Neo4j)", { skip
 
   let docRef: string;
 
-  it("writes a Document like jarvis: labels, node_key, explicit-index Data_Bank, case-insensitive type", async () => {
+  it("writes a Document: labels, node_key, explicit-index Data_Bank, case-insensitive type", async () => {
     const r = await nodes.write({ type: "document", data: { source_link: "/tmp/matter/Data Room.pdf", title: "Data Room" } });
     assert.equal(r.outcome, "created");
     assert.equal(r.node_type, "Document");
     assert.equal(r.key, "document-tmpmatterdataroompdf");
     docRef = r.ref_id;
     const rows = await bolt.run(`MATCH (n:Data_Bank {ref_id: $r}) RETURN labels(n) AS l, properties(n) AS p`, { r: docRef });
-    assert.deepEqual([...(rows[0]!["l"] as string[])].sort(), ["Data_Bank", "Document", "Domain_content", "Node"]);
+    assert.deepEqual([...(rows[0]!["l"] as string[])].sort(), ["Data_Bank", "Document", "Domain_library", "Node"]);
     const p = rows[0]!["p"] as Record<string, unknown>;
     assert.equal(p["Data_Bank"], "/tmp/matter/Data Room.pdf\nData Room");
     assert.deepEqual(p["_search_fields_used"], ["source_link", "title"]);
@@ -216,15 +198,12 @@ describe("jarvis ontology + resolver + jarvis-typed writes (live Neo4j)", { skip
     assert.equal(got?.properties["status"], "ingested");
   });
 
-  it("kitchen-sink Data_Bank when the schema's index is unusable; hidden-domain nodes get no Domain label", async () => {
+  it("the fallback Data_Bank when the schema's index is unusable", async () => {
     const eto = (await resolver.schema("EvalTriggerOutput"))!;
     assert.deepEqual(buildSearchText(eto, { id: "output-1", result: "pass", score: 3, n_total: 5, report_url: "http://x" }), {
       text: "pass\n3\n5",
       fields: ["result", "score", "n_total"],
     });
-    const r = await nodes.write({ type: "ScratchpadEntry", data: { intended_type: "Widget", entry_hash: "abc", name: "parked" } });
-    const rows = await bolt.run(`MATCH (n:Data_Bank {ref_id: $r}) RETURN labels(n) AS l`, { r: r.ref_id });
-    assert.deepEqual([...(rows[0]!["l"] as string[])].sort(), ["Data_Bank", "Node", "ScratchpadEntry"]);
   });
 
   it("persists the harvey eval chain through DB-validated edges (+ unique_source_id stamp)", async () => {
@@ -251,7 +230,7 @@ describe("jarvis ontology + resolver + jarvis-typed writes (live Neo4j)", { skip
     assert.deepEqual(rs.map((r) => r.created), [true, true, true, true, true]);
     assert.deepEqual(rs.map((r) => r.edge_key), ["has_requirement", "has_trigger", "has_output", "has_criterion_result", "has_trigger"]);
     await assert.rejects(edges.write({ edge: "HAS_OUTPUT", source_ref_id: evalset!.ref_id, target_ref_id: trigger!.ref_id }), (e: unknown) => e instanceof GraphValidationError && e.code === "WRONG_TYPE");
-    // Namespace scoping + counts read back like jarvis.
+    // Namespace scoping + counts read back.
     const reader = new Neo4jReader(bolt, { resolver });
     assert.deepEqual(await reader.connectionCounts(evalset!.ref_id), [
       { edge_type: "HAS_REQUIREMENT", target_type: "EvalRequirement", direction: "out", count: 1 },
@@ -267,13 +246,13 @@ describe("jarvis ontology + resolver + jarvis-typed writes (live Neo4j)", { skip
     assert.equal((props[0]!["p"] as Record<string, unknown>)["unique_source_id"], "batch:9");
   });
 
-  it("search + ontology cover jarvis types (type filter is case-insensitive)", async () => {
+  it("search + ontology cover runtime types (type filter is case-insensitive)", async () => {
     await bolt.run(`CALL db.awaitIndexes(60)`);
     const reader = new Neo4jReader(bolt, { resolver });
-    const r = await reader.search({ q: "Data Room", types: ["document"], domains: ["content"] });
+    const r = await reader.search({ q: "Data Room", types: ["document"], domains: ["library"] });
     assert.equal(r.nodes[0]?.ref_id, docRef);
     assert.equal(r.nodes[0]?.node_type, "Document");
-    const onto = await reader.listSchemas({ domains: ["codeartifact"] });
+    const onto = await reader.listSchemas({ domains: ["eval"] });
     assert.ok(onto.schemas.some((s) => s.type === "EvalSet"));
     assert.ok(onto.edges.some((e) => e.edge_type === "HAS_TRIGGER" && e.source_type === "EvalSet"));
     const single = await reader.getSchema("evaltrigger");
@@ -286,8 +265,7 @@ describe("jarvis ontology + resolver + jarvis-typed writes (live Neo4j)", { skip
  * What both engines must agree on: the ten types a Ladybug file is seeded
  * with resolve the same way, the claim edges and the Concept tree write
  * through the shared writers, and both take runtime types and edge types
- * (plans/memory-in-workspace-graph.md, PR A). The jarvis ontology is seeded
- * on both here; on a file it skips the types whose columns clash.
+ * (plans/memory-in-workspace-graph.md, PR A).
  */
 for (const tb of testBackends()) {
   describe(`type and edge resolution on ${tb.name}`, { skip: tb.skip }, () => {
@@ -296,18 +274,8 @@ for (const tb of testBackends()) {
     before(async () => {
       backend = await tb.open();
       await tb.wipe(backend);
-      const ont = await seedJarvisOntology(backend);
       const seed = await seedStrutDomain(backend);
-      if (neo) {
-        assert.equal(ont.createdSchemas.length, 153);
-        assert.deepEqual(ont.skippedSchemas, []);
-        assert.equal(seed.mode, "shared");
-      } else {
-        assert.ok(ont.createdSchemas.length > 100, "the jarvis types the file has no row for");
-        assert.ok(ont.skippedSchemas.some((s) => /^ConflictCheck: .*result is a DOUBLE column/.test(s)), "a column clash is skipped, named");
-        assert.ok(!ont.createdSchemas.includes("Claim") && !ont.createdSchemas.includes("Concept"), "the seed's own types are kept as seeded");
-        assert.equal(seed.mode, "file", "the file seeded its Strut types at open");
-      }
+      assert.equal(seed.mode, neo ? "standalone" : "file", "the file seeded its Strut types at open");
     });
     after(async () => {
       await tb.close(backend);
@@ -320,12 +288,10 @@ for (const tb of testBackends()) {
       assert.equal(await r.resolveType("CONCEPT"), "Concept");
       assert.equal(await r.resolveType("Nope"), null);
       assert.equal(await r.resolveType("StrutToolCall"), neo ? "StrutToolCall" : null);
-      assert.equal(await r.resolveType("Document"), "Document", "jarvis's types, seeded on both");
       const check = (await r.schema("Check"))!;
       assert.equal(check.key_spec, "check-id");
       assert.equal(check.attributes["freshness_days"], "?int");
-      // jarvis's Check on Neo4j: its own field (seconds), optional, the writer stamps it.
-      assert.equal(check.attributes["created_at"], neo ? "?datetime" : undefined);
+      assert.equal(check.attributes["created_at"], undefined, "the core stamp is no attribute");
       const concept = (await r.schema("concept"))!;
       assert.equal(concept.key_spec, "concept-name");
       assert.deepEqual(concept.index, ["name", "description", "docs"]);
@@ -334,34 +300,17 @@ for (const tb of testBackends()) {
       assert.equal((await r.schema("StrutStep"))!.exact_key, true);
     });
 
-    it("edge rules: the claim edges and the Concept tree on both; jarvis's allowlist only where jarvis shares the graph", async () => {
-      // jarvis's wildcard rules (`*`→`*`) are not seeded by the bundled fixture.
+    it("edge rules: the claim edges and the Concept tree on both, and no edge without a rule", async () => {
       const r = backend.schemas;
       assert.ok(await r.edgeSchema("TESTS", "Check", "Claim"));
       assert.ok(await r.edgeSchema("EVIDENCED_BY", "Claim", "Evidence"));
       assert.ok(await r.edgeSchema("PRODUCED_BY", "Evidence", "Check"));
       assert.ok(await r.edgeSchema("CHILD_OF", "Concept", "Concept"));
-      // No About node: no jarvis here, so no allowlist on either engine. The
-      // rules know the direction.
+      // The rules know the direction.
       assert.equal(await r.edgeSchema("TESTS", "Claim", "Check"), null, "the other way round");
       assert.equal(await r.edgeSchema("RELATED_TO", "Concept", "Concept"), null);
       assert.equal(await r.edgeSchema("MAPS_TO", "Concept", "Concept"), null);
-      if (backend.kind === "neo4j") {
-        // jarvis's About node: its allowlist applies, as on a swarm.
-        await backend.bolt.run(`CREATE (:About {hidden_domains: []})`);
-        r.invalidate();
-        try {
-          assert.equal((await r.edgeSchema("TESTS", "Claim", "Check"))?.via, "allowlist");
-          assert.equal((await r.edgeSchema("RELATED_TO", "Concept", "Concept"))?.via, "allowlist");
-          assert.equal(await r.edgeSchema("MAPS_TO", "Concept", "Concept"), null, "an edge type off the list still needs a rule");
-        } finally {
-          await backend.bolt.run(`MATCH (a:About) DELETE a`);
-          r.invalidate();
-        }
-      }
-      // ABOUT is not on jarvis's allowlist: the file holds the seed's exact
-      // rule; Neo4j finds jarvis's through an ancestor of one end.
-      assert.equal((await r.edgeSchema("ABOUT", "Claim", "StrutWorkflow"))?.via, neo ? "ancestor" : "exact");
+      assert.equal((await r.edgeSchema("ABOUT", "Claim", "StrutWorkflow"))?.via, "exact");
     });
 
     it("writes the claim chain and a Concept tree through the shared writers", async () => {

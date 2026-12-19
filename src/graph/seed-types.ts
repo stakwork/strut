@@ -5,9 +5,9 @@
  * job agent and the orchestrator read (`context/concept`), with the edge
  * rules between them and the Strut types.
  *
- * They keep jarvis's names and key specs, so a fresh graph's ids and keys
- * match a swarm's, but declare exactly the attributes strut writes and
- * reads (`claims.ts`'s field lists, `concept-seed.ts`), and `Person`, whom
+ * Their names and key specs came from jarvis's library, so the graphs
+ * strut once shared with jarvis keep their ids and keys; they declare
+ * exactly the attributes strut writes and reads (`claims.ts`'s field lists, `concept-seed.ts`), and `Person`, whom
  * the projector links to the runs they launch, and `Plan` / `PlanStep`, a
  * job's plan and its items (plans/plan-nodes.md). Beside them, dictation's
  * vocabulary (`VOCABULARY_TYPES`: `Lingo`, `Mishearing`), strut's own names.
@@ -19,10 +19,10 @@
  *     types).
  *   - Neo4j seeds each one at boot ONLY WHEN IT IS MISSING
  *     (`schema-seed.ts`), through `createNodeSchema`, the call an agent
- *     makes. On a swarm jarvis's own rows for these names are already
- *     there, and they are jarvis's: nothing is extended. A vocabulary type
- *     the graph holds already is extended only when it is dictation's
- *     (`notDictations`), and otherwise left as it is.
+ *     makes; a row it holds is extended add-only, unless it is keyed
+ *     another way (a box's own `Person`). A vocabulary type the graph holds
+ *     already is extended only when it is dictation's (`notDictations`),
+ *     and otherwise left as it is.
  *
  * Pure: no engine.
  */
@@ -373,9 +373,9 @@ export function notDictations(held: Pick<NodeSchema, "key_spec" | "attributes">,
   return null;
 }
 
-/** The domain each seed type has on Neo4j: jarvis's, so a fresh graph's
- *  nodes carry the labels a swarm's do (`Domain_epistemic`,
- *  `Domain_general`). A Ladybug file's seed rows name no domain. */
+/** The domain each seed type has on Neo4j (`Domain_epistemic`,
+ *  `Domain_general`, as jarvis's library named them, so older graphs'
+ *  nodes keep their labels). A Ladybug file's seed rows name no domain. */
 export const SEED_DOMAINS: Readonly<Record<string, string>> = {
   [CLAIM_TYPE]: "Epistemic",
   [CHECK_TYPE]: "Epistemic",
@@ -445,9 +445,8 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "SUPERSEDES", source: CLAIM_TYPE, target: CLAIM_TYPE },
   { edge: "SUPERSEDES", source: CHECK_TYPE, target: CHECK_TYPE },
   { edge: "CHILD_OF", source: CONCEPT_TYPE, target: CONCEPT_TYPE },
-  // The tree as jarvis keeps it and every reader walks it — a parent points
-  // at its children (graph/graph-get `children: "PARENT_OF"`, the seeded
-  // pages).
+  // The tree as every reader walks it — a parent points at its children
+  // (graph/graph-get `children: "PARENT_OF"`, the seeded pages).
   { edge: "PARENT_OF", source: CONCEPT_TYPE, target: CONCEPT_TYPE },
   // Who launched a run, for the runs a person launches themself (the
   // projector, `personOf`): their Jamie turns, a page's or an app's runs.
