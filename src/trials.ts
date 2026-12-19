@@ -42,7 +42,8 @@ import { branchNamespace, type BranchesCapability } from "./branches.js";
 import { fileArtifactsCapability, type ArtifactsCapability } from "./capabilities.js";
 import type { CheckSpecInput, ClaimsAuthoring } from "./claims-authoring.js";
 import { caseSchema, type Case, type PageClaim } from "./claims-schemas.js";
-import { renderConceptPage } from "./concept-seed.js";
+import { parseConceptFile, renderConceptPage } from "./concept-seed.js";
+import { applyTextEdits, type TextEdit } from "./graph/text-edits.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
 import type { RunResult, RunTrial, StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
@@ -54,7 +55,7 @@ import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
 import { caseFromJob } from "./job-case.js";
 import { pathInside } from "./links.js";
 import { isAdminPage, sealedCaller } from "./sealed.js";
-import type { Proposal } from "./proposals.js";
+import { listProposals, proposalsRoot, type Proposal } from "./proposals.js";
 import type { RunStore } from "./store.js";
 
 const CONCEPT = "Concept";
@@ -151,6 +152,9 @@ export interface TestView {
   page: TestSide;
   /** The other wording (or changed tree). */
   change: TestSide;
+  /** A test of a tree (`root`): every rule under it that judged its runs —
+   *  the pages' own checks, not only the root's (`samples` are keyed by them). */
+  claims?: Array<{ id: string; text: string; concept?: string }>;
   /** One of the two is live now (or chained off unmodified main), so it can be run again and the other used. */
   live: boolean;
   /** Which side is the wording the test tried, the other being what it was
@@ -206,6 +210,10 @@ interface TestSideRecord {
   docs: string;
   treeVersion?: string;
   changes?: Record<string, SideSnapshot>;
+  /** The runs of this side, as they finished: a tree's test reads each
+   *  check's verdicts by them, since a check under the root counts by its
+   *  own page's versions, not the root's. */
+  runs?: string[];
 }
 
 /** A test on disk: the two wordings (or multi-Concept tree states), in the order they were made.
@@ -220,6 +228,8 @@ interface TestRecord {
   /** Main's subtree version when the climb chain began (for `from:` liveness). */
   originTreeVersion?: string;
   changes?: ConceptChange[];
+  /** A chat's page changes (`test({ conversation })`): the chat it tested. */
+  conversation?: string;
   /** The base side then, and the changed side. */
   sides: [TestSideRecord, TestSideRecord];
 }
@@ -274,6 +284,9 @@ export interface TrialsCapability {
     changes?: ConceptChange[];
     from?: string;
     test?: string;
+    /** A chat's page changes, its cards waiting or accepted (Jamie's "Test
+     *  these changes"): the pages without them against the pages with them. */
+    conversation?: string;
     n: number;
     by?: string;
     budgetJob?: string;
@@ -313,7 +326,9 @@ export interface TrialsDeps {
   store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents">>;
   branches?: BranchesCapability;
   sources?: ConceptSources;
-  history?: { touch(t: { cause: string; actor?: string }): void };
+  /** `git` and `settle`: an accepted card's page as it was before it, for a
+   *  test of a chat's page changes (`test({ conversation })`). */
+  history?: { touch(t: { cause: string; actor?: string }): void; git?(args: string[]): Promise<string>; settle?(): Promise<void> };
   /** Whether a workflow of that name is published here. */
   hasWorkflow(name: string): Promise<boolean>;
   /** Optional validator for `TestCase.params` against a workflow's grants (`grantWidenedBy`). Returns refusal message or null. */
@@ -338,6 +353,9 @@ export interface TrialsDeps {
 
 const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
+/** The cards a chat changes pages with (`test({ conversation })`). */
+const CHAT_PAGE_STEPS = ["knowledge/edit-page", "knowledge/add-page"] as const;
+
 /** The share of a job's budget its trials and tests never start a sample
  *  into: the job's, to report what they showed (`spentOut`). */
 const REPORT_SHARE = 0.1;
@@ -901,15 +919,36 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
    *  the samples showed runs under the same budget, and without it the
    *  result would wait for a person to raise the budget. None on file, or
    *  unreadable: undefined, as the runner reads it. */
-  const spentOut = async (job: string): Promise<string | undefined> => {
+  const spentOut = async (job: string, batch?: string): Promise<string | undefined> => {
     const b = await deps.budget?.(job).catch(() => undefined);
     if (!b) return undefined;
     if (b.leftUsd <= 0) return budgetSpentMessage(job, b);
-    if (b.leftUsd < b.usd * REPORT_SHARE) {
-      return `job_budget_kept: job "${job}" has $${b.leftUsd.toFixed(2)} of its $${b.usd} budget left, the last tenth, kept for the job to say what its runs showed — a person raises the budget to run more`;
+    // Runs already under way finish whatever is left (up to CONCURRENCY of
+    // them), so what is kept covers them too, at what a sample has cost so far.
+    const spend = batch ? batchSpend.get(batch) : undefined;
+    const each = spend?.finished ? Math.max(0, b.spentUsd - spend.start) / spend.finished : 0;
+    if (b.leftUsd < Math.max(b.usd * REPORT_SHARE, CONCURRENCY * each)) {
+      return `job_budget_kept: job "${job}" has $${b.leftUsd.toFixed(2)} of its $${b.usd} budget left, kept for the job to say what its runs showed (the runs under way finish in it) — a person raises the budget to run more`;
     }
     return undefined;
   };
+  /** A finished run, on its side of its test's record: one write at a time a test. */
+  const sideWrites = new Map<string, Promise<void>>();
+  const recordSideRun = (test: string, side: 0 | 1, run: string): Promise<void> => {
+    const next = (sideWrites.get(test) ?? Promise.resolve()).then(async () => {
+      const rec = await readTest(test);
+      if (!rec) return;
+      const runs = rec.sides[side].runs ?? [];
+      if (runs.includes(run)) return;
+      rec.sides[side] = { ...rec.sides[side], runs: [...runs, run] };
+      await writeJson(testsDir, `${rec.id}.json`, rec);
+    });
+    const done = next.catch((err) => console.warn(`[trials] ${test}: a run was not recorded on its side: ${errorText(err)}`));
+    sideWrites.set(test, done);
+    return done;
+  };
+  /** Each batch on a job's budget: what the job had spent when it began, and how many samples have finished. */
+  const batchSpend = new Map<string, { start: number; finished: number }>();
 
   const validCases = async (cases: Case[], budgetJob?: string): Promise<string | null> => {
     if (cases.length > CASES_MAX && !(cases.length <= BUDGETED_MAX && (await budgeted(budgetJob)))) {
@@ -942,6 +981,96 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
    *  `keepJob`), so a claim keeps its newest. */
   const keptMax = (count: number, budget: boolean) => (budget || count > CASES_MAX ? BUDGETED_MAX : CASES_MAX);
 
+  /**
+   * A CHAT'S PAGE CHANGES as one test's two sides (Jamie's "Test these
+   * changes"): its page cards (knowledge/edit-page, knowledge/add-page, made
+   * in its turns or by the jobs it started), waiting or accepted, in the
+   * order they were made. `base`: each page an ACCEPTED card changed, as it
+   * was just before the first of them, read from the history (an accepted
+   * card is one commit, `proposal <id>`); a page not there yet is null.
+   * `changes`: each page the chat touched with every card in, the waiting
+   * ones' edits applied to it as they would apply. So cards still waiting
+   * test against the pages now, cards accepted against the pages before
+   * them, and a mix both, each side on a branch of its own.
+   */
+  const chatChanges = async (conversation: string): Promise<{ changes: ConceptChange[]; base: Map<string, SideSnapshot> } | Fail> => {
+    const ofChat = (p: Proposal) => p.by.session === conversation || p.by.conversation === conversation;
+    const cards = (await Promise.all(CHAT_PAGE_STEPS.map((step) => listProposals(proposalsRoot(deps.dataDir), { step }))))
+      .flat()
+      .filter((p) => ofChat(p) && (p.status === "pending" || p.status === "applied"))
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    if (!cards.length) return { error: `the chat "${conversation}" has no page change waiting or accepted` };
+    const nameOf = async (ref: string | undefined): Promise<string | undefined> => {
+      if (!ref) return undefined;
+      const [row] = await graph.query(`MATCH ${graph.dialect.node("p", CONCEPT, { namespace: "$ns" })} WHERE p.ref_id = $ref RETURN p.name AS name LIMIT 1`, { ns: graph.namespace, ref });
+      return typeof row?.["name"] === "string" ? row["name"] : undefined;
+    };
+    const pageNow = async (name: string): Promise<SideSnapshot> => {
+      const node = await conceptIn(graph.namespace, name);
+      if (!node) return null;
+      const parent = await parentNameOf(graph.namespace, node.ref_id);
+      return { docs: node.docs, ...(node.description ? { description: node.description } : {}), ...(parent ? { parent } : {}) };
+    };
+    const fileSnapshot = (file: string, text: string | null): { name?: string; snap: SideSnapshot } => {
+      if (text === null) return { snap: null };
+      const c = parseConceptFile(file, text, "");
+      return { name: c.name, snap: { docs: c.docs ?? "", ...(c.description ? { description: c.description } : {}), ...(c.parents[0] ? { parent: c.parents[0] } : {}) } };
+    };
+    const base = new Map<string, SideSnapshot>();
+    const withAll = new Map<string, SideSnapshot>();
+    const git = deps.history?.git?.bind(deps.history);
+    if (cards.some((p) => p.status === "applied")) {
+      if (!git) return { error: "this server keeps no history, so the pages as they were before the chat's accepted cards are not known" };
+      await deps.history?.settle?.();
+    }
+    for (const p of cards) {
+      if (p.status === "applied") {
+        // The history's own branch: `main`, a commit per write it heard.
+        const commit = (await git!(["log", "-1", "--format=%H", `--grep=^proposal ${p.id}$`, "main"]).catch(() => "")).trim();
+        if (!commit) return { error: `the history has no record of the accepted card ${p.id}` };
+        const files = (await git!(["show", "--name-only", "--format=", commit])).split("\n").filter((f) => /^concepts\/[^/]+\.md$/.test(f));
+        for (const path of files) {
+          const file = path.slice("concepts/".length);
+          const show = (at: string) => git!(["show", `${at}:${path}`]).catch(() => null);
+          const before = fileSnapshot(file, await show(`${commit}^`));
+          const after = fileSnapshot(file, await show(commit));
+          const name = after.name ?? before.name;
+          if (!name) continue;
+          if (!base.has(name)) base.set(name, before.snap);
+          if (!withAll.has(name)) withAll.set(name, await pageNow(name));
+        }
+        continue;
+      }
+      if (p.step === "knowledge/add-page") {
+        // A new page under a parent: the triplet's target, made inline.
+        const input = p.input as { source_ref_id?: string; target_ref_id?: string; target_data?: Record<string, unknown> };
+        const data = input.target_data ?? {};
+        const name = typeof data["name"] === "string" ? data["name"].trim() : "";
+        if (!name || input.target_ref_id) return { error: `card ${p.id} puts an existing page under another, which a test cannot try` };
+        const parent = await nameOf(input.source_ref_id);
+        withAll.set(name, { docs: typeof data["docs"] === "string" ? data["docs"] : "", ...(typeof data["description"] === "string" ? { description: data["description"] } : {}), ...(parent ? { parent } : {}) });
+        continue;
+      }
+      const input = p.input as { ref_id?: string; node_data?: Record<string, unknown>; edits?: TextEdit[] };
+      const name = await nameOf(input.ref_id);
+      if (!name) return { error: `card ${p.id} changes a page that is not here` };
+      const current = withAll.has(name) ? withAll.get(name)! : await pageNow(name);
+      if (!current) return { error: `card ${p.id} changes "${name}", which a card before it took away` };
+      let edited: Record<string, string> = {};
+      try {
+        if (input.edits?.length) edited = applyTextEdits({ docs: current.docs, ...(current.description !== undefined ? { description: current.description } : {}) }, input.edits);
+      } catch (err) {
+        return { error: `card ${p.id} no longer applies to "${name}": ${errorText(err)}` };
+      }
+      const description = typeof input.node_data?.["description"] === "string" ? (input.node_data["description"] as string) : (edited["description"] ?? current.description);
+      withAll.set(name, { ...current, docs: edited["docs"] ?? current.docs, ...(description !== undefined ? { description } : {}) });
+    }
+    const changes: ConceptChange[] = [...withAll].map(([concept, s]) =>
+      s ? { concept, docs: s.docs, ...(s.description !== undefined ? { description: s.description } : {}), ...(s.parent ? { parent: s.parent } : {}) } : { concept, docs: null },
+    );
+    return { changes, base };
+  };
+
   /** Who started each batch: whose run each sample is. Never on what a page is shown. */
   const actors = new Map<string, string>();
   /** The job whose budget each batch's samples spend: the asking run's (`trial`'s `budgetJob`). */
@@ -961,7 +1090,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     // A batch on a job's budget starts nothing once that budget is spent:
     // the runner would refuse each sample, and still leave a run of it.
     const budgetJob = budgets.get(batch.id);
-    const spent = budgetJob ? await spentOut(budgetJob) : undefined;
+    const spent = budgetJob ? await spentOut(budgetJob, batch.id) : undefined;
     if (spent) {
       if (!batch.errors.includes(spent)) batch.errors.push(spent);
       batch.done++;
@@ -989,6 +1118,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
       ran.get(batch.id)?.push(sample);
       const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId);
+      if (batch.test) await recordSideRun(batch.test, s.branch === branchOf(batch.test) ? 1 : 0, res.runId);
       // A run that ended well and whose pass observed no such page never opened it: nothing judged it on the page.
       if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => x.kind === "concept" && x.name === batch.concept);
     } catch (err) {
@@ -1011,6 +1141,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       }
       // A job that will not close (a hold that will not let go) is kept, and the idle sweep tries again.
       if (job) await deps.jobs!.close(job).catch((err) => console.warn(`[trials] ${batch.id}: the sample's job ${job} was not closed: ${errorText(err)}`));
+      const spend = batchSpend.get(batch.id);
+      if (spend && runId) spend.finished++;
       batch.done++;
     }
   };
@@ -1045,6 +1177,10 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     ran.set(batch.id, []);
     problems.delete(batch.concept);
     if (from.by) actors.set(batch.id, from.by);
+    if (from.budgetJob) {
+      const b = await deps.budget?.(from.budgetJob).catch(() => undefined);
+      if (b) batchSpend.set(batch.id, { start: b.spentUsd, finished: 0 });
+    }
     if (from.budgetJob) budgets.set(batch.id, from.budgetJob);
     void Promise.all(samples.map((s) => limit(() => sampleRun(batch, s))))
       .then(() => after?.())
@@ -1099,6 +1235,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // verdicts on the old wording counted as current.
       const byTree = page.children.length > 0 && !!treeVersion;
       const list = await claimsOn(concept, { ...sealed, ...(byTree ? { scope: "tree" as const } : {}) });
+      // A tree's test is judged by every check under the root, so its sides
+      // read them all: the pages' own, not only this one's.
+      const treeTest = tests.some((t) => isMultiTest(t));
+      const inTree = treeTest
+        ? (await Promise.all((await treeNamesOf(concept)).map(async (n) => (await claimsOn(n, { ...sealed, scope: "tree" })).map((c) => ({ ...c, page: n }))))).flat()
+        : [];
+      const judged = [...list.map((c) => ({ ...c, page: concept })), ...inTree].filter((c, i, all) => all.findIndex((x) => x.id === c.id) === i);
       const branches = new Set(tests.flatMap((t) => [branchOf(t.id), baseBranchOf(t.id)]));
       // Verdicts by tree: a tree's test compares its sides by them, and such a page's checks count by them.
       const readTree = byTree || tests.some((t) => isMultiTest(t));
@@ -1106,7 +1249,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const treeVerdicts = new Map<string, Map<string, Sample[]>>();
       const cases = new Map<string, TestCase[]>();
       await Promise.all(
-        list.map(async (c) => {
+        judged.map(async (c) => {
           const [v, k, tv] = await Promise.all([
             verdictsOf(c.id, concept, branches, sealed),
             casesOf(c.id),
@@ -1133,9 +1276,19 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         }
         return spend.get(k)!;
       };
+      // A tree's test reads each check's verdicts on its own page by the runs
+      // each side recorded: a check under the root counts by its page's
+      // versions, which no side records.
+      const byRun = new Map<string, Sample[]>();
+      if (treeTest) {
+        await Promise.all(
+          judged.map(async (c) => byRun.set(c.id, [...(await verdictsOf(c.id, c.page, branches, sealed)).values()].flat())),
+        );
+      }
       const allSamples = [
         ...[...verdicts.values()].flatMap((m) => [...m.values()].flat()),
         ...[...treeVerdicts.values()].flatMap((m) => [...m.values()].flat()),
+        ...[...byRun.values()].flat(),
       ].filter((s) => s.trial && s.workflow);
       await Promise.all(allSamples.map(async (s) => Object.assign(s, await spentBy(s.workflow!, s.run))));
       const problem = problems.get(concept);
@@ -1145,11 +1298,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         ...(s.treeVersion ? { treeVersion: s.treeVersion } : {}),
         ...(s.changes ? { changes: s.changes } : {}),
         samples: Object.fromEntries(
-          list.map((c) => [
+          (multi ? judged : list).map((c) => [
             c.id,
-            multi && s.treeVersion
-              ? (treeVerdicts.get(c.id)?.get(s.treeVersion) ?? [])
-              : (verdicts.get(c.id)?.get(s.version) ?? []),
+            multi && s.runs
+              ? (byRun.get(c.id) ?? []).filter((x) => s.runs!.includes(x.run))
+              : multi && s.treeVersion
+                ? (treeVerdicts.get(c.id)?.get(s.treeVersion) ?? [])
+                : (verdicts.get(c.id)?.get(s.version) ?? []),
           ]),
         ),
       });
@@ -1176,6 +1331,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
             ...(t.root ? { root: t.root } : {}),
             ...(t.from ? { from: t.from } : {}),
             ...(t.changes ? { changes: t.changes } : {}),
+            ...(multi ? { claims: judged.map((c) => ({ id: c.id, text: c.text, concept: c.page })) } : {}),
             page: side(t.sides[o.page], multi),
             change: side(t.sides[o.page === 0 ? 1 : 0], multi),
             live: o.live,
@@ -1309,7 +1465,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         if (!found) return { error: `no test "${input.test}"` };
         if (isMultiTest(found)) existingMulti = found;
       }
-      const wantsMulti = Boolean(existingMulti || input.changes?.length || input.root || input.from);
+      // A chat's page changes: both sides read off its cards.
+      let chat: { changes: ConceptChange[]; base: Map<string, SideSnapshot> } | undefined;
+      if (input.conversation && !input.test) {
+        const built = await chatChanges(input.conversation);
+        if ("error" in built) return built;
+        chat = built;
+      }
+      const wantsMulti = Boolean(existingMulti || input.changes?.length || input.root || input.from || chat);
 
       if (!wantsMulti) {
         // ── Legacy single-Concept path (100% backward-compatible) ──────────
@@ -1451,7 +1614,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       }
 
       // New multi-Concept test (`changes` or single-Concept `{ concept, docs }` with `from`/`root`).
-      const rawChanges: ConceptChange[] = input.changes?.length
+      const rawChanges: ConceptChange[] = chat
+        ? chat.changes
+        : input.changes?.length
         ? input.changes
         : input.concept && input.docs !== undefined
           ? [{ concept: input.concept, docs: input.docs }]
@@ -1467,7 +1632,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       }
 
       let baseRec: TestRecord | null = null;
-      const baseOverrides = new Map<string, SideSnapshot>();
+      const baseOverrides = new Map<string, SideSnapshot>(chat?.base);
       if (input.from) {
         baseRec = await readTest(input.from);
         if (!baseRec) return { error: `no base test "${input.from}"` };
@@ -1615,6 +1780,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           ...(input.from ? { from: input.from } : {}),
           originTreeVersion,
           changes: rawChanges,
+          ...(input.conversation && chat ? { conversation: input.conversation } : {}),
           createdAt: (deps.now?.() ?? new Date()).toISOString(),
           ...(input.by ? { by: input.by } : {}),
           sides: [

@@ -86,7 +86,8 @@ code change there; otherwise put it on a new Concept under it, made for
 this server, with a description that says when to open it. When you
 propose a change to a Concept, offer in a line to test it on past work
 here first: a job of kind `Testing a Page Change`. A test spends money,
-so start one only with an amount the person names. These rules
+so start one only with an amount the person names. Asked to test a chat's
+page changes, start that job naming the chat by its id. These rules
 are such a Concept, `Orchestrator`: a rule for how you work in every
 conversation here is a Concept directly under it, whose description says
 when it applies.

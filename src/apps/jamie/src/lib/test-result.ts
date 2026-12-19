@@ -23,6 +23,8 @@ export interface TestResult {
   settled: boolean;
   test?: string;
   concept?: string;
+  /** The wording tried is the page now (changes already made, or a test used). */
+  inUse?: boolean;
   running?: { done: number; total: number };
   checks?: CheckResult[];
   wording?: { before?: string; after?: string };

@@ -546,6 +546,29 @@ index. A change in this area updates this file, not AGENTS.md.
   and run reads (meta/*), graph data, conversations, a thing made before
   and changed after (seen as it is now), GitHub and the web, and the files
   the person sent.
+  A CHAT'S PAGE CHANGES are tested together (`test({ conversation })`,
+  knowledge/test `conversation`; Jamie's "Test these changes" above a chat's
+  reply box, which asks Jamie in the chat, or in the viewer's own copy of
+  someone else's, with the amount the person gives): its page cards
+  (knowledge/edit-page, knowledge/add-page, made in its turns or by its
+  jobs), waiting or accepted. `chatChanges` builds both sides: each page an
+  ACCEPTED card changed as it was just before the first of them, read from
+  the history (an accepted card is one commit, `proposal <id>`;
+  `deps.history.git`), as the base side's overrides; and each page with
+  every card in, the waiting ones' edits applied (`applyTextEdits`), as the
+  change. So waiting cards test against the pages now, accepted ones against
+  the pages before them, a mix both, each side on a branch of its own (the
+  multi-Concept path's `baseOverrides`). The test's `tried` side is the
+  page now when it holds the changes, and knowledge/test-result says
+  `inUse` then (the card hides "Use this wording").
+  A TREE'S TEST is judged by every check under its root, so its view lists
+  them all (`TestView.claims`, each with its page), and since a check under
+  the root counts its verdicts by its own page's versions, each side records
+  the runs it ran as they finish (`TestSideRecord.runs`, `recordSideRun`)
+  and reads each check's verdicts by them (`byRun`); a record from before
+  falls back to the tree versions. The share kept for the job's report is
+  the larger of a tenth of the budget and what the runs under way can still
+  spend, at what a sample has cost so far (`batchSpend`).
   `trial` is a LAUNCH-LEVEL FIELD shaped like `branch` (`RunTrial { case,
   claims, root?, cut? }`, src/core.ts: the TestCase's id and the claims it tested at
   launch): on `run.start` and the summary, `ctx.trial`, kept

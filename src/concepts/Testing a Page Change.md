@@ -9,8 +9,11 @@ the change as without it, or more often?
 
 A test runs real work again, and that spends this job's budget: the test
 steps work only in a job the person gave a budget, and a test stops
-before the last tenth of it, which is yours to report with. Size it to
-fit: each run is a whole turn of the work.
+early enough to leave you some of it to report with. Size it to fit:
+each run is a whole turn of the work, and a test of a page under another
+runs every case of the whole tree. Make a test smaller with fewer runs
+(`n`) or by asking for more budget, never by taking cases off a check:
+the cases are everyone's, and the next test needs them.
 
 **What is judged** is the page's checks: each a rule its readers hold to,
 judged on whatever a run made (its reply, its files, its documents), by a
@@ -27,7 +30,10 @@ Pick a few that differ from each other, and add each to every check it
 could bear on: a check that is not about a run gives no verdict on it.
 
 knowledge/test runs both sides, the page as it is and the change
-(`changes` for more than one page). It takes a while: end your turn once
+(`changes` for more than one page). A chat's page changes are tested
+together by the chat's id (`conversation`): its page cards, waiting or
+already accepted, the pages without them against the pages with them, so
+changes already made can be checked for anything they made worse. It takes a while: end your turn once
 it has started, and strut sends this job a turn with the result
 (knowledge/test-result) when every run is judged.
 

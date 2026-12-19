@@ -109,7 +109,7 @@ export function TestCard({ test, concept, job, conversation }: { test: string; c
       )}
       {wording && r.wording && <WordingDiff before={r.wording.before} after={r.wording.after} />}
       {r.problem && <p className="text-xs text-muted-foreground">{r.problem}</p>}
-      {r.settled && job && <Actions test={test} concept={concept} job={job} {...(conversation ? { conversation } : {})} />}
+      {r.settled && job && <Actions test={test} concept={concept} job={job} inUse={!!r.inUse} {...(conversation ? { conversation } : {})} />}
     </div>
   );
 }
@@ -177,7 +177,7 @@ function Runs({ label, side }: { label: string; side: SideResult }) {
 }
 
 /** The job's next turn, with the person's words: take the wording, or run more. */
-function Actions({ test, concept, job, conversation }: { test: string; concept: string; job: string; conversation?: string }) {
+function Actions({ test, concept, job, inUse, conversation }: { test: string; concept: string; job: string; inUse: boolean; conversation?: string }) {
   const client = useStrutClient();
   const readOnly = useReadOnly();
   const { sent: model } = useModelPick();
@@ -211,9 +211,12 @@ function Actions({ test, concept, job, conversation }: { test: string; concept: 
   return (
     <div className="space-y-1">
       <div className="flex flex-wrap gap-2">
-        <button type="button" disabled={busy} className={button} data-testid="test-use" onClick={() => void send("Asked the job to propose this wording.", `Use the wording this test tried (test ${test} on ${concept}): propose it, with the test's numbers beside it.`)}>
-          Use this wording
-        </button>
+        {/* Changes already made are in use: there is nothing to take. */}
+        {!inUse && (
+          <button type="button" disabled={busy} className={button} data-testid="test-use" onClick={() => void send("Asked the job to propose this wording.", `Use the wording this test tried (test ${test} on ${concept}): propose it, with the test's numbers beside it.`)}>
+            Use this wording
+          </button>
+        )}
         <button type="button" disabled={busy} className={button} data-testid="test-more" onClick={() => void send("Asked the job to run more.", `Run test ${test} on ${concept} again with more runs, within the budget left, and say what changed.`)}>
           Run more
         </button>

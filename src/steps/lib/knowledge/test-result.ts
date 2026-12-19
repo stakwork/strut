@@ -16,7 +16,7 @@ export default defineStep({
   type: "knowledge/test-result",
   effect: "read",
   description:
-    "One TEST's result (knowledge/test), by the Concept it is on and its id: { settled, test, concept, running?, checks: [{ claim, text, before: { held, of, costUsd }, after: { held, of, costUsd } }], errors?, problem? }. " +
+    "One TEST's result (knowledge/test), by the Concept it is on and its id: { settled, test, concept, inUse? (the wording tried is the page now), running?, checks: [{ claim, text, before: { held, of, costUsd }, after: { held, of, costUsd } }], errors?, problem? }. " +
     "For each check on the page, how often it held without the change (`before`) and with it (`after`), out of how many judged runs, and what those runs cost. `settled` once none of the test's runs is still going. " +
     "`detail: true` adds each side's `runs` ([{ run, held, reason?, costUsd? }], the judge's line) and `wording: { before, after }`, the page's two texts. " +
     "{ settled: true, error } when there is no such Concept or test.",
@@ -44,8 +44,11 @@ export default defineStep({
       settled: running.length === 0,
       test: test.id,
       concept: view.concept,
+      // The wording tried is the page now (a test of changes already made, or one used): nothing to take.
+      ...(test.tried === "page" && test.live ? { inUse: true } : {}),
       ...(running.length ? { running: { done: running.reduce((n, b) => n + b.done, 0), total: running.reduce((n, b) => n + b.total, 0) } } : {}),
-      checks: view.checks.map((c) => ({ claim: c.id, text: c.text, before: tally(before.samples[c.id], detail), after: tally(after.samples[c.id], detail) })),
+      // A tree's test: every rule under its root that judged it.
+      checks: (test.claims ?? view.checks).map((c) => ({ claim: c.id, text: c.text, before: tally(before.samples[c.id], detail), after: tally(after.samples[c.id], detail) })),
       ...(detail ? { wording: { before: before.docs, after: after.docs } } : {}),
       ...(errors.length ? { errors } : {}),
       ...(view.problem ? { problem: view.problem } : {}),

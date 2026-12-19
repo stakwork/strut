@@ -30,6 +30,7 @@ import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downl
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
 import { keepPages, keptLine, rulePage } from "./jamie/src/lib/keep.js";
+import { amountOf, isPageCard, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -2831,5 +2832,20 @@ describe("keep as a test: the pages a job used, and the line once kept", () => {
     assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 3 }, { concept: "Job", checks: 0 }, { concept: "Tone", checks: 1 }] }), "Kept as a test · Plan (3 rules), Tone (1 rule)");
     assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 0 }] }), "Kept as a test, but the pages it used have no rules to judge it by yet");
     assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 4 }], rule: "c9" }), "Kept as a test · Plan (4 rules) · with your rule");
+  });
+});
+
+describe("test these changes: a chat's page cards, and what Jamie is asked", () => {
+  it("counts the page cards still in play: waiting or applied, never replaced, rejected or another kind", () => {
+    assert.equal(isPageCard({ step: "knowledge/edit-page", status: "pending" }), true);
+    assert.equal(isPageCard({ step: "knowledge/add-page", status: "applied" }), true);
+    assert.equal(isPageCard({ step: "knowledge/edit-page", status: "rejected" }), false);
+    assert.equal(isPageCard({ step: "knowledge/edit-page", status: "pending", replacedBy: "p2" }), false);
+    assert.equal(isPageCard({ step: "package/install", status: "pending" }), false);
+  });
+
+  it("names the chat and the amount the person gave", () => {
+    assert.equal(testChangesPrompt("ann/chat-1", 5), "Test the page changes from the chat ann/chat-1 on past work: the pages without them against the pages with them. Spend up to $5.");
+    assert.deepEqual(["5", "$7.5", " 12 ", "0", "-3", "abc", ""].map(amountOf), [5, 7.5, 12, null, null, null, null]);
   });
 });
