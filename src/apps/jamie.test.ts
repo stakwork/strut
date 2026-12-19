@@ -28,6 +28,7 @@ import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
+import { CLEAR_P, SHIFT_WORDS, fisherP, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -1036,6 +1037,13 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(cardWord({ kind: "claims" }), "tests");
     assert.deepEqual(place({ id: "w", kind: "claims", title: "stadeum tests", node: "Workspace/stadeum" }), { show: "claims", node: "Workspace/stadeum" }, "a workspace's claims too: no link, drawn in place");
     assert.equal(openable({ id: "w", kind: "claims", title: "stadeum tests", node: "Workspace/stadeum" }), true);
+    // A test of a page change: drawn in place from what was judged, never a link, a download or a share.
+    const testRef = { id: "t", kind: "test", title: "Plan test", test: "t5774f7acc2", concept: "Plan" };
+    assert.deepEqual(place(testRef), { show: "test", test: "t5774f7acc2", concept: "Plan" });
+    assert.equal(openable(testRef), true);
+    assert.equal(downloadableFile(testRef), null);
+    assert.equal(artifactShareUrl(testRef, "https://strut.example/"), null);
+    assert.equal(cardWord(testRef), "test");
     assert.deepEqual(place({ id: "f", kind: "markdown", title: "Report", peer: "acme-web", via: "lab", job: "j7", path: "report.md" }), { show: "link", href: "?artifact=%2Fpeers%2Facme-web%2Fpeers%2Flab%2Fjobs%2Fj7%2Ffiles%2Freport.md&title=Report", external: false, what: "@acme-web" });
     assert.deepEqual(place({ id: "g", kind: "sheet", title: "Matrix", url: "https://docs.google.com/spreadsheets/d/abc_123/edit" }), { show: "sheet", spreadsheet: "abc_123" });
     assert.deepEqual(place({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }), { show: "link", href: "https://github.com/a/b/pull/1", external: true, what: "github.com" });
@@ -2753,5 +2761,36 @@ describe("strut/jamie — its steps, as its viewer", () => {
 
     const pending = await alice.ok("proposal/list", { status: "pending", limit: 10 });
     assert.ok(Array.isArray(pending.proposals));
+  });
+});
+
+describe("a test's card: how often each check held, and whether that is more than chance", () => {
+  const side = (held: number, of: number) => ({ held, of, costUsd: 0 });
+  it("is a two-sided Fisher exact test, honest at a handful of runs", () => {
+    // The end-to-end run's new check: 0 of 12 without the change, 7 of 12 with it.
+    assert.ok(Math.abs(fisherP(0, 12, 7, 12) - 0.00458) < 0.0001, String(fisherP(0, 12, 7, 12)));
+    assert.equal(fisherP(5, 10, 5, 10), 1, "the same on both sides");
+    assert.equal(fisherP(3, 4, 0, 0), 1, "a side with no runs says nothing");
+    assert.equal(fisherP(2, 9, 7, 9), fisherP(7, 9, 2, 9), "either way round");
+  });
+
+  it("calls a check better or worse only past chance, and says so otherwise", () => {
+    assert.equal(shiftOf({ before: side(0, 12), after: side(7, 12) }), "better");
+    assert.equal(shiftOf({ before: side(7, 12), after: side(0, 12) }), "worse");
+    assert.equal(shiftOf({ before: side(24, 25), after: side(23, 24) }), "unclear", "one run apart is noise");
+    assert.equal(shiftOf({ before: side(1, 3), after: side(3, 3) }), "unclear", "too few runs to call");
+    assert.equal(shiftOf({ before: side(4, 4), after: side(0, 0) }), "unjudged");
+    assert.equal(SHIFT_WORDS.unclear, "No clear difference");
+    assert.equal(CLEAR_P, 0.05);
+  });
+
+  it("counts a run judged by two checks once, with its cost", () => {
+    const run = (id: string, costUsd: number) => ({ run: id, held: true, costUsd });
+    const checks = [
+      { claim: "c1", text: "a", before: { ...side(1, 1), runs: [run("r1", 0.1)] }, after: { ...side(1, 1), runs: [run("r2", 0.2)] } },
+      { claim: "c2", text: "b", before: { ...side(1, 1), runs: [run("r1", 0.1)] }, after: { ...side(2, 2), runs: [run("r2", 0.2), run("r3", 0.3)] } },
+    ];
+    assert.deepEqual(testTotals({ checks }), { runs: 3, costUsd: 0.6 });
+    assert.deepEqual(testTotals({}), { runs: 0, costUsd: 0 });
   });
 });

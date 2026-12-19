@@ -137,7 +137,7 @@ steps:
               required: [title]
               properties:
                 id: { type: string, description: "Leave it out for a file or a link: its path or url is its id. The same id next turn is a newer version of the same thing, so give one when a newer version has another path (\"plan\", not \"plan-v3\")." }
-                kind: { type: string, description: "As given when a workflow handed you the artifact (captcha, walkthrough, …; `app` with `app: <name>` for an app published here). Otherwise only when the file extension would mislead: markdown | html | image | video | audio | pdf | url | diff | pull_request | code | log | json | sheet | table | timeline | docx | redline" }
+                kind: { type: string, description: "As given when a workflow handed you the artifact (captcha, walkthrough, …; `app` with `app: <name>` for an app published here; `test` with `test` and `concept` for a test of a page change). Otherwise only when the file extension would mislead: markdown | html | image | video | audio | pdf | url | diff | pull_request | code | log | json | sheet | table | timeline | docx | redline" }
                 title: { type: string }
                 label: { type: string, description: "What it is to the reader: Plan, Page, Screenshot" }
                 summary: { type: string, description: "One sentence about what is in it" }
@@ -149,6 +149,8 @@ steps:
                 app: { type: string, description: "An app on this server, by name (with kind: app); its active version unless `version` names one" }
                 version: { type: string, description: "With `app`: a version to pin (v3)" }
                 input: { type: object, additionalProperties: { type: string }, description: "With `app`: what it opens on, in keys the app reads" }
+                test: { type: string, description: "A test of a change to a page (with kind: test): its id, as knowledge/test gave it" }
+                concept: { type: string, description: "With `test`: the page it tests, by name" }
           ask:
             type: object
             description: "Only when you need a decision from the person before going on: the question, in prose. The answer comes as the next turn's prompt."

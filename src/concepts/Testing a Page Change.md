@@ -31,11 +31,13 @@ knowledge/test runs both sides, the page as it is and the change
 it has started, and strut sends this job a turn with the result
 (knowledge/test-result) when every run is judged.
 
-**Say what it showed**, in the person's words: for each check, how often
-it held without the change and with it, out of how many runs, and what
-the runs cost. A handful of runs settles little, so say how sure the
-numbers can be, and never call a small difference a win. Then propose
-the change with those numbers beside it, if it held up: knowledge/edit-page
-for a page on this server, a code change in the repository a page from
-git comes from. If it did not hold up, say so, and what you would try
-instead.
+**Say what it showed.** Hand over the test as an artifact,
+`{ kind: "test", title, test: "<its id>", concept: "<the page>" }`: the
+person sees a card with each check's numbers, read from what was judged,
+which marks a difference only when it is more than chance. Your text says
+what the numbers mean, in the person's words, without repeating them all:
+which checks moved, how sure that is (a handful of runs settles little;
+never call a small difference a win), and what the runs cost. Then
+propose the change, if it held up: knowledge/edit-page for a page on this
+server, a code change in the repository a page from git comes from. If it
+did not hold up, say so, and what you would try instead.
