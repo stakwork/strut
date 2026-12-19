@@ -1,0 +1,225 @@
+/**
+ * A past job as a test case (src/job-case.ts): the case is the job's first
+ * turn and when it was asked, and a run of it sees the server as it was then —
+ * its job lookups (`jobsAsOf`, through the runner's trial view), its Recent
+ * Work (`asOf`) and its checkouts (git/checkout). The whole loop, a case made
+ * and tested on a strut, is in src/graph/trials.test.ts.
+ */
+import { after, before, describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { defineStep, flow, step, type RunEvent, type StepContext, type StepRegistry } from "./core.js";
+import { standardServices } from "./capabilities.js";
+import type { JobIndex, JobListing, JobView } from "./job-index.js";
+import { caseFromJob, jobsAsOf, pastCut } from "./job-case.js";
+import { jobRoot, type JobRecord } from "./jobs.js";
+import { runWorkflow } from "./runner.js";
+import checkout from "./steps/lib/git/checkout.js";
+import { asOf } from "./steps/lib/context/recent.js";
+
+const CUT = "2026-02-01T00:00:00.000Z";
+
+/** A job index over fixed jobs: what a run's job lookups read. */
+function fakeJobs(listed: Array<Pick<JobListing, "job" | "createdAt">>) {
+  const byId = new Map(listed.map((j) => [j.job, j]));
+  return {
+    list: async () => ({ jobs: listed.map((j) => ({ ...j }) as JobListing) }),
+    get: async (job: string) => (byId.has(job) ? ({ ...byId.get(job)! } as unknown as JobView) : null),
+    runs: async (job: string) => (byId.has(job) ? [] : null),
+    read: async (job: string, path: string) => (byId.has(job) ? ({ path, text: `${job}/${path}` } as never) : null),
+    launch: async () => ({ runId: "r" }),
+  } satisfies Partial<JobIndex> & { launch: () => Promise<{ runId: string }> };
+}
+
+const JOBS = [
+  { job: "earlier", createdAt: "2026-01-10T00:00:00.000Z" },
+  { job: "untimed" },
+  { job: "original", createdAt: CUT },
+  { job: "later", createdAt: "2026-03-01T00:00:00.000Z" },
+  { job: "trial-b1-own", createdAt: "2026-12-18T00:00:00.000Z" },
+  { job: "trial-b1-other", createdAt: "2026-12-18T00:00:00.000Z" },
+];
+
+describe("a run with a cut sees the jobs of then", () => {
+  it("is past the cut when made at it or after; with no time, before it", () => {
+    assert.equal(pastCut(CUT, CUT), true);
+    assert.equal(pastCut(CUT, "2026-01-31T23:59:59.999Z"), false);
+    assert.equal(pastCut(CUT, undefined), false);
+    assert.equal(pastCut(undefined, "2027-01-01T00:00:00.000Z"), false);
+  });
+
+  it("lists, gets, reads and runs only jobs made before the cut, and its own", async () => {
+    const jobs = jobsAsOf(fakeJobs(JOBS), CUT, "trial-b1-own");
+    assert.deepEqual((await jobs.list()).jobs.map((j) => j.job), ["earlier", "untimed", "trial-b1-own"]);
+    assert.equal(await jobs.get("original"), null, "the job being tested is not there");
+    assert.equal(await jobs.get("trial-b1-other"), null, "nor another test's job");
+    assert.equal(await jobs.read("later", "plan.md"), null);
+    assert.equal(await jobs.runs("original"), null);
+    assert.ok(await jobs.get("trial-b1-own"));
+    assert.deepEqual(await jobs.read("earlier", "plan.md"), { path: "plan.md", text: "earlier/plan.md" });
+    assert.deepEqual(await jobs.runs("earlier"), []);
+    assert.deepEqual(await jobs.launch(), { runId: "r" }, "what else the jobs offer stays");
+  });
+
+  it("is applied by the runner to a trial with a cut, and to no other run", async () => {
+    const look = defineStep({
+      type: "look",
+      input: z.object({}),
+      output: z.any(),
+      async run(_cfg, ctx: StepContext) {
+        const jobs = (ctx.services as { jobs: JobIndex }).jobs;
+        return { listed: (await jobs.list()).jobs.map((j) => j.job), original: !!(await jobs.get("original")) };
+      },
+    });
+    const f = flow("look", { input: z.any(), steps: [step("look", "look", {})] });
+    const registry = { look } as StepRegistry;
+    const services = { jobs: fakeJobs(JOBS) };
+    const cut = await runWorkflow(f, {}, registry, { services, job: "trial-b1-own", trial: { case: "c1", claims: [], cut: CUT } });
+    assert.equal(cut.status, "success", JSON.stringify(cut.error));
+    assert.deepEqual(cut.output, { listed: ["earlier", "untimed", "trial-b1-own"], original: false });
+    const plain = await runWorkflow(f, {}, registry, { services, job: "trial-b1-own", trial: { case: "c1", claims: [] } });
+    assert.deepEqual(plain.output, { listed: JOBS.map((j) => j.job), original: true });
+  });
+
+  it("keeps the Recent Work items dated before the cut", () => {
+    const items = [
+      { name: "old", at: "2026-01-10T00:00:00.000Z" },
+      { name: "at the cut", at: CUT },
+      { name: "since", at: "2026-02-02T00:00:00.000Z" },
+      { name: "undated" },
+    ];
+    assert.deepEqual(asOf(items, CUT).map((i) => i.name), ["old"]);
+    assert.equal(asOf(items, undefined), items);
+  });
+});
+
+describe("a past job as a case", () => {
+  let dataDir = "";
+  before(async () => {
+    dataDir = await mkdtemp(join(tmpdir(), "strut-job-case-"));
+  });
+  after(async () => {
+    await rm(dataDir, { recursive: true, force: true });
+  });
+  const writeJob = async (id: string, rec: Partial<JobRecord>) => {
+    await mkdir(join(dataDir, "jobs"), { recursive: true });
+    await writeFile(`${jobRoot(dataDir, id)}.json`, JSON.stringify({ name: id, repos: {}, ...rec }));
+  };
+  const events = new Map<string, RunEvent[]>();
+  const getRunEvents = async (_workflow: string, runId: string) => events.get(runId) ?? [];
+
+  it("is its first turn's workflow and request, without the job's own thread, as of when it was asked", async () => {
+    await writeJob("plan-1", {
+      createdAt: "2026-02-01T10:00:05.000Z",
+      runs: [
+        { workflow: "job", runId: "r-first", at: "2026-02-01T10:00:05.000Z" },
+        { workflow: "job", runId: "r-second", at: "2026-02-02T09:00:00.000Z" },
+      ],
+    });
+    events.set("r-first", [
+      { type: "run.start", ts: "2026-02-01T10:00:04.000Z", input: { prompt: "Plan a cake order form.", kind: "Plan", session: "plan-1", cwd: "/somewhere", repos: ["https://github.com/acme/shop"] } } as unknown as RunEvent,
+    ]);
+    assert.deepEqual(await caseFromJob({ dataDir, getRunEvents }, "plan-1"), {
+      workflow: "job",
+      input: { prompt: "Plan a cake order form.", kind: "Plan", repos: ["https://github.com/acme/shop"] },
+      cut: "2026-02-01T10:00:04.000Z",
+    });
+  });
+
+  it("is none for a job that is not there, never ran, or whose turn has no request", async () => {
+    assert.deepEqual(await caseFromJob({ dataDir, getRunEvents }, "nope"), { error: 'no job "nope"' });
+    await writeJob("idle", { createdAt: CUT });
+    assert.match((await caseFromJob({ dataDir, getRunEvents }, "idle") as { error: string }).error, /no turn to test/);
+    await writeJob("quiet", { createdAt: CUT, runs: [{ workflow: "job", runId: "r-quiet", at: CUT }] });
+    assert.match((await caseFromJob({ dataDir, getRunEvents }, "quiet") as { error: string }).error, /no request to test/);
+  });
+});
+
+// ── git/checkout as of the cut, against a real repository ──────────────────
+
+const GIT_ID = ["-c", "user.name=test", "-c", "user.email=test@example.com"];
+function sh(args: string[], cwd: string, at?: string): string {
+  const env = at ? { ...process.env, GIT_AUTHOR_DATE: at, GIT_COMMITTER_DATE: at } : process.env;
+  const r = spawnSync("git", [...GIT_ID, ...args], { cwd, encoding: "utf8", env });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout.trim();
+}
+
+describe("git/checkout in a run with a cut", () => {
+  let root = "";
+  let origin = "";
+  const sha: Record<string, string> = {};
+  before(async () => {
+    root = await mkdtemp(join(tmpdir(), "strut-cut-git-"));
+    origin = join(root, "origin");
+    await mkdir(origin, { recursive: true });
+    const commit = async (file: string, at: string) => {
+      await writeFile(join(origin, file), `${file}\n`);
+      sh(["add", "-A"], origin);
+      sh(["commit", "-q", "-m", file], origin, at);
+      return sh(["rev-parse", "HEAD"], origin);
+    };
+    sh(["init", "-q", "-b", "main"], origin);
+    sha["one"] = await commit("one.txt", "2026-01-01T00:00:00Z");
+    // A branch committed before the cut and merged after it: not main's then.
+    sh(["switch", "-q", "-c", "side"], origin);
+    sha["side"] = await commit("side.txt", "2026-01-15T00:00:00Z");
+    sh(["switch", "-q", "main"], origin);
+    sha["two"] = await commit("two.txt", "2026-02-10T00:00:00Z");
+    sh(["merge", "-q", "--no-ff", "-m", "merge side", "side"], origin, "2026-02-12T00:00:00Z");
+    // What the job being tested pushed, after it was asked.
+    sh(["switch", "-q", "-c", "original"], origin);
+    await commit("original.txt", "2026-02-05T00:00:00Z");
+    sh(["switch", "-q", "main"], origin);
+  });
+  after(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  /** What the working copy holds while the run still has it. */
+  const inspect = defineStep({
+    type: "inspect",
+    input: z.object({ path: z.string() }),
+    output: z.any(),
+    async run(cfg) {
+      return {
+        head: sh(["rev-parse", "HEAD"], cfg.path),
+        refs: sh(["for-each-ref", "--format=%(refname)"], cfg.path).split("\n").filter(Boolean),
+        remotes: sh(["remote"], cfg.path),
+        log: sh(["log", "--format=%s"], cfg.path).split("\n"),
+      };
+    },
+  });
+  const run = (config: Record<string, unknown>, cut?: string) =>
+    runWorkflow(
+      flow("co", { input: z.any(), steps: [step("checkout", "git/checkout", { repo: `file://${origin}`, ...config }), step("inspect", "inspect", { path: "{{ checkout.path }}" })] }),
+      {},
+      { "git/checkout": checkout, inspect } as StepRegistry,
+      { services: standardServices({ secretsSource: {}, dataDir: join(root, "data") }), trial: { case: "c1", claims: [], ...(cut ? { cut } : {}) } },
+    );
+
+  it("is the default branch as it was then, with no other branch and no remote", async () => {
+    const res = await run({}, CUT);
+    assert.equal(res.status, "success", JSON.stringify(res.error));
+    assert.deepEqual(res.output, { head: sha["one"], refs: ["refs/heads/main"], remotes: "", log: ["one.txt"] });
+  });
+
+  it("takes a commit on that branch by then, and nothing else", async () => {
+    assert.equal(((await run({ ref: sha["one"] }, CUT)).output as { head: string }).head, sha["one"]);
+    for (const ref of ["original", sha["side"]!, sha["two"]!]) {
+      const res = await run({ ref }, CUT);
+      assert.equal(res.status, "error");
+      assert.match(res.error?.message ?? "", /not found in .* as of 2026-02-01/);
+    }
+  });
+
+  it("is today's default branch without a cut", async () => {
+    const res = await run({});
+    assert.equal(res.status, "success", JSON.stringify(res.error));
+    assert.match((res.output as { log: string[] }).log[0]!, /merge side/);
+  });
+});

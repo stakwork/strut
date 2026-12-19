@@ -72,6 +72,12 @@
  * draws each journey's claim, its status and its walkthrough. Or `node:
  * "<Type>/<name>"` — the claims of a node a package keeps, a workspace's
  * journeys (plans/workspace-journey-claims.md): kept as named, no link.
+ *
+ * And `test`: `test: "<id>", concept: "<page>"` — a test of a change to a
+ * page (knowledge/test), what a `Testing a Page Change` job hands over.
+ * Kept as named, no link: strut's own app reads its result live
+ * (knowledge/test-result), so the numbers a person reads are the ones on
+ * file, never a model's retelling of them.
  */
 import { DOCUMENT_FILE } from "./apps/build.js";
 import { nodeOfSubject } from "./graph/claims.js";
@@ -103,6 +109,9 @@ export interface ArtifactEntry {
   input?: Record<string, string | number | boolean>;
   /** A node a package keeps, `<Type>/<name>`: its claims (`kind: "claims"`). */
   node?: string;
+  /** A test of a change to a page (`kind: "test"`): its id, and the page. */
+  test?: string;
+  concept?: string;
   /** Another strut's deliverable: the peer's id, as this strut names it. */
   peer?: string;
   /** With `peer`, two hops away: the strut that holds it, as `peer` names
@@ -149,6 +158,9 @@ export interface ArtifactRef {
   /** The claims of a node a package keeps (`kind: "claims"`), as named:
    *  `<Type>/<name>`. */
   node?: string;
+  /** A test of a change to a page (`kind: "test"`), as named: its id, and the page. */
+  test?: string;
+  concept?: string;
 }
 
 /** A published app at a version (`version` is unresolved, so absent when
@@ -167,6 +179,9 @@ export const APP_KIND = "app";
 
 /** The kind of a deliverable that is an app's claims (its journeys). */
 export const CLAIMS_KIND = "claims";
+
+/** The kind of a deliverable that is a test of a change to a page. */
+export const TEST_KIND = "test";
 
 /** The link strut serves an app version's document at. */
 export function appDocumentUrl(name: string, version: string): string {
@@ -368,6 +383,13 @@ export async function resolveArtifactRefs(output: unknown, at: ResolveArtifactsA
     const node = text(raw["node"]);
     if (node !== undefined && path === undefined && url === undefined && appName === undefined && text(raw["peer"]) === undefined) {
       out.push(nodeOfSubject(node) ? { ...ref, kind: CLAIMS_KIND, node } : { ...ref, error: `a node is named <Type>/<name> of a package's type, not "${node}"` });
+      continue;
+    }
+    // A test of a change to a page: named, nothing to resolve — strut's own app reads its result.
+    const test = text(raw["test"]);
+    if (test !== undefined && path === undefined && url === undefined && appName === undefined && text(raw["peer"]) === undefined) {
+      const concept = text(raw["concept"]);
+      out.push(concept ? { ...ref, kind: TEST_KIND, test, concept } : { ...ref, error: `a test is handed over with the page it is on: { kind: "test", test, concept }` });
       continue;
     }
     if (path === undefined && url === undefined && appName === undefined && !hasContent) {

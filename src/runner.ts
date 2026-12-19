@@ -29,6 +29,7 @@ import { addUsage, emptyUsage } from "./pricing.js";
 import { executedWorkflowHash } from "./journal.js";
 import { RunController, isCancelledError } from "./run-control.js";
 import { budgetSpentMessage, type JobsCapability } from "./jobs.js";
+import { jobsAsOf } from "./job-case.js";
 import { mcpOrigins } from "./mcp-servers.js";
 import { resolveSettings } from "./extensions.js";
 import { reachPolicyOf, withinReach } from "./reach.js";
@@ -567,12 +568,15 @@ function parkRefusalFor(services: unknown, opts: Pick<RunOptions, "noPark" | "or
  *  another strut) its steps hold themselves, from `ctx.trial`. */
 function bindTrial<TServices>(services: TServices, trial: RunTrial | undefined, job?: string): TServices {
   if (services == null || typeof services !== "object") return services;
-  const bag = services as { automations?: { api?: Record<string, unknown> }; graph?: GraphBackend; trials?: { isEvalJob?(job: string): boolean } };
+  const bag = services as { automations?: { api?: Record<string, unknown> }; graph?: GraphBackend; trials?: { isEvalJob?(job: string): boolean }; jobs?: JobsCapability };
   const trials = bag.trials;
   const evalRun = trial ? () => true : job && typeof trials?.isEvalJob === "function" ? () => trials.isEvalJob!(job) : undefined;
   if (!trial && !evalRun) return services;
   const out: Record<string, unknown> = { ...(services as object) };
   if (evalRun && bag.graph) out["graph"] = withEval(bag.graph, evalRun);
+  // A past job's case: its job lookups see the server as it was at the cut,
+  // with this run's own job (src/job-case.ts).
+  if (trial?.cut && bag.jobs) out["jobs"] = jobsAsOf(bag.jobs, trial.cut, job);
   const automations = bag.automations;
   if (trial && automations?.api) {
     const refuse = async () => {

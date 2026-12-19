@@ -245,6 +245,9 @@ export interface ArtifactRef {
   app?: { name: string; version?: string; hash?: string; input?: Record<string, string> };
   /** A node a package keeps, `<Type>/<name>`: its claims (`kind: "claims"`). */
   node?: string;
+  /** A test of a change to a page (`kind: "test"`): its id, and the page. */
+  test?: string;
+  concept?: string;
 }
 
 /** A job run a wake woke on, and what it delivered. */

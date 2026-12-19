@@ -194,9 +194,11 @@ export function canonicalParams(params?: Record<string, unknown>): string | unde
  *  the hash matches `testCaseId(workflow, input)` identically.
  *  The same case is ONE node however many claims it tests, and writing it
  *  again writes nothing. Lowercase hex, as a node key needs. */
-export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>): string {
+export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>, cut?: string): string {
   const p = canonicalParams(params);
-  const payload = p !== undefined ? `${workflow}\n${canonical(input)}\n${p}` : `${workflow}\n${canonical(input)}`;
+  // A past job's case (`cut`) is its own: the same message asked at another
+  // time is another case.
+  const payload = `${workflow}\n${canonical(input)}${p !== undefined ? `\n${p}` : ""}${cut ? `\ncut ${cut}` : ""}`;
   return createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 24);
 }
 
@@ -494,6 +496,8 @@ export interface TestCaseRow {
   workflow: string;
   input: Record<string, unknown>;
   params?: Record<string, unknown>;
+  /** A past job's case: when that job was asked (`Case.cut`). */
+  cut?: string;
   created_at: number;
 }
 
@@ -787,7 +791,7 @@ const CHECK_FIELDS = [
   "ref_id", "id", "name", "description", "step_type", "step_config", "run_when", "policy", "freshness_days",
   "sample_rate", "publisher", "created_at", "retired_at", "namespace",
 ] as const;
-const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "created_at"] as const;
+const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_cut", "created_at"] as const;
 const EVIDENCE_FIELDS = [
   "ref_id", "id", "name", "description", "content", "evidence_mode", "evidence_status", "observed_at", "created_at",
 ] as const;
@@ -1578,6 +1582,7 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
     }
   }
   const name = typeof t["name"] === "string" && t["name"].trim() ? (t["name"] as string) : undefined;
+  const cut = typeof t["case_cut"] === "string" && t["case_cut"] ? t["case_cut"] : undefined;
   return {
     ref_id: String(t["ref_id"]),
     id: String(t["id"]),
@@ -1585,6 +1590,7 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
     workflow: t["case_workflow"],
     input: input as Record<string, unknown>,
     ...(params ? { params } : {}),
+    ...(cut ? { cut } : {}),
     created_at: typeof t["created_at"] === "number" ? (t["created_at"] as number) : 0,
   };
 }

@@ -126,6 +126,7 @@ export const caseSchema = z.object({
   workflow: z.string().min(1).describe("The workflow the case runs, by name."),
   input: z.record(z.string(), z.any()).describe("That workflow's input for this case, e.g. { prompt: \"Can you use bash?\" }."),
   params: z.record(z.string(), z.any()).optional().describe("Optional overrides for the workflow's `params` knobs (narrower grants only)."),
+  cut: z.string().refine((s) => !Number.isNaN(Date.parse(s)), "an ISO time").optional().describe("A past job's case: when that job was asked (ISO). Its runs see the jobs, Recent Work and repositories as they were then."),
 });
 export type Case = z.infer<typeof caseSchema>;
 
