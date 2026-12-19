@@ -5,7 +5,7 @@ import { Bolt } from "./bolt.js";
 import { seedStrutDomain, flattenSchema, STRUT_MIGRATION_ID, DOMAIN_VECTOR_INDEX, DOMAIN_FULLTEXT_INDEX_V2, GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX } from "./schema-seed.js";
 import { SchemaResolver } from "./schema-resolver.js";
 import { TESTCASE_TYPE } from "./claims.js";
-import { ACCOUNT_TYPE, CONTENT_TYPE, PLAN_STEP_TYPE, PLAN_TYPE, SEED_DOMAINS, SEED_EDGES, SEED_TYPES, SOCIAL_MEDIA_ACCOUNT_TYPE, VIDEO_TYPE, VOCABULARY_TYPES } from "./seed-types.js";
+import { ACCOUNT_TYPE, CONTENT_TYPE, PLAN_STEP_TYPE, PLAN_TYPE, SEED_DOMAINS, SEED_EDGES, SEED_TYPES, SOCIAL_MEDIA_ACCOUNT_TYPE, TOPIC_TYPE, VIDEO_TYPE, VOCABULARY_TYPES } from "./seed-types.js";
 import { seedJarvisOntology } from "./__fixtures__/jarvis-seed.js";
 import { THING_SCHEMA, STRUT_EDGES, STRUT_SCHEMAS, assertLibraryWellFormed, searchableAttributes, vectorIndexName } from "./strut-schemas.js";
 import { graphSnapshot, schemaObjectNames, testGraphConfig, wipeGraph } from "./test-util.js";
@@ -87,7 +87,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // node's two rules are registered when its first claim is, never seeded
     // (plans/workspace-journey-claims.md).
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
-    assert.equal(seedRows.length, 29);
+    assert.equal(seedRows.length, 30);
     assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), "Person-[SENT]->StrutAgentSession", ...seedRows]);
     assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));
@@ -293,7 +293,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // / Video are skipped so we never graft our subtypes onto jarvis's types.
     const ours = new Set([TESTCASE_TYPE, PLAN_TYPE, PLAN_STEP_TYPE, ACCOUNT_TYPE, SOCIAL_MEDIA_ACCOUNT_TYPE]);
     const foreignContentSubtypes = new Set(
-      SEED_TYPES.map((t) => t.type).filter((t) => SEED_DOMAINS[t] === "Content" && t !== CONTENT_TYPE && t !== VIDEO_TYPE),
+      SEED_TYPES.map((t) => t.type).filter((t) => SEED_DOMAINS[t] === "Content" && t !== CONTENT_TYPE && t !== VIDEO_TYPE && t !== TOPIC_TYPE),
     );
     const jarvis = new Set(SEED_TYPES.map((t) => t.type).filter((t) => !ours.has(t) && !foreignContentSubtypes.has(t) && t !== "Person"));
     const typeOf = (end: unknown) => String((end as { type?: string }).type);
