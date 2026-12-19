@@ -4,7 +4,7 @@
 // it is on: `OWNS` forward is "Owns", backward "Owned by".
 
 /** Graph plumbing and strut's own records: never listed, searched or drawn as knowledge. */
-const SYSTEM = new Set(["Claim", "EdgeText", "Merge", "Mishearing", "Check", "Evidence", "Lingo", "Schema"]);
+const SYSTEM = new Set(["Claim", "EdgeText", "Merge", "Mishearing", "Check", "Evidence", "Schema"]);
 export const isSystemType = (type: string) => type.startsWith("Strut") || SYSTEM.has(type);
 
 export interface OntologyType {
@@ -153,6 +153,7 @@ const READS: Record<string, [forward: string, reverse: string]> = {
   AUTHORED: ["Wrote", "Written by"],
   DESCRIBES: ["Describes", "Described in"],
   BUILT_BY: ["Built by", "Built"],
+  MISHEARING_OF: ["Mishearing of", "Mishearings"],
 };
 const words = (edge: string) => edge.toLowerCase().replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase());
 
@@ -178,11 +179,11 @@ export interface LinkGroup {
   nodes: Neighbor[];
 }
 
-/** A node's neighbours grouped by how they are linked (strut's own nodes left out), the biggest group first. */
+/** A node's neighbours grouped by how they are linked (strut's own nodes left out, except dictation mishearings), the biggest group first. */
 export function groupLinks(neighbors: Neighbor[]): LinkGroup[] {
   const groups = new Map<string, LinkGroup>();
   for (const n of neighbors) {
-    if (isSystemType(n.node_type)) continue;
+    if (isSystemType(n.node_type) && n.edge_type !== "MISHEARING_OF") continue;
     const key = `${n.edge_type}:${n.direction}`;
     const g = groups.get(key) ?? { key, label: linkLabel(n.edge_type, n.direction), edge: n.edge_type, nodes: [] };
     if (!g.nodes.some((x) => x.ref_id === n.ref_id)) g.nodes.push(n);

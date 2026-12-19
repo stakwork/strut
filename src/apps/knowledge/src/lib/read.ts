@@ -9,10 +9,12 @@ import { getEdges, getNeighbors, readLog, type GraphHit } from "strut/views";
 import { buildTree, conceptOf, TREE_TYPE, type Concept, type ConceptTree } from "./tree";
 import { groupEdgeTypes, groupLinks, orderTypes, typeDescription, type OntologyEdgeType, type OntologyType } from "./ontology";
 import { buildRawOntology, type GetOntologyRawPayload, type RawOntologyData } from "./raw-ontology";
+import type { DeleteSchemaMode, DeleteSchemaResult, SchemaImpact } from "./schema-delete";
 import type { EditPayload, TypeSchema } from "./attributes";
 import { DREAM, type ClaimedConcept, type PendingChange } from "./learning";
 import { CYCLES_STEP, cycleSpan, runsOf, type DreamCycle } from "./cycles";
 import type { ChecksView } from "./checks";
+import { QUERY_STEP, type QueryRequest, type QueryResult } from "./query";
 
 export const FIND = "graph/find";
 /** A page of Concepts: docs run to ~6k chars, so 200 stays far under step_run's 5 MB. */
@@ -22,7 +24,7 @@ const EDGES_IDS = 1000;
 export const MAX_CONCEPTS = 5000;
 
 interface FindPage {
-  nodes: Array<{ ref_id: string; name?: string; properties?: Record<string, unknown> }>;
+  nodes: Array<{ ref_id: string; name?: string; properties?: Record<string, unknown>; seeded?: boolean; seededRepo?: string }>;
   cursor?: string;
 }
 
@@ -219,6 +221,30 @@ export function useDeleteNode() {
   });
 }
 
+/** Admin-only impact preview for deleting a node type (`knowledge/schema-impact`). */
+export function useSchemaImpact(type: string | null, enabled = true) {
+  const client = useStrutClient();
+  return useQuery({
+    queryKey: ["knowledge", "schema-impact", type],
+    enabled: enabled && !!type,
+    staleTime: 30_000,
+    retry: false,
+    queryFn: async () => answer<SchemaImpact>("knowledge/schema-impact", await client.run("knowledge/schema-impact", { type: type! })),
+  });
+}
+
+/** Admin-only soft-delete or permanent purge of a node type (`knowledge/delete-schema`). */
+export function useDeleteSchema() {
+  const client = useStrutClient();
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async (input: { type: string; mode: DeleteSchemaMode; confirm_permanent?: boolean }) => {
+      return answer<DeleteSchemaResult>("knowledge/delete-schema", await client.run("knowledge/delete-schema", input));
+    },
+    onSuccess: () => invalidateGraph(qc),
+  });
+}
+
 /** Search every type at once, or one (`type`). */
 export function useSearch(q: string, opts: { type?: string; limit?: number } = {}) {
   const client = useStrutClient();
@@ -242,6 +268,8 @@ export interface ListedNode {
   node_type: string;
   name: string;
   description?: string;
+  seeded?: boolean;
+  seededRepo?: string;
 }
 
 /** A type's nodes by name, a page at a time (`graph/find`'s cursor). */
@@ -258,7 +286,14 @@ export function useTypeNodes(type: string, pageSize: number) {
         cursor: r.cursor,
         nodes: (r.nodes ?? []).map((n): ListedNode => {
           const desc = n.properties?.["description"];
-          return { ref_id: n.ref_id, node_type: type, name: n.name || String(n.properties?.["name"] ?? n.ref_id.slice(0, 8)), ...(typeof desc === "string" && desc ? { description: desc } : {}) };
+          return {
+            ref_id: n.ref_id,
+            node_type: type,
+            name: n.name || String(n.properties?.["name"] ?? n.ref_id.slice(0, 8)),
+            ...(typeof desc === "string" && desc ? { description: desc } : {}),
+            ...(n.seeded ? { seeded: true } : {}),
+            ...(n.seededRepo ? { seededRepo: n.seededRepo } : {}),
+          };
         }),
       };
     },
@@ -309,19 +344,28 @@ export function useClaimed() {
   });
 }
 
+export interface ChangesResult {
+  proposals: PendingChange[];
+  /** True when strut's own page is shown to an admin of this server (`proposal/list` `admin: true`). */
+  admin: boolean;
+}
+
 /** The changes to the tree the dream proposed that wait on a person — pending, or accepted and failed (accepted
- *  again once the cause is fixed) — each with what it would run with. An admin sees them; anyone else only their
- *  own (proposal/list). */
+ *  again once the cause is fixed) — each with what it would run with. An admin sees them (and `admin: true`,
+ *  independent of the claims layer); anyone else only their own (`proposal/list`). */
 export function useChanges() {
   const client = useStrutClient();
   return useQuery({
     queryKey: ["knowledge", "changes"],
     staleTime: 30_000,
     refetchInterval: 60_000,
-    queryFn: async () => {
+    queryFn: async (): Promise<ChangesResult> => {
       const read = (status: string) => client.run("proposal/list", { workflow: DREAM, status, input: true, limit: 200 });
-      const lists = await Promise.all(["pending", "failed"].map(async (s) => answer<{ proposals?: PendingChange[] }>("proposal/list", await read(s)).proposals ?? []));
-      return lists.flat();
+      const pages = await Promise.all(["pending", "failed"].map(async (s) => answer<{ proposals?: PendingChange[]; admin?: boolean }>("proposal/list", await read(s))));
+      return {
+        proposals: pages.flatMap((p) => p.proposals ?? []),
+        admin: pages.some((p) => p.admin === true),
+      };
     },
   });
 }
@@ -370,5 +414,28 @@ export function usePageRuns(name: string | undefined) {
       if (!path) return new Set<string>();
       return runsOf((await readLog(client, { path, limit: 50 }).catch(() => ({ commits: [] }))).commits);
     },
+  });
+}
+
+/** Run one read-only Cypher debugging query through `knowledge/query` (admin-only). */
+export async function runCypherQuery(client: StrutClient, req: QueryRequest): Promise<QueryResult> {
+  const cypher = req.cypher.trim();
+  if (!cypher) throw new Error("Enter a Cypher query to run.");
+  return answer<QueryResult>(
+    QUERY_STEP,
+    await client.run(QUERY_STEP, {
+      cypher,
+      ...(req.params ? { params: req.params } : {}),
+      ...(req.maxRows !== undefined ? { maxRows: req.maxRows } : {}),
+      ...(req.timeoutMs !== undefined ? { timeoutMs: req.timeoutMs } : {}),
+    }),
+  );
+}
+
+/** Mutation hook for running read-only Cypher queries in the admin Query console. */
+export function useCypherQuery() {
+  const client = useStrutClient();
+  return useMutation({
+    mutationFn: (req: QueryRequest) => runCypherQuery(client, req),
   });
 }

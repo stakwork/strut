@@ -52,8 +52,15 @@ export interface ReadOnlyHandle {
   query: Query;
   /** One statement with its column names and a row cap: the rows are read
    *  one at a time and the rest left unfetched once `maxRows` are in —
-   *  what the model's `graph_query` needs (query.ts). */
-  run(cypher: string, params?: Params, opts?: { maxRows?: number }): Promise<{ columns: string[]; rows: Row[]; truncated: boolean }>;
+   *  what the model's `graph_query` needs (query.ts). `graphMetadata: true`
+   *  preserves node/relationship identity and endpoint metadata in Neo4j's
+   *  shape (`elementId`, `labels` / `type`, `startNodeElementId`,
+   *  `endNodeElementId`, `properties`) for downstream graph visualization. */
+  run(
+    cypher: string,
+    params?: Params,
+    opts?: { maxRows?: number; graphMetadata?: boolean },
+  ): Promise<{ columns: string[]; rows: Row[]; truncated: boolean }>;
   close(): Promise<void>;
 }
 
@@ -539,6 +546,79 @@ function plainRow(r: Record<string, unknown>): Row {
   return out;
 }
 
+function internalId(v: unknown): string | undefined {
+  if (!v || typeof v !== "object") return undefined;
+  const o = v as Record<string, unknown>;
+  const t = typeof o["table"] === "bigint" ? Number(o["table"]) : o["table"];
+  const off = typeof o["offset"] === "bigint" ? Number(o["offset"]) : o["offset"];
+  return typeof t === "number" && typeof off === "number" ? `${t}:${off}` : undefined;
+}
+
+/** Like `plain`, but converts LadybugDB nodes, relationships and paths to
+ *  Neo4j's `{ elementId, labels, properties }` / `{ elementId, type,
+ *  startNodeElementId, endNodeElementId, properties }` shape so downstream
+ *  graph visualization handles both engines uniformly. */
+function plainGraphMeta(v: unknown): unknown {
+  if (typeof v === "bigint") return Number(v);
+  if (Array.isArray(v)) return v.map(plainGraphMeta);
+  if (v && typeof v === "object" && !(v instanceof Date)) {
+    const o = v as Record<string, unknown>;
+    if ("_id" in o && "_label" in o && "_src" in o && "_dst" in o) {
+      const id = internalId(o["_id"]);
+      const src = internalId(o["_src"]);
+      const dst = internalId(o["_dst"]);
+      const properties: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(o)) {
+        if (k === "_label" || k === "_id" || k === "_src" || k === "_dst") continue;
+        if (x === null || x === undefined) continue;
+        properties[k] = plainGraphMeta(x);
+      }
+      return {
+        ...(id ? { elementId: id } : {}),
+        type: String(o["_label"]),
+        ...(src ? { startNodeElementId: src } : {}),
+        ...(dst ? { endNodeElementId: dst } : {}),
+        properties,
+      };
+    }
+    if ("_id" in o && "_label" in o) {
+      const id = internalId(o["_id"]);
+      const properties: Record<string, unknown> = {};
+      for (const [k, x] of Object.entries(o)) {
+        if (k === "_label" || k === "_id" || k === "_src" || k === "_dst") continue;
+        if (x === null || x === undefined) continue;
+        properties[k] = plainGraphMeta(x);
+      }
+      const nodeType = typeof o["node_type"] === "string" && o["node_type"] ? o["node_type"] : undefined;
+      return {
+        ...(id ? { elementId: id } : {}),
+        labels: [nodeType ?? String(o["_label"])],
+        properties,
+      };
+    }
+    if ("_nodes" in o && "_rels" in o && Array.isArray(o["_nodes"]) && Array.isArray(o["_rels"])) {
+      return {
+        nodes: o["_nodes"].map(plainGraphMeta),
+        relationships: o["_rels"].map(plainGraphMeta),
+      };
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(o)) {
+      if (k === "_label" || k === "_id" || k === "_src" || k === "_dst") continue;
+      if (x === null || x === undefined) continue;
+      out[k] = plainGraphMeta(x);
+    }
+    return out;
+  }
+  return v;
+}
+
+function plainRowGraphMeta(r: Record<string, unknown>): Row {
+  const out: Row = {};
+  for (const [k, v] of Object.entries(r)) out[k] = plainGraphMeta(v);
+  return out;
+}
+
 /** The last result of a statement (a multi-statement string yields one per
  *  statement; the earlier ones are closed here). The caller closes the one
  *  it gets.
@@ -724,7 +804,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
         };
         return {
           query: (cypher, params) => readOnlyTx(() => raw(cypher, params)),
-          run: (cypher, params = {}, { maxRows = Infinity } = {}) =>
+          run: (cypher, params = {}, { maxRows = Infinity, graphMetadata = false } = {}) =>
             readOnlyTx(async () => {
               const t0 = performance.now();
               const result = await execute(conn, cypher, params).finally(() =>
@@ -734,6 +814,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
                 const columns = await result.getColumnNames();
                 const rows: Row[] = [];
                 let truncated = false;
+                const format = graphMetadata ? plainRowGraphMeta : plainRow;
                 while (result.hasNext()) {
                   if (rows.length >= maxRows) {
                     truncated = true;
@@ -741,7 +822,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
                   }
                   const r = await result.getNext();
                   if (!r) break;
-                  rows.push(plainRow(r));
+                  rows.push(format(r));
                 }
                 return { columns, rows, truncated };
               } finally {

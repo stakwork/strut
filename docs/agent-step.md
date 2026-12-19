@@ -34,7 +34,8 @@ index. A change in this area updates this file, not AGENTS.md.
   default follows the CHAT store's kind): `system.md` written by turn 0 and
   never again, append-only `messages.jsonl`, and `turns.jsonl`, one line per
   successful turn (who, which run and step, provider, model, `offset` /
-  `count`, usage, the context after it) — the turn line is the commit. The
+  `count`, usage, the context after it, `cacheAt` — the ISO start time of
+  the turn's last real model call, absent on ACP and `scripted: true` turns) — the turn line is the commit. The
   run log records the TURN (`step.end.messages` = the system prompt + this
   turn), so logs grow linearly; `GET …/transcripts/<path>?full=1` stitches
   the thread to that turn from the store. The step's output gains
@@ -170,10 +171,17 @@ index. A change in this area updates this file, not AGENTS.md.
   A SCRIPTED turn (`reply`, with `schema`) calls no model: the object is
   the answer, committed to the `session` as a `final_answer` call and its
   result after `prompt` (the thread's first turn freezes this step's
-  `system`; the line records the resolved provider, model and route, so
-  the next turn replays it as any other), and returned as `object` with no
+  `system`; the line records the resolved provider, model and route plus
+  `scripted: true` and no `cacheAt`, so the next turn replays it as any other
+  without advancing conversation cache timers), and returned as `object` with no
   usage. strut's prepared turns (`conversation/start`,
   plans/package-seams.md §7) answer "On it." this way.
+  On real non-ACP turns, the step captures the start time of the last model
+  call (across the loop, compaction, nudge, and forced final-answer calls) as
+  `SessionTurn.cacheAt`, and `flowCacheTtl` / `flowCacheTtlMs(flow, model)`
+  resolve a workflow's guaranteed prompt-cache TTL per provider and model via
+  `promptCachePolicy` (Anthropic 5m/1h, OpenAI GPT-5.6+ 30m, undefined for
+  best-effort/no-cache/ACP).
   Provider-direct via aieo
   (anthropic|openai|google|openrouter|xai — inferred from the model
   name, which may be an alias like `sonnet`/`grok` or slash format like

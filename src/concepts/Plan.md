@@ -58,7 +58,7 @@ Below it, the file holds:
 - **Contracts.** The names and shapes that two items both depend on,
   written once, here.
 - **Open questions**, each with a default: the few whose answer would
-  change the plan, often three or four. That is anything the
+  change the plan, often two or three. That is anything the
   person knows and you cannot see (what is live, who uses it, what comes
   next), and any choice that changes what gets built or how much. Put
   each so someone who has never built software can answer it, unless the
@@ -74,7 +74,8 @@ The person reads only your reply, in the same words: a short overview as
 your `text`, the plan's requirements and open questions as the
 Requirements card, and one line of `ask` saying it waits for them, since
 you cannot go on without their go. Write the card as `prd.json` in your
-directory: the why, the requirements most important first, each open
+directory: the why, the requirements most important first, around five
+(the person sees the first five; the rest fold away), each open
 question a decision of a few options with your suggestion, or a value
 with its default, and what the plan leaves out. The card is for the
 person: short, in plain words, only what they would want to change. A

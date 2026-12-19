@@ -23,7 +23,7 @@
 // conversation, opened as a reader. A link an admin may not read as
 // themselves opens that way too, so their own address to it reloads. On one
 // person's strut (`solo`, STRUT_SOLO) there is no one else's: neither.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
@@ -34,6 +34,7 @@ import { ChatList } from "./components/ChatList";
 import { Thread } from "./components/Thread";
 import { Connect, type Offer } from "./components/Connect";
 import { NARROW, Notice, errorText } from "./components/bits";
+import "./styles.css";
 
 function useNarrow() {
   const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < NARROW);
@@ -74,12 +75,49 @@ export default function App() {
   const narrow = useNarrow();
   /** Wide: the person folded the list away. */
   const [listHidden, setListHidden] = useAppState<boolean>("chatsHidden", false);
+  /** Temporarily folded while split-pane "For you" triage is open on wide screens. */
+  const [triageSidebarHidden, setTriageSidebarHidden] = useState(false);
+  const [sidebarMotion, setSidebarMotion] = useState(false);
+  const sidebarMotionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const listHiddenRef = useRef(listHidden);
+  listHiddenRef.current = listHidden;
+  const narrowRef = useRef(narrow);
+  narrowRef.current = narrow;
   /** Narrow: the drawer is open. */
   const [drawer, setDrawer] = useState(false);
   // Turning narrow (a panel opened beside the page) never covers the thread.
   useEffect(() => {
-    if (narrow) setDrawer(false);
+    if (narrow) {
+      setDrawer(false);
+      setTriageSidebarHidden(false);
+    }
   }, [narrow]);
+  useEffect(
+    () => () => {
+      if (sidebarMotionTimer.current) clearTimeout(sidebarMotionTimer.current);
+    },
+    [],
+  );
+
+  const onTriageChange = useCallback((open: boolean) => {
+    if (narrowRef.current) return;
+    if (open) {
+      if (listHiddenRef.current) return;
+      setSidebarMotion(true);
+      setTriageSidebarHidden(true);
+    } else {
+      setTriageSidebarHidden((cur) => {
+        if (!cur) return false;
+        setSidebarMotion(true);
+        return false;
+      });
+    }
+    if (sidebarMotionTimer.current) clearTimeout(sidebarMotionTimer.current);
+    sidebarMotionTimer.current = setTimeout(() => {
+      setSidebarMotion(false);
+      sidebarMotionTimer.current = null;
+    }, 380);
+  }, []);
 
   // A deep link opens its conversation, as the viewer's own read; the page's
   // own link coming back keeps how it was opened.
@@ -123,6 +161,8 @@ export default function App() {
     setFocusJob(job ? { job, at: Date.now() } : null);
     setDrawer(false);
     setConnect(false);
+    setSidebarMotion(false);
+    setTriageSidebarHidden(false);
   };
   const newChat = () => {
     if (!viewer) return;
@@ -132,11 +172,34 @@ export default function App() {
     follow(null);
     setDrawer(false);
     setConnect(false);
+    setSidebarMotion(false);
+    setTriageSidebarHidden(false);
   };
   const session = draft ?? (active || null);
   const showList = narrow ? drawer : !listHidden;
-  const hideList = () => (narrow ? setDrawer(false) : setListHidden(true));
-  const showListAgain = () => (narrow ? setDrawer(true) : setListHidden(false));
+  const sidebarCollapsed = !narrow && triageSidebarHidden;
+  const hideList = () => {
+    if (narrow) setDrawer(false);
+    else {
+      setSidebarMotion(false);
+      setTriageSidebarHidden(false);
+      setListHidden(true);
+    }
+  };
+  const showListAgain = () => {
+    if (narrow) setDrawer(true);
+    else if (triageSidebarHidden && !listHidden) {
+      setSidebarMotion(true);
+      setTriageSidebarHidden(false);
+      if (sidebarMotionTimer.current) clearTimeout(sidebarMotionTimer.current);
+      sidebarMotionTimer.current = setTimeout(() => {
+        setSidebarMotion(false);
+        sidebarMotionTimer.current = null;
+      }, 380);
+    } else {
+      setListHidden(false);
+    }
+  };
 
   return (
     <ViewerContext.Provider value={viewer}>
@@ -146,24 +209,35 @@ export default function App() {
           <button type="button" aria-label="Hide chats" onClick={hideList} className="absolute inset-0 z-10 bg-black/40" data-testid="chats-scrim" />
         )}
         {showList && (
-          <aside className={cn("w-72 shrink-0 border-r", narrow && "absolute inset-y-0 left-0 z-20 max-w-[85%] shadow-xl")} data-testid="chats">
-            <ChatList
-              active={draft ? null : active || null}
-              onOpen={open}
-              onNewChat={newChat}
-              onHide={hideList}
-              {...(connectOffered
-                ? {
-                    onConnect: () => {
-                      setConnect(true);
-                      setDrawer(false);
-                    },
-                  }
-                : {})}
-            />
+          <aside
+            className={cn(
+              "shrink-0 border-r",
+              narrow ? "absolute inset-y-0 left-0 z-20 w-72 max-w-[85%] shadow-xl" : "isolate jamie-sidebar",
+            )}
+            data-testid="chats"
+            data-triage-collapsed={sidebarCollapsed ? "true" : undefined}
+            data-triage-motion={!narrow && sidebarMotion ? "true" : undefined}
+            aria-hidden={sidebarCollapsed || undefined}
+          >
+            <div className={cn(!narrow && "jamie-sidebar-inner", narrow && "h-full")}>
+              <ChatList
+                active={draft ? null : active || null}
+                onOpen={open}
+                onNewChat={newChat}
+                onHide={hideList}
+                {...(connectOffered
+                  ? {
+                      onConnect: () => {
+                        setConnect(true);
+                        setDrawer(false);
+                      },
+                    }
+                  : {})}
+              />
+            </div>
           </aside>
         )}
-        <main className="flex min-w-0 flex-1 flex-col">
+        <main className="isolate flex min-w-0 flex-1 flex-col">
           {list.isError && !list.data ? (
             <div className="p-6">
               <Notice tone="error">{errorText(list.error)}</Notice>
@@ -174,6 +248,8 @@ export default function App() {
             <Thread
               session={session}
               draft={!!draft}
+              conversations={list.data?.conversations ?? []}
+              isAdmin={!!list.data?.admin}
               everyone={!draft && everyone}
               solo={!!list.data?.solo}
               {...(list.data?.admin && !list.data.solo ? { onReadAsAdmin: () => setEveryone(true) } : {})}
@@ -186,8 +262,9 @@ export default function App() {
                 setEveryone(false);
                 follow(id);
               }}
-              onOpen={(id) => open(id)}
-              {...(showList ? {} : { onShowList: showListAgain })}
+              onOpen={(id, job) => open(id, job)}
+              onTriageChange={onTriageChange}
+              {...(showList && !sidebarCollapsed ? {} : { onShowList: showListAgain })}
             />
           )}
         </main>

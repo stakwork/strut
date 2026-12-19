@@ -5,7 +5,7 @@ import type { NodeEnvelope, EdgeEnvelope, NeighborsParams, SearchParams, SearchR
 import { modelEvaluate, type Evaluate, type EvalQuestion, type EvalAnswer } from "../../../evaluate.js";
 import { addUsage, emptyUsage, type TokenUsage } from "../../../pricing.js";
 import { resolveEvaluationModel, stepAuth } from "../../../llm.js";
-import { graphCtx, errText, deriveNodeName, isoDates, timeInputs, deletedOut, EXCLUDED_NODE_TYPES } from "./_shared.js";
+import { graphCtx, errText, deriveNodeName, isoDates, timeInputs, deletedOut, seededMapFor, EXCLUDED_NODE_TYPES } from "./_shared.js";
 import { bootEnv } from "../../../env.js";
 import { stepFailed } from "../../../public-call.js";
 
@@ -531,7 +531,14 @@ export async function runWalk(cfg: WalkConfig, deps: WalkDeps): Promise<WalkOutp
     ...(c.merged?.length ? { merged: c.merged.map((m) => ({ ref_id: m.ref_id, name: m.name })) } : {}),
   }));
   const out: WalkOutput = { goal: cfg.goal, nodes, hops, stopped, usage };
-  const provenance: AccessedNode[] = [...expanded.map(brief), ...nodes, ...[...kept.values()].flatMap((k) => (k.merged ?? []).map(brief))].map((c) => ({ ref_id: c.ref_id, node_type: c.node_type, name: c.name }));
+  const rawProvenance = [...expanded.map(brief), ...nodes, ...[...kept.values()].flatMap((k) => (k.merged ?? []).map(brief))];
+  const seeded = await seededMapFor(deps.ctx as StepContext<StrutCapabilities> | undefined, rawProvenance.filter((c) => c.node_type === "Concept").map((c) => c.ref_id));
+  const provenance: AccessedNode[] = rawProvenance.map((c) => ({
+    ref_id: c.ref_id,
+    node_type: c.node_type,
+    name: c.name,
+    ...(seeded.get(c.ref_id) ?? {}),
+  }));
   return withAccessedNodes(out, provenance);
 }
 

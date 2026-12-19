@@ -7,22 +7,15 @@
  * own UI draws it (`strut/views` PrdCard); the canvas reads and writes the
  * same shape.
  *
- * `parsePrd` holds a file to the contract, `prdStanding` reads the card as
- * it stands — what the file holds, under what the person changed on it —
- * `prdAnswers` writes that as the one message Go sends the job: every
- * answer in it, a value left alone the same as one typed — and
+ * `parsePrd` reads a file, whatever a job made of the shape, `prdStanding`
+ * reads the card as it stands — what the file holds, under what the person
+ * changed on it — `prdAnswers` writes that as the one message Go sends the
+ * job: every answer in it, a value left alone the same as one typed — and
  * `prdSettled` says when a card asks nothing more. Pure.
  */
 
 const STATUSES = ["proposed", "accepted", "dropped"] as const;
 export type PrdStatus = (typeof STATUSES)[number];
-
-/** Options a decision offers, at least and at most. */
-export const PRD_OPTIONS = { min: 2, max: 4 } as const;
-/** Pros, and cons, an option lists at most. */
-export const PRD_POINTS_MAX = 2;
-/** Decisions not yet settled (no `chosen`) a card puts to the person at most. */
-export const PRD_OPEN_DECISIONS_MAX = 5;
 
 export interface PrdRequirement {
   id: string;
@@ -50,6 +43,7 @@ export interface PrdDecision {
   question: string;
   /** False: hard to change later. */
   reversible: boolean;
+  /** At least one. */
   options: PrdOption[];
   /** The option already picked. */
   suggested: string;
@@ -71,6 +65,7 @@ export interface PrdQuestion {
 export interface Prd {
   v: 1;
   title: string;
+  /** Empty when the file gave none. */
   why: string;
   /** Most important first: the order is the priority. */
   requirements: PrdRequirement[];
@@ -87,145 +82,188 @@ export interface Prd {
 export type PrdParse = { ok: true; prd: Prd } | { ok: false; problems: string[] };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
-const said = (v: unknown) => JSON.stringify(v) ?? String(v);
+/** A value's words: text that says something, a number as written. Anything else is none. */
+const text = (x: unknown): string => (typeof x === "string" && x.trim() ? x : typeof x === "number" && Number.isFinite(x) ? String(x) : "");
+/** The first of `keys` an object holds anything under. */
+const given = (o: Record<string, unknown>, ...keys: string[]): unknown => keys.map((k) => o[k]).find((x) => x !== undefined && x !== null);
+/** The first of `keys` an object holds words under. */
+const textOf = (o: Record<string, unknown>, ...keys: string[]): string => keys.map((k) => text(o[k])).find(Boolean) ?? "";
+/** A list as it is, a lone value as a list of one, nothing as none. */
+const list = (x: unknown): unknown[] => (Array.isArray(x) ? x : x === undefined || x === null ? [] : [x]);
+/** A part written as its words alone is the part with only those. */
+const parts = (x: unknown, key: string): Record<string, unknown>[] => list(x).flatMap((p) => (isRecord(p) ? [p] : text(p) ? [{ [key]: p }] : []));
+/** Lines of words: blank ones, and what is not words, left out. */
+const texts = (x: unknown): string[] => list(x).map((t) => (isRecord(t) ? textOf(t, "text", "title", "name") : text(t))).filter(Boolean);
+/**
+ * Hands each of the parts in `lists` its id: its own, else (it has none, or
+ * an earlier part has the same) the first of `make(at + 1)`, `make(at + 2)`,
+ * … that no part here was given, so an id the job wrote still names what it
+ * named.
+ */
+const idGiver = (...lists: unknown[]) => {
+  const theirs = new Set(lists.flatMap(list).flatMap((x) => (isRecord(x) && text(x["id"]) ? [text(x["id"])] : [])));
+  const out = new Set<string>();
+  return (own: unknown, at: number, make: (n: number) => string): string => {
+    let id = text(own);
+    for (let n = at + 1; !id || out.has(id); n++) id = theirs.has(make(n)) ? "" : make(n);
+    out.add(id);
+    return id;
+  };
+};
+const same = (a: string | undefined, b: string) => a?.trim().toLowerCase() === b;
 
 /**
- * A `prd.json` — its text, or the value read from it — checked against the
- * contract: `v` 1, a title and a why; each requirement's `status` proposed,
- * accepted or dropped; each decision with 2–4 options, each option at most
- * two pros and two cons, a `suggested` (and a `chosen`, once there is one)
- * naming one of them; each question with a `default`, `type` number or text
- * (text when absent); at most 5 decisions still open; every id unique;
- * `canvas`, when there, naming its initiative (and its `link`, when there,
- * text). Every problem is named, with where it is.
+ * A file's JSON, with what a model wraps it in or leaves in it: a code
+ * fence or words around it, comments, a comma before a closing bracket.
+ */
+function readJson(file: string): unknown {
+  try {
+    return JSON.parse(file);
+  } catch (err) {
+    const from = file.indexOf("{");
+    const to = file.lastIndexOf("}");
+    if (from < 0 || to < from) throw err;
+    // Each pass steps over the strings, so what is inside one stays.
+    const string = /"(?:[^"\\]|\\.)*"/.source;
+    const outside = (s: string, drop: RegExp) => s.replace(new RegExp(`(${string})|${drop.source}`, "g"), (_, str?: string) => str ?? "");
+    try {
+      return JSON.parse(outside(outside(file.slice(from, to + 1), /\/\/[^\n]*|\/\*[^]*?\*\//), /,(?=\s*[}\]])/));
+    } catch {
+      throw err;
+    }
+  }
+}
+
+/**
+ * A `prd.json` — its text, or the value read from it — read as the card it
+ * means. A job writes the shape from an example, so what it gets wrong is
+ * read, never refused: a card that will not draw is a wall of text again.
+ *
+ * - Nothing is counted: any number of options, pros, cons and decisions.
+ * - A part with no `id`, or one already used, is given one (`r1`, `d1`,
+ *   `q1`; an option `a`, `b`, …).
+ * - A requirement, option, value or left-out line may be its words alone.
+ *   A requirement's `status` is proposed unless it says accepted or dropped.
+ * - A decision's `suggested` and `chosen` name an option by its id or its
+ *   words, or the option says so itself; with no suggestion it is the
+ *   first, and a `chosen` naming none is no choice. A decision with no
+ *   options is a value to type.
+ * - A value's `default` is empty when absent, and a number only when it
+ *   reads as one.
+ * - Other names real jobs wrote are read too: `suggestion`, `recommended`,
+ *   `values`, `leftOut`, `label`, …
+ *
+ * Refused only when there is no card to draw: not JSON, not an object, or
+ * none of a card's parts.
  */
 export function parsePrd(value: unknown): PrdParse {
   let v = value;
   if (typeof v === "string") {
     try {
-      v = JSON.parse(v);
+      v = readJson(v);
     } catch (err) {
       return { ok: false, problems: [`not JSON: ${err instanceof Error ? err.message : String(err)}`] };
     }
   }
   if (!isRecord(v)) return { ok: false, problems: ["not an object"] };
-  const problems: string[] = [];
-  const ids = new Set<string>();
-  const text = (x: unknown, at: string): string => {
-    if (typeof x === "string" && x.trim()) return x;
-    problems.push(`${at}: ${x === undefined ? "missing" : `${said(x)} is not text`}`);
-    return "";
-  };
-  const optionalText = (x: unknown, at: string): string | undefined => (x === undefined || x === null ? undefined : text(x, at));
-  const id = (x: unknown, at: string, seen = ids): string => {
-    const s = text(x, at);
-    if (s && seen.has(s)) problems.push(`${at}: "${s}" is used twice`);
-    if (s) seen.add(s);
-    return s;
-  };
-  const list = (x: unknown, at: string, required: boolean): unknown[] => {
-    if (Array.isArray(x)) return x;
-    if (x !== undefined || required) problems.push(`${at}: ${x === undefined ? "missing" : "not a list"}`);
-    return [];
-  };
-  const texts = (x: unknown, at: string): string[] => list(x, at, false).map((t, i) => text(t, `${at}[${i}]`));
-  const objects = (x: unknown, at: string, required: boolean) =>
-    list(x, at, required).flatMap((o, i) => {
-      if (isRecord(o)) return [{ o, at: `${at}[${i}]` }];
-      problems.push(`${at}[${i}]: not an object`);
-      return [];
-    });
+  const id = idGiver(v["requirements"], v["decisions"], given(v, "questions", "values"));
 
-  if (v["v"] !== 1) problems.push(`v: ${v["v"] === undefined ? "missing" : `${said(v["v"])}`}, expected 1`);
-  const title = text(v["title"], "title");
-  const why = text(v["why"], "why");
-
-  const requirements = objects(v["requirements"], "requirements", true).map(({ o, at }): PrdRequirement => {
-    const status = o["status"];
-    if (!STATUSES.includes(status as PrdStatus)) problems.push(`${at}.status: ${said(status)} is not ${STATUSES.slice(0, -1).join(", ")} or ${STATUSES.at(-1)}`);
-    const by = optionalText(o["by"], `${at}.by`);
-    const story = optionalText(o["story"], `${at}.story`);
-    return { id: id(o["id"], `${at}.id`), text: text(o["text"], `${at}.text`), status: status as PrdStatus, ...(by ? { by } : {}), ...(story ? { story } : {}) };
+  const requirements = parts(v["requirements"], "text").flatMap((o, i): PrdRequirement[] => {
+    const words = textOf(o, "text", "requirement", "title", "name");
+    if (!words) return [];
+    const status = STATUSES.find((s) => same(text(o["status"]), s)) ?? "proposed";
+    const by = text(o["by"]);
+    const story = text(o["story"]);
+    return [{ id: id(o["id"], i, (n) => `r${n}`), text: words, status, ...(by ? { by } : {}), ...(story ? { story } : {}) }];
   });
 
-  const decisions = objects(v["decisions"], "decisions", false).map(({ o, at }): PrdDecision => {
-    const own = new Set<string>();
-    const options = objects(o["options"], `${at}.options`, true).map(({ o: p, at: pat }): PrdOption => {
-      const pros = texts(p["pros"], `${pat}.pros`);
-      const cons = texts(p["cons"], `${pat}.cons`);
-      if (pros.length > PRD_POINTS_MAX) problems.push(`${pat}.pros: ${pros.length}, at most ${PRD_POINTS_MAX}`);
-      if (cons.length > PRD_POINTS_MAX) problems.push(`${pat}.cons: ${cons.length}, at most ${PRD_POINTS_MAX}`);
-      const short = optionalText(p["short"], `${pat}.short`);
-      const meets = p["meets"] === undefined ? undefined : texts(p["meets"], `${pat}.meets`);
-      return { id: id(p["id"], `${pat}.id`, own), text: text(p["text"], `${pat}.text`), ...(short ? { short } : {}), pros, cons, ...(meets ? { meets } : {}) };
-    });
-    if (Array.isArray(o["options"]) && (options.length < PRD_OPTIONS.min || options.length > PRD_OPTIONS.max)) {
-      problems.push(`${at}.options: ${options.length}, expected ${PRD_OPTIONS.min} to ${PRD_OPTIONS.max}`);
-    }
-    const names = (x: unknown, field: string) => {
-      if (typeof x !== "string" || !own.has(x)) problems.push(`${at}.${field}: ${x === undefined ? "missing" : `${said(x)} names none of its options`}`);
-    };
-    names(o["suggested"], "suggested");
-    const chosen = o["chosen"] === undefined || o["chosen"] === null ? null : o["chosen"];
-    if (chosen !== null) names(chosen, "chosen");
-    const reversible = o["reversible"];
-    if (reversible !== undefined && typeof reversible !== "boolean") problems.push(`${at}.reversible: ${said(reversible)} is not true or false`);
-    return {
-      id: id(o["id"], `${at}.id`),
-      question: text(o["question"], `${at}.question`),
-      reversible: reversible !== false,
-      options,
-      suggested: String(o["suggested"] ?? ""),
-      chosen: chosen === null ? null : String(chosen),
-    };
-  });
-  const open = decisions.filter((d) => d.chosen === null).length;
-  if (open > PRD_OPEN_DECISIONS_MAX) problems.push(`decisions: ${open} open, at most ${PRD_OPEN_DECISIONS_MAX}`);
-
-  const questions = objects(v["questions"], "questions", false).map(({ o, at }): PrdQuestion => {
-    const type = o["type"] ?? "text";
-    if (type !== "number" && type !== "text") problems.push(`${at}.type: ${said(type)} is not number or text`);
-    const value = (x: unknown, field: string, required: boolean): string | null => {
-      if (x === undefined || x === null) {
-        if (required) problems.push(`${at}.${field}: missing`);
-        return null;
-      }
-      if (typeof x !== "string" && typeof x !== "number") {
-        problems.push(`${at}.${field}: ${said(x)} is not a value`);
-        return null;
-      }
-      const s = String(x);
-      if (type === "number" && (!s.trim() || !Number.isFinite(Number(s)))) problems.push(`${at}.${field}: ${said(x)} is not a number`);
-      return s;
-    };
-    const unit = optionalText(o["unit"], `${at}.unit`);
-    return {
-      id: id(o["id"], `${at}.id`),
-      text: text(o["text"], `${at}.text`),
-      type: type === "number" ? "number" : "text",
-      default: value(o["default"], "default", true) ?? "",
+  const questions: PrdQuestion[] = [];
+  const question = (o: Record<string, unknown>, words: string): void => {
+    const filled = (x: unknown): string | null => (typeof x === "string" ? x : typeof x === "number" || typeof x === "boolean" ? String(x) : null);
+    const held = filled(given(o, "default", "suggested", "suggestion")) ?? "";
+    const answer = filled(given(o, "answer", "chosen"));
+    const number = (s: string | null) => !s?.trim() || Number.isFinite(Number(s));
+    const unit = text(o["unit"]);
+    questions.push({
+      id: id(o["id"], questions.length, (n) => `q${n}`),
+      text: words,
+      type: same(text(o["type"]), "number") && number(held) && number(answer) ? "number" : "text",
+      default: held,
       ...(unit ? { unit } : {}),
-      answer: value(o["answer"], "answer", false),
+      answer,
+    });
+  };
+
+  const decisions = parts(v["decisions"], "question").flatMap((o, i): PrdDecision[] => {
+    const asked = textOf(o, "question", "text", "title", "name");
+    const optionId = idGiver(given(o, "options", "choices"));
+    const options = parts(given(o, "options", "choices"), "text").flatMap((p, j) => {
+      const words = textOf(p, "text", "label", "title", "name");
+      if (!words) return [];
+      const short = text(p["short"]);
+      const meets = p["meets"] === undefined ? undefined : texts(p["meets"]);
+      const option: PrdOption = {
+        id: optionId(p["id"], j, (n) => (n <= 26 ? String.fromCharCode(96 + n) : `o${n}`)),
+        text: words,
+        ...(short ? { short } : {}),
+        pros: texts(p["pros"]),
+        cons: texts(p["cons"]),
+        ...(meets ? { meets } : {}),
+      };
+      return [{ option, flagged: [p["suggested"], p["recommended"], p["default"]].includes(true) }];
+    });
+    if (!options.length) {
+      // Nothing to pick from: the person types the answer.
+      if (asked) question(o, asked);
+      return [];
+    }
+    /** The option `x` names: by its id, else by its words. */
+    const named = (x: unknown): string | undefined => {
+      const said = text(isRecord(x) ? given(x, "id", "text") : x).trim().toLowerCase();
+      if (!said) return undefined;
+      return (options.find(({ option }) => same(option.id, said)) ?? options.find(({ option }) => same(option.text, said) || same(option.short, said)))?.option.id;
     };
+    return [
+      {
+        id: id(o["id"], i, (n) => `d${n}`),
+        question: asked,
+        reversible: o["reversible"] !== false,
+        options: options.map(({ option }) => option),
+        suggested: named(given(o, "suggested", "suggestion", "recommended", "recommendation", "default")) ?? (options.find((p) => p.flagged) ?? options[0]!).option.id,
+        chosen: named(o["chosen"]) ?? null,
+      },
+    ];
   });
 
-  const out = texts(v["out"], "out");
-
-  let canvas: Prd["canvas"];
-  if (v["canvas"] !== undefined && v["canvas"] !== null) {
-    const c = v["canvas"];
-    if (!isRecord(c)) problems.push("canvas: not an object");
-    else {
-      const refs: Record<string, string> = {};
-      if (c["refs"] !== undefined && !isRecord(c["refs"])) problems.push("canvas.refs: not an object");
-      for (const [k, r] of Object.entries(isRecord(c["refs"]) ? c["refs"] : {})) refs[k] = text(r, `canvas.refs.${k}`);
-      const link = optionalText(c["link"], "canvas.link");
-      canvas = { initiative: text(c["initiative"], "canvas.initiative"), refs, ...(link ? { link } : {}) };
-    }
+  for (const o of parts(given(v, "questions", "values"), "text")) {
+    const words = textOf(o, "text", "question", "label", "title", "name");
+    if (words) question(o, words);
   }
 
-  if (problems.length) return { ok: false, problems };
-  return { ok: true, prd: { v: 1, title, why, requirements, decisions, questions, out, ...(canvas ? { canvas } : {}) } };
+  const out = texts(given(v, "out", "leftOut", "left_out", "notNow", "not_now", "outOfScope", "out_of_scope"));
+  const why = text(v["why"]);
+
+  let canvas: Prd["canvas"];
+  const c = v["canvas"];
+  if (isRecord(c) && text(c["initiative"])) {
+    const refs = Object.fromEntries(Object.entries(isRecord(c["refs"]) ? c["refs"] : {}).flatMap(([k, r]) => (text(r) ? [[k, text(r)]] : [])));
+    const link = text(c["link"]);
+    canvas = { initiative: text(c["initiative"]), refs, ...(link ? { link } : {}) };
+  }
+
+  if (!text(v["title"]) && !why && !requirements.length && !decisions.length && !questions.length && !out.length) {
+    return { ok: false, problems: ["none of a card's parts"] };
+  }
+  return { ok: true, prd: { v: 1, title: text(v["title"]) || "Requirements", why, requirements, decisions, questions, out, ...(canvas ? { canvas } : {}) } };
+}
+
+/** Next option id for a decision (`a`, `b`, …, `z`, `o27`, …), skipping any already used. */
+export function nextPrdOptionId(options: ReadonlyArray<Pick<PrdOption, "id">>): string {
+  const taken = new Set(options.map((o) => o.id));
+  for (let n = options.length + 1; ; n++) {
+    const id = n <= 26 ? String.fromCharCode(96 + n) : `o${n}`;
+    if (!taken.has(id)) return id;
+  }
 }
 
 /** What the person changed on the card, over what its file holds. */
@@ -234,6 +272,8 @@ export interface PrdPicks {
   keep?: Readonly<Record<string, boolean>>;
   /** Requirements the person added, in their words, in order, each kept or dropped. */
   added?: ReadonlyArray<{ text: string; keep: boolean }>;
+  /** A decision's id → choices the person added to it, in order. */
+  addedOptions?: Readonly<Record<string, ReadonlyArray<PrdOption>>>;
   /** A decision's id → the option picked. */
   chosen?: Readonly<Record<string, string>>;
   /** A question's id → what its box holds. */
@@ -246,7 +286,7 @@ export interface PrdStanding {
   requirements: Array<{ id: string; text: string; keep: boolean }>;
   /** The person's own lines, blank ones left out. */
   added: Array<{ text: string; keep: boolean }>;
-  /** Each decision and its option picked: the person's, else what Go sent, else the suggestion. */
+  /** Each decision (with any person-added choices appended) and its option picked: the person's, else what Go sent, else the suggestion. */
   decisions: Array<{ decision: PrdDecision; option: PrdOption }>;
   /** Each question and what its box holds: the person's, else what Go sent, else the default. */
   questions: Array<{ question: PrdQuestion; value: string }>;
@@ -256,7 +296,16 @@ export function prdStanding(prd: Prd, picks: PrdPicks = {}): PrdStanding {
   return {
     requirements: prd.requirements.map((r) => ({ id: r.id, text: r.text, keep: picks.keep?.[r.id] ?? r.status !== "dropped" })),
     added: (picks.added ?? []).map((a) => ({ text: a.text.trim(), keep: a.keep })).filter((a) => a.text),
-    decisions: prd.decisions.map((decision) => {
+    decisions: prd.decisions.map((base) => {
+      const seen = new Set(base.options.map((o) => o.id));
+      const extra: PrdOption[] = [];
+      for (const o of picks.addedOptions?.[base.id] ?? []) {
+        const trimmed = o.text.trim();
+        if (!trimmed || seen.has(o.id)) continue;
+        seen.add(o.id);
+        extra.push({ ...o, text: trimmed });
+      }
+      const decision = extra.length ? { ...base, options: [...base.options, ...extra] } : base;
       const pick = [picks.chosen?.[decision.id], decision.chosen, decision.suggested].find((o) => o && decision.options.some((x) => x.id === o));
       return { decision, option: decision.options.find((x) => x.id === pick) ?? decision.options[0]! };
     }),

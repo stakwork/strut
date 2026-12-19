@@ -21,6 +21,9 @@
  *  contract step). No muted or status check. */
 export const NODE_LIVE = (v: string) => `(${v}.deleted_at IS NULL AND (${v}.is_deleted IS NULL OR ${v}.is_deleted <> true))`;
 
+/** A `:Schema` node that is not tombstoned (same dual-marker contract as nodes). */
+export const SCHEMA_LIVE = NODE_LIVE;
+
 /** An edge that carries no legacy flag (`is_muted`, plus the legacy `is_deleted`). */
 export const EDGE_LIVE = (r: string) => `((${r}.is_muted IS NULL OR ${r}.is_muted <> true) AND (${r}.is_deleted IS NULL OR ${r}.is_deleted <> true))`;
 
@@ -29,9 +32,19 @@ export const EDGE_LIVE = (r: string) => `((${r}.is_muted IS NULL OR ${r}.is_mute
 export const EDGE_IN_SCOPE = (a: string, b: string) =>
   `(${a}:Data_Bank AND ${b}:Data_Bank AND ${a}.namespace = $ns AND ${b}.namespace = $ns)`;
 
+/** Same namespace-scoped edge guard across all namespaces (used when soft-deleting
+ *  every instance of a schema type across namespaces). */
+export const EDGE_IN_SAME_NAMESPACE = (a: string, b: string) =>
+  `(${a}:Data_Bank AND ${b}:Data_Bank AND ${a}.namespace = ${b}.namespace)`;
+
 /** The delete timestamp: epoch milliseconds, like `date_added_to_graph`.
- *  Pass it as `$now_ms`; `DELETE_NODE_TAIL` writes it as an Integer. */
+ *  Pass it as `$now_ms`; `SOFT_DELETE_SET` / `DELETE_NODE_TAIL` write it as an Integer. */
 export const nowMs = () => Date.now();
+
+/** Tombstone a node or `:Schema` node with both `deleted_at` (first delete kept)
+ *  and `is_deleted = true`. Expects `$now_ms` as a parameter. */
+export const SOFT_DELETE_SET = (n: string) =>
+  `SET ${n}.deleted_at = coalesce(${n}.deleted_at, toInteger($now_ms)), ${n}.is_deleted = true`;
 
 /**
  * Soft-delete the node bound to `n` and hard-delete its in-scope edges, as
@@ -39,7 +52,7 @@ export const nowMs = () => Date.now();
  * and returns `ref_id` and `deleted_edge_count`.
  */
 export const DELETE_NODE_TAIL = (n: string) =>
-  `SET ${n}.deleted_at = coalesce(${n}.deleted_at, toInteger($now_ms)), ${n}.is_deleted = true
+  `${SOFT_DELETE_SET(n)}
    WITH ${n}
    OPTIONAL MATCH (${n})-[r]-(m) WHERE ${EDGE_IN_SCOPE(n, "m")}
    DELETE r

@@ -11,9 +11,9 @@ import { MemoryRunStore } from "./store.js";
 import { ORCHESTRATOR_WORKFLOW } from "./orchestrator-seed.js";
 import type { Scope } from "./auth.js";
 import type { RunEvent, RunSummary } from "./core.js";
-import { cacheExpiresAt, createConversations, isConversationFlow, pullRequestsOf, titleOf, turnDetails, turnJobs, withJobs, type ConversationRecord } from "./conversations.js";
+import { askLineOf, cacheExpiresAt, cacheModeOf, createConversations, deliverableOf, isConversationFlow, isTimedCacheWarm, pullRequestsOf, titleOf, turnDetails, turnJobs, withJobs, type ConversationRecord } from "./conversations.js";
 import { countReads } from "./test-util/count-reads.js";
-import { encodeId } from "./session-store.js";
+import { encodeId, MemorySessionStore } from "./session-store.js";
 import listStep from "./steps/lib/conversation/list.js";
 import { createProposal, proposalsRoot } from "./proposals.js";
 
@@ -71,6 +71,47 @@ describe("conversations: the pure parts", () => {
       ],
     );
     assert.deepEqual(pullRequestsOf(undefined), []);
+  });
+
+  it("askLineOf & deliverableOf: one-line question summary and primary deliverable extraction", () => {
+    assert.equal(askLineOf("  Keep   dark-only\nor ship both?  "), "Keep dark-only or ship both?");
+    assert.equal(askLineOf("a".repeat(250), 40).length, 40);
+    assert.ok(askLineOf("a".repeat(250), 40).endsWith("…"));
+
+    const at = "2026-12-18T10:00:00.000Z";
+    assert.deepEqual(
+      deliverableOf(
+        {
+          artifacts: [
+            { id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/5" },
+            { id: "log", kind: "log", title: "Build log", path: "build.log" },
+            { id: "shot", kind: "image", title: "Shot", path: "shots/001.png" },
+            { id: "proto", kind: "html", label: "Prototype", title: "Jamie New Chat", path: "index.html", summary: "Interactive prototype" },
+          ],
+        },
+        { runId: "r1", job: "j-1", at },
+      ),
+      {
+        id: "proto",
+        kind: "html",
+        title: "Jamie New Chat",
+        label: "Prototype",
+        summary: "Interactive prototype",
+        url: "/jobs/j-1/files/index.html",
+        job: "j-1",
+        path: "index.html",
+        at,
+      },
+    );
+    assert.equal(
+      deliverableOf({ artifacts: [{ id: "bad", path: "../secret.txt" }, { id: "shot", path: "shots/001.png", title: "Preview" }] }, { runId: "r2", at })?.url,
+      "/artifacts/r2/shots/001.png",
+    );
+    assert.deepEqual(
+      deliverableOf({ artifacts: [{ id: "app", kind: "app", title: "Tracker", app: "acme/tracker", version: "v2", input: { tab: "open" } }] }, { runId: "r3", at }),
+      { id: "app", kind: "app", title: "Tracker", app: { name: "acme/tracker", version: "v2", input: { tab: "open" } }, at },
+    );
+    assert.equal(deliverableOf({ artifacts: [{ id: "pr", kind: "pull_request", url: "https://github.com/a/b/pull/5" }] }, { runId: "r4", at }), undefined);
   });
 
   it("turnDetails: timing and spend from the summary, model and effort from the first agent, calls per tool", () => {
@@ -199,42 +240,245 @@ describe("conversations: reads bounded by what is returned", () => {
   };
   const turn = (c: ReturnType<typeof index>, id: string, actor = "alice") => c.launched(id, { runId: `r-${id}-${Math.random()}`, workflow: "orchestrator", actor, prompt: `about ${id}` });
 
-  it("a conversation's effort is its first turn's, never a later one's, never none", async () => {
-    const c = index();
-    const launch = async (id: string, reasoning: unknown) => (await c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning })).reasoning;
-    assert.equal(await launch("alice/e1", "high"), "high");
-    assert.equal(await launch("alice/e1", "low"), "high", "a later turn's knob is not the conversation's");
-    assert.equal((await c.record("alice/e1"))?.reasoning, "high");
-    assert.equal(await launch("alice/e2", "none"), undefined, "none is a launch's knob, never a conversation's");
-    assert.equal(await launch("alice/e2", "high"), undefined, "chosen by the first turn alone");
-    assert.deepEqual(await turn(c, "alice/e3"), {});
-    const row = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/e1");
-    assert.equal(row?.reasoning, "high", "the list row says it");
+  it("cacheExpiresAt, cacheModeOf, and isTimedCacheWarm reflect per-provider cache policy and legacy fallback", () => {
+    const t0 = "2026-12-18T12:00:00.000Z";
+    const t1 = "2026-12-18T12:20:00.000Z";
+    const t2 = "2026-12-18T13:05:00.000Z";
+    const hour = 3_600_000;
+    const halfHour = 1_800_000;
+
+    // Anchored to cacheAt when present (not updatedAt).
+    const claude = { updatedAt: t2, cacheAt: t0, cacheTtlMs: hour, cacheModel: "anthropic/claude-sonnet-5-5" };
+    assert.equal(cacheExpiresAt(claude), "2026-12-18T13:00:00.000Z");
+    assert.equal(cacheModeOf(claude), "timed");
+    assert.equal(isTimedCacheWarm(claude, "anthropic/claude-sonnet-5-5", Date.parse(t1)), true, "warm on same model");
+    assert.equal(isTimedCacheWarm(claude, "anthropic/claude-opus-5-5", Date.parse(t1)), false, "switching Claude model starts cold");
+    assert.equal(isTimedCacheWarm(claude, "google/gemini-4-neon", Date.parse(t1)), false, "switching to best-effort unlocks");
+    assert.equal(isTimedCacheWarm(claude, "anthropic/claude-sonnet-5-5", Date.parse(t2)), false, "expired");
+
+    // OpenAI GPT-5.6+ 30m timed cache.
+    const luna = { updatedAt: t0, cacheAt: t0, cacheTtlMs: halfHour, cacheModel: "openai/gpt-5.6-luna" };
+    assert.equal(cacheExpiresAt(luna), "2026-12-18T12:30:00.000Z");
+    assert.equal(cacheModeOf(luna), "timed");
+    assert.equal(isTimedCacheWarm(luna, "openai/gpt-5.6-luna", Date.parse(t1)), true);
+    assert.equal(isTimedCacheWarm(luna, "openai/gpt-5.6-luna", Date.parse("2026-12-18T12:31:00.000Z")), false);
+
+    // Best-effort (Google, xAI, OpenRouter, pre-5.6 OpenAI, Maple, Numes, Token Factory): implicit, no expiry, never locks.
+    const neon = { updatedAt: t0, cacheAt: t0, cacheModel: "google/gemini-4-neon" };
+    assert.equal(cacheExpiresAt(neon), undefined);
+    assert.equal(cacheModeOf(neon), "implicit");
+    assert.equal(isTimedCacheWarm(neon, "google/gemini-4-neon", Date.parse(t1)), false);
+
+    // No-cache models (openrouter/anthropic/*, custom provider): no mode, no expiry, never locks.
+    const orClaude = { updatedAt: t0, cacheAt: t0, cacheModel: "openrouter/anthropic/claude-sonnet-5-5" };
+    assert.equal(cacheExpiresAt(orClaude), undefined);
+    assert.equal(cacheModeOf(orClaude), undefined);
+    assert.equal(isTimedCacheWarm(orClaude, "openrouter/anthropic/claude-sonnet-5-5", Date.parse(t1)), false);
+
+    // Legacy record (cacheTtlMs without cacheAt or cacheModel): falls back to updatedAt, holds timed models until expiry, unlocks best-effort models.
+    const legacy = { updatedAt: t0, cacheTtlMs: hour };
+    assert.equal(cacheExpiresAt(legacy), "2026-12-18T13:00:00.000Z");
+    assert.equal(cacheModeOf(legacy), "timed");
+    assert.equal(isTimedCacheWarm(legacy, "anthropic/claude-sonnet-5-5", Date.parse(t1)), true);
+    assert.equal(isTimedCacheWarm(legacy, "google/gemini-4-neon", Date.parse(t1)), false);
+    assert.equal(isTimedCacheWarm(legacy, "anthropic/claude-sonnet-5-5", Date.parse(t2)), false);
   });
 
-  it("a person's turn may choose the effort again once the prompt cache ran out, never before, never a wake", async () => {
-    const c = index();
+  it("effort lock & cache tracking match each provider: Anthropic 1h/5m, OpenAI 5.6+ 30m, best-effort, OpenRouter, custom, ACP, wakes, failures, forks, and legacy records", async () => {
+    const sessionStore = new MemorySessionStore();
     const hour = 3_600_000;
-    const launch = async (id: string, reasoning: unknown, wake = false) =>
-      (await c.launched(id, { runId: `r-${Math.random()}`, workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning, cacheTtlMs: hour, ...(wake ? { wake: true } : {}) })).reasoning;
-    assert.equal(await launch("alice/t1", "high"), "high");
-    assert.equal(await launch("alice/t1", "low"), "high", "held while the cache is warm");
-    const rec = await c.record("alice/t1");
-    assert.equal(rec?.cacheTtlMs, hour, "the launch's cache lifetime is kept");
-    assert.equal(Date.parse(cacheExpiresAt(rec!) ?? "") - Date.parse(rec!.updatedAt), hour);
-    const row = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/t1");
-    assert.equal(row?.cacheExpiresAt, new Date(Date.parse(rec!.updatedAt) + hour).toISOString(), "the list row says when it runs out");
-    // Last written over an hour ago: its cache is gone.
-    await older("alice/t2", 0.05, { reasoning: "high", cacheTtlMs: hour });
-    assert.equal(await launch("alice/t2", "low", true), "high", "a wake keeps it");
-    await older("alice/t3", 0.05, { reasoning: "high", cacheTtlMs: hour });
-    assert.equal(await launch("alice/t3", "low"), "low", "a person's turn chooses again");
-    assert.equal(await launch("alice/t3", "xhigh"), "low", "and it is held again");
-    // A record from before the lifetime was kept: the launch's says.
-    await older("alice/t4", 0.05, { reasoning: "high" });
-    assert.equal(await launch("alice/t4", "low"), "low");
-    await older("alice/t5", 0.05, { reasoning: "high" });
-    assert.equal((await c.launched("alice/t5", { runId: "r-t5", workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning: "low" })).reasoning, "high", "no lifetime known: held");
+    const halfHour = 1_800_000;
+    const fiveMin = 300_000;
+    const flows: Record<string, unknown> = {
+      orchestrator: { params: { wake: "w" }, steps: [{ id: "turn", type: "agent", config: { cacheTtl: "1h" } }] },
+      "short-chat": { params: { wake: "w" }, steps: [{ id: "turn", type: "agent", config: { cacheTtl: "5m" } }] },
+    };
+    const c = createConversations({
+      dataDir: dir,
+      store: new MemoryRunStore(),
+      sessions: sessionStore,
+      getWorkflow: async (name) => flows[name] as never,
+      running: () => false,
+      liveState: () => undefined,
+      artifactRefs: async () => undefined,
+    });
+    const runTurn = async (
+      id: string,
+      opts: {
+        model?: string;
+        provider?: string;
+        reasoning?: unknown;
+        workflow?: string;
+        wake?: boolean;
+        agent?: string;
+        fail?: boolean;
+        scripted?: boolean;
+        cacheAt?: string;
+      },
+    ) => {
+      const workflow = opts.workflow ?? "orchestrator";
+      const runId = `r-${Math.random().toString(36).slice(2)}`;
+      const res = await c.launched(id, {
+        runId,
+        workflow,
+        actor: "alice",
+        prompt: "hi",
+        reasoning: opts.reasoning,
+        ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.wake ? { wake: true } : {}),
+        ...(opts.agent ? { agent: opts.agent } : {}),
+      });
+      if (!opts.fail) {
+        const provider = opts.agent ? "acp" : (opts.provider ?? opts.model!.slice(0, opts.model!.indexOf("/")));
+        await sessionStore.appendTurn(id, {
+          system: "sys",
+          messages: opts.agent ? [] : [{ role: "user", content: "hi" }, { role: "assistant", content: "ok" }],
+          record: {
+            workflow,
+            runId,
+            path: `${workflow}/turn`,
+            actor: "alice",
+            provider,
+            model: opts.agent ?? opts.model!,
+            routed: false,
+            ...(opts.wake ? { wake: true as const } : {}),
+            ...(opts.cacheAt ? { cacheAt: opts.cacheAt } : {}),
+            ...(opts.scripted ? { scripted: true as const } : {}),
+          },
+        });
+      }
+      await c.ended(id, runId, opts.fail ? "error" : "success");
+      return res;
+    };
+
+    // 1. Anthropic 1h: locked on same model while warm, unlocked on model switch, unlocked after expiry, never changed by wake.
+    const tCall = new Date(Date.now() - 10_000).toISOString();
+    assert.equal((await runTurn("alice/anth-1h", { model: "anthropic/claude-sonnet-5-5", reasoning: "high", cacheAt: tCall })).reasoning, "high");
+    const rAnth = (await c.record("alice/anth-1h"))!;
+    assert.equal(rAnth.cacheModel, "anthropic/claude-sonnet-5-5");
+    assert.equal(rAnth.cacheAt, tCall);
+    assert.equal(rAnth.cacheTtlMs, hour);
+    const rowAnth = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/anth-1h")!;
+    assert.equal(rowAnth.cacheModel, "anthropic/claude-sonnet-5-5");
+    assert.equal(rowAnth.cacheMode, "timed");
+    assert.equal(rowAnth.cacheExpiresAt, new Date(Date.parse(tCall) + hour).toISOString());
+    // Same model while warm → held at "high".
+    assert.equal((await runTurn("alice/anth-1h", { model: "anthropic/claude-sonnet-5-5", reasoning: "low" })).reasoning, "high");
+    // Failed turn does NOT advance cacheAt or overwrite cacheModel/cacheTtlMs.
+    const beforeFail = (await c.record("alice/anth-1h"))!;
+    await runTurn("alice/anth-1h", { model: "anthropic/claude-sonnet-5-5", reasoning: "low", fail: true });
+    const afterFail = (await c.record("alice/anth-1h"))!;
+    assert.equal(afterFail.cacheAt, beforeFail.cacheAt, "failed turn never advances cacheAt");
+    assert.equal(afterFail.cacheModel, beforeFail.cacheModel);
+    assert.equal(afterFail.cacheTtlMs, beforeFail.cacheTtlMs);
+    // Switching to another Claude model unlocks effort immediately.
+    assert.equal((await runTurn("alice/anth-1h", { model: "anthropic/claude-opus-5-5", reasoning: "low" })).reasoning, "low");
+    assert.equal((await c.record("alice/anth-1h"))?.cacheModel, "anthropic/claude-opus-5-5");
+    // Switching from Anthropic to Google unlocks effort AND clears cacheTtlMs.
+    assert.equal((await runTurn("alice/anth-1h", { model: "google/gemini-4-neon", reasoning: "xhigh" })).reasoning, "xhigh");
+    const afterGoogle = (await c.record("alice/anth-1h"))!;
+    assert.equal(afterGoogle.cacheModel, "google/gemini-4-neon");
+    assert.equal(afterGoogle.cacheTtlMs, undefined, "switching to best-effort clears cacheTtlMs");
+    const rowGoogle = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/anth-1h")!;
+    assert.equal(rowGoogle.cacheMode, "implicit");
+    assert.equal(rowGoogle.cacheExpiresAt, undefined);
+
+    // 2. Anthropic 5m workflow uses 5m TTL.
+    await runTurn("alice/anth-5m", { workflow: "short-chat", model: "anthropic/claude-haiku-4-5", reasoning: "medium" });
+    assert.equal((await c.record("alice/anth-5m"))?.cacheTtlMs, fiveMin);
+
+    // 3. OpenAI GPT-5.6+ gets its built-in 30m TTL (even on a 1h workflow), locks while warm, and unlocks on expiry.
+    await runTurn("alice/oai-56", { model: "openai/gpt-5.6-luna", reasoning: "high" });
+    assert.equal((await c.record("alice/oai-56"))?.cacheTtlMs, halfHour);
+    assert.equal((await runTurn("alice/oai-56", { model: "openai/gpt-5.6-luna", reasoning: "low" })).reasoning, "high", "locked within 30m");
+    // Expired 30m cache unlocks for person, stays held for wake.
+    await older("alice/oai-exp", 0.03, { reasoning: "high", cacheModel: "openai/gpt-5.6-luna", cacheAt: new Date(Date.now() - halfHour - 60_000).toISOString(), cacheTtlMs: halfHour });
+    assert.equal((await c.launched("alice/oai-exp", { runId: "r-w", workflow: "orchestrator", actor: "alice", prompt: "wake", wake: true, reasoning: "low", model: "openai/gpt-5.6-luna" })).reasoning, "high", "wake always keeps effort");
+    assert.equal((await c.launched("alice/oai-exp", { runId: "r-p", workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning: "low", model: "openai/gpt-5.6-luna" })).reasoning, "low", "expired 30m unlocks for person");
+
+    // 4. Best-effort & no-cache models: no cacheTtlMs / cacheExpiresAt, effort editable, omitted effort preserves active effort.
+    for (const [slug, model, expectedMode] of [
+      ["g-neon", "google/gemini-4-neon", "implicit"],
+      ["g-argon", "google/gemini-4-argon", "implicit"],
+      ["g-carbon", "google/gemini-4-carbon", "implicit"],
+      ["g-hydro", "google/gemini-4-hydrogen", "implicit"],
+      ["oai-55", "openai/gpt-5.5", "implicit"],
+      ["xai", "xai/grok-4.7", "implicit"],
+      ["or-kimi", "openrouter/moonshotai/kimi-k3", "implicit"],
+      ["or-oai", "openrouter/openai/gpt-5.6-luna", "implicit"],
+      ["or-anth", "openrouter/anthropic/claude-sonnet-5-5", undefined],
+      ["maple", "maple/gemma4-31b", "implicit"],
+      ["numes", "numes/z-ai/glm-5.3", "implicit"],
+      ["tf", "tokenfactory/glm-5.3", "implicit"],
+      ["custom", "acme/llama-4", undefined],
+    ] as const) {
+      const id = `alice/${slug}`;
+      assert.equal((await runTurn(id, { model, reasoning: "high" })).reasoning, "high", slug);
+      const rec = (await c.record(id))!;
+      assert.equal(rec.cacheTtlMs, undefined, `${slug}: no cacheTtlMs`);
+      assert.equal(rec.cacheModel, model, `${slug}: cacheModel`);
+      const row = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === id)!;
+      assert.equal(row.cacheExpiresAt, undefined, `${slug}: no cacheExpiresAt`);
+      assert.equal(row.cacheMode, expectedMode, `${slug}: cacheMode`);
+      // Omitting reasoning keeps the conversation's active effort.
+      assert.equal((await runTurn(id, { model })).reasoning, "high", `${slug}: keeps effort when omitted`);
+      // Changing effort is allowed immediately.
+      assert.equal((await runTurn(id, { model, reasoning: "low" })).reasoning, "low", `${slug}: effort editable`);
+      // Wake never changes effort.
+      assert.equal((await runTurn(id, { model, reasoning: "xhigh", wake: true })).reasoning, "low", `${slug}: wake keeps effort`);
+    }
+
+    // 5. ACP coding agents: no cacheModel, cacheAt, cacheTtlMs, cacheExpiresAt, or cacheMode.
+    await runTurn("alice/acp-1", { agent: "claude" });
+    const acpRec = (await c.record("alice/acp-1"))!;
+    assert.equal(acpRec.agent, "claude");
+    assert.equal(acpRec.cacheModel, undefined);
+    assert.equal(acpRec.cacheAt, undefined);
+    assert.equal(acpRec.cacheTtlMs, undefined);
+    const acpRow = (await c.list({}, { actor: "alice" })).conversations.find((r) => r.id === "alice/acp-1")!;
+    assert.equal(acpRow.cacheExpiresAt, undefined);
+    assert.equal(acpRow.cacheMode, undefined);
+
+    // 6. Scripted turns (e.g. conversation/start) and failed turn 1 never warm the cache.
+    await runTurn("alice/scripted", { model: "anthropic/claude-sonnet-5-5", scripted: true });
+    assert.equal((await c.record("alice/scripted"))?.cacheAt, undefined);
+    assert.equal((await c.record("alice/scripted"))?.cacheTtlMs, undefined);
+    await runTurn("alice/fail1", { model: "anthropic/claude-sonnet-5-5", reasoning: "high", fail: true });
+    assert.equal((await c.record("alice/fail1"))?.cacheAt, undefined);
+    assert.equal((await runTurn("alice/fail1", { model: "anthropic/claude-sonnet-5-5", reasoning: "low" })).reasoning, "low", "failed first turn left effort unlocked");
+
+    // 7. "none" is a launch's knob, never a conversation's; while cache is warm on same timed model, a later turn cannot replace it.
+    assert.equal((await runTurn("alice/none-1", { model: "anthropic/claude-sonnet-5-5", reasoning: "none" })).reasoning, undefined);
+    assert.equal((await runTurn("alice/none-1", { model: "anthropic/claude-sonnet-5-5", reasoning: "high" })).reasoning, undefined, "held while cache is warm");
+
+    // 8. Legacy records without cacheAt / cacheModel: fall back to updatedAt, hold timed models while warm, unlock expired and best-effort models.
+    const recentAt = new Date(Date.now() - 10 * 60_000).toISOString();
+    await mkdir(sessions(), { recursive: true });
+    await writeFile(
+      join(sessions(), `${encodeId("alice/legacy-warm")}.json`),
+      JSON.stringify({ id: "alice/legacy-warm", title: "legacy", createdAt: recentAt, updatedAt: recentAt, rev: 1, viewers: ["alice"], turns: [{ runId: "r0", workflow: "orchestrator", at: recentAt, by: "alice", status: "success" }], jobs: [], reasoning: "high", cacheTtlMs: hour }),
+    );
+    assert.equal((await c.launched("alice/legacy-warm", { runId: "r1", workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning: "low", model: "anthropic/claude-sonnet-5-5" })).reasoning, "high", "legacy warm holds timed model");
+    assert.equal((await c.launched("alice/legacy-warm", { runId: "r2", workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning: "low", model: "google/gemini-4-neon" })).reasoning, "low", "legacy warm unlocks non-timed model");
+    await older("alice/legacy-exp", 0.05, { reasoning: "high", cacheTtlMs: hour });
+    assert.equal((await c.launched("alice/legacy-exp", { runId: "r1", workflow: "orchestrator", actor: "alice", prompt: "hi", reasoning: "low", model: "anthropic/claude-sonnet-5-5" })).reasoning, "low", "legacy expired unlocks");
+
+    // 9. Fork preserves source's cacheAt, cacheModel, cacheTtlMs without resetting to now.
+    const oldCacheAt = new Date(Date.now() - 20 * 60_000).toISOString();
+    await runTurn("alice/fork-src", { model: "anthropic/claude-sonnet-5-5", reasoning: "high", cacheAt: oldCacheAt });
+    const forked = await c.fork({ session: "alice/fork-src", id: "alice/fork-copy" }, { actor: "alice" });
+    const forkedRec = (await c.record("alice/fork-copy"))!;
+    assert.equal(forkedRec.cacheModel, "anthropic/claude-sonnet-5-5");
+    assert.equal(forkedRec.cacheAt, oldCacheAt, "fork never resets cacheAt to now");
+    assert.equal(forkedRec.cacheTtlMs, hour);
+    assert.equal(forked.cacheExpiresAt, new Date(Date.parse(oldCacheAt) + hour).toISOString());
+    assert.equal(forked.cacheModel, "anthropic/claude-sonnet-5-5");
+    assert.equal(forked.cacheMode, "timed");
+
+    // 10. Wake refreshes cacheAt when it commits a real model turn.
+    const wakeAt = new Date(Date.now() - 1_000).toISOString();
+    assert.equal((await runTurn("alice/fork-src", { model: "anthropic/claude-sonnet-5-5", reasoning: "low", wake: true, cacheAt: wakeAt })).reasoning, "high");
+    assert.equal((await c.record("alice/fork-src"))?.cacheAt, wakeAt, "wake refreshes cacheAt");
   });
 
   it("a turn read between launched() and run.start keeps its prompt until the log flushes; wakes never leak prompts", async () => {
@@ -423,6 +667,82 @@ describe("conversations: reads bounded by what is returned", () => {
     await turn(c, "alice/b");
     const file = JSON.parse(await readFile(join(dir, "conversations", "shared.json"), "utf-8"));
     assert.deepEqual([file.ids, Object.keys(file.conversations).sort()], [undefined, ["alice/a", "alice/b"]]);
+  });
+
+  it("list carries turn-level and job-level asking & deliverable summaries without opening records, and clears asking on the person's next turn", async () => {
+    const store = new MemoryRunStore();
+    const c = createConversations({
+      dataDir: dir,
+      store,
+      sessions: { turns: async () => [], list: async () => [] } as never,
+      getWorkflow: async () => ({ params: { wake: "w" } }) as never,
+      running: () => false,
+      liveState: () => undefined,
+      artifactRefs: async () => undefined,
+    });
+    const ev = (runId: string, e: Partial<RunEvent>) => ({ ts: "2026-12-18T10:00:00.000Z", workflow: "orchestrator", runId, ...e }) as RunEvent;
+
+    // 1. Direct orchestrator ask + deliverable on ended()
+    await c.launched("alice/q1", { runId: "r-q1", workflow: "orchestrator", actor: "alice", prompt: "Build prototype" });
+    store.events.set("orchestrator/r-q1", [
+      ev("r-q1", { type: "run.start", input: { prompt: "Build prototype" } }),
+      ev("r-q1", {
+        type: "run.end",
+        output: {
+          text: "Ready.",
+          ask: "Keep dark-only or ship both?",
+          artifacts: [{ id: "p1", kind: "html", title: "Prototype", path: "index.html" }],
+        },
+      }),
+    ]);
+    await c.ended("alice/q1", "r-q1", "success");
+
+    const { value: listed1, reads } = await countReads(dir, () => c.list({}, { actor: "alice" }));
+    assert.equal(reads.filter((f) => f.startsWith(sessions())).length, 0, "list never opens session records");
+    assert.equal(listed1.conversations[0]?.asking?.text, "Keep dark-only or ship both?");
+    assert.equal(listed1.conversations[0]?.deliverable?.title, "Prototype");
+    assert.equal(listed1.conversations[0]?.deliverable?.url, "/artifacts/r-q1/index.html");
+
+    // 2. Person replies -> asking clears immediately
+    await c.launched("alice/q1", { runId: "r-q2", workflow: "orchestrator", actor: "alice", prompt: "Ship both" });
+    const listed2 = await c.list({}, { actor: "alice" });
+    assert.equal(listed2.conversations[0]?.asking, undefined);
+
+    // 3. Job stopped on an ask + delivered a prototype
+    await c.launched("alice/j1", { runId: "r-o1", workflow: "orchestrator", actor: "alice", prompt: "Start job" });
+    store.events.set("orchestrator/r-o1", [
+      ev("r-o1", { type: "step.end", path: "o/agent/001-job_start", stepType: "tool:job_start", output: { job: "job-ask", runId: "rj-1", workflow: "job" } }),
+      ev("r-o1", { type: "run.end", output: { text: "Started." } }),
+    ]);
+    await c.ended("alice/j1", "r-o1", "success");
+    const jobAt = new Date(Date.now() + 5_000).toISOString();
+    await mkdir(join(dir, "jobs"), { recursive: true });
+    await writeFile(
+      join(dir, "jobs", "job-ask.json"),
+      JSON.stringify({ name: "job-ask", title: "Design pass", usedAt: jobAt, repos: {}, runs: [{ runId: "rj-1", workflow: "job", at: jobAt }] }),
+    );
+    await store.finalize("job", "rj-1", {
+      runId: "rj-1",
+      workflow: "job",
+      startedAt: jobAt,
+      finishedAt: jobAt,
+      durationMs: 100,
+      status: "success",
+      input: {},
+      output: {
+        text: "Done.",
+        ask: { message: "Include light theme too?" },
+        artifacts: [{ id: "mock", kind: "html", title: "Mockup", path: "index.html" }],
+      },
+      stepCounts: {},
+    });
+    const listed3 = await c.list({}, { actor: "alice" });
+    const row = listed3.conversations.find((r) => r.id === "alice/j1")!;
+    assert.equal(row.asking?.text, "Include light theme too?");
+    assert.equal(row.asking?.job, "job-ask");
+    assert.equal(row.asking?.jobTitle, "Design pass");
+    assert.equal(row.deliverable?.title, "Mockup");
+    assert.equal(row.deliverable?.url, "/jobs/job-ask/files/index.html");
   });
 });
 
@@ -1022,6 +1342,116 @@ describe("conversations through a whole strut", () => {
     // Nothing else opens to the host key.
     for (const [method, path] of [["GET", "/workflows"], ["GET", "/conversations"], ["POST", "/conversations/fork"], ["GET", "/people"], ["POST", `/workflows/${ORCHESTRATOR_WORKFLOW}/runs/${ok.body.runId}/cancel`], ["POST", `/workflows/${ORCHESTRATOR_WORKFLOW}/v1/run`]] as const) {
       assert.equal((await req(path, { method, headers: host(`sphinx:${ADA}`), ...(method === "POST" ? { body: {} } : {}) })).status, 403, `${method} ${path}`);
+    }
+  });
+
+  it("end-to-end: tracks cacheModel/cacheMode/cacheExpiresAt, enforces effort lock across same-model/switch/failure/fork/child-job", async () => {
+    const { strut, requests, say, req, get, as } = await boot({
+      reply: (body) =>
+        lastUser(body).includes("start-job")
+          ? { text: "On it.", start: { brief: "check it", title: "Check" }, artifacts: [] }
+          : { text: "Hello.", artifacts: [] },
+    });
+    const jobEfforts: unknown[] = [];
+    await strut.workspace.publishWorkflow("job", "v2", {
+      params: { reasoning: "medium" },
+      steps: [{ id: "result", type: "pack", config: { text: "{{ params.reasoning }}", artifacts: [] } }],
+    });
+    // Turn 1: Anthropic sonnet at "high" → timed 1h cache anchored to request start.
+    await say("alice", "alice/e2e", "hello", { params: { reasoning: "high" } });
+    const v1 = (await get("alice", "alice/e2e")).body.conversation;
+    assert.equal(v1.reasoning, "high");
+    assert.equal(v1.cacheModel, "anthropic/claude-sonnet-5-5");
+    assert.equal(v1.cacheMode, "timed");
+    assert.ok(v1.cacheExpiresAt, "timed model exposes cacheExpiresAt");
+
+    // Turn 2: same model while warm with requested "low" → server holds "high".
+    await say("alice", "alice/e2e", "still sonnet", { params: { reasoning: "low" } });
+    assert.equal((await get("alice", "alice/e2e")).body.conversation.reasoning, "high");
+    assert.equal(requests.at(-1).output_config?.effort, "high", "server enforced held effort on the wire");
+
+    // Turn 3: failed turn ("boom") → does NOT advance cacheExpiresAt.
+    const expBeforeFail = (await get("alice", "alice/e2e")).body.conversation.cacheExpiresAt;
+    await new Promise((r) => setTimeout(r, 20));
+    await say("alice", "alice/e2e", "boom", { params: { reasoning: "low" } });
+    const afterFail = (await get("alice", "alice/e2e")).body.conversation;
+    assert.equal(afterFail.cacheExpiresAt, expBeforeFail, "failed turn never advances cache timer");
+    assert.equal(afterFail.cacheModel, "anthropic/claude-sonnet-5-5");
+
+    // Fork keeps cacheExpiresAt and cacheModel unchanged (does NOT reset to now).
+    await new Promise((r) => setTimeout(r, 20));
+    const forked = await req("/conversations/fork", { method: "POST", body: { session: "alice/e2e" }, headers: as("alice") });
+    assert.equal(forked.status, 201);
+    assert.equal(forked.body.cacheExpiresAt, expBeforeFail, "fork keeps source cacheExpiresAt");
+    assert.equal(forked.body.cacheModel, "anthropic/claude-sonnet-5-5");
+    assert.equal(forked.body.cacheMode, "timed");
+
+    // Turn 4: switching model mid-chat (sonnet → opus) unlocks effort immediately.
+    await say("alice", "alice/e2e", "start-job", { params: { model: "anthropic/claude-opus-5-5", reasoning: "low" } });
+    const afterSwitch = (await get("alice", "alice/e2e")).body.conversation;
+    assert.equal(afterSwitch.reasoning, "low", "model switch unlocked effort");
+    assert.equal(afterSwitch.cacheModel, "anthropic/claude-opus-5-5");
+    assert.equal(requests.at(-1).output_config?.effort, "low", "switched model sent new effort");
+    // Child job started by Turn 4 inherited the conversation's active effort ("low").
+    const turns = (await get("alice", "alice/e2e")).body.turns;
+    const startedJob = turns[0].jobs[0];
+    assert.ok(startedJob, "turn started a job");
+    const jobSummary = await strut.store.getRunSummary("job", startedJob.runId);
+    jobEfforts.push((jobSummary?.output as { text?: string } | undefined)?.text);
+    assert.deepEqual(jobEfforts, ["low"], "child job inherited active conversation effort");
+  });
+
+  it("end-to-end: resolves 'Default' (no params.model) via STRUT_DEFAULT_MODEL when orchestrator has model: null", async () => {
+    const savedDefault = process.env["STRUT_DEFAULT_MODEL"];
+    const requests: any[] = [];
+    const server = http.createServer((req, res) => {
+      let raw = "";
+      req.on("data", (c) => (raw += c));
+      req.on("end", () => {
+        requests.push(JSON.parse(raw));
+        res.writeHead(200, { "content-type": "text/event-stream" }).end(answer({ text: "Hi.", artifacts: [] }));
+      });
+    });
+    servers.push(server);
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    process.env["ANTHROPIC_BASE_URL"] = `http://127.0.0.1:${(server.address() as any).port}`;
+    process.env["STRUT_DEFAULT_MODEL"] = "anthropic/claude-opus-5-5";
+    try {
+      const strut = await createStrut({
+        workspace: new WorkspaceManager(dir),
+        store: new MemoryRunStore(),
+        serveUi: false,
+        enableChat: false,
+        scheduler: false,
+        job: false,
+        builder: false,
+        autoResume: false,
+        orchestrator: { model: null },
+        resolveActor: (c) => c.req.header("x-test-actor"),
+      });
+      const as = (actor: string) => ({ "content-type": "application/json", "x-test-actor": actor });
+      const launch = async (body: Record<string, unknown>) => {
+        const res = await strut.app.request(`/workflows/${ORCHESTRATOR_WORKFLOW}/run`, { method: "POST", body: JSON.stringify(body), headers: as("alice") });
+        assert.equal(res.status, 202);
+        await until(async () => (((await (await strut.app.request("/runs/active")).json()) as unknown[]).length ? undefined : true), "idle");
+      };
+      // Turn 1: Default resolves to STRUT_DEFAULT_MODEL (anthropic/claude-opus-5-5).
+      await launch({ input: { prompt: "first", session: "alice/def" }, params: { reasoning: "high" } });
+      const view1 = (await (await strut.app.request("/conversations/item?id=alice%2Fdef", { headers: as("alice") })).json()) as any;
+      assert.equal(view1.conversation.cacheModel, "anthropic/claude-opus-5-5");
+      assert.equal(view1.conversation.cacheMode, "timed");
+      // Turn 2: Default still resolves to anthropic/claude-opus-5-5 → same warm model → effort stays locked at "high".
+      await launch({ input: { prompt: "second", session: "alice/def" }, params: { reasoning: "low" } });
+      assert.equal(requests.at(-1).output_config?.effort, "high");
+      // Turn 3: Deployment default flips to claude-sonnet-5-5 → Default resolves to different canonical model → effort unlocks!
+      process.env["STRUT_DEFAULT_MODEL"] = "anthropic/claude-sonnet-5-5";
+      await launch({ input: { prompt: "third", session: "alice/def" }, params: { reasoning: "low" } });
+      assert.equal(requests.at(-1).output_config?.effort, "low");
+      const view3 = (await (await strut.app.request("/conversations/item?id=alice%2Fdef", { headers: as("alice") })).json()) as any;
+      assert.equal(view3.conversation.cacheModel, "anthropic/claude-sonnet-5-5");
+    } finally {
+      if (savedDefault === undefined) delete process.env["STRUT_DEFAULT_MODEL"];
+      else process.env["STRUT_DEFAULT_MODEL"] = savedDefault;
     }
   });
 });

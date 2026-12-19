@@ -3,6 +3,7 @@ import type { RunStep } from "../../../graph/memory-checks.js";
 import { z } from "zod";
 import type { AccessedNode, StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
+import { seededMeta, type SeededMeta } from "../../../concept-sources.js";
 import type { GraphBackend } from "../../../graph/backend.js";
 import { graphFor, type Narrowing } from "../../../graph/scope.js";
 import { StepFailure, stepFailed } from "../../../public-call.js";
@@ -216,11 +217,35 @@ export function errText(step: string, e: unknown): string {
 
 const LABEL_MAX = 160;
 
+/** Best-effort lookup of seeded Concept metadata (`{ seeded, seededRepo? }`)
+ *  for a batch of Concept `ref_id`s. Never fails the enclosing graph read. */
+export async function seededMapFor(ctx: StepContext<StrutCapabilities> | undefined, refIds: Iterable<string>): Promise<Map<string, SeededMeta>> {
+  const out = new Map<string, SeededMeta>();
+  const sources = ctx?.services?.conceptSources;
+  if (!sources) return out;
+  const list = [...new Set(refIds)].filter(Boolean);
+  if (!list.length) return out;
+  try {
+    const found = await sources.fromGitByRefs(list);
+    for (const [ref, src] of found) {
+      const meta = seededMeta(src);
+      if (meta) out.set(ref, meta);
+    }
+  } catch {
+    // Best effort: seeded indicator never fails a graph read.
+  }
+  return out;
+}
+
 /** Provenance entries for nodes a step NAMED but did not read (an edit, a
  *  move, an edge's endpoints): each ref with its type and name as the graph
  *  holds them now. Best effort — a ref that cannot be read is reported bare,
  *  never dropped. */
-export async function describeNodes(b: GraphBackend, refs: Array<string | null | undefined>): Promise<AccessedNode[]> {
+export async function describeNodes(
+  b: GraphBackend,
+  refs: Array<string | null | undefined>,
+  ctx?: StepContext<StrutCapabilities>,
+): Promise<AccessedNode[]> {
   const unique = [...new Set(refs.filter((r): r is string => typeof r === "string" && r.length > 0))];
   const out: AccessedNode[] = [];
   for (let i = 0; i < unique.length; i += DESCRIBE_CONCURRENCY) {
@@ -238,6 +263,14 @@ export async function describeNodes(b: GraphBackend, refs: Array<string | null |
       )),
     );
   }
+  const conceptRefs = out.filter((n) => n.node_type === "Concept").map((n) => n.ref_id);
+  if (conceptRefs.length) {
+    const seeded = await seededMapFor(ctx, conceptRefs);
+    for (const n of out) {
+      const meta = seeded.get(n.ref_id);
+      if (meta) Object.assign(n, meta);
+    }
+  }
   return out;
 }
 const DESCRIBE_CONCURRENCY = 8;
@@ -250,7 +283,7 @@ export function deriveNodeName(node: any, p: Record<string, any>): string {
     node?.name, p.name, p.title, p.label, p.display_name, p.displayName,
     p.identifier, p.file_name, p.fileName, p.file, p.path, p.symbol,
     p.function_name, p.class_name, p.method_name, p.operation_id, p.endpoint,
-    p.route, p.url, p.entity, p.key, p.slug, p.episode_title, p.show_title,
+    p.route, p.url, p.entity, p.value, p.key, p.slug, p.episode_title, p.show_title,
     p.username, p.email, p.summary, p.description, p.text, p.content, p.body, p.docs,
     p.workflow_name, p.step_type, p.run_id, p.tool_name, p.chat_id,
   ];

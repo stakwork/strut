@@ -2132,6 +2132,37 @@ describe("the API key gate", () => {
     assert.equal(await status(`/artifacts/j1?t=${jt}`), 401); // a run named like the job is another scope
   });
 
+  it("a file is streamed: its length, a range of it for a download that resumes, a folder and a missing file 404", async () => {
+    const strut = await boot();
+    const artifacts = (strut.services as { artifacts: { write(r: string, p: string, c: string): Promise<string> } }).artifacts;
+    await artifacts.write("run-1", "data.bin", "0123456789");
+    await mkdir(join(tempDir, "ws", "jobs", "j1", "exports"), { recursive: true });
+    await writeFile(join(tempDir, "ws", "jobs", "j1", "exports", "part.zip"), "0123456789");
+
+    for (const path of ["/artifacts/run-1/data.bin", "/jobs/j1/files/exports/part.zip"]) {
+      const whole = await strut.app.request(path);
+      assert.equal(whole.status, 200, path);
+      assert.equal(whole.headers.get("content-length"), "10");
+      assert.equal(whole.headers.get("accept-ranges"), "bytes");
+      assert.equal(whole.headers.get("content-security-policy"), "sandbox");
+      assert.equal(await whole.text(), "0123456789");
+
+      const rest = await strut.app.request(path, { headers: { range: "bytes=6-", "if-range": whole.headers.get("etag")! } });
+      assert.equal(rest.status, 206, path);
+      assert.equal(rest.headers.get("content-range"), "bytes 6-9/10");
+      assert.equal(await rest.text(), "6789");
+
+      const head = await strut.app.request(path, { method: "HEAD" });
+      assert.equal(head.status, 200);
+      assert.equal(head.headers.get("content-length"), "10");
+      assert.equal((await strut.app.request(path, { headers: { range: "bytes=10-" } })).status, 416);
+    }
+    assert.equal((await strut.app.request("/jobs/j1/files/exports")).status, 404);
+    assert.equal((await strut.app.request("/jobs/j1/files/exports/nope.zip")).status, 404);
+    assert.equal((await strut.app.request("/artifacts/run-1/nope.bin")).status, 404);
+    assert.equal((await strut.app.request("/artifacts/run-1/..%2f..%2fsecrets.json")).status, 400);
+  });
+
   it("behind a host's gate — no API key, the secret key set — strut still signs, and judges every ?t= itself", async () => {
     const savedSecret = process.env["STRUT_SECRET_KEY"];
     process.env["STRUT_SECRET_KEY"] = "lab-secret";

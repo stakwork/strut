@@ -193,6 +193,40 @@ export function mergeBlock(s: Pick<PrStatus, "state" | "mergeable" | "mergeableS
 export const canFix = (s: Pick<PrStatus, "state" | "mergeable" | "checks">) =>
   s.state === "open" && (s.mergeable === false || s.checks.some((c) => c.status === "failed"));
 
+/** Context-specific label for the Fix action: "Fix conflicts", "Fix failing checks",
+ *  or "Fix conflicts & checks". Shared by PullRequestCard and ForYouTriagePanel. */
+export function fixLabel(s: Pick<PrStatus, "mergeable" | "checks">): string {
+  const conflicts = s.mergeable === false;
+  const failed = s.checks.some((c) => c.status === "failed");
+  if (conflicts && failed) return "Fix conflicts & checks";
+  if (conflicts) return "Fix conflicts";
+  if (failed) return "Fix failing checks";
+  return "Fix";
+}
+
+/** Disabled state, label, and tooltip for the Fix button on PullRequestCard. */
+export function prFixState(
+  s: Pick<PrStatus, "mergeable" | "checks">,
+  opts: { pending?: boolean; sent?: boolean; jobRunning?: boolean },
+): { disabled: boolean; label: string; title: string } {
+  if (opts.pending) return { disabled: true, label: "Asking…", title: "Asking the job to fix it" };
+  if (opts.jobRunning) return { disabled: true, label: "Fixing…", title: "The job is already working on this" };
+  if (opts.sent) return { disabled: true, label: "Asked the job to fix it", title: "The job has been asked to fix it" };
+  return { disabled: false, label: fixLabel(s), title: "Ask the job to fix it" };
+}
+
+/** Label for opening a pull request externally in a new tab. */
+export function prExternalLabel(url: string): string {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host === "github.com" || host.endsWith(".github.com")) return "Open on GitHub";
+    if (host === "gitlab.com" || host.endsWith(".gitlab.com")) return "Open on GitLab";
+  } catch {
+    // fall through
+  }
+  return "Open pull request";
+}
+
 /** Fix: the job's next turn, told which checks failed and whether it
  *  conflicts. The checks' sentence stays first and word for word strut's
  *  own (`checksFixPrompt`), which reads a turn holding it as a Fix click. */

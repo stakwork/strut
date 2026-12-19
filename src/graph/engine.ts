@@ -334,6 +334,16 @@ export interface SchemaSource {
   extendSchema(type: string, props: Record<string, unknown>, tx?: GraphTx): Promise<void>;
   /** Hard-delete a Schema and its edges (a soft-deleted one being replaced). */
   deleteSchema(type: string, tx?: GraphTx): Promise<void>;
+  /** Active (non-deleted) direct child schemas linked via CHILD_OF to `type`. */
+  childSchemas(type: string, tx?: GraphTx): Promise<string[]>;
+  /** Instance and incident edge counts for `type` across all namespaces. */
+  schemaStats(type: string, tx?: GraphTx): Promise<{ live_nodes: number; deleted_nodes: number; edges: number }>;
+  /** Tombstone a `:Schema` node (`deleted_at` + `is_deleted` on Neo4j; `deleted_at` on Ladybug)
+   *  and soft-delete its live instances. */
+  softDeleteSchema(type: string, now: number, tx?: GraphTx): Promise<{ ref_id: string | null; deleted_at: number; deleted_nodes: number; deleted_edges: number }>;
+  /** Permanently detach-delete all instances (and their vectors / edge-text rows)
+   *  and the `:Schema` node itself. */
+  purgeSchema(type: string, tx?: GraphTx): Promise<{ ref_id: string | null; deleted_nodes: number; deleted_edges: number }>;
   /** `MERGE (child)-[:CHILD_OF]->(parent)`, stamping `ref_id` on create.
    *  False when it already existed; null when an endpoint is missing. */
   ensureChildOf(child: string, parent: string, ref_id: string, tx?: GraphTx): Promise<boolean | null>;

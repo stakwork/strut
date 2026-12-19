@@ -14,7 +14,7 @@
 // (src/apps/tools.ts `knowledgeAdminPage`).
 import { useMemo, useState } from "react";
 import { AlertCircle, ArrowLeft, History, Loader2, Maximize2, Minimize2, Pencil, Trash2, X } from "lucide-react";
-import { ConceptDiff, ConceptNodeIcon, displayActor, readableLabel, readableText, useNode } from "strut/views";
+import { ConceptDiff, ConceptNodeIcon, SeededConceptIcon, displayActor, readableLabel, readableText, useNode } from "strut/views";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useDeleteNode, useEditNode, useLinks } from "../lib/read";
@@ -160,6 +160,9 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
         <span className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground">
           <Dot type={n.node_type} />
           {n.node_type}
+          {n.node_type === TREE_TYPE && (
+            <SeededConceptIcon seeded={n.seeded ?? tree?.nodes[id]?.seeded} repository={n.seededRepo ?? tree?.nodes[id]?.seededRepo} size={12} />
+          )}
         </span>
         <span className="flex-1" />
         {n.node_type === TREE_TYPE && path && path.length > 1 && (
@@ -343,55 +346,66 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
           </div>
         ) : (
           <>
-            <header className="space-y-1.5">
-              {above && <p className="truncate text-xs text-[var(--ads-soft)]">{above}</p>}
-              <h1
-                className={cn(
-                  "break-words font-semibold text-[var(--ads-ink)]",
-                  wide ? "text-[28px] leading-[1.2] tracking-[-0.02em]" : "text-base tracking-tight",
+            {(!editing || above) && (
+              <header className="space-y-1.5">
+                {above && <p className="truncate text-xs text-[var(--ads-soft)]">{above}</p>}
+                {!editing && (
+                  <h1
+                    className={cn(
+                      "flex items-center gap-2 break-words font-semibold text-[var(--ads-ink)]",
+                      wide ? "text-[28px] leading-[1.2] tracking-[-0.02em]" : "text-base tracking-tight",
+                    )}
+                  >
+                    <span className="min-w-0">{displayName}</span>
+                    {n.node_type === TREE_TYPE && (
+                      <SeededConceptIcon
+                        seeded={n.seeded ?? tree?.nodes[id]?.seeded}
+                        repository={n.seededRepo ?? tree?.nodes[id]?.seededRepo}
+                        size={wide ? 18 : 14}
+                      />
+                    )}
+                  </h1>
                 )}
-              >
-                {displayName}
-              </h1>
-              {displayDesc && !history && !parents && !editing && (
-                <p className={cn("leading-relaxed text-[var(--ads-grey)]", wide ? "text-[15px]" : "text-sm")}>{displayDesc}</p>
-              )}
-              {concept && !history && !parents && !editing && hasMeta && (
-                <div className={cn("flex pt-1 text-xs text-muted-foreground", wide ? "flex-wrap items-center gap-x-2 gap-y-0.5" : "flex-col gap-0.5")} data-testid="concept-meta">
-                  {(meta.createdBy || meta.createdAt) && (
-                    <span data-testid="concept-added">
-                      Added
-                      {meta.createdBy && (
-                        <>
-                          {" by "}
-                          <span className="text-foreground/80" title={meta.createdBy}>
-                            {displayActor(meta.createdBy)}
-                          </span>
-                        </>
-                      )}
-                      {meta.createdBy && meta.createdAt && <span aria-hidden="true"> · </span>}
-                      {meta.createdAt && (
-                        <>
-                          {!meta.createdBy && " "}
-                          <time dateTime={new Date(meta.createdAt).toISOString()} title={new Date(meta.createdAt).toLocaleString()}>
-                            {formatConceptTime(meta.createdAt)}
-                          </time>
-                        </>
-                      )}
-                    </span>
-                  )}
-                  {wide && (meta.createdBy || meta.createdAt) && meta.updatedAt && <span aria-hidden="true">·</span>}
-                  {meta.updatedAt && (
-                    <span data-testid="concept-edited">
-                      Edited{" "}
-                      <time dateTime={new Date(meta.updatedAt).toISOString()} title={new Date(meta.updatedAt).toLocaleString()}>
-                        {formatConceptTime(meta.updatedAt)}
-                      </time>
-                    </span>
-                  )}
-                </div>
-              )}
-            </header>
+                {displayDesc && !history && !parents && !editing && (
+                  <p className={cn("leading-relaxed text-[var(--ads-grey)]", wide ? "text-[15px]" : "text-sm")}>{displayDesc}</p>
+                )}
+                {concept && !history && !parents && !editing && hasMeta && (
+                  <div className={cn("flex pt-1 text-xs text-muted-foreground", wide ? "flex-wrap items-center gap-x-2 gap-y-0.5" : "flex-col gap-0.5")} data-testid="concept-meta">
+                    {(meta.createdBy || meta.createdAt) && (
+                      <span data-testid="concept-added">
+                        Added
+                        {meta.createdBy && (
+                          <>
+                            {" by "}
+                            <span className="text-foreground/80" title={meta.createdBy}>
+                              {displayActor(meta.createdBy)}
+                            </span>
+                          </>
+                        )}
+                        {meta.createdBy && meta.createdAt && <span aria-hidden="true"> · </span>}
+                        {meta.createdAt && (
+                          <>
+                            {!meta.createdBy && " "}
+                            <time dateTime={new Date(meta.createdAt).toISOString()} title={new Date(meta.createdAt).toLocaleString()}>
+                              {formatConceptTime(meta.createdAt)}
+                            </time>
+                          </>
+                        )}
+                      </span>
+                    )}
+                    {wide && (meta.createdBy || meta.createdAt) && meta.updatedAt && <span aria-hidden="true">·</span>}
+                    {meta.updatedAt && (
+                      <span data-testid="concept-edited">
+                        Edited{" "}
+                        <time dateTime={new Date(meta.updatedAt).toISOString()} title={new Date(meta.updatedAt).toLocaleString()}>
+                          {formatConceptTime(meta.updatedAt)}
+                        </time>
+                      </span>
+                    )}
+                  </div>
+                )}
+              </header>
+            )}
 
             {history && <ConceptDiff page={{ name: n.name }} />}
 
@@ -400,9 +414,11 @@ export function NodeDetail({ id, tree, schemas = [], path, onSelect, onClose, on
             {editing && (
               <EditText
                 id={id}
+                name={typeof n.properties["name"] === "string" ? n.properties["name"] : n.name}
                 description={t.description ?? ""}
                 docs={t.docs ?? ""}
-                onDone={(said) => {
+                onDone={(said, nextName) => {
+                  if (nextName) onUpdated?.({ ref_id: id, node_type: n.node_type, name: nextName });
                   setEditing(false);
                   setNote(said);
                 }}

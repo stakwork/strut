@@ -9,6 +9,7 @@ export const CENTER_HEIGHT = 64;
 export const LANE_WIDTH = 236;
 export const NODE_WIDTH = 212;
 export const NODE_HEIGHT = 50;
+export const HIDDEN_EDGE_ROW_HEIGHT = 24;
 export const LANE_PAD_X = 12;
 export const LANE_HEADER_HEIGHT = 36;
 export const LANE_PAD_BOTTOM = 10;
@@ -290,6 +291,7 @@ export function layoutSwimlanes(opts: {
   collapsedGroups?: ReadonlySet<string>;
   expandedNodes?: ReadonlySet<string>;
   defaultLimit?: number;
+  nodeExtraHeight?: (node: LayoutNodeInput) => number;
 }): SwimlaneLayout {
   const {
     rootId,
@@ -297,7 +299,9 @@ export function layoutSwimlanes(opts: {
     links,
     collapsedGroups = new Set<string>(),
     defaultLimit = DEFAULT_GROUP_LIMIT,
+    nodeExtraHeight,
   } = opts;
+  const extraHeight = (node: LayoutNodeInput) => (nodeExtraHeight ? nodeExtraHeight(node) : 0);
 
   const nodePositions = new Map<string, PositionedNode>();
   const nodeLane = new Map<string, string>();
@@ -385,10 +389,13 @@ export function layoutSwimlanes(opts: {
       const hiddenCount = collapsed ? sortedItems.length : 0;
       const scrollable = !collapsed && sortedItems.length > defaultLimit;
       const visibleRows = Math.min(visibleItems.length, defaultLimit);
+      const visibleRowsHeight = visibleItems
+        .slice(0, visibleRows)
+        .reduce((sum, item) => sum + NODE_HEIGHT + extraHeight(item), 0);
       const height = collapsed
         ? LANE_HEADER_HEIGHT
         : LANE_HEADER_HEIGHT +
-          visibleRows * NODE_HEIGHT +
+          visibleRowsHeight +
           Math.max(0, visibleRows - 1) * NODE_GAP +
           LANE_PAD_BOTTOM;
 
@@ -417,17 +424,18 @@ export function layoutSwimlanes(opts: {
   // Phase 2: position the centre node and each column's swimlanes.
   let center: PositionedNode | null = null;
   const col0Specs = specsByCol.get(0) ?? [];
+  const centerHeight = rootInput ? CENTER_HEIGHT + extraHeight(rootInput) : CENTER_HEIGHT;
   if (rootInput) {
     const col0LanesHeight =
       col0Specs.reduce((sum, l) => sum + l.height, 0) + Math.max(0, col0Specs.length - 1) * LANE_GAP;
-    const totalCol0Height = col0Specs.length > 0 ? CENTER_HEIGHT + LANE_GAP + col0LanesHeight : CENTER_HEIGHT;
+    const totalCol0Height = col0Specs.length > 0 ? centerHeight + LANE_GAP + col0LanesHeight : centerHeight;
     center = {
       ...rootInput,
       col: 0,
       x: 0,
       y: -totalCol0Height / 2,
       width: CENTER_WIDTH,
-      height: CENTER_HEIGHT,
+      height: centerHeight,
     };
     nodePositions.set(rootInput.ref_id, center);
   }
@@ -456,21 +464,23 @@ export function layoutSwimlanes(opts: {
     const totalColHeight =
       orderedSpecs.reduce((sum, l) => sum + l.height, 0) + Math.max(0, orderedSpecs.length - 1) * LANE_GAP;
     const x = columnX(col);
-    let y = col === 0 && center ? center.y + CENTER_HEIGHT + LANE_GAP : -totalColHeight / 2;
+    let y = col === 0 && center ? center.y + center.height + LANE_GAP : -totalColHeight / 2;
 
     for (const spec of orderedSpecs) {
       const laneId = `lane:${spec.groupKey}`;
       const placedInLane: PositionedNode[] = [];
+      let itemY = y + LANE_HEADER_HEIGHT;
 
-      spec.visibleItems.forEach((item, idx) => {
-        const ny = y + LANE_HEADER_HEIGHT + idx * (NODE_HEIGHT + NODE_GAP);
+      spec.visibleItems.forEach((item) => {
+        const itemHeight = NODE_HEIGHT + extraHeight(item);
         const pos: PositionedNode = {
           ...item,
           x: x + LANE_PAD_X,
-          y: ny,
+          y: itemY,
           width: NODE_WIDTH,
-          height: NODE_HEIGHT,
+          height: itemHeight,
         };
+        itemY += itemHeight + NODE_GAP;
         placedInLane.push(pos);
         nodePositions.set(item.ref_id, pos);
         nodeLane.set(item.ref_id, laneId);
@@ -596,6 +606,7 @@ export interface EdgeGroupCount {
 export function edgeGroupsFromCounts(
   edges: Record<string, number> | undefined,
   onlyEdgeTypes?: string[],
+  excludeEdgeTypes?: ReadonlySet<string>,
 ): EdgeGroupCount[] {
   const only = onlyEdgeTypes?.length ? new Set(onlyEdgeTypes) : null;
   const groups: EdgeGroupCount[] = [];
@@ -603,7 +614,7 @@ export function edgeGroupsFromCounts(
     if (!count || count <= 0) continue;
     const reverse = key.startsWith("<-");
     const edgeType = reverse ? key.slice(2) : key;
-    if (!edgeType || (only && !only.has(edgeType))) continue;
+    if (!edgeType || (only && !only.has(edgeType)) || excludeEdgeTypes?.has(edgeType)) continue;
     groups.push({ edgeType, direction: reverse ? "reverse" : "forward", count });
   }
   groups.sort((a, b) => {
@@ -624,15 +635,31 @@ export function edgeGroupsFromCounts(
 export async function fetchAllEdgeTypeNeighbors(opts: {
   edges: Record<string, number> | undefined;
   onlyEdgeTypes?: string[];
+  excludeEdgeTypes?: ReadonlySet<string>;
   fetch: (filter: { edgeTypes?: string[]; direction?: "forward" | "reverse" }) => Promise<NeighborRecord[]>;
   singleFetchCap?: number;
   concurrency?: number;
 }): Promise<NeighborRecord[]> {
-  const { edges, onlyEdgeTypes, fetch, singleFetchCap = ROOT_NEIGHBOR_FETCH_CAP, concurrency = ROOT_EDGE_GROUP_CONCURRENCY } = opts;
-  const groups = edgeGroupsFromCounts(edges, onlyEdgeTypes);
+  const {
+    edges,
+    onlyEdgeTypes,
+    excludeEdgeTypes,
+    fetch,
+    singleFetchCap = ROOT_NEIGHBOR_FETCH_CAP,
+    concurrency = ROOT_EDGE_GROUP_CONCURRENCY,
+  } = opts;
+  const groups = edgeGroupsFromCounts(edges, onlyEdgeTypes, excludeEdgeTypes);
+  if (excludeEdgeTypes?.size && edges && groups.length === 0) {
+    return [];
+  }
   const total = groups.reduce((sum, g) => sum + g.count, 0);
   if (groups.length <= 1 || total < singleFetchCap) {
-    return fetch({ edgeTypes: onlyEdgeTypes });
+    const filterEdgeTypes =
+      excludeEdgeTypes?.size && groups.length > 0
+        ? [...new Set(groups.map((g) => g.edgeType))]
+        : onlyEdgeTypes;
+    const rows = await fetch({ edgeTypes: filterEdgeTypes });
+    return excludeEdgeTypes?.size ? rows.filter((r) => !excludeEdgeTypes.has(r.edge_type)) : rows;
   }
 
   const out: NeighborRecord[] = [];
@@ -644,6 +671,7 @@ export async function fetchAllEdgeTypeNeighbors(opts: {
     );
     for (const rows of results) {
       for (const n of rows) {
+        if (excludeEdgeTypes?.has(n.edge_type)) continue;
         const key = `${n.ref_id}|${n.edge_type}|${n.direction}`;
         if (seen.has(key)) continue;
         seen.add(key);
@@ -854,9 +882,11 @@ export function layoutHoverPreview(
     previewLinks: Iterable<GraphLink>;
     manualPositions?: ReadonlyMap<string, { x: number; y: number }>;
     defaultLimit?: number;
+    nodeExtraHeight?: (node: LayoutNodeInput) => number;
   },
 ): SwimlaneLayout {
-  const { focusNodeId, previewNodes, previewLinks, manualPositions, defaultLimit = DEFAULT_GROUP_LIMIT } = opts;
+  const { focusNodeId, previewNodes, previewLinks, manualPositions, defaultLimit = DEFAULT_GROUP_LIMIT, nodeExtraHeight } = opts;
+  const extraHeight = (node: LayoutNodeInput) => (nodeExtraHeight ? nodeExtraHeight(node) : 0);
   const focusPos = base.nodePositions.get(focusNodeId);
   if (!focusPos) return base;
 
@@ -929,9 +959,12 @@ export function layoutHoverPreview(
     const items = [...g.items].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
     const scrollable = items.length > defaultLimit;
     const visibleRows = Math.min(items.length, defaultLimit);
+    const visibleRowsHeight = items
+      .slice(0, visibleRows)
+      .reduce((sum, item) => sum + NODE_HEIGHT + extraHeight(item), 0);
     const height =
       LANE_HEADER_HEIGHT +
-      visibleRows * NODE_HEIGHT +
+      visibleRowsHeight +
       Math.max(0, visibleRows - 1) * NODE_GAP +
       LANE_PAD_BOTTOM;
     let list = specsByCol.get(g.col);
@@ -957,15 +990,17 @@ export function layoutHoverPreview(
     for (const spec of specs) {
       const laneId = `lane:${spec.groupKey}`;
       const placedInLane: PositionedNode[] = [];
-      spec.items.forEach((item, idx) => {
-        const ny = y + LANE_HEADER_HEIGHT + idx * (NODE_HEIGHT + NODE_GAP);
+      let itemY = y + LANE_HEADER_HEIGHT;
+      spec.items.forEach((item) => {
+        const itemHeight = NODE_HEIGHT + extraHeight(item);
         const pos: PositionedNode = {
           ...item,
           x: x + LANE_PAD_X,
-          y: ny,
+          y: itemY,
           width: NODE_WIDTH,
-          height: NODE_HEIGHT,
+          height: itemHeight,
         };
+        itemY += itemHeight + NODE_GAP;
         placedInLane.push(pos);
         nodePositions.set(item.ref_id, pos);
         primaryPreviewEdges.add(`${focusNodeId}|${spec.edgeType}|${item.ref_id}`);
@@ -1124,9 +1159,11 @@ export function computeFocusHighlight(
 export function countCommittedDrawnEdges(
   placed: ReadonlyMap<string, LayoutNodeInput>,
   links: ReadonlyMap<string, GraphLink>,
+  excludeEdgeTypes?: ReadonlySet<string>,
 ): Map<string, number> {
   const drawn = new Map<string, number>();
   for (const e of links.values()) {
+    if (excludeEdgeTypes?.has(e.type)) continue;
     if (!placed.has(e.source) || !placed.has(e.target)) continue;
     drawn.set(e.source, (drawn.get(e.source) ?? 0) + 1);
     drawn.set(e.target, (drawn.get(e.target) ?? 0) + 1);

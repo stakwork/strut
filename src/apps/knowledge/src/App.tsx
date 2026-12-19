@@ -11,12 +11,13 @@
 // every pick is reported back so the host's address bar follows it. Narrow
 // (a phone, a side panel), the sidebar and the graph take the page in turn.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, ArrowLeft, ArrowRight, ChevronRight, History, Loader2, Moon, Network, PanelLeftClose, PanelLeftOpen, Plus, Search, X } from "lucide-react";
+import { AlertCircle, ArrowLeft, ArrowRight, ChevronRight, History, Loader2, Moon, Network, PanelLeftClose, PanelLeftOpen, Plus, Search, Terminal, X } from "lucide-react";
 import { useAppLink, useAppState, useHost, useToolInput } from "@strut/kit";
 import { ConceptNodeIcon, edgeColor, MermaidDiagrams, NodeGraph, readableLabel } from "strut/views";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/utils";
-import { useChanges, useClaimed, useConceptTree, useCycles, useOntology, useSearch } from "./lib/read";
+import { useChanges, useClaimed, useConceptTree, useCycles, useOntology, useSchemaImpact, useSearch } from "./lib/read";
+import { schemaDeleteGuard, type DeleteSchemaMode, type DeleteSchemaResult } from "./lib/schema-delete";
 import { changesByConcept, waitingAcross } from "./lib/learning";
 import { opening, pathToRoot, rowKey, TREE_TYPE } from "./lib/tree";
 import {
@@ -27,6 +28,7 @@ import {
   jumpHistory,
   pushHistory,
   removeHistoryItem,
+  removeHistoryWhere,
   stepHistory,
   updateHistoryItem,
   visibleTrail,
@@ -41,6 +43,8 @@ import { CreateNodePanel } from "./components/NodeForm";
 import { Changes } from "./components/Changes";
 import { CyclesView } from "./components/Cycles";
 import { OntologyView, type OntologyViewMode } from "./components/OntologyView";
+import { QueryView } from "./components/QueryView";
+import { SchemaDeleteControls, useDeleteSchemaDialog } from "./components/DeleteSchemaDialog";
 import { WaitingMenu } from "./components/WaitingMenu";
 import { Dot, NodeRow, SectionLabel, type Picked } from "./components/bits";
 import "./styles.css";
@@ -49,6 +53,8 @@ import "./styles.css";
 const NARROW = 768;
 /** The trail keeps this many steps. */
 const TRAIL = 8;
+/** Bookkeeping edges hidden by default on the graph, with per-node count indicators to toggle them. */
+const DEFAULT_HIDDEN_EDGE_TYPES = ["ACCESSED", "ACCESSED_BY", "IN_RUN"] as const;
 
 function useNarrow() {
   const [narrow, setNarrow] = useState(() => typeof window !== "undefined" && window.innerWidth < NARROW);
@@ -98,6 +104,23 @@ function Centered({ children }: { children: React.ReactNode }) {
   return <div className="flex h-full flex-col items-center justify-center gap-1 p-6 text-center text-sm text-muted-foreground">{children}</div>;
 }
 
+/** Admin-only Soft Delete / Permanently Delete controls for a type header in the sidebar. */
+function TypeHeaderDeleteBar({
+  type,
+  onRequest,
+}: {
+  type: string;
+  onRequest: (type: string, mode: DeleteSchemaMode) => void;
+}) {
+  const impact = useSchemaImpact(type, true);
+  const guard = useMemo(() => schemaDeleteGuard({ type, impact: impact.data }), [type, impact.data]);
+  return (
+    <div className="border-b bg-muted/15 px-4 py-2">
+      <SchemaDeleteControls type={type} guard={guard} onRequest={onRequest} compact />
+    </div>
+  );
+}
+
 // A page's ```mermaid block is a diagram here: the workspace page's map of
 // its systems, a picture for a person and text for a model.
 export default function App() {
@@ -122,9 +145,9 @@ function Knowledge() {
   const claimed = useClaimed();
   // What the dream learned, cycle by cycle: an admin's read (refused to anyone else, who sees no button).
   const cycles = useCycles();
-  /** Only an admin's page reads the dream's cycles: what says the viewer is one. Creating, editing and deleting nodes are an admin's. */
-  const admin = !!cycles.data;
-  const proposedFor = useMemo(() => changesByConcept(proposed.data ?? [], tree), [proposed.data, tree]);
+  /** Strut's own page shown to an admin: `proposal/list` reports it even when the claims layer is disabled (when `knowledge/cycles` errors). Creating, editing and deleting nodes are an admin's. */
+  const admin = !!(proposed.data?.admin || cycles.data);
+  const proposedFor = useMemo(() => changesByConcept(proposed.data?.proposals ?? [], tree), [proposed.data?.proposals, tree]);
   const waiting = useMemo(() => (tree ? waitingAcross(tree, proposedFor, claimed.data ?? []) : []), [tree, proposedFor, claimed.data]);
   const input = useToolInput<{ node?: string; concept?: string }>();
   const host = useHost();
@@ -178,6 +201,8 @@ function Knowledge() {
   /** The unfiltered raw Ontology view in place of the graph (sidebar/list or graph mode). */
   const [ontologyMode, setOntologyMode] = useState<OntologyViewMode | null>(null);
   const [ontologyType, setOntologyType] = useState<string | null>(null);
+  /** Admin-only read-only Cypher query console in place of the graph. */
+  const [queryOpen, setQueryOpen] = useState(false);
   /** Creating a new node in the overlay panel. */
   const [creating, setCreating] = useState(false);
   /** The type open in the sidebar. */
@@ -220,10 +245,42 @@ function Knowledge() {
     [tree, open, setOpenList, host, link, linked],
   );
 
+  const handleSchemaDeleted = useCallback(
+    (result: DeleteSchemaResult) => {
+      const deletedType = result.type;
+      setOpenType((cur) => (cur === deletedType ? null : cur));
+      setSearchType((cur) => (cur === deletedType ? null : cur));
+      setOpenSearchType((cur) => (cur === deletedType ? null : cur));
+      setHidden((prev) => {
+        if (!prev.has(deletedType)) return prev;
+        const next = new Set(prev);
+        next.delete(deletedType);
+        return next;
+      });
+      const { history: nextHistory, current } = removeHistoryWhere(history, (entry) => entry.node_type === deletedType);
+      setHistory(nextHistory);
+      if (sel?.node_type === deletedType) {
+        setCard(false);
+        setWide(false);
+        setSel(current);
+        setCentre(current?.ref_id ?? null);
+        try {
+          void host.openLink(link(current ? { node: current.ref_id } : {}));
+        } catch {
+          // No identity: nothing to report to.
+        }
+      }
+    },
+    [history, sel, host, link],
+  );
+
+  const { requestDelete: requestDeleteSchema, dialog: deleteSchemaDialog } = useDeleteSchemaDialog(handleSchemaDeleted);
+
   const openOntology = useCallback(
     (mode: OntologyViewMode, type: string | null = null) => {
       setChanges(false);
       setDreams(false);
+      setQueryOpen(false);
       setCreating(false);
       setOntologyType(type);
       setOntologyMode(mode);
@@ -238,6 +295,7 @@ function Knowledge() {
       setChanges(false);
       setDreams(false);
       setOntologyMode(null);
+      setQueryOpen(false);
       setCreating(false);
       if (!opts.quiet) setCard(true);
       setHistory((h) => pushHistory(h, n));
@@ -269,7 +327,7 @@ function Knowledge() {
 
   // Left / Right arrow keys step back and forward through selected node history.
   useEffect(() => {
-    if (changes || dreams || ontologyMode || creating) return;
+    if (changes || dreams || ontologyMode || queryOpen || creating) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
       if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
@@ -281,7 +339,7 @@ function Knowledge() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [changes, dreams, ontologyMode, creating, history, navigateTo]);
+  }, [changes, dreams, ontologyMode, queryOpen, creating, history, navigateTo]);
 
   const trailItems = useMemo(() => visibleTrail(history, TRAIL), [history]);
 
@@ -321,6 +379,7 @@ function Knowledge() {
               setChanges(false);
               setDreams(false);
               setOntologyMode(null);
+              setQueryOpen(false);
               setCreating(true);
               if (narrow) setRailOpen(false);
             }}
@@ -541,6 +600,7 @@ function Knowledge() {
               <Dot type={activeSearchType} />
               <span className="flex-1 truncate text-xs font-medium uppercase tracking-wide text-muted-foreground">{typePlural(activeSearchType)}</span>
             </div>
+            {admin && <TypeHeaderDeleteBar type={activeSearchType} onRequest={requestDeleteSchema} />}
             {activeSearchType === TREE_TYPE && tree ? (
               <div className="pl-3">
                 <Tree
@@ -590,21 +650,25 @@ function Knowledge() {
                     <span className="flex-1 font-medium">{typePlural(t.type)}</span>
                     <span className="text-xs tabular-nums text-muted-foreground">{t.count.toLocaleString()}</span>
                   </button>
-                  {isOpen &&
-                    (t.type === TREE_TYPE && tree ? (
-                      <div className="pl-3">
-                        <Tree
-                          tree={tree}
-                          open={open}
-                          onToggle={toggleRow}
-                          selectedKey={selKey}
-                          onPath={onPath}
-                          onSelect={(r) => pick({ ref_id: r.id, node_type: TREE_TYPE, name: tree.nodes[r.id]!.name })}
-                        />
-                      </div>
-                    ) : (
-                      <TypeList type={t.type} selected={sel?.ref_id ?? null} onSelect={(n) => pick(n)} />
-                    ))}
+                  {isOpen && (
+                    <>
+                      {admin && <TypeHeaderDeleteBar type={t.type} onRequest={requestDeleteSchema} />}
+                      {t.type === TREE_TYPE && tree ? (
+                        <div className="pl-3">
+                          <Tree
+                            tree={tree}
+                            open={open}
+                            onToggle={toggleRow}
+                            selectedKey={selKey}
+                            onPath={onPath}
+                            onSelect={(r) => pick({ ref_id: r.id, node_type: TREE_TYPE, name: tree.nodes[r.id]!.name })}
+                          />
+                        </div>
+                      ) : (
+                        <TypeList type={t.type} selected={sel?.ref_id ?? null} onSelect={(n) => pick(n)} />
+                      )}
+                    </>
+                  )}
                 </div>
               );
             })}
@@ -625,15 +689,19 @@ function Knowledge() {
     canvas = <Changes tree={tree} narrow={narrow} onClose={() => setChanges(false)} lead={showRail} />;
   } else if (dreams) {
     canvas = <CyclesView tree={tree} onClose={() => setDreams(false)} lead={showRail} />;
+  } else if (queryOpen && admin) {
+    canvas = <QueryView onClose={() => setQueryOpen(false)} lead={showRail} />;
   } else if (ontologyMode) {
     canvas = (
       <OntologyView
         mode={ontologyMode}
         onMode={setOntologyMode}
         initialType={ontologyType}
+        admin={admin}
         narrow={narrow}
         lead={showRail}
         onClose={() => setOntologyMode(null)}
+        onSchemaDeleted={handleSchemaDeleted}
         onBrowseType={(t) => {
           setOntologyMode(null);
           setOpenType(t);
@@ -662,6 +730,7 @@ function Knowledge() {
       <NodeGraph
         refId={centre}
         hiddenTypes={hidden}
+        defaultHiddenEdgeTypes={DEFAULT_HIDDEN_EDGE_TYPES}
         selected={sel?.ref_id ?? null}
         height={Math.max(320, graphH)}
         className="rounded-none border-0"
@@ -680,8 +749,13 @@ function Knowledge() {
           <main ref={graphRef} className="relative min-h-0 min-w-0 flex-1" data-testid="graph-pane">
             {canvas}
 
-            {!changes && !dreams && !ontologyMode && (
-              <div className="absolute left-3 top-3 z-20 flex items-center gap-2">
+            {!changes && !dreams && !ontologyMode && !queryOpen && (
+              <div
+                className={cn(
+                  "absolute left-3 top-3 z-20 flex flex-wrap items-center gap-2",
+                  sel && card && !wide && !narrow ? "right-[21.5rem]" : "right-3",
+                )}
+              >
                 {showRail}
                 {types.length > 1 && centre && <TypesMenu types={types} hidden={hidden} onHidden={setHidden} />}
                 {tree && waiting.length > 0 && <WaitingMenu waiting={waiting} onOpen={(w) => pick({ ref_id: w.id, node_type: TREE_TYPE, name: w.name })} />}
@@ -717,10 +791,28 @@ function Knowledge() {
                     Learned
                   </button>
                 )}
+                {admin && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setChanges(false);
+                      setDreams(false);
+                      setOntologyMode(null);
+                      setCreating(false);
+                      setQueryOpen(true);
+                    }}
+                    className="flex h-9 items-center gap-1.5 rounded-md border bg-background/95 px-2.5 text-sm text-muted-foreground shadow hover:text-foreground"
+                    title="Run read-only Cypher debugging queries (admin only)"
+                    data-testid="open-query"
+                  >
+                    <Terminal className="size-4" />
+                    Query
+                  </button>
+                )}
               </div>
             )}
 
-            {!changes && !dreams && !ontologyMode && history.entries.length > 1 && (
+            {!changes && !dreams && !ontologyMode && !queryOpen && history.entries.length > 1 && (
               <div className="absolute bottom-3 left-1/2 z-10 flex max-w-[70%] -translate-x-1/2 items-center gap-1.5 rounded-lg border bg-background/95 px-2 py-1.5 text-xs shadow-lg backdrop-blur" data-testid="trail">
                 <button
                   type="button"
@@ -767,7 +859,7 @@ function Knowledge() {
               </div>
             )}
 
-            {!changes && !dreams && !ontologyMode && creating && admin && creatable.length > 0 && (
+            {!changes && !dreams && !ontologyMode && !queryOpen && creating && admin && creatable.length > 0 && (
               <section
                 className={cn(
                   "absolute z-40 flex flex-col overflow-hidden bg-background",
@@ -787,7 +879,7 @@ function Knowledge() {
               </section>
             )}
 
-            {!changes && !dreams && !ontologyMode && !creating && sel && card && (
+            {!changes && !dreams && !ontologyMode && !queryOpen && !creating && sel && card && (
               <section
                 className={cn(
                   "absolute z-30 flex flex-col overflow-hidden bg-background",
@@ -835,6 +927,7 @@ function Knowledge() {
           </main>
         )}
       </div>
+      {deleteSchemaDialog}
     </div>
   );
 }

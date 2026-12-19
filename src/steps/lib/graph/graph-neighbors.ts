@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { defineStep, type StepContext, withAccessedNodes } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { graphCtx, errText, deriveNodeName, describeNodes, isoDates, timeInputs, deletedOut, trustOut, TRUST_NOTE, EXCLUDED_NODE_TYPES } from "./_shared.js";
+import { graphCtx, errText, deriveNodeName, describeNodes, edgeCountMap, isoDates, timeInputs, deletedOut, trustOut, seededMapFor, TRUST_NOTE, EXCLUDED_NODE_TYPES } from "./_shared.js";
+import { getMishearingRecord, mishearingsForEntity, MISHEARING_EDGE } from "./_mishearings.js";
+import { MISHEARING_TYPE } from "../../../graph/seed-types.js";
 const NEIGHBOR_CAP = 50;
 
 export default defineStep({
@@ -100,9 +102,69 @@ export default defineStep({
         if (neighbors.length >= NEIGHBOR_CAP) break;
       }
 
+      // Dictation mishearings reference their target entity via `entity_ref_id`
+      // rather than a graph edge. Expose that link as `MISHEARING_OF` so both
+      // the graph view and links panel show it in either direction.
+      const wantMishearingEdge = !cfg.edge_type?.length || cfg.edge_type.includes(MISHEARING_EDGE);
+      if (wantMishearingEdge && neighbors.length < NEIGHBOR_CAP) {
+        if ((!cfg.direction || cfg.direction === "reverse") && (!cfg.node_type?.length || cfg.node_type.includes(MISHEARING_TYPE))) {
+          const mishearings = await mishearingsForEntity(b, cfg.ref_id, { include_deleted: cfg.include_deleted });
+          for (const h of mishearings) {
+            if (h.ref_id === cfg.ref_id || seen.has(h.ref_id)) continue;
+            seen.add(h.ref_id);
+            neighbors.push({
+              ref_id: h.ref_id,
+              node_type: MISHEARING_TYPE,
+              name: h.value || h.ref_id.slice(0, 8),
+              edge_type: MISHEARING_EDGE,
+              direction: "reverse",
+              edges: { [MISHEARING_EDGE]: 1 },
+              ...deletedOut(h.deleted_at),
+            });
+            if (neighbors.length >= NEIGHBOR_CAP) break;
+          }
+        }
+        const hasRegularSelf = (data.nodes ?? []).some((n) => n.ref_id === cfg.ref_id);
+        if (!hasRegularSelf && (!cfg.direction || cfg.direction === "forward") && neighbors.length < NEIGHBOR_CAP) {
+          const selfMishearing = await getMishearingRecord(b, cfg.ref_id, { include_deleted: cfg.include_deleted });
+          if (selfMishearing && selfMishearing.entity_ref_id !== cfg.ref_id && !seen.has(selfMishearing.entity_ref_id)) {
+            const target = await b.reader.getNode(selfMishearing.entity_ref_id);
+            const targetType = target?.node_type ?? "unknown";
+            if (target && (!cfg.node_type?.length || cfg.node_type.includes(targetType))) {
+              seen.add(target.ref_id);
+              let targetEdges: Record<string, number> = {};
+              try {
+                targetEdges = edgeCountMap(await b.reader.connectionCounts(target.ref_id, cfg.namespace));
+              } catch {
+                // best effort
+              }
+              targetEdges[`<-${MISHEARING_EDGE}`] = (targetEdges[`<-${MISHEARING_EDGE}`] ?? 0) + 1;
+              neighbors.push({
+                ref_id: target.ref_id,
+                node_type: targetType,
+                name: deriveNodeName(target, (target.properties ?? {}) as Record<string, any>),
+                edge_type: MISHEARING_EDGE,
+                direction: "forward",
+                edges: targetEdges,
+              });
+            }
+          }
+        }
+      }
+
+      const stepCtx = ctx as StepContext<StrutCapabilities> | undefined;
+      const conceptNeighborRefs = neighbors.filter((n) => n.node_type === "Concept").map((n) => n.ref_id as string);
+      if (conceptNeighborRefs.length) {
+        const seeded = await seededMapFor(stepCtx, conceptNeighborRefs);
+        for (const n of neighbors) {
+          const meta = seeded.get(n.ref_id as string);
+          if (meta) Object.assign(n, meta);
+        }
+      }
+
       // Provenance: the node the caller expanded. Its neighbors were shown,
       // not chosen.
-      return withAccessedNodes(neighbors, await describeNodes(b, [cfg.ref_id]));
+      return withAccessedNodes(neighbors, await describeNodes(b, [cfg.ref_id], stepCtx));
     } catch (e) {
       return errText("graph/graph-neighbors", e);
     }

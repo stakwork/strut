@@ -35,10 +35,10 @@ import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBloc
 import type { InputBlock } from "./input-block.js";
 import { buildRegistry, resolveStep } from "./steps/registry.js";
 import { GraphWorkspaceStore } from "./graph/workspace-store.js";
-import { flowCacheTtlMs } from "./steps/core/agent.js";
+import { resolveTemplate } from "./expr.js";
 import { parseStepRef } from "./step-ref.js";
 import { zodToFields } from "./ai/schemaHelpers.js";
-import { resolveModel, listModelOptions, defaultModel, createWebTools, type LlmAuth } from "./llm.js";
+import { resolveModel, resolveCanonicalModel, listModelOptions, defaultModel, createWebTools, type LlmAuth } from "./llm.js";
 import type { StepSources } from "./steps/registry.js";
 import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from "./runner.js";
 import { RunController, runLineage } from "./run-control.js";
@@ -51,6 +51,7 @@ import { VISITOR_SESSION_DAYS } from "./auth.js";
 import { createLnurlLogins, createVisitorBudget, fromHex, hostOfRequest, isVisitorMethod, lnurlLogin, METHOD_INFO, nostrSigner, offeredMethods, keptSphinxAddress, signedInRefusal, visitorLimits, visitorWrite, VERIFIERS } from "./visitors.js";
 import { standardServices, fileArtifactsCapability, hideSecrets } from "./capabilities.js";
 import { archivedArtifacts, type ArchivedArtifacts } from "./artifacts-archive.js";
+import { fileResponse, type FileRequest } from "./file-response.js";
 import { fileLinks } from "./file-links.js";
 import type { ArtifactsCapability, HttpCapability, SecretsCapability, StrutCapabilities } from "./capabilities.js";
 import { PAYMENTS_FILE } from "./payments/settings.js";
@@ -1692,6 +1693,7 @@ export async function createStrut<TServices = unknown>(
     sealed: isSealedWorkflow,
     // Called only once the server is up: `appVersionOf` is defined below.
     appVersion: async (name, version) => appVersionOf(name, version),
+    ...(conceptSources ? { conceptSources } : {}),
   });
   // Proposals (plans/proposals.md): the bag's capability — its `decide` is
   // attached with the decide route below, where its deps are. On a graph
@@ -5262,6 +5264,8 @@ export async function createStrut<TServices = unknown>(
 
   const badToken = (c: Context) =>
     carriesBadFileToken(c) ? c.json({ error: "unauthorized: that file token does not open this path" }, 401) : undefined;
+  /** What of a file read `fileResponse` answers by. */
+  const fileRequest = (c: Context): FileRequest => ({ method: c.req.method, range: c.req.header("range"), ifRange: c.req.header("if-range") });
 
   app.get("/artifacts/:runId", async (c) => {
     if (!artifacts) return c.json({ error: "artifacts capability not available" }, 501);
@@ -5283,12 +5287,14 @@ export async function createStrut<TServices = unknown>(
     const runId = c.req.param("runId");
     const relPath = c.req.param("path");
     try {
+      const headers = artifactHeaders(relPath, carriesFileToken(c));
+      // On this disk: streamed, whatever its size (src/file-response.ts).
+      // Anything else is `read`'s to answer: it knows a file that left for
+      // the bucket, and says what a path that names no file is.
+      const sent = artifacts.path && (await fileResponse(fileRequest(c), await artifacts.path(runId, relPath), headers).catch(() => undefined));
+      if (sent) return sent;
       const bytes = await artifacts.read(runId, relPath);
-      return c.body(
-        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
-        200,
-        artifactHeaders(relPath, carriesFileToken(c)),
-      );
+      return c.body(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer, 200, headers);
     } catch (err: any) {
       // A directory is not a file: the listing above is what names what is
       // in it, and the job route answers the same way.
@@ -8936,12 +8942,8 @@ export async function createStrut<TServices = unknown>(
     try {
       // Its files may be in the archive bucket: brought back first.
       await openJobFiles(at.root);
-      const bytes = new Uint8Array(await readFile(jobFilePath(at.root, relPath)));
-      return c.body(
-        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
-        200,
-        artifactHeaders(relPath, carriesFileToken(c)),
-      );
+      // Streamed, whatever its size (src/file-response.ts).
+      return await fileResponse(fileRequest(c), jobFilePath(at.root, relPath), artifactHeaders(relPath, carriesFileToken(c)));
     } catch (err: any) {
       if (err?.code === "ENOENT" || err?.code === "EISDIR") {
         return c.json({ error: `no file "${relPath}" in job "${at.id}"` }, 404);
@@ -10678,6 +10680,13 @@ export async function createStrut<TServices = unknown>(
       let effort: string | undefined;
       let agent: string | undefined;
       if (conversation) {
+        const rawInput = body.input as Record<string, unknown> | undefined;
+        const inputAgent = typeof rawInput?.["agent"] === "string" ? rawInput["agent"].trim() : "";
+        const existingAgent = inputAgent || (await conversations.record(conversation).catch(() => null))?.agent;
+        const launchModel =
+          extra?.wake || existingAgent
+            ? undefined
+            : await resolveConversationLaunchModel(flow, rawInput ?? {}, body.params, body.paramOverrides?.[flow.name], secretsCap).catch(() => undefined);
         ({ reasoning: effort, agent } = await conversations
           .launched(conversation, {
             runId,
@@ -10685,11 +10694,11 @@ export async function createStrut<TServices = unknown>(
             ...(extra?.actor ? { actor: extra.actor } : {}),
             ...(principal ? { principal } : {}),
             ...(extra?.wake ? { wake: true } : {}),
-            prompt: (body.input as Record<string, unknown> | undefined)?.["prompt"],
+            prompt: rawInput?.["prompt"],
             ...(extra?.opens ? { opens: extra.opens } : {}),
             reasoning: body.params?.["reasoning"],
-            ...(flowCacheTtlMs(flow) ? { cacheTtlMs: flowCacheTtlMs(flow)! } : {}),
-            agent: (body.input as Record<string, unknown> | undefined)?.["agent"],
+            ...(launchModel ? { model: launchModel } : {}),
+            agent: rawInput?.["agent"],
           })
           .catch((err): { reasoning?: string; agent?: string } => {
             console.error(`[conversations] ${conversation}: recording run ${runId} failed:`, err);
@@ -10702,9 +10711,10 @@ export async function createStrut<TServices = unknown>(
         if (of && !outsideConversations(of) && !idProblem(of)) effort = (await conversations.record(of).catch(() => null))?.reasoning;
       }
       // The conversation's EFFORT (`ConversationRecord.reasoning`), chosen by
-      // its first turn (and again once its prompt cache ran out): every run
-      // of it with a `reasoning` knob runs at it, whatever its launch sends —
-      // the lock is the server's, not the page's.
+      // its first turn (and again by a person's turn when no guaranteed timed
+      // prompt cache is warm for this turn's model): every run of it with a
+      // `reasoning` knob runs at it, whatever its launch sends — the lock is
+      // the server's, not the page's.
       const params = effort && flow.params && "reasoning" in flow.params ? { ...body.params, reasoning: effort } : body.params;
       // Its CODING AGENT (`ConversationRecord.agent`), chosen by its first
       // turn: every later turn and wake runs on it, since another agent
@@ -10850,6 +10860,7 @@ export async function createStrut<TServices = unknown>(
     running: (id) => liveSessions.has(id) || !!sessions.holder(id),
     liveState: (workflow, runId) => controllers.get(`${workflow}/${runId}`)?.state,
     artifactRefs: (runId, output, job) => artifactRefs(runId, output, job),
+    ...(conceptSources ? { conceptSources } : {}),
   });
   const orchestratorOpts = opts.orchestrator === false ? undefined : opts.orchestrator;
   const wakeMax = orchestratorOpts?.wakeMax ?? WAKE_MAX;
@@ -14694,4 +14705,45 @@ export function chatEventOf(
     default:
       return null;
   }
+}
+
+/** Resolve the canonical `<provider>/<modelId>` a non-ACP conversation launch
+ *  will run on — matching `agent.ts`'s precedence (step config / merged params,
+ *  then `STRUT_DEFAULT_MODEL`, then `STRUT_LLM_MODEL` / `STRUT_LLM_PROVIDER`) —
+ *  so the server enforces the effort lock against the actual model. */
+async function resolveConversationLaunchModel(
+  flow: Flow,
+  input: Record<string, unknown>,
+  params: Record<string, unknown> | undefined,
+  keyedParams: Record<string, unknown> | undefined,
+  secrets: SecretsCapability | undefined,
+): Promise<string | undefined> {
+  const agentStep =
+    flow.steps.find((s) => s.type === "agent" && s.config?.["session"] !== undefined) ??
+    flow.steps.find((s) => s.type === "agent");
+  if (!agentStep) return undefined;
+  const mergedParams = { ...(flow.params ?? {}), ...(keyedParams ?? {}), ...(params ?? {}) };
+  let cfgModel: string | undefined;
+  if (agentStep.config?.["model"] !== undefined) {
+    if (typeof agentStep.config["model"] !== "string") return undefined;
+    try {
+      const v = resolveTemplate(agentStep.config["model"], { input, params: mergedParams });
+      cfgModel = typeof v === "string" && v.trim() ? v.trim() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  let cfgProvider: string | undefined;
+  if (agentStep.config?.["provider"] !== undefined && typeof agentStep.config["provider"] === "string") {
+    try {
+      const v = resolveTemplate(agentStep.config["provider"], { input, params: mergedParams });
+      cfgProvider = typeof v === "string" && v.trim() ? v.trim() : undefined;
+    } catch {
+      // leave undefined
+    }
+  }
+  const defaultM = cfgModel ? undefined : (await secrets?.get("STRUT_DEFAULT_MODEL"))?.trim() || undefined;
+  const rawModel = cfgModel ?? defaultM ?? (bootEnv()["STRUT_LLM_MODEL"]?.trim() || undefined);
+  const providerHint = defaultM ? undefined : (cfgProvider ?? (bootEnv()["STRUT_LLM_PROVIDER"]?.trim() || undefined));
+  return (await resolveCanonicalModel(rawModel, providerHint, secrets))?.name;
 }

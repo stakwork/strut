@@ -258,7 +258,11 @@ describe("concept files (pure)", () => {
     // tracking, saving past days, scaling") drew 6 to 8 questions, a bakery owner's whole conversation 7 and 8
     // (2026-11-22). The number is how many there often are, never a cap: a plan can be a dozen lines or a thousand,
     // and a large one can have ten real questions. The smaller plan is planned and its cuts named, not each asked.
-    assert.match(plan.docs!, /the few whose answer would\s+change the plan, often three or four\./);
+    // Two or three, and around five requirements (2026-12-17): the cards real jobs wrote were about 600 words, a
+    // wall of text again. The count of requirements is what the card shows before folding the rest (PrdCard's
+    // FOLD), said with its reason.
+    assert.match(plan.docs!, /the few whose answer would\s+change the plan, often two or three\./);
+    assert.match(plan.docs!, /the requirements most important first, around five\s+\(the person sees the first five; the rest fold away\)/);
     assert.doesNotMatch(plan.docs!, /at most|\bmust\b|never more/, "no hard cap on the questions");
     assert.match(plan.docs!, /Every other\s+choice is yours, how it is built above all, even when the request\s+raises it/);
     assert.match(plan.docs!, /First look for a smaller plan[^]*plan that one, and say what it leaves out/);
@@ -273,11 +277,13 @@ describe("concept files (pure)", () => {
     // plans/requirements-card.md, which a job cannot open, 16 plan jobs of 16 wrote a card Jamie could
     // not draw (`suggestion`, options as strings, `values`, no `v`; 2026-12-17), and 16 of 16 could with
     // it. It is about none of the page's cases: a bakery example had the bakery case copy its decision.
-    // The page is read whole.
+    // The page is read whole. parsePrd reads whatever a job makes of the shape, so "it reads" says
+    // nothing of the example: it comes back exactly as written, every field the card's own.
     const card = plan.docs!.match(/```json\n([^]*?)\n```/)?.[1];
     assert.ok(card, "the card's example");
     const read = parsePrd(card!);
     assert.ok(read.ok, read.ok ? "" : read.problems.join("; "));
+    assert.deepEqual(read.prd, JSON.parse(card!));
     assert.ok(plan.docs!.length < 6000, `Plan is read whole as a job's kind: ${plan.docs!.length}`);
     // The items block's example is the same plan as the card's, about none of the cases: a cake plan
     // there had the bakery case title its plans "Custom cake orders" (2026-12-17). It reads as a plan.

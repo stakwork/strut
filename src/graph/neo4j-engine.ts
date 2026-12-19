@@ -19,7 +19,7 @@
  */
 import type { ManagedTransaction } from "neo4j-driver";
 import { Bolt, int, txRows } from "./bolt.js";
-import { DELETE_NODE_TAIL, EDGE_LIVE, NODE_LIVE, nowMs } from "./deletion.js";
+import { DELETE_NODE_TAIL, EDGE_IN_SAME_NAMESPACE, EDGE_LIVE, NODE_LIVE, SCHEMA_LIVE, SOFT_DELETE_SET, nowMs } from "./deletion.js";
 import type {
   Dialect,
   EdgeEndpoint,
@@ -552,7 +552,7 @@ class Neo4jSchemas implements SchemaSource {
   constructor(private readonly bolt: Bolt) {}
 
   async schemaRow(type: string, opts: { live?: boolean } = {}, tx?: GraphTx): Promise<SchemaRow | null> {
-    const liveClause = opts.live ? `AND (n.is_deleted IS NULL OR n.is_deleted = false) AND n.type <> "*"` : "";
+    const liveClause = opts.live ? `AND ${SCHEMA_LIVE("n")} AND n.type <> "*"` : "";
     const rows = await on(
       this.bolt,
       tx,
@@ -641,6 +641,87 @@ class Neo4jSchemas implements SchemaSource {
 
   async deleteSchema(type: string, tx?: GraphTx): Promise<void> {
     await on(this.bolt, tx, `MATCH (s:Schema {type: $t}) DETACH DELETE s`, { t: type });
+  }
+
+  async childSchemas(type: string, tx?: GraphTx): Promise<string[]> {
+    const rows = await on(
+      this.bolt,
+      tx,
+      `MATCH (child:Schema)-[:CHILD_OF]->(parent:Schema {type: $t})
+       WHERE ${SCHEMA_LIVE("child")} AND child.type <> "*"
+       RETURN DISTINCT child.type AS type ORDER BY type`,
+      { t: type },
+    );
+    return rows.map((r) => String(r["type"])).filter(Boolean);
+  }
+
+  async schemaStats(type: string, tx?: GraphTx): Promise<{ live_nodes: number; deleted_nodes: number; edges: number }> {
+    const rows = await on(
+      this.bolt,
+      tx,
+      `MATCH (n:${q(type)}) WHERE NOT n:Schema
+       WITH n, (${NODE_LIVE("n")}) AS live
+       OPTIONAL MATCH (n)-[r]-()
+       RETURN count(DISTINCT CASE WHEN live THEN n END) AS live_nodes,
+              count(DISTINCT CASE WHEN NOT live THEN n END) AS deleted_nodes,
+              count(DISTINCT r) AS edges`,
+    );
+    const r = rows[0];
+    return {
+      live_nodes: Number(r?.["live_nodes"] ?? 0),
+      deleted_nodes: Number(r?.["deleted_nodes"] ?? 0),
+      edges: Number(r?.["edges"] ?? 0),
+    };
+  }
+
+  async softDeleteSchema(type: string, now: number, tx?: GraphTx): Promise<{ ref_id: string | null; deleted_at: number; deleted_nodes: number; deleted_edges: number }> {
+    const sRows = await on(
+      this.bolt,
+      tx,
+      `MATCH (s:Schema {type: $t})
+       ${SOFT_DELETE_SET("s")}
+       RETURN s.ref_id AS ref_id, s.deleted_at AS deleted_at`,
+      { t: type, now_ms: now },
+    );
+    const ref_id = typeof sRows[0]?.["ref_id"] === "string" ? (sRows[0]["ref_id"] as string) : null;
+    const deleted_at = Number(sRows[0]?.["deleted_at"] ?? now);
+    const nRows = await on(
+      this.bolt,
+      tx,
+      `MATCH (n:${q(type)})
+       WHERE NOT n:Schema AND ${NODE_LIVE("n")}
+       ${SOFT_DELETE_SET("n")}
+       WITH n
+       OPTIONAL MATCH (n)-[r]-(m) WHERE ${EDGE_IN_SAME_NAMESPACE("n", "m")}
+       DELETE r
+       RETURN count(DISTINCT n) AS deleted_nodes, count(DISTINCT r) AS deleted_edges`,
+      { now_ms: now },
+    );
+    return {
+      ref_id,
+      deleted_at,
+      deleted_nodes: Number(nRows[0]?.["deleted_nodes"] ?? 0),
+      deleted_edges: Number(nRows[0]?.["deleted_edges"] ?? 0),
+    };
+  }
+
+  async purgeSchema(type: string, tx?: GraphTx): Promise<{ ref_id: string | null; deleted_nodes: number; deleted_edges: number }> {
+    const sRows = await on(this.bolt, tx, `MATCH (s:Schema {type: $t}) RETURN s.ref_id AS ref_id`, { t: type });
+    const ref_id = typeof sRows[0]?.["ref_id"] === "string" ? (sRows[0]["ref_id"] as string) : null;
+    const countRows = await on(
+      this.bolt,
+      tx,
+      `MATCH (n:${q(type)}) WHERE NOT n:Schema
+       OPTIONAL MATCH (n)-[r]-()
+       RETURN count(DISTINCT n) AS deleted_nodes, count(DISTINCT r) AS deleted_edges`,
+    );
+    const deleted_nodes = Number(countRows[0]?.["deleted_nodes"] ?? 0);
+    const deleted_edges = Number(countRows[0]?.["deleted_edges"] ?? 0);
+    if (deleted_nodes > 0) {
+      await on(this.bolt, tx, `MATCH (n:${q(type)}) WHERE NOT n:Schema DETACH DELETE n`);
+    }
+    await on(this.bolt, tx, `MATCH (s:Schema {type: $t}) DETACH DELETE s`, { t: type });
+    return { ref_id, deleted_nodes, deleted_edges };
   }
 
   async ensureChildOf(child: string, parent: string, ref_id: string, tx?: GraphTx): Promise<boolean | null> {
