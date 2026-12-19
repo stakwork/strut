@@ -402,7 +402,7 @@ function NodeDetail({
           <p className="flex items-center gap-1.5 break-words text-sm font-semibold">
             <span className="min-w-0">{node.name}</span>
             {node.node_type === "Concept" && (
-              <SeededConceptIcon seeded={node.seeded ?? body?.seeded} repository={node.seededRepo ?? body?.seededRepo} size={12} />
+              <SeededConceptIcon seeded={node.seeded} repository={node.seededRepo} size={12} />
             )}
           </p>
           <p className="text-muted-foreground">{node.node_type}</p>

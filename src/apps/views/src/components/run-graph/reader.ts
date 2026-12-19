@@ -210,12 +210,13 @@ export class RunGraphReader {
       namespace: null,
       found: false,
       ...(ref.peer ? { peer: ref.peer } : {}),
+      ...seededOf(ref),
     };
   }
 
   private fromGraph(n: GraphNode): RunGraphNode {
     const ns = n.properties["namespace"];
-    return { ref_id: n.ref_id, node_type: n.node_type, name: (n.name || n.ref_id.slice(0, 8)).slice(0, 160), namespace: typeof ns === "string" ? ns : null, found: true };
+    return { ref_id: n.ref_id, node_type: n.node_type, name: (n.name || n.ref_id.slice(0, 8)).slice(0, 160), namespace: typeof ns === "string" ? ns : null, found: true, ...seededOf(n) };
   }
 
   /** The trace as read so far. An ancestor a call later touched is not an ancestor. */
@@ -237,4 +238,9 @@ export class RunGraphReader {
       ...(this.peers.size ? { peers: [...this.peers.values()] } : {}),
     };
   }
+}
+
+/** A seeded Concept's marker, as the run log or the graph gave it. */
+function seededOf(n: { seeded?: boolean; seededRepo?: string }): Pick<RunGraphNode, "seeded" | "seededRepo"> {
+  return { ...(n.seeded ? { seeded: true as const } : {}), ...(n.seededRepo ? { seededRepo: n.seededRepo } : {}) };
 }
