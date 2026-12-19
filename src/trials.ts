@@ -928,13 +928,19 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const nOf = async (n: number, budgetJob?: string): Promise<number | null> =>
     Number.isInteger(n) && n >= 1 && (n <= TRIAL_N_MAX || (n <= BUDGETED_MAX && (await budgeted(budgetJob)))) ? n : null;
 
-  /** The cases of a claim one call runs: its first `CASES_MAX`, or
-   *  `BUDGETED_MAX` on a job with budget left. A claim a budgeted job gave
-   *  more cases keeps them, and a call with no budget runs the first 20. */
+  /** The cases of a claim one call runs: its NEWEST `CASES_MAX`, or
+   *  `BUDGETED_MAX` on a job with budget left — the work the page guides
+   *  now, a job kept last week included. A claim a budgeted job gave more
+   *  cases keeps them, and a call with no budget runs the newest 20. */
   const casesRun = async (budgetJob?: string) => {
     const cap = (await budgeted(budgetJob)) ? BUDGETED_MAX : CASES_MAX;
-    return async (claim: string) => (await casesOf(claim)).slice(0, cap);
+    return async (claim: string) => (await casesOf(claim)).slice(-cap);
   };
+  /** How many cases a claim keeps when one is added to it: `CASES_MAX`, or
+   *  `BUDGETED_MAX` on a call with budget or for a claim a budgeted job
+   *  already gave more. Past it the oldest go (`setCases` adding,
+   *  `keepJob`), so a claim keeps its newest. */
+  const keptMax = (count: number, budget: boolean) => (budget || count > CASES_MAX ? BUDGETED_MAX : CASES_MAX);
 
   /** Who started each batch: whose run each sample is. Never on what a page is shown. */
   const actors = new Map<string, string>();
@@ -1214,18 +1220,21 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       if (problem) return { error: problem };
       const opts = sealedCaller(caller) ? { includeSealed: true } : {};
       const pages: Array<{ concept: string; checks: number }> = [];
-      // On a check: one a claim keeps at most CASES_MAX of, and has room for.
-      const keepOn = async (claim: string): Promise<boolean> => {
+      // On a check, which keeps its newest cases: one already there stays
+      // where it is; a new one goes in, and the oldest past the cap go out
+      // (this claim's edge alone: the case, its other claims and every
+      // verdict on it stay).
+      const keepOn = async (claim: string): Promise<void> => {
         const linked = await linkedTo(claim);
-        if (linked.some((t) => t.id === caseIdOf(made))) return true;
-        if (linked.length >= CASES_MAX) return false;
+        if (linked.some((t) => t.id === caseIdOf(made))) return;
+        const over = linked.length + 1 - keptMax(linked.length, false);
+        for (const t of linked.slice(0, Math.max(0, over))) await graph.edges.delete({ ref_id: t.edge_ref_id, edge: CLAIM_EDGES.TESTS });
         await link(claim, [made]);
-        return true;
       };
       for (const concept of [...new Set(concepts)]) {
-        let on = 0;
-        for (const c of await claimsOn(concept, opts)) if (await keepOn(c.id)) on++;
-        pages.push({ concept, checks: on });
+        const on = await claimsOn(concept, opts);
+        for (const c of on) await keepOn(c.id);
+        pages.push({ concept, checks: on.length });
       }
       if (!rule) return { ok: true, case: caseIdOf(made), pages };
       // What the person said it should have done: a check of its own, this job its first case.
@@ -1252,6 +1261,11 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const parsed = caseSchema.array().safeParse([...base, ...jobCases]);
       if (!parsed.success) return { error: "cases is a list of { workflow, input, params?, cut? }" };
       const kept = parsed.data.filter((c, i, all) => all.findIndex((x) => caseIdOf(x) === caseIdOf(c)) === i);
+      // Adding (no `cases`): the claim keeps its newest, the oldest past the cap let go.
+      if (cases === undefined) {
+        const max = keptMax(base.length, await budgeted(budgetJob));
+        if (kept.length > max) kept.splice(0, kept.length - max);
+      }
       const problem = await validCases(kept, budgetJob);
       if (problem) return { error: problem };
       // Taken away: this claim's edge alone. The case, its other claims and every verdict on it stay.

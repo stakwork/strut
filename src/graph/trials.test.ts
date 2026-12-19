@@ -629,6 +629,22 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.deepEqual(of((await trials.checks("Tone"))!, ruled.rule!).cases.map((c) => c.id), [kept.case]);
     assert.deepEqual(ruled.pages, [{ concept: "Tone", checks: 3 }]);
     assert.match((await trials.keepJob({ job: "nope", concepts: ["Tone"] }, asAdmin("ann")) as { error: string }).error, /no job "nope"/);
+
+    // A full rule keeps its newest 20: the job kept now goes in, the oldest goes out.
+    const twenty = Array.from({ length: 20 }, (_, i) => ({ workflow: "job", input: { prompt: `Older request ${i}.` } }));
+    const full = ok(await trials.setCases({ claim: brief.id, cases: twenty })).cases;
+    await jobs.recordRun!("bo-job", { workflow: "job", runId: "r-bo", actor: "bo" });
+    await store.append("job", "r-bo", { type: "run.start", runId: "r-bo", workflow: "job", ts: new Date().toISOString(), input: { prompt: "Write the goodbye email." } } as never);
+    const newer = ok(await trials.keepJob({ job: "bo-job", concepts: ["Tone"] }, asAdmin("bo")));
+    const now = of((await trials.checks("Tone"))!, brief.id).cases.map((c) => c.id);
+    assert.equal(now.length, 20);
+    assert.ok(!now.includes(full[0]!.id), "the oldest let go");
+    assert.deepEqual([now[0], now.at(-1)], [full[1]!.id, newer.case], "the rest kept in order, the newest last");
+
+    // Adding past jobs to a full rule does the same. (A case is as old as when
+    // it was first written: this one, written above, is listed among the first.)
+    const added = ok(await trials.setCases({ claim: brief.id, fromJobs: ["ann-job"] })).cases.map((c) => c.id);
+    assert.deepEqual([added.length, added.includes(full[1]!.id), added.includes(kept.case)], [20, false, true]);
   });
 
   it("a trial a job asked for spends that job's budget: each sample's cost and its judging are on the job's ledger after the samples' own jobs are gone, and a spent budget runs no more", async () => {

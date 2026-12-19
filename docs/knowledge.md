@@ -479,7 +479,13 @@ index. A change in this area updates this file, not AGENTS.md.
   with two edges, and writing it again writes nothing. A claim lists its
   cases first written first (`reader.testCasesFor`), at most 20
   (`CASES_MAX`; `BUDGETED_MAX`, 100, for a `budgetJob` with budget left, as
-  `TRIAL_N_MAX` is raised: a budget raises the caps, never removes them), replaced
+  `TRIAL_N_MAX` is raised: a budget raises the caps, never removes them), and
+  KEEPS ITS NEWEST (2026-12-19): a trial or test runs a claim's newest
+  `CASES_MAX` (`casesRun`), and a case added to a full claim — a job kept
+  as a test, `setCases` with `fromJobs` and no `cases` — lets the oldest go
+  (`keptMax`; a case is as old as when it was first written), so the work a
+  page guides now is what it is tested on; it was the oldest 20, and a job
+  kept once a rule was full never ran. Replaced
   whole by `setCases`: one taken away loses this claim's edge alone, and
   the node, its other claims and every verdict on it stay. A reworded
   claim's successor gains a `TESTS` edge from each of its cases, as from
@@ -517,7 +523,7 @@ index. A change in this area updates this file, not AGENTS.md.
   A PAST JOB IS A CASE too (src/job-case.ts `caseFromJob`; `setCases({
   fromJobs })`, knowledge/cases `fromJobs`; or KEPT AS A TEST,
   knowledge/keep-job { job, concepts, rule? } → `trials.keepJob`: the case on
-  every check of the pages the job used, at most `CASES_MAX` a check, kept
+  every check of the pages the job used, the oldest going past the cap, kept
   again adding nothing, and with `rule` a new check on that page with the
   job as its first case; it runs nothing, so `requireKeeper` lets the job's
   own person keep it from strut's own page (Jamie: the opened job's "Keep as
