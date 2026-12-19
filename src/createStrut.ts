@@ -226,6 +226,7 @@ import { readLexicon } from "./steps/lib/dictation/_shared.js";
 import { createAudioUpgradeHandler } from "./audio/ws.js";
 import { driveLookStream, LOOK_STREAM_PATH, type LookTarget } from "./browser/look-stream.js";
 import { roomsFor } from "./rooms.js";
+import { createInbox, envelopeOf, INBOX_DEFAULT_LIMIT, INBOX_IN_MEMORY, INBOX_READ_MAX, inboxPath, type Inbox } from "./inbox.js";
 import { createChannels, type ChannelApp, type ChannelConnection, type Channels, type ChannelTransport } from "./channels.js";
 import { pipeChannelToPeer } from "./channels-peer.js";
 import { WebSocketServer, type WebSocket as WsSocket } from "ws";
@@ -1076,6 +1077,12 @@ export interface Strut<TServices = unknown> {
    *  `close()`. */
   people: People;
 
+  /** INBOX (src/inbox.ts): durable per-actor message store (`<dataDir>/inbox.db`,
+   *  or memory where the run store is) with persistent monotonic sequence
+   *  cursors (`GET /inbox`, `GET /inbox/changes`), `dedupeKey` upsert, and
+   *  `GET /rooms` push. Closed by `close()`. */
+  inbox: Inbox;
+
   /** The package indexes this strut FOLLOWS (src/packages/indexes.ts): a
    *  bare name resolves through their cards; `search` reads them and the
    *  peers' installed packages — what `/packages/indexes` and
@@ -1693,6 +1700,7 @@ export async function createStrut<TServices = unknown>(
     sealed: isSealedWorkflow,
     // Called only once the server is up: `appVersionOf` is defined below.
     appVersion: async (name, version) => appVersionOf(name, version),
+    ...(conceptSources ? { conceptSources } : {}),
   });
   // Proposals (plans/proposals.md): the bag's capability — its `decide` is
   // attached with the decide route below, where its deps are. On a graph
@@ -1713,6 +1721,26 @@ export async function createStrut<TServices = unknown>(
     proposalChanges.push(p);
     projectProposal?.(p);
     proposalDecided?.(p);
+    if (p.by.actor) {
+      const severity = p.status === "pending" || p.status === "failed" ? "high" : "normal";
+      void inbox
+        .deliver({
+          to: p.by.actor,
+          dedupeKey: `proposal:${p.id}`,
+          kind: "proposal",
+          severity,
+          title: p.title,
+          ...(p.summary ? { summary: p.summary } : {}),
+          pointer: {
+            proposalId: p.id,
+            jobId: p.by.job ?? null,
+            session: p.by.conversation ?? p.by.session ?? null,
+            about: null,
+            status: p.status,
+          },
+        })
+        .catch((err) => console.error(`[inbox] proposal ${p.id} delivery failed:`, err));
+    }
   };
   const ownProposals: ProposalsCapability = proposalsCapability(dataDir, {
     changed: proposalChanged,
@@ -1740,6 +1768,15 @@ export async function createStrut<TServices = unknown>(
         const self = await people.hostOf(host);
         if (self) await postCallback(self.hook, { event: "places" }, { tag: `[places] ${host} nudge` });
       })().catch((err) => console.error(`[places] ${host} was not nudged:`, err)),
+  });
+  // INBOX (src/inbox.ts): durable per-actor message store with persistent
+  // sequence cursor and GET /rooms push. Opened lazily on first write; memory
+  // where the run store is.
+  const inbox = createInbox(store instanceof MemoryRunStore ? INBOX_IN_MEMORY : inboxPath(dataDir), {
+    origin: () => bootEnv()["STRUT_PUBLIC_URL"],
+    onDeliver: (msg) => {
+      roomsFor(dataDir).deliver(msg.actor, { event: "inbox.message", message: envelopeOf(msg) });
+    },
   });
   // PAIRED DEVICES (src/devices.ts): a robot pairs with one app by a code it
   // shows, which an admin types into the app; the pairing is a linked
@@ -2010,6 +2047,7 @@ export async function createStrut<TServices = unknown>(
     // Only when strut owns the store.
     ...(secretsInjected ? {} : { secretBlanks: secretBlanks(secretStore, bootEnv, actorSecrets) }),
     sessions,
+    inbox,
     // The job record's writer (standardServices gives a bare one) plus the
     // INDEX that reads it back (plans/job-index.md): the run store for
     // each run's status, the session store for the job's threads, the
@@ -9853,6 +9891,53 @@ export async function createStrut<TServices = unknown>(
     return c.body(null, 204);
   });
 
+  // ── Inbox (src/inbox.ts) ────────────────────────────────────────────────
+  //
+  // Durable per-actor message store with a persistent sequence cursor across
+  // restarts (`GET /inbox`, `GET /inbox/changes`), scoped to the request's
+  // actor just like `GET /rooms` (`full` or `peer:person`, never a plain `peer`
+  // key whose actor is an unverified header).
+
+  const inboxActorFor = async (c: Context): Promise<{ actor: string } | { error: string }> => {
+    if ((await scopeOf(c)) === "peer") {
+      return { error: "an inbox is a person's — a strut server's credential names its actor by header; use a person's credential" };
+    }
+    const actor = await resolveActor(c);
+    return actor ? { actor } : { error: "this request names no actor, and an inbox is a person's" };
+  };
+
+  app.get("/inbox/changes", async (c) => {
+    const who = await inboxActorFor(c);
+    if ("error" in who) return c.json({ error: `forbidden: ${who.error}` }, 403);
+    const wait = Number(c.req.query("wait"));
+    const limit = Number(c.req.query("limit"));
+    const kind = c.req.query("kind")?.trim() || undefined;
+    return c.json(
+      await inbox.changes(who.actor, {
+        cursor: c.req.query("cursor") ?? c.req.query("since"),
+        ...(wait > 0 ? { wait } : {}),
+        ...(limit > 0 ? { limit: Math.min(Math.floor(limit), INBOX_READ_MAX) } : {}),
+        ...(kind ? { kind } : {}),
+        signal: c.req.raw.signal,
+      }),
+    );
+  });
+
+  app.get("/inbox", async (c) => {
+    const who = await inboxActorFor(c);
+    if ("error" in who) return c.json({ error: `forbidden: ${who.error}` }, 403);
+    const limit = Number(c.req.query("limit"));
+    const before = Number(c.req.query("before"));
+    const kind = c.req.query("kind")?.trim() || undefined;
+    return c.json(
+      await inbox.list(who.actor, {
+        limit: limit > 0 ? Math.min(Math.floor(limit), INBOX_READ_MAX) : INBOX_DEFAULT_LIMIT,
+        ...(Number.isInteger(before) && before > 0 ? { beforeSeq: before } : {}),
+        ...(kind ? { kind } : {}),
+      }),
+    );
+  });
+
   // ── Channels (src/channels.ts; plans/app-channels.md) ───────────────────
   //
   // A HOST holds one socket per open app page and relays it to the page
@@ -10859,6 +10944,7 @@ export async function createStrut<TServices = unknown>(
     running: (id) => liveSessions.has(id) || !!sessions.holder(id),
     liveState: (workflow, runId) => controllers.get(`${workflow}/${runId}`)?.state,
     artifactRefs: (runId, output, job) => artifactRefs(runId, output, job),
+    ...(conceptSources ? { conceptSources } : {}),
   });
   const orchestratorOpts = opts.orchestrator === false ? undefined : opts.orchestrator;
   const wakeMax = orchestratorOpts?.wakeMax ?? WAKE_MAX;
@@ -14279,6 +14365,8 @@ export async function createStrut<TServices = unknown>(
     ledgerOpen = undefined;
     // And the people store's.
     await people.close();
+    // And the inbox store's (wakes waiting long-pollers and checkpoints WAL).
+    await inbox.close();
     // And the apps' own databases.
     appDb.close();
     // A room's sockets close with the server; their rooms queue what follows.
@@ -14573,6 +14661,7 @@ export async function createStrut<TServices = unknown>(
     ledger,
     payouts: { of: (actor, address) => payouts.of(actor, address) },
     people,
+    inbox,
     claims,
     verifier,
     listen,

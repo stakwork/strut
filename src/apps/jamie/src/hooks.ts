@@ -322,7 +322,7 @@ export function useConcepts(query: string | null) {
     staleTime: 30_000,
     retry: false,
     queryFn: async () => {
-      const r = await client.run<{ nodes: Array<{ ref_id: string; name?: string; properties: Record<string, unknown> }> }>("graph/find", {
+      const r = await client.run<{ nodes: Array<{ ref_id: string; name?: string; properties: Record<string, unknown>; seeded?: boolean; seededRepo?: string }> }>("graph/find", {
         node_type: "Concept",
         ...(query ? { where: { name: { contains: query } } } : {}),
         orderBy: "name",
@@ -330,7 +330,13 @@ export function useConcepts(query: string | null) {
       });
       return r.nodes
         .filter((n) => !!n.name)
-        .map((n) => ({ ref_id: n.ref_id, name: n.name!, ...(typeof n.properties["description"] === "string" ? { description: n.properties["description"] } : {}) }));
+        .map((n) => ({
+          ref_id: n.ref_id,
+          name: n.name!,
+          ...(typeof n.properties["description"] === "string" ? { description: n.properties["description"] } : {}),
+          ...(n.seeded ? { seeded: true } : {}),
+          ...(n.seededRepo ? { seededRepo: n.seededRepo } : {}),
+        }));
     },
   });
 }

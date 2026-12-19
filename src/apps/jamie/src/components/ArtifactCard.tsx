@@ -5,13 +5,13 @@
 // pages/docs/videos hand off to the host side viewer. With `preview` (triage
 // panel), served files also preview inline and every addressable artifact
 // carries direct Open full & New tab links alongside Share and Download.
-import { useRef, useState, type ComponentType } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AppWindow, Check, ChevronDown, ChevronRight, Download, ExternalLink, FileCode, FileText, Film, FlaskConical, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Share2, Table2, TriangleAlert, Video } from "lucide-react";
 import { artifactKind, useHost, useStrutClient, useUiBase } from "@strut/kit";
-import { ArtifactView, ConceptNodeIcon, DocumentView, SheetView, WalkthroughPlayer } from "strut/views";
+import { ArtifactView, ConceptNodeIcon, DocumentView, SheetView, WalkthroughPlayer, type ImageNavigation } from "strut/views";
 import { cn } from "@/lib/utils";
-import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord, downloadableFile, placeArtifact, servedFile, type ArtifactPlace, type FileRun } from "../lib/artifacts";
+import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord, downloadableFile, placeArtifact, servedFile, type ArtifactPlace, type FileRun, type GalleryLinkItem } from "../lib/artifacts";
 import type { ArtifactRef, JobView } from "../lib/types";
 import { CaptchaCard } from "./CaptchaCard";
 import { RequirementsCard } from "./RequirementsCard";
@@ -46,9 +46,17 @@ export function useJobRun(job: string | undefined, url?: string) {
   });
 }
 
+export interface ArtifactGallery extends ImageNavigation {
+  /** Served paths + titles for the group, carried when opening beside the chat. */
+  links?: readonly GalleryLinkItem[];
+}
+
 /** Icon button that copies an artifact's standalone URL and briefly shows a check. */
 export function ShareArtifactButton({ url, title, className, iconClassName = "size-3.5" }: { url: string; title: string; className?: string; iconClassName?: string }) {
   const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    setCopied(false);
+  }, [url]);
   const copy = () => {
     void copyText(url).then((ok) => {
       if (!ok) return;
@@ -83,6 +91,7 @@ export function ArtifactCard({
   defaultOpen = false,
   bare = false,
   preview = false,
+  gallery,
 }: {
   artifact: ArtifactRef;
   runs?: TurnRuns;
@@ -91,6 +100,7 @@ export function ArtifactCard({
   defaultOpen?: boolean;
   bare?: boolean;
   preview?: boolean;
+  gallery?: ArtifactGallery;
 }) {
   const basePlace = placeArtifact(artifact, runs);
   const host = useHost();
@@ -126,6 +136,9 @@ export function ArtifactCard({
       : basePlace;
   // A test is its numbers: open from the start, as a captcha is.
   const [open, setOpen] = useState(defaultOpen || preview || place.show === "captcha" || place.show === "test");
+  useEffect(() => {
+    if (defaultOpen) setOpen(true);
+  }, [artifact.id, artifact.url, defaultOpen]);
   const box = useRef<HTMLDivElement>(null);
   const pr = prOf(artifact);
   if (pr) return <PullRequestCard pr={pr} title={artifact.title} {...(job ?? artifact.job ? { job: job ?? artifact.job } : {})} {...(conversation ? { conversation } : {})} />;
@@ -141,7 +154,7 @@ export function ArtifactCard({
     basePlace.show === "link" && !basePlace.external
       ? basePlace.href
       : served
-        ? artifactLink(served, artifact.title)
+        ? artifactLink(served, artifact.title, gallery?.links)
         : undefined;
   const tabHref =
     basePlace.show === "link" && basePlace.external
@@ -152,7 +165,7 @@ export function ArtifactCard({
           ? `${besideHref}${besideHref.includes("?") ? "&" : "?"}open=tab`
           : undefined;
   const hasActions = !!(shareUrl || downloadPath || (preview && tabHref));
-  const beside = !bare && !preview && inline && served ? artifactLink(served, artifact.title) : undefined;
+  const beside = !bare && !preview && inline && served ? artifactLink(served, artifact.title, gallery?.links) : undefined;
   const isScrollableDoc =
     preview &&
     (place.show === "content" ||
@@ -164,6 +177,7 @@ export function ArtifactCard({
         place={place}
         url={artifact.url}
         title={artifact.title}
+        navigation={gallery}
         compactWalkthrough={preview}
         bounded={preview && !isScrollableDoc}
         {...(job ?? artifact.job ? { job: job ?? artifact.job } : {})}
@@ -352,6 +366,7 @@ function Inline({
   place,
   url,
   title,
+  navigation,
   compactWalkthrough = false,
   bounded = false,
   job,
@@ -360,6 +375,7 @@ function Inline({
   place: ArtifactPlace;
   url?: string;
   title?: string;
+  navigation?: ImageNavigation;
   compactWalkthrough?: boolean;
   bounded?: boolean;
   job?: string;
@@ -376,5 +392,5 @@ function Inline({
   if (!run) return found.isPending ? <p className="text-xs text-muted-foreground">Reading…</p> : <Notice>This file's job is not on file here.</Notice>;
   if (place.kind === "table") return <SheetView workflow={run.workflow} runId={run.runId} path={place.path} maxHeight={bounded ? "44vh" : "60vh"} />;
   if (place.kind === "walkthrough" && compactWalkthrough) return <WalkthroughPlayer workflow={run.workflow} runId={run.runId} path={place.path} mode="compact" />;
-  return <ArtifactView workflow={run.workflow} runId={run.runId} path={place.path} title={title} className={bounded ? undefined : "max-h-[70vh] overflow-auto"} />;
+  return <ArtifactView workflow={run.workflow} runId={run.runId} path={place.path} title={title} navigation={navigation} className={bounded ? undefined : "max-h-[70vh] overflow-auto"} />;
 }

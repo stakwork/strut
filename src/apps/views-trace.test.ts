@@ -135,6 +135,19 @@ describe("strut/views — AgentTrace hover tooltips", () => {
     assert.match(cTip, /Injected into prompt · 24 listed/);
     assert.doesNotMatch(cTip, /\{"/);
 
+    const seededTip = conceptTooltip({
+      name: "Job",
+      seeded: true,
+      seededRepo: "github.com/stakwork/strut",
+    });
+    assert.match(seededTip, /Seeded Concept \(from git: github\.com\/stakwork\/strut\) — stored and edited in GitHub\./);
+
+    const seededNoRepoTip = conceptTooltip({
+      name: "Job",
+      seeded: true,
+    });
+    assert.match(seededNoRepoTip, /Seeded Concept \(from git\) — stored and edited in GitHub\./);
+
     const hTip = harnessStepTooltip({
       stepType: "context/concept",
       status: "success",

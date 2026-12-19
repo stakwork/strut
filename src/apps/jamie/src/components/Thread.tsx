@@ -33,7 +33,7 @@ import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, rela
 import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree } from "../lib/trace";
 import type { ConversationListItem, ConversationTurn, WakeMark } from "../lib/types";
 import { useAgents, useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useModels, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
-import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
+import { ArtifactCard, type ArtifactGallery, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
@@ -909,9 +909,9 @@ function Turn({
     const key = threadCardKey(artifact);
     return !key || cards.get(key)?.runId === turn.runId;
   };
-  const card = ({ artifact, job }: Shown, open?: boolean) => {
+  const card = ({ artifact, job }: Shown, open?: boolean, gallery?: ArtifactGallery) => {
     const from = job ?? prJob;
-    return <ArtifactCard key={`${job ?? ""}:${artifact.id}`} artifact={artifact} runs={runs} conversation={conversation} defaultOpen={!!open} {...(from ? { job: from } : {})} />;
+    return <ArtifactCard artifact={artifact} runs={runs} conversation={conversation} defaultOpen={!!open} {...(gallery ? { gallery } : {})} {...(from ? { job: from } : {})} />;
   };
   const userRel = relativeTime(turn.at, now, { timeZone });
   const userExact = formatExactDateTime(turn.at, timeZone);

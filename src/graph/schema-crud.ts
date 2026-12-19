@@ -359,11 +359,18 @@ export async function ensureFindIndexes(bolt: Bolt, schema: Pick<NodeSchema, "ty
   }
 }
 
+export interface CreateNodeSchemaOptions {
+  /** Pre-computed `SEARCH_TEXT_INDEX` presence (avoids a `SHOW INDEXES` round-trip per type during bulk seeding). */
+  hasSearchTextIndex?: boolean;
+  /** Lowercased domain names whose domain-level fulltext and vector indexes were already ensured in this pass. */
+  ensuredDomains?: Set<string>;
+}
+
 /**
  * Create the schema (or add-only extend an existing non-Strut one). The
  * resolver's caches are invalidated so the next write sees the new type.
  */
-export async function createNodeSchema(e: EngineLike, resolver: SchemaResolver, input: NodeSchemaInput): Promise<NodeSchemaResult> {
+export async function createNodeSchema(e: EngineLike, resolver: SchemaResolver, input: NodeSchemaInput, opts?: CreateNodeSchemaOptions): Promise<NodeSchemaResult> {
   const engine = asEngine(e);
   const src = engine.schemaSource;
   // Adopt the live casing of an existing type / parent (jarvis

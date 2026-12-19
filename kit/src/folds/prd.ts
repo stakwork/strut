@@ -257,12 +257,23 @@ export function parsePrd(value: unknown): PrdParse {
   return { ok: true, prd: { v: 1, title: text(v["title"]) || "Requirements", why, requirements, decisions, questions, out, ...(canvas ? { canvas } : {}) } };
 }
 
+/** Next option id for a decision (`a`, `b`, …, `z`, `o27`, …), skipping any already used. */
+export function nextPrdOptionId(options: ReadonlyArray<Pick<PrdOption, "id">>): string {
+  const taken = new Set(options.map((o) => o.id));
+  for (let n = options.length + 1; ; n++) {
+    const id = n <= 26 ? String.fromCharCode(96 + n) : `o${n}`;
+    if (!taken.has(id)) return id;
+  }
+}
+
 /** What the person changed on the card, over what its file holds. */
 export interface PrdPicks {
   /** A requirement's id → kept (true) or dropped (false). */
   keep?: Readonly<Record<string, boolean>>;
   /** Requirements the person added, in their words, in order, each kept or dropped. */
   added?: ReadonlyArray<{ text: string; keep: boolean }>;
+  /** A decision's id → choices the person added to it, in order. */
+  addedOptions?: Readonly<Record<string, ReadonlyArray<PrdOption>>>;
   /** A decision's id → the option picked. */
   chosen?: Readonly<Record<string, string>>;
   /** A question's id → what its box holds. */
@@ -275,7 +286,7 @@ export interface PrdStanding {
   requirements: Array<{ id: string; text: string; keep: boolean }>;
   /** The person's own lines, blank ones left out. */
   added: Array<{ text: string; keep: boolean }>;
-  /** Each decision and its option picked: the person's, else what Go sent, else the suggestion. */
+  /** Each decision (with any person-added choices appended) and its option picked: the person's, else what Go sent, else the suggestion. */
   decisions: Array<{ decision: PrdDecision; option: PrdOption }>;
   /** Each question and what its box holds: the person's, else what Go sent, else the default. */
   questions: Array<{ question: PrdQuestion; value: string }>;
@@ -285,7 +296,16 @@ export function prdStanding(prd: Prd, picks: PrdPicks = {}): PrdStanding {
   return {
     requirements: prd.requirements.map((r) => ({ id: r.id, text: r.text, keep: picks.keep?.[r.id] ?? r.status !== "dropped" })),
     added: (picks.added ?? []).map((a) => ({ text: a.text.trim(), keep: a.keep })).filter((a) => a.text),
-    decisions: prd.decisions.map((decision) => {
+    decisions: prd.decisions.map((base) => {
+      const seen = new Set(base.options.map((o) => o.id));
+      const extra: PrdOption[] = [];
+      for (const o of picks.addedOptions?.[base.id] ?? []) {
+        const trimmed = o.text.trim();
+        if (!trimmed || seen.has(o.id)) continue;
+        seen.add(o.id);
+        extra.push({ ...o, text: trimmed });
+      }
+      const decision = extra.length ? { ...base, options: [...base.options, ...extra] } : base;
       const pick = [picks.chosen?.[decision.id], decision.chosen, decision.suggested].find((o) => o && decision.options.some((x) => x.id === o));
       return { decision, option: decision.options.find((x) => x.id === pick) ?? decision.options[0]! };
     }),

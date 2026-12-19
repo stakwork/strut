@@ -11,6 +11,8 @@
 // parent from a proposal's input + result, mapping it to NodeGraph's props,
 // and summarizing non-PARENT_OF edges.
 
+import type { EditableField } from "./types";
+
 export type AcceptLook = "accept" | "admin" | "unknown";
 
 export function acceptLook(approver: "admin" | undefined, viewer: { admin: boolean } | undefined): AcceptLook {
@@ -262,4 +264,38 @@ export function isUnifiedDiffText(value: string): boolean {
     else if (l.startsWith("-") && !l.startsWith("---")) hasDel = true;
   }
   return hasAdd && hasDel;
+}
+
+/** For Add Concept proposals, return the editable `docs` field so the card can
+ *  show it inline below the Concept tree by default. */
+export function inlineDocsField(
+  target: ConceptProposalTarget | null,
+  editable: EditableField[] | undefined,
+): EditableField | undefined {
+  if (target?.kind !== "add" || !editable?.length) return undefined;
+  return editable.find((f) => f.key === "docs");
+}
+
+/** Build the full edits map when an inline field draft differs from its original
+ *  value (all editable fields are included so required fields pass validation). */
+export function mergeInlineEdits(
+  editable: EditableField[] | undefined,
+  key: string,
+  draft: string | null,
+): Record<string, string> | undefined {
+  if (draft === null || !editable?.length) return undefined;
+  const field = editable.find((f) => f.key === key);
+  if (!field || draft === field.value) return undefined;
+  return Object.fromEntries(editable.map((f) => [f.key, f.key === key ? draft : f.value]));
+}
+
+/** Overlay an inline field draft onto `editable` so opening the full Edit form
+ *  preserves text the user already typed. */
+export function applyDraftToEditable(
+  editable: EditableField[],
+  key: string,
+  draft: string | null,
+): EditableField[] {
+  if (draft === null) return editable;
+  return editable.map((f) => (f.key === key ? { ...f, value: draft } : f));
 }

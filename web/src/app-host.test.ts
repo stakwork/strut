@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, artifactSoloAddress, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen, uiBaseAddress } from "./app-links";
+import { appKey, appMessage, appPageAddress, appToolInput, artifactDownload, artifactSoloAddress, frameableHold, holdAddress, holdNavigation, isPreviewVersion, isWithdrawal, namesApp, pageOpen, panelAppTabAddress, panelTarget, parseAppKey, parseArtifactGallery, peerAppLink, publicAppHop, soloAccount, soloPageAddress, soloTheme, strutLink, tabOpen, uiBaseAddress } from "./app-links";
 import { workerSteps } from "../../kit/src/folds/worker-steps";
 import { appLink } from "../../kit/src/links";
 
@@ -169,6 +169,38 @@ describe("the app host", () => {
     assert.equal(artifactDownload({ artifact: "/secrets", open: "download" }), null, "not a served file");
     assert.equal(artifactDownload({ artifact: "/jobs/j1/files/../../secrets", open: "download" }), null);
     assert.deepEqual(peerAppLink({ artifact: "/jobs/j1/files/clip.mp4", open: "download" }, "acme"), { artifact: "/peers/acme/jobs/j1/files/clip.mp4", open: "download" });
+  });
+
+  it("a gallery param on an artifact link validates served paths, rides into panelTarget, and rewrites for peer apps", () => {
+    const bench = { name: "bench", version: "v3" };
+    const raw = JSON.stringify([
+      { p: "/jobs/j1/files/shots/001.png", t: "Shot 1" },
+      { p: "/secrets", t: "Bad" },
+      { p: "/jobs/j1/files/shots/002.png", t: "Shot 2" },
+    ]);
+    assert.deepEqual(parseArtifactGallery(raw), [
+      { path: "/jobs/j1/files/shots/001.png", title: "Shot 1" },
+      { path: "/jobs/j1/files/shots/002.png", title: "Shot 2" },
+    ]);
+    assert.equal(parseArtifactGallery("not-json"), undefined);
+    assert.equal(parseArtifactGallery(JSON.stringify([{ p: "/jobs/j1/files/shots/001.png" }])), undefined, "needs at least 2 valid entries");
+
+    const q = new URLSearchParams({ artifact: "/jobs/j1/files/shots/001.png", title: "Shot 1", gallery: raw });
+    const params = strutLink(`?${q}`, here)!;
+    assert.deepEqual(panelTarget(params, [bench]), {
+      artifact: "/jobs/j1/files/shots/001.png",
+      title: "Shot 1",
+      gallery: [
+        { path: "/jobs/j1/files/shots/001.png", title: "Shot 1" },
+        { path: "/jobs/j1/files/shots/002.png", title: "Shot 2" },
+      ],
+    });
+
+    const peered = peerAppLink({ artifact: "/jobs/j1/files/shots/001.png", title: "Shot 1", gallery: raw }, "acme")!;
+    assert.deepEqual(parseArtifactGallery(peered["gallery"]), [
+      { path: "/peers/acme/jobs/j1/files/shots/001.png", title: "Shot 1" },
+      { path: "/peers/acme/jobs/j1/files/shots/002.png", title: "Shot 2" },
+    ]);
   });
 
   it("alone with no host to ask, the page goes to that app's page itself", () => {

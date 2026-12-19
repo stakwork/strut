@@ -10,6 +10,7 @@ import type { AccessedNode, TraceRow, TraceTurn } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { fmtTokens, toolLabel } from "../../lib/format";
 import { ConceptNodeIcon } from "../ConceptNodeIcon";
+import { SeededConceptIcon, seededConceptTooltip } from "../SeededConceptIcon";
 
 export const ROW_H = 34;
 export const TOP_PAD = 10;
@@ -233,6 +234,8 @@ export interface RowProps {
   peeking: string | null;
   /** A replay elsewhere is on this row. */
   current?: boolean;
+  /** Optional fallback map of seeded Concept metadata for historical logs. */
+  seededMap?: ReadonlyMap<string, { seeded: true; seededRepo?: string }>;
 }
 
 const isConceptNode = (node: AccessedNode) => node.node_type === "Concept";
@@ -280,7 +283,7 @@ function TextButton({ x, geo, title, text, className, onRead, onClick, children 
   );
 }
 
-function RowContent({ vr, lane, geo, open, onToggle, onRead, onCall, onPeek, peeking }: RowProps & { lane: number }) {
+function RowContent({ vr, lane, geo, open, onToggle, onRead, onCall, onPeek, peeking, seededMap }: RowProps & { lane: number }) {
   const x = geo.laneX[lane]!;
   const laneText = LANE_TEXT[lane];
   if (vr.type === "prompt") {
@@ -365,7 +368,7 @@ function RowContent({ vr, lane, geo, open, onToggle, onRead, onCall, onPeek, pee
       );
     }
     case "node":
-      return <NodeChip row={row} x={x} geo={geo} onPeek={onPeek} onCall={onCall} peeking={peeking} />;
+      return <NodeChip row={row} x={x} geo={geo} onPeek={onPeek} onCall={onCall} peeking={peeking} seededMap={seededMap} />;
   }
 }
 
@@ -379,12 +382,13 @@ function chipPlace(x: number, geo: TraceGeometry): { style: CSSProperties; rail:
 }
 
 /** A node the call named; a click opens it from the graph, the verb opens the call that named it. */
-function NodeChip({ row, x, geo, onPeek, onCall, peeking }: { row: NodeRow; x: number; geo: TraceGeometry; onPeek: RowProps["onPeek"]; onCall: RowProps["onCall"]; peeking: string | null }) {
+function NodeChip({ row, x, geo, onPeek, onCall, peeking, seededMap }: { row: NodeRow; x: number; geo: TraceGeometry; onPeek: RowProps["onPeek"]; onCall: RowProps["onCall"]; peeking: string | null; seededMap?: RowProps["seededMap"] }) {
   const n = row.node;
   const wrote = row.verb !== "read";
   const isConcept = isConceptNode(n);
   const name = n.name || n.ref_id.slice(0, 8);
-  const title = `${name}\n${isConcept ? "Concept Node" : (n.node_type ?? "node")} · ${row.verb} by ${row.tool}${n.peer ? ` · in @${n.peer}'s graph` : ""}`;
+  const sm = isConcept ? (n.seeded ? { seeded: true as const, seededRepo: n.seededRepo } : seededMap?.get(n.ref_id)) : undefined;
+  const title = `${name}\n${isConcept ? "Concept Node" : (n.node_type ?? "node")} · ${row.verb} by ${row.tool}${n.peer ? ` · in @${n.peer}'s graph` : ""}${sm?.seeded ? `\n${seededConceptTooltip(sm.seededRepo)}` : ""}`;
   const place = chipPlace(x, geo);
   return (
     <>
@@ -413,6 +417,7 @@ function NodeChip({ row, x, geo, onPeek, onCall, peeking }: { row: NodeRow; x: n
             </svg>
           )}
           <span className="min-w-0 flex-1 overflow-hidden text-left font-semibold text-ellipsis whitespace-nowrap">{name}</span>
+          {sm?.seeded && <SeededConceptIcon seeded repository={sm.seededRepo} size={11} className="text-current opacity-80" />}
         </button>
         <button type="button" onClick={() => onCall(row.session, row.order)} title={`The call: ${row.tool}`} className="h-full shrink-0 rounded-r-full pr-2.5 pl-1.5 text-[9px] tracking-[0.12em] opacity-85 hover:underline">
           {VERB[row.verb]}

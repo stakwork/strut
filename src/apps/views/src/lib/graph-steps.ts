@@ -53,6 +53,8 @@ export interface GraphHit {
   description?: string;
   edges?: Record<string, number>;
   file?: string;
+  seeded?: boolean;
+  seededRepo?: string;
 }
 
 /** A graph step answers a problem as a string (no graph wired, a bad

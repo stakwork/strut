@@ -227,6 +227,7 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
   //     its name, or one a box declared so), which gets no rule of ours
   //     either (`notOurs`, 6).
   const notOurs = new Set<string>();
+  const seedOpts = { hasSearchTextIndex: alone, ensuredDomains: new Set<string>() };
   for (const t of SEED_TYPES) {
     const hit = await src.schemaRow(t.type);
     if (hit) {
@@ -245,7 +246,12 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
       }
       continue;
     }
-    await createNodeSchema(engine, resolver, seedTypeInput(t));
+    if (t.parent && notOurs.has(t.parent)) {
+      notOurs.add(t.type);
+      report.foreign[t.type] = `${t.type}: parent ${t.parent} is foreign`;
+      continue;
+    }
+    await createNodeSchema(engine, resolver, seedTypeInput(t), seedOpts);
     report.createdSchemas.push(t.type);
   }
 
@@ -263,7 +269,7 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
   for (const t of VOCABULARY_TYPES) {
     const hit = await src.schemaRow(t.type);
     if (!hit) {
-      await createNodeSchema(engine, resolver, vocabularyInput(t));
+      await createNodeSchema(engine, resolver, vocabularyInput(t), seedOpts);
       report.createdSchemas.push(t.type);
       continue;
     }
@@ -273,7 +279,7 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
     if (why && alone && (await holdsNothing(engine, hit.type))) {
       await src.deleteSchema(hit.type);
       resolver.invalidate();
-      await createNodeSchema(engine, resolver, vocabularyInput(t));
+      await createNodeSchema(engine, resolver, vocabularyInput(t), seedOpts);
       report.replaced[t.type] = `${hit.type}: ${why}`;
       continue;
     }
@@ -346,7 +352,10 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
   //     and by `createNodeSchema` for a domain a new type brings.
   if (alone) {
     const rows = await engine.query(`MATCH (s:Schema) WHERE s.domain IS NOT NULL RETURN DISTINCT toLower(s.domain) AS d`);
-    for (const r of rows) if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(r["d"]))) await ddl(domainSearchTextIndexDdl(String(r["d"])));
+    for (const r of rows) {
+      const d = String(r["d"]);
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(d) && !seedOpts.ensuredDomains.has(d)) await ddl(domainSearchTextIndexDdl(d));
+    }
   }
 
   // 9. Migration ledger stamp so jarvis's runner sees done work, not conflict.
@@ -383,6 +392,7 @@ function seedTypeInput(t: NodeSchema): NodeSchemaInput {
     title_key: t.title_key,
     description_key: t.description_key,
     domain: SEED_DOMAINS[t.type],
+    ...(t.type_description ? { type_description: t.type_description } : {}),
     ...(t.role ? { role: t.role } : {}),
     ...(t.identifiers?.length ? { identifiers: [...t.identifiers] } : {}),
   };

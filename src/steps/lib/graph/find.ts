@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { graphCtx, errText, excludeDomainsInput } from "./_shared.js";
+import { graphCtx, errText, excludeDomainsInput, seededMapFor } from "./_shared.js";
 
 const EXAMPLE = `- id: unpaid
   type: graph/find
@@ -46,8 +46,18 @@ export default defineStep({
       const exclude_domains = cfg.exclude_domains?.split(",").map((d) => d.trim()).filter(Boolean);
       const b = await graphCtx(ctx as StepContext<StrutCapabilities>, { exclude_domains });
       const { findNodes } = await import("../../../graph/find.js");
+      const res = await findNodes(b, cfg);
+      if (res.node_type === "Concept" && res.nodes.length) {
+        const seeded = await seededMapFor(ctx as StepContext<StrutCapabilities> | undefined, res.nodes.map((n) => n.ref_id));
+        if (seeded.size) {
+          return {
+            ...res,
+            nodes: res.nodes.map((n) => ({ ...n, ...(seeded.get(n.ref_id) ?? {}) })),
+          };
+        }
+      }
       // No provenance marker: a list is not what the caller named.
-      return await findNodes(b, cfg);
+      return res;
     } catch (e) {
       return errText("graph/find", e);
     }

@@ -182,10 +182,61 @@ export function turnDeliverables(turn: Pick<ConversationTurn, "artifacts" | "del
   return { delivered, own };
 }
 
+/** One served image in a gallery passed to the host's side viewer (`?gallery=`). */
+export interface GalleryLinkItem {
+  path: string;
+  title?: string;
+}
+
+/** A served path without its query, when `url` is a file strut serves. */
+export function servedPathOf(url: string | undefined): string | null {
+  if (!url) return null;
+  return servedFile(url) ? pathOf(url) : null;
+}
+
+/** One candidate image in a screenshot group (a turn's strip or the artifacts panel). */
+export interface GalleryEntry {
+  key: string;
+  path?: string;
+  title: string;
+}
+
+export interface GalleryPosition {
+  index: number;
+  count: number;
+  prevKey?: string;
+  nextKey?: string;
+  links: GalleryLinkItem[];
+}
+
+/** Navigation state for `activeKey` inside an ordered list of images; null
+ *  when there is only one image or `activeKey` is not among them. */
+export function galleryPosition(entries: readonly GalleryEntry[], activeKey: string): GalleryPosition | null {
+  if (entries.length <= 1) return null;
+  const index = entries.findIndex((e) => e.key === activeKey);
+  if (index < 0) return null;
+  const prev = index > 0 ? entries[index - 1] : undefined;
+  const next = index < entries.length - 1 ? entries[index + 1] : undefined;
+  const links: GalleryLinkItem[] = [];
+  for (const e of entries) {
+    if (e.path) links.push(e.title.trim() ? { path: e.path, title: e.title.trim() } : { path: e.path });
+  }
+  return {
+    index,
+    count: entries.length,
+    ...(prev ? { prevKey: prev.key } : {}),
+    ...(next ? { nextKey: next.key } : {}),
+    links,
+  };
+}
+
 /** A deep link the host follows (`ui/open-link`), relative to strut's UI. */
-export const artifactLink = (servedPath: string, title?: string) => {
+export const artifactLink = (servedPath: string, title?: string, gallery?: readonly GalleryLinkItem[]) => {
   const q = new URLSearchParams({ artifact: servedPath });
   if (title?.trim()) q.set("title", title.trim());
+  if (gallery && gallery.length > 1) {
+    q.set("gallery", JSON.stringify(gallery.map((g) => (g.title?.trim() ? { p: g.path, t: g.title.trim() } : { p: g.path }))));
+  }
   return `?${q}`;
 };
 /** A deep link the host follows (`ui/open-link`) to download a served file directly. */

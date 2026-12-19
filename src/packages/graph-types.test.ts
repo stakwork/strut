@@ -227,9 +227,9 @@ for (const tb of testBackends()) {
     });
 
     // openlaw1's legal desk: types a jarvis graph holds under jarvis's domain
-    // anchors (`Content`, `Legal`), which declare no key of their own and
-    // inherit Thing's `thing-name`, installed on a graph strut alone holds
-    // (a self-hosted box on Neo4j, no jarvis).
+    // anchor (`Legal`), which declares no key of its own and inherits Thing's
+    // `thing-name` (and `Document` under `Content`, which strut now seeds),
+    // installed on a graph strut alone holds (a self-hosted box on Neo4j, no jarvis).
     it("exports types under jarvis's keyless parents, and installs them on a graph without jarvis", { skip: tb.kind === "neo4j" ? false : "jarvis's ontology is a Neo4j graph's" }, async () => {
       await tb.wipe(source);
       await seedJarvisOntology(source);
@@ -252,13 +252,11 @@ for (const tb of testBackends()) {
       const built = await build(src, source, { types: legal });
       assert.deepEqual(
         built.files.filter((f) => f.startsWith("graph/")),
-        [...legal, "Content", "Legal"].sort().map((t) => `graph/${t}.yaml`),
+        [...legal, "Legal"].sort().map((t) => `graph/${t}.yaml`),
       );
-      // The anchors carry no key: Thing's prefix is not an attribute.
-      for (const anchor of ["Content", "Legal"]) {
-        const doc = loadYaml(await readFile(join(built.dir, `graph/${anchor}.yaml`), "utf-8")) as Record<string, unknown>;
-        assert.equal(doc["key_spec"], undefined, anchor);
-      }
+      // The anchor carries no key: Thing's prefix is not an attribute.
+      const legalDoc = loadYaml(await readFile(join(built.dir, "graph/Legal.yaml"), "utf-8")) as Record<string, unknown>;
+      assert.equal(legalDoc["key_spec"], undefined, "Legal");
       assert.equal((loadYaml(await readFile(join(built.dir, "graph/Figure.yaml"), "utf-8")) as Record<string, unknown>)["key_spec"], "matter_slug-source_ref-locator");
       assert.deepEqual((loadYaml(await readFile(join(built.dir, "graph/DataAnomalyRecord.yaml"), "utf-8")) as { edges: string[][] }).edges.filter(([, t]) => t === "Concept"), [["FLAGS", "Concept"]]);
 
@@ -268,7 +266,7 @@ for (const tb of testBackends()) {
       const buyer = await strutOn(buyerGraph, "buyer");
       const r = await install(buyer, `file:${built.dir}`);
       assert.equal(r.status, 201, JSON.stringify(r.body));
-      assert.equal(r.body.packages[0]!.items.filter((i) => i.kind === "type" && i.status === "installed").length, legal.length + 2);
+      assert.equal(r.body.packages[0]!.items.filter((i) => i.kind === "type" && i.status === "installed").length, legal.length + 1);
       assert.equal((await buyerGraph.schemas.schema("Document"))?.parent, "Content");
       assert.equal((await buyerGraph.schemas.schema("Figure"))?.parent, "Legal");
       // The children write, with their edges among them and to a Concept, and keep their keys.

@@ -2,7 +2,8 @@ import { z } from "zod";
 import { accessedNodesOf, defineStep, type StepContext, withAccessedNodes } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { nodeTitle } from "../../../graph/title.js";
-import { graphCtx, errText, deriveNodeName, edgeCountMap, deletedOut, type GraphBackend } from "./_shared.js";
+import { graphCtx, errText, deriveNodeName, edgeCountMap, deletedOut, seededMapFor, type GraphBackend } from "./_shared.js";
+import { strutRepository } from "../../../packages/origin.js";
 import { stepFailed } from "../../../public-call.js";
 import { boundsOf } from "../../../graph/scope.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "../../../graph/claims.js";
@@ -294,6 +295,8 @@ async function fromGraph(cfg: Lookup, ctx: unknown): Promise<unknown> {
     } catch {
       // edges stays {}
     }
+    const stepCtx = ctx as StepContext<StrutCapabilities> | undefined;
+    const seeded = raw.node_type === "Concept" ? (await seededMapFor(stepCtx, [raw.ref_id])).get(raw.ref_id) : undefined;
     const out = {
       ref_id: raw.ref_id,
       node_type: raw.node_type,
@@ -304,9 +307,10 @@ async function fromGraph(cfg: Lookup, ctx: unknown): Promise<unknown> {
       properties: raw.properties,
       edges,
       ...deletedOut((raw.properties ?? {})["deleted_at"]),
+      ...(seeded ?? {}),
     };
     // Provenance: the node that was asked for — never its table of contents.
-    const read = [{ ref_id: raw.ref_id, node_type: raw.node_type, name: out.name, ...(await conceptVersion(b, raw, !!(ctx as StepContext | undefined)?.trial)) }];
+    const read = [{ ref_id: raw.ref_id, node_type: raw.node_type, name: out.name, ...(await conceptVersion(b, raw, !!stepCtx?.trial)), ...(seeded ?? {}) }];
     if (!cfg.children) return withAccessedNodes(out, read);
 
     // Along one edge type: where this node sits, and its table of contents
@@ -340,7 +344,8 @@ async function fromGraph(cfg: Lookup, ctx: unknown): Promise<unknown> {
       return { nodes: nodes.slice(0, cap), more: nodes.length > cap };
     };
     const [top, paths] = await Promise.all([hop(raw.ref_id, "forward", CHILD_CAP), pathsTo(raw.ref_id, hop)]);
-    const children = await withGrandchildren(top.nodes, hop);
+    const childSeeded = await seededMapFor(stepCtx, top.nodes.filter((n) => n.node_type === "Concept").map((n) => n.ref_id));
+    const children = (await withGrandchildren(top.nodes, hop)).map((c) => ({ ...c, ...(childSeeded.get(c.ref_id) ?? {}) }));
     return withAccessedNodes({ ...out, ...(paths.length ? { paths } : {}), children, ...(top.more ? { children_truncated: true } : {}) }, read);
   } catch (e) {
     return errText("graph/graph-get", e);
