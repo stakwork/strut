@@ -51,5 +51,86 @@ for (const tb of testBackends()) {
       );
       assert.deepEqual(kids.map((r) => r["name"]).sort(), ["App"]);
     });
+
+    it("seeds Content, its media and source subtypes, and Account with inheritance, descriptions, and edges", async () => {
+      // Subtype attribute inheritance: XPost -> SocialMediaPost -> Content, YouTubeVideo -> Video -> Content, SocialMediaAccount -> Account.
+      const xpostSchema = (await b.schemas.schema("XPost"))!;
+      assert.equal(xpostSchema.parent, "SocialMediaPost");
+      assert.equal(xpostSchema.key_spec, "ref_id");
+      assert.deepEqual(xpostSchema.identifiers, ["url"]);
+      assert.equal(xpostSchema.embed, true);
+      for (const attr of ["url", "source", "external_id", "text", "published_at", "ingested_at", "raw_metadata", "views", "likes", "reposts", "bookmarks"]) {
+        assert.ok(attr in xpostSchema.attributes, `XPost.${attr}`);
+      }
+
+      const ytSchema = (await b.schemas.schema("YouTubeVideo"))!;
+      assert.equal(ytSchema.parent, "Video");
+      for (const attr of ["url", "text", "duration_seconds", "transcript", "views", "likes", "comments"]) {
+        assert.ok(attr in ytSchema.attributes, `YouTubeVideo.${attr}`);
+      }
+
+      const smAcctSchema = (await b.schemas.schema("SocialMediaAccount"))!;
+      assert.equal(smAcctSchema.parent, "Account");
+      assert.equal(smAcctSchema.key_spec, "socialmediaaccount-platform-handle");
+      for (const attr of ["platform", "handle", "profile_url", "verified", "followers_count"]) {
+        assert.ok(attr in smAcctSchema.attributes, `SocialMediaAccount.${attr}`);
+      }
+
+      // Edge-rule inheritance via CHILD_OF ancestor walk.
+      assert.ok(await b.schemas.edgeSchema("AUTHORED_BY", "XPost", "SocialMediaAccount"));
+      assert.ok(await b.schemas.edgeSchema("AUTHORED_BY", "YouTubeVideo", "SocialMediaAccount"));
+      assert.ok(await b.schemas.edgeSchema("HAS_ACCOUNT", "Person", "SocialMediaAccount"));
+
+      // Descriptions and Content domain in ontology listing.
+      const { schemas } = await b.reader.listSchemas({ domains: ["content"] });
+      assert.deepEqual(
+        schemas.map((s) => s.type).sort(),
+        ["Article", "Content", "FacebookPost", "Image", "RedditPost", "SocialMediaPost", "TextContent", "TikTokPost", "Video", "VimeoVideo", "WebPage", "XPost", "YouTubeVideo"],
+      );
+      assert.ok(typeof schemas.find((s) => s.type === "XPost")?.["type_description"] === "string");
+      assert.ok(typeof (await b.reader.getSchema("Account"))?.["type_description"] === "string");
+
+      // End-to-end write flow: XPost -[AUTHORED_BY]-> SocialMediaAccount <-[HAS_ACCOUNT]- Person.
+      const post = await b.nodes.write({
+        type: "XPost",
+        data: {
+          name: "Paul Itoi on X: Default Content ontology",
+          url: "https://x.com/paulitoi/status/1234567890",
+          source: "x.com",
+          external_id: "1234567890",
+          text: "Shipping the default Content and Account ontology.",
+          views: 12400,
+          likes: 310,
+          reposts: 42,
+          published_at: 1797500000,
+          ingested_at: 1797550000,
+        },
+      });
+      const acct = await b.nodes.write({
+        type: "SocialMediaAccount",
+        data: {
+          name: "@paulitoi",
+          platform: "x.com",
+          handle: "paulitoi",
+          profile_url: "https://x.com/paulitoi",
+        },
+      });
+      const person = await b.nodes.write({
+        type: "Person",
+        data: { name: "Paul Itoi" },
+      });
+
+      assert.equal((await b.edges.write({ edge: "AUTHORED_BY", source_ref_id: post.ref_id, target_ref_id: acct.ref_id })).created, true);
+      assert.equal((await b.edges.write({ edge: "HAS_ACCOUNT", source_ref_id: person.ref_id, target_ref_id: acct.ref_id })).created, true);
+
+      // URL identifier prevents duplicate ingests of the same URL.
+      await assert.rejects(
+        b.nodes.write({
+          type: "XPost",
+          data: { name: "Duplicate post", url: "https://x.com/paulitoi/status/1234567890" },
+        }),
+        /identifier|url/i,
+      );
+    });
   });
 }
