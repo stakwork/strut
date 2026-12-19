@@ -5,7 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
-import { createInbox, inboxPath, INBOX_IN_MEMORY, type InboxMessage } from "./inbox.js";
+import { createInbox, inboxPath, INBOX_IN_MEMORY, INBOX_KEEP, INBOX_READ_MAX, type InboxMessage } from "./inbox.js";
 import { createStrut, type Strut } from "./createStrut.js";
 import { WorkspaceManager } from "./workspace.js";
 import { FileRunStore } from "./store.js";
@@ -223,6 +223,35 @@ describe("inbox store", () => {
       await inbox.close();
     }
   });
+
+  it("keeps a person's newest INBOX_KEEP messages; a cursor from before the dropped ones reads again with reset", async () => {
+    const inbox = createInbox(INBOX_IN_MEMORY, { gatherMs: 0 });
+    try {
+      await inbox.deliver({ to: "bob", title: "Bob's only" }); // seq 1
+      // seq 2 … INBOX_KEEP + 3: the first two of alice's go.
+      for (let i = 1; i <= INBOX_KEEP + 2; i++) await inbox.deliver({ to: "alice", title: `A${i}` });
+
+      const all = await inbox.changes("alice", { cursor: "0", limit: 1 });
+      assert.equal(all.reset, undefined);
+      assert.equal(all.messages[0]!.title, "A3");
+      const stale = await inbox.changes("alice", { cursor: "2", limit: 1 });
+      assert.equal(stale.reset, true, "a cursor before a dropped message reads again");
+      assert.equal(stale.messages[0]!.title, "A3");
+      const current = await inbox.changes("alice", { cursor: "3", limit: 1 });
+      assert.equal(current.reset, undefined, "a cursor at the newest dropped one missed nothing");
+      assert.equal(current.messages[0]!.title, "A3");
+      const listed = await inbox.list("alice", { limit: INBOX_READ_MAX });
+      assert.equal(listed.messages.at(-1)!.title, `A${INBOX_KEEP + 2 - INBOX_READ_MAX + 1}`);
+
+      assert.deepEqual(
+        (await inbox.list("bob")).messages.map((m) => m.title),
+        ["Bob's only"],
+        "another person's inbox is untouched",
+      );
+    } finally {
+      await inbox.close();
+    }
+  });
 });
 
 describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms push", () => {
@@ -433,53 +462,20 @@ describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms
     );
   });
 
-  it("delivers proposal lifecycle updates to the actor inbox with dedupeKey upsert", async () => {
+  it("leaves proposals to their own feed: a proposal is not copied into the inbox", async () => {
     const proposalsCap = (strut.services as Record<string, any>)["proposals"] as {
       propose: (p: Record<string, unknown>) => Promise<{ id: string }>;
     };
-    const wsUrl = base.replace(/^http/, "ws") + "/rooms";
-    const room = await joinRoom(wsUrl, { authorization: `Bearer ${bobToken}` });
-    try {
-      const created = await proposalsCap.propose({
-        step: "log",
-        input: { message: "hello" },
-        title: "Approve production deploy",
-        summary: "PR #1430 passed all checks.",
-        by: { workflow: "deploy", runId: "r-prop-1", path: "deploy/step", actor: "bob-2", session: "bob-2/s1" },
-      });
-
-      const pushed = await room.until(
-        "proposal inbox.message",
-        (m) => m["event"] === "inbox.message" && m["message"]?.["dedupeKey"] === `proposal:${created.id}`,
-      );
-      assert.equal(pushed["message"]["kind"], "proposal");
-      assert.equal(pushed["message"]["severity"], "high");
-      assert.equal(pushed["message"]["title"], "Approve production deploy");
-      assert.equal(pushed["message"]["pointer"]["proposalId"], created.id);
-      assert.equal(pushed["message"]["pointer"]["status"], "pending");
-      const firstId = pushed["message"]["id"];
-      const firstSeq = pushed["message"]["seq"];
-
-      // Reject the proposal -> upserts the same dedupeKey with updated status and higher seq.
-      const decideRes = await fetch(`${base}/proposals/${created.id}/decide`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${bobToken}`, "content-type": "application/json" },
-        body: JSON.stringify({ action: "reject", reason: "Hold until Monday" }),
-      });
-      assert.equal(decideRes.status, 200);
-
-      const updated = await room.until(
-        "proposal decided inbox.message",
-        (m) =>
-          m["event"] === "inbox.message" &&
-          m["message"]?.["dedupeKey"] === `proposal:${created.id}` &&
-          m["message"]?.["seq"] > firstSeq,
-      );
-      assert.equal(updated["message"]["id"], firstId, "proposal update preserves inbox message id");
-      assert.equal(updated["message"]["severity"], "normal");
-      assert.equal(updated["message"]["pointer"]["status"], "rejected");
-    } finally {
-      room.ws.close();
-    }
+    const created = await proposalsCap.propose({
+      step: "log",
+      input: { message: "hello" },
+      title: "Approve production deploy",
+      by: { workflow: "deploy", runId: "r-prop-1", path: "deploy/step", actor: "bob-2", session: "bob-2/s1" },
+    });
+    const auth = { authorization: `Bearer ${bobToken}` };
+    const feed = (await (await fetch(`${base}/proposals/changes`, { headers: auth })).json()) as { events: Msg[] };
+    assert.ok(feed.events.some((e) => e["id"] === created.id && e["event"] === "created"), "the proposal feed has it");
+    const inbox = (await (await fetch(`${base}/inbox?kind=proposal`, { headers: auth })).json()) as { messages: Msg[] };
+    assert.deepEqual(inbox.messages, [], "the inbox does not");
   });
 });
