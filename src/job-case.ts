@@ -7,12 +7,16 @@
  * any trial it is one turn and starts nothing, so a Plan job ends where it
  * asks the person for their go, with its plan and Requirements card written.
  *
+ * `pages`: the pages that turn read, so a test of a page change runs it only
+ * when it read a changed page.
+ *
  * Not carried: the files the person sent with the request.
  */
 import type { Case } from "./claims-schemas.js";
 import type { RunEvent } from "./core.js";
 import type { JobIndex } from "./job-index.js";
 import { JOB_WORKFLOWS, jobRoot, readJobRecord } from "./jobs.js";
+import { runConcepts } from "./run-concepts.js";
 
 /** What a turn's launch carries that ties it to that job, not to the
  *  request: its thread (the job's own, with the job's whole history) and a
@@ -28,7 +32,8 @@ export async function caseFromJob(
   if (!rec) return { error: `no job "${job}"` };
   const first = rec.runs?.find((r) => !r.parentRunId && (JOB_WORKFLOWS as readonly string[]).includes(r.workflow));
   if (!first) return { error: `job "${job}" has no turn to test` };
-  const start = (await deps.getRunEvents(first.workflow, first.runId).catch(() => [] as RunEvent[])).find((e) => e.type === "run.start");
+  const events = await deps.getRunEvents(first.workflow, first.runId).catch(() => [] as RunEvent[]);
+  const start = events.find((e) => e.type === "run.start");
   const launched = start?.input as Record<string, unknown> | undefined;
   if (!launched || typeof launched !== "object" || Array.isArray(launched) || typeof launched["prompt"] !== "string" || !launched["prompt"]) {
     return { error: `the first turn of job "${job}" has no request to test` };
@@ -36,10 +41,13 @@ export async function caseFromJob(
   // The earliest of the job's record and its first turn: nothing the job did comes before it.
   const times = [rec.createdAt, start?.ts, first.at].map((t) => (t ? Date.parse(t) : NaN)).filter(Number.isFinite);
   if (!times.length) return { error: `job "${job}" does not say when it was asked` };
+  // The pages that turn read: a change to another page cannot change it.
+  const pages = [...new Set(runConcepts(events).filter((c) => !c.peer).map((c) => c.name))];
   return {
     workflow: first.workflow,
     input: Object.fromEntries(Object.entries(launched).filter(([k]) => !NOT_THE_REQUEST.has(k))),
     cut: new Date(Math.min(...times)).toISOString(),
+    ...(pages.length ? { pages } : {}),
   };
 }
 

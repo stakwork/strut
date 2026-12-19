@@ -129,6 +129,12 @@ export interface ConceptChange {
 /** Snapshot of one Concept on a side of a multi-Concept test (`null` = absent/removed). */
 export type SideSnapshot = { docs: string; description?: string; parent?: string } | null;
 
+/** A case a test runs, in a line: what the test step answers with. */
+export interface TestCaseRun {
+  id: string;
+  request: string;
+}
+
 /** One wording (or tree state) of a test, with each claim's verdicts on it. */
 export interface TestSide {
   version: string;
@@ -230,6 +236,9 @@ interface TestRecord {
   changes?: ConceptChange[];
   /** A chat's page changes (`test({ conversation })`): the chat it tested. */
   conversation?: string;
+  /** The cases it runs, by id, when they were picked (`test({ cases })`);
+   *  absent, those of its checks that read a changed page. */
+  cases?: string[];
   /** The base side then, and the changed side. */
   sides: [TestSideRecord, TestSideRecord];
 }
@@ -242,6 +251,8 @@ interface Sampled {
   claims: string[];
   branch?: string;
   root?: string;
+  /** A test's sample: the side of its record it runs for. */
+  side?: 0 | 1;
 }
 
 export interface TrialsCapability {
@@ -287,10 +298,13 @@ export interface TrialsCapability {
     /** A chat's page changes, its cards waiting or accepted (Jamie's "Test
      *  these changes"): the pages without them against the pages with them. */
     conversation?: string;
+    /** The cases to run, by id, from those its checks hold: this test's
+     *  alone, the checks keep theirs. Absent: those that read a changed page. */
+    cases?: string[];
     n: number;
     by?: string;
     budgetJob?: string;
-  }): Promise<{ ok: true; test: string; batch: Batch } | Fail>;
+  }): Promise<{ ok: true; test: string; batch: Batch; cases: TestCaseRun[]; skipped?: number } | Fail>;
   /** Apply a test's other side onto main. For a multi-Concept test: the
    *  graph's Concepts change in one transaction (all or none); a Concept from
    *  git becomes a proposal into its checkout, made first — and the whole
@@ -626,7 +640,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
   const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
   const casesOf = async (claim: string): Promise<TestCase[]> =>
-    (await linkedTo(claim)).map(({ id, workflow, input, params, cut }) => ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}) }));
+    (await linkedTo(claim)).map(({ id, workflow, input, params, cut, pages }) => ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}), ...(pages ? { pages } : {}) }));
   /** Each case written (in the default namespace; the same one again is the node it was)
    *  and linked to the claim; none unlinked. */
   const link = async (claim: string, cases: readonly Case[]) => {
@@ -647,6 +661,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
             case_input: JSON.stringify(c.input),
             ...(p ? { case_params: p } : {}),
             ...(c.cut ? { case_cut: c.cut } : {}),
+            ...(c.pages?.length ? { case_pages: JSON.stringify(c.pages) } : {}),
           },
         };
       }),
@@ -975,6 +990,68 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const cap = (await budgeted(budgetJob)) ? BUDGETED_MAX : CASES_MAX;
     return async (claim: string) => (await casesOf(claim)).slice(-cap);
   };
+  /**
+   * The cases a test runs. `picked`: those, by id, from every case its
+   * checks hold (the test's alone; the checks keep theirs). Else each
+   * check's newest that read a page the test changes, `touched`: a past
+   * job that read none of them cannot be changed by it. A case that does
+   * not say what its job read (one written by hand) always runs.
+   */
+  const casesForTest = async (
+    claims: ReadonlyArray<{ id: string }>,
+    touched: ReadonlySet<string>,
+    picked: readonly string[] | undefined,
+    budgetJob?: string,
+  ): Promise<{ cases: Map<string, TestCase>; skipped: number } | Fail> => {
+    const out = new Map<string, TestCase>();
+    if (picked?.length) {
+      const held = new Map<string, TestCase>();
+      for (const c of claims) for (const t of await casesOf(c.id)) held.set(t.id, t);
+      for (const id of picked) {
+        const t = held.get(id);
+        if (!t) return { error: `case "${id}" is not one of this test's checks' cases (knowledge/checks lists each check's, by id)` };
+        out.set(id, t);
+      }
+      return { cases: out, skipped: 0 };
+    }
+    const casesOfClaim = await casesRun(budgetJob);
+    const skipped = new Set<string>();
+    for (const c of claims) {
+      for (const t of await casesOfClaim(c.id)) {
+        if (t.pages && !t.pages.some((p) => touched.has(p))) skipped.add(t.id);
+        else out.set(t.id, t);
+      }
+    }
+    for (const id of out.keys()) skipped.delete(id);
+    if (!out.size && skipped.size) {
+      return { error: `none of the ${skipped.size} past jobs kept to test these checks read ${[...touched].map((t) => `"${t}"`).join(" or ")}: keep one that did, or name the cases to run` };
+    }
+    return { cases: out, skipped: skipped.size };
+  };
+  /** The pages a multi-page test changes: each page different on its two
+   *  sides, and for one added or taken away, the page it is under. */
+  const touchedOf = (a: Record<string, SideSnapshot>, b: Record<string, SideSnapshot>): Set<string> => {
+    const out = new Set<string>();
+    for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) {
+      const x = a[name] ?? null;
+      const y = b[name] ?? null;
+      if (JSON.stringify(x) === JSON.stringify(y)) continue;
+      out.add(name);
+      const parent = !x || !y ? (x ?? y)?.parent : undefined;
+      if (parent) out.add(parent);
+    }
+    return out;
+  };
+  const casesAnswer = (cases: Map<string, TestCase>, skipped: number) => ({
+    cases: [...cases.values()].map((c) => ({ id: c.id, request: labelOf(c) })),
+    ...(skipped ? { skipped } : {}),
+  });
+  /** A test's picked cases, kept on its record so running it again runs them. */
+  const keepPicked = async (rec: TestRecord, picked: readonly string[] | undefined) => {
+    if (!picked?.length || JSON.stringify(rec.cases) === JSON.stringify(picked)) return;
+    rec.cases = [...picked];
+    await writeJson(testsDir, `${rec.id}.json`, rec);
+  };
   /** How many cases a claim keeps when one is added to it: `CASES_MAX`, or
    *  `BUDGETED_MAX` on a call with budget or for a claim a budgeted job
    *  already gave more. Past it the oldest go (`setCases` adding,
@@ -1118,7 +1195,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
       ran.get(batch.id)?.push(sample);
       const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId);
-      if (batch.test) await recordSideRun(batch.test, s.branch === branchOf(batch.test) ? 1 : 0, res.runId);
+      if (batch.test && s.side !== undefined) await recordSideRun(batch.test, s.side, res.runId);
       // A run that ended well and whose pass observed no such page never opened it: nothing judged it on the page.
       if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => x.kind === "concept" && x.name === batch.concept);
     } catch (err) {
@@ -1510,11 +1587,13 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         if (!o.live) return { error: "neither wording of this test is the Concept now: test the change again against the Concept as it is" };
         const change = rec.sides[o.page === 0 ? 1 : 0];
         const list = await claimsOn(concept, { includeSealed: true });
-        // Every case a check on the Concept is tested by, once, with every claim it tests.
-        const cases = new Map<string, TestCase>();
-        const casesOfClaim = await casesRun(input.budgetJob);
-        for (const c of list) for (const t of await casesOfClaim(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
+        // The cases its checks are tested by that read the page, once each, with every claim each tests.
+        const picked = input.cases ?? rec.cases;
+        const chosen = await casesForTest(list, new Set([concept]), picked, input.budgetJob);
+        if ("error" in chosen) return chosen;
+        const { cases, skipped } = chosen;
         if (!cases.size) return { error: "no check on this Concept has a case yet: add a message to one first" };
+        await keepPicked(rec, input.cases);
 
         const branch = branchOf(rec.id);
         await dropBranch(branch);
@@ -1538,15 +1617,16 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           }
         }
         const samples: Sampled[] = [];
+        const changeSide: 0 | 1 = o.page === 0 ? 1 : 0;
         for (const c of cases.values()) {
           const judges = await claimsOfCase(c.id);
           const missing = both ? each : Math.max(0, each - (have.get(c.id)?.size ?? 0));
-          for (let i = 0; i < missing; i++) samples.push({ c, claims: judges });
-          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch });
+          for (let i = 0; i < missing; i++) samples.push({ c, claims: judges, side: o.page });
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch, side: changeSide });
         }
         const batch: Batch = { id: newId(), concept, test: rec.id, total: 0, done: 0, errors: [] };
         await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => dropBranch(branch));
-        return { ok: true, test: rec.id, batch };
+        return { ok: true, test: rec.id, batch, ...casesAnswer(cases, skipped) };
       }
 
       // ── Multi-Concept path (`root?`, `changes`, `from?`, or existing multi-Concept `test`) ──
@@ -1567,10 +1647,11 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         const changeSide = rec.sides[o.page === 0 ? 1 : 0];
         const treeNames = await treeNamesOf(root);
         const allClaims = (await Promise.all(treeNames.map((n) => claimsOn(n, { includeSealed: true })))).flat();
-        const cases = new Map<string, TestCase>();
-        const casesOfClaim = await casesRun(input.budgetJob);
-        for (const c of allClaims) for (const t of await casesOfClaim(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
+        const chosen = await casesForTest(allClaims, touchedOf(rec.sides[0].changes ?? {}, rec.sides[1].changes ?? {}), input.cases ?? rec.cases, input.budgetJob);
+        if ("error" in chosen) return chosen;
+        const { cases, skipped } = chosen;
         if (!cases.size) return { error: "no check on this Concept tree has a case yet: add a message to one first" };
+        await keepPicked(rec, input.cases);
 
         const createdBranches: string[] = [];
         let baseBranch: string | undefined;
@@ -1603,14 +1684,15 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         }
 
         const samples: Sampled[] = [];
+        const changeAt: 0 | 1 = o.page === 0 ? 1 : 0;
         for (const c of cases.values()) {
           const judges = await claimsOfCase(c.id);
-          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root });
-          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root });
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root, side: o.page });
+          for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root, side: changeAt });
         }
         const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
         await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
-        return { ok: true, test: rec.id, batch };
+        return { ok: true, test: rec.id, batch, ...casesAnswer(cases, skipped) };
       }
 
       // New multi-Concept test (`changes` or single-Concept `{ concept, docs }` with `from`/`root`).
@@ -1687,9 +1769,9 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // Collect all claims & cases across the `root` subtree on main.
       const treeNames = await treeNamesOf(root);
       const allClaims = (await Promise.all(treeNames.map((n) => claimsOn(n, { includeSealed: true })))).flat();
-      const cases = new Map<string, TestCase>();
-      const casesOfClaim = await casesRun(input.budgetJob);
-      for (const c of allClaims) for (const t of await casesOfClaim(c.id)) if (!cases.has(t.id)) cases.set(t.id, t);
+      const chosen = await casesForTest(allClaims, touchedOf(Object.fromEntries(baseSnapshots), Object.fromEntries(changedOverrides)), input.cases, input.budgetJob);
+      if ("error" in chosen) return chosen;
+      const { cases, skipped } = chosen;
       if (!cases.size) return { error: "no check on this Concept tree has a case yet: add a message to one first" };
 
       const candId = newId();
@@ -1781,6 +1863,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           originTreeVersion,
           changes: rawChanges,
           ...(input.conversation && chat ? { conversation: input.conversation } : {}),
+          ...(input.cases?.length ? { cases: [...input.cases] } : {}),
           createdAt: (deps.now?.() ?? new Date()).toISOString(),
           ...(input.by ? { by: input.by } : {}),
           sides: [
@@ -1801,6 +1884,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         await writeJson(testsDir, `${rec.id}.json`, rec);
       }
 
+      if (existingSame) await keepPicked(rec, input.cases);
       // Top up base side to `each` runs per case (by `treeVersion`), and run `each` on the changed side.
       const have = new Map<string, Set<string>>();
       const mine = new Set((await testsOf(root)).flatMap((t) => [branchOf(t.id), baseBranchOf(t.id)]));
@@ -1811,16 +1895,23 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           if (s.case) have.set(s.case, (have.get(s.case) ?? new Set()).add(s.run));
         }
       }
+      // The side each of the two is on in the record: a test found again may
+      // have been made the other way round.
+      const baseAt: 0 | 1 = rec.sides[1].treeVersion === baseTreeVersion ? 1 : 0;
+      const changedAt: 0 | 1 = baseAt === 0 ? 1 : 0;
+      // The base side's runs it already has count on it as its own.
+      const reused = [...cases.keys()].flatMap((id) => [...(have.get(id) ?? [])].slice(0, each));
+      for (const run of reused) await recordSideRun(rec.id, baseAt, run);
       const samples: Sampled[] = [];
       for (const c of cases.values()) {
         const judges = await claimsOfCase(c.id);
         const missing = Math.max(0, each - (have.get(c.id)?.size ?? 0));
-        for (let i = 0; i < missing; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root });
-        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root });
+        for (let i = 0; i < missing; i++) samples.push({ c, claims: judges, ...(baseBranch ? { branch: baseBranch } : {}), root, side: baseAt });
+        for (let i = 0; i < each; i++) samples.push({ c, claims: judges, branch: changedBranch, root, side: changedAt });
       }
       const batch: Batch = { id: newId(), concept: root, test: rec.id, total: 0, done: 0, errors: [] };
       await start(batch, { by: input.by, budgetJob: input.budgetJob }, samples, () => cleanup(createdBranches));
-      return { ok: true, test: rec.id, batch };
+      return { ok: true, test: rec.id, batch, ...casesAnswer(cases, skipped) };
     },
 
     async use({ test, by, proposer }) {

@@ -470,8 +470,8 @@ index. A change in this area updates this file, not AGENTS.md.
   graph workspace with claims on, `ctx.services.trials`). A CASE is one
   input to a workflow, `{ workflow, input }`: a `TestCase` node (a seed
   type beside `Claim`, src/graph/seed-types.ts: `id`, `name`,
-  `case_workflow`, `case_input` as JSON, `case_cut` for a past job's
-  case; Epistemic, never embedded) that
+  `case_workflow`, `case_input` as JSON, `case_cut` and `case_pages` for
+  a past job's case; Epistemic, never embedded) that
   `TESTS` the claims it was written for (`TestCase —TESTS→ Claim`, the
   edge a `Check` uses). Its id is a hash of the workflow and its input,
   keys in any order (`testCaseId`, src/graph/claims.ts), so the same
@@ -485,7 +485,22 @@ index. A change in this area updates this file, not AGENTS.md.
   as a test, `setCases` with `fromJobs` and no `cases` — lets the oldest go
   (`keptMax`; a case is as old as when it was first written), so the work a
   page guides now is what it is tested on; it was the oldest 20, and a job
-  kept once a rule was full never ran. Replaced
+  kept once a rule was full never ran. A TEST RUNS THE CASES ITS CHANGE
+  CAN REACH (2026-12-19, `casesForTest`): a past job's case carries the
+  pages its first turn read (`Case.pages`, `case_pages`, `runConcepts` off
+  that turn's log, never another strut's), and a test runs only those that
+  read a page it changes (`touchedOf`: each page different on its two
+  sides, and the page one added or taken away is under) — for a page under
+  the root, not every case of the whole tree. A case that does not say
+  (written by hand) always runs; none left is an error that says how many
+  were skipped. Or the test runs the cases named for it (`test({ cases })`,
+  knowledge/test `cases`, ids from knowledge/checks, which lists each case's
+  `pages`): that test's alone, kept on its record (`TestRecord.cases`) for
+  running it again, from every case its checks hold, never changing a
+  check's own list. The step answers with what runs (`cases: [{ id,
+  request }]`, `skipped`). Each sample carries the side of the record it
+  runs for (`Sampled.side`): a test run again after its change was taken
+  has its sides the other way round, its base the change. Replaced
   whole by `setCases`: one taken away loses this claim's edge alone, and
   the node, its other claims and every verdict on it stay. A reworded
   claim's successor gains a `TESTS` edge from each of its cases, as from

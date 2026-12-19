@@ -30,10 +30,11 @@ export default defineStep({
   type: "knowledge/test",
   effect: "write",
   description:
-    "TEST a change to one Concept or a Concept tree against its base: every check runs its cases `n` times on the changed version, and the base is topped up to as many, so the two are measured alike. " +
+    "TEST a change to one Concept or a Concept tree against its base: the checks' cases run `n` times on the changed version, and the base is topped up to as many, so the two are measured alike. " +
+    "The cases are each check's newest that read a changed page (a past job that read none of them cannot be changed by it; one written by hand always runs), or the ones you name in `cases`, by id, for this test alone (knowledge/checks lists each check's cases with the pages each read): name the ones the change is about to make a test smaller, never take cases off a check. " +
     "Pass `concept` + `docs` (single-Concept change), `changes` (multi-Concept edits, additions with `parent`, or removals with `docs: null`, with optional `root` and `from` chaining off an earlier test's changed side), `conversation` (a chat's page changes: its page cards, waiting or accepted, the pages without them against the pages with them), or `test` (an existing test id, `n` more on both). " +
     "Nothing on main changes, and the test is kept with both sides and their verdicts. " +
-    "Returns at once with { ok, test, batch }; the verdicts arrive as they are judged (knowledge/test-result { concept: batch.concept, test }). " +
+    "Returns at once with { ok, test, batch, cases: [{ id, request }] (what runs), skipped? (cases that read no changed page) }; the verdicts arrive as they are judged (knowledge/test-result { concept: batch.concept, test }). " +
     "In a job's turn, strut sends the job a turn with that result once every run is judged (`followUp: true`): end your turn rather than wait. " +
     "Only strut's own admin page, or a run whose job has a budget, may call it.",
   input: z.object({
@@ -44,6 +45,7 @@ export default defineStep({
     from: z.string().optional().describe("Prior test id whose changed side seeds both sides' base (chaining climbs)."),
     test: z.string().optional().describe("An existing test, by id: run it again."),
     conversation: z.string().optional().describe("A chat's page changes, by the chat's id: its page cards, waiting or accepted, tested together — the pages without them against the pages with them."),
+    cases: z.array(z.string().min(1)).min(1).max(100).optional().describe("The cases to run, by id (knowledge/checks lists each check's): this test's alone, kept for running it again. Absent: each check's newest that read a changed page."),
     n: z.number().int().min(1).default(4).describe("Samples of each case, on each side (at most 20; up to 100 on a job with budget left)."),
   }),
   output: z.any(),
@@ -60,6 +62,7 @@ export default defineStep({
           : cfg.changes?.length
           ? { ...(cfg.root ? { root: cfg.root } : {}), changes: cfg.changes, ...(cfg.from ? { from: cfg.from } : {}) }
           : { concept: cfg.concept!, docs: cfg.docs!, ...(cfg.from ? { from: cfg.from } : {}) }),
+      ...(cfg.cases?.length ? { cases: cfg.cases } : {}),
       n: cfg.n,
       ...(ctx.actor ? { by: ctx.actor } : {}),
       // The samples spend the asking job's budget (src/jobs.ts `budgetUsd`).

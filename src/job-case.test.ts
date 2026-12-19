@@ -112,7 +112,7 @@ describe("a past job as a case", () => {
   const events = new Map<string, RunEvent[]>();
   const getRunEvents = async (_workflow: string, runId: string) => events.get(runId) ?? [];
 
-  it("is its first turn's workflow and request, without the job's own thread, as of when it was asked", async () => {
+  it("is its first turn's workflow and request, without the job's own thread, as of when it was asked, with the pages that turn read", async () => {
     await writeJob("plan-1", {
       createdAt: "2026-02-01T10:00:05.000Z",
       runs: [
@@ -122,11 +122,21 @@ describe("a past job as a case", () => {
     });
     events.set("r-first", [
       { type: "run.start", ts: "2026-02-01T10:00:04.000Z", input: { prompt: "Plan a cake order form.", kind: "Plan", session: "plan-1", cwd: "/somewhere", repos: ["https://github.com/acme/shop"] } } as unknown as RunEvent,
+      // Given the root, opened the kind's page twice, opened another strut's page: one each, never the peer's.
+      ...[
+        ["job/context", "Job", {}],
+        ["tool:graph_graph_get", "Plan", {}],
+        ["tool:graph_graph_get", "Plan", {}],
+        ["tool:graph_graph_get", "Pricing", { peer: "acme" }],
+      ].map(([stepType, name, more], i) =>
+        ({ type: "step.end", path: `job/${i}`, stepType, ts: "2026-02-01T10:00:06.000Z", nodes: [{ ref_id: `c-${name}`, node_type: "Concept", name, ...(more as object) }] }) as unknown as RunEvent,
+      ),
     ]);
     assert.deepEqual(await caseFromJob({ dataDir, getRunEvents }, "plan-1"), {
       workflow: "job",
       input: { prompt: "Plan a cake order form.", kind: "Plan", repos: ["https://github.com/acme/shop"] },
       cut: "2026-02-01T10:00:04.000Z",
+      pages: ["Job", "Plan"],
     });
   });
 

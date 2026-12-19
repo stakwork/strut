@@ -716,6 +716,65 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     // each side reads them by the runs it recorded.
     const judged = (await trials.checks("Tone"))!.tests.find((x) => x.id === made.test)!;
     assert.deepEqual([judged.page.samples[short.id]?.length, judged.change.samples[short.id]?.length], [1, 1], JSON.stringify(judged.page.samples));
+
+    // Taken, then run again: the page now is the change, so the two swap
+    // places, and each run still lands on the side it ran.
+    ok(await trials.use({ test: made.test, by: "ada" }));
+    ok(await trials.test({ test: made.test, n: 1 }));
+    await settled(strut, "Tone");
+    const after = (await trials.checks("Tone"))!.tests.find((x) => x.id === made.test)!;
+    assert.equal(after.page.treeVersion, judged.change.treeVersion, "the change is the page now");
+    assert.deepEqual([after.page.samples[short.id]?.length, after.change.samples[short.id]?.length], [2, 2], JSON.stringify(after));
+    const read = async (samples: Array<{ run: string; workflow?: string }>) =>
+      Promise.all(samples.map(async (x) => JSON.stringify((await trials.sample({ workflow: x.workflow ?? "job", run: x.run }))?.output ?? "")));
+    for (const out of await read(after.page.samples[short.id]!)) assert.match(out, /one line/, "the page now's runs read the change");
+    for (const out of await read(after.change.samples[short.id]!)) assert.match(out, /Keep it short/, "the other side's runs read the page before it");
+  });
+
+  it("a test runs the past jobs that read a page it changes, or the ones named for it, kept for running it again", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    await backend.nodes.writeMany([
+      { type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } },
+      { type: "Concept", data: { name: "Brevity", description: "how long replies are", docs: "Keep it short." } },
+    ]);
+    const ref = async (name: string) => (await trials.checks(name))!.ref_id;
+    await backend.edges.writeMany([{ edge: "PARENT_OF", source_ref_id: await ref("Tone"), target_ref_id: await ref("Brevity") }]);
+    await strut.workspace.publishWorkflowByContent("job", ["name: job", "steps:", "  - id: page", "    type: context/concept", "    config: { name: Brevity, frame: false }", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}" }', ""].join("\n"));
+    const polite = ok(await trials.addCheck({ concept: "Tone", text: "The reply is polite" }, asAdmin("ada")));
+    const [rootOnly, both, byHand] = ok(
+      await trials.setCases({
+        claim: polite.id,
+        cases: [
+          { workflow: "job", input: { prompt: "Say hello." }, pages: ["Tone"] },
+          { workflow: "job", input: { prompt: "Say bye." }, pages: ["Tone", "Brevity"] },
+          { workflow: "job", input: { prompt: "Say hi." } },
+        ],
+      }),
+    ).cases;
+    assert.deepEqual(rootOnly!.pages, ["Tone"], "a case keeps the pages its job read");
+    const changes = [{ concept: "Brevity", docs: "Keep it to one line." }];
+
+    // A change to the page under the root: the job that read only the root cannot be changed by it.
+    const made = ok(await trials.test({ root: "Tone", changes, n: 1 }));
+    assert.deepEqual(made.cases.map((c) => c.id).sort(), [both!.id, byHand!.id].sort(), "the one that read the changed page, and the one written by hand");
+    assert.equal(made.skipped, 1);
+    assert.equal(made.cases.find((c) => c.id === both!.id)?.request, "Say bye.");
+    await settled(strut, "Tone");
+
+    // Named: those alone, for this test, kept for running it again; the check keeps all three.
+    const named = ok(await trials.test({ test: made.test, cases: [rootOnly!.id], n: 1 }));
+    assert.deepEqual(named.cases.map((c) => c.id), [rootOnly!.id]);
+    await settled(strut, "Tone");
+    const again = ok(await trials.test({ test: made.test, n: 1 }));
+    assert.deepEqual(again.cases.map((c) => c.id), [rootOnly!.id], "running it again runs the named ones");
+    await settled(strut, "Tone");
+    assert.equal((await trials.checks("Tone"))!.checks.find((c) => c.id === polite.id)!.cases.length, 3);
+    assert.match((await trials.test({ test: made.test, cases: ["nope"], n: 1 }) as { error: string }).error, /is not one of this test's checks' cases/);
+
+    // None read it: said, not run.
+    ok(await trials.setCases({ claim: polite.id, cases: [{ workflow: "job", input: { prompt: "Say hello." }, pages: ["Tone"] }] }));
+    assert.match((await trials.test({ root: "Tone", changes: [{ concept: "Brevity", docs: "Two words." }], n: 1 }) as { error: string }).error, /none of the 1 past jobs kept to test these checks read "Brevity"/);
   });
 
   it("a trial a job asked for spends that job's budget: each sample's cost and its judging are on the job's ledger after the samples' own jobs are gone, and a spent budget runs no more", async () => {

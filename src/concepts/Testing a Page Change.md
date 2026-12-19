@@ -10,10 +10,10 @@ the change as without it, or more often?
 A test runs real work again, and that spends this job's budget: the test
 steps work only in a job the person gave a budget, and a test stops
 early enough to leave you some of it to report with. Size it to fit:
-each run is a whole turn of the work, and a test of a page under another
-runs every case of the whole tree. Make a test smaller with fewer runs
-(`n`) or by asking for more budget, never by taking cases off a check:
-the cases are everyone's, and the next test needs them.
+each run is a whole turn of the work. Make a test smaller by naming the
+cases the change is about (`cases`), with fewer runs (`n`), or by asking
+for more budget, never by taking cases off a check: the cases are
+everyone's, and the next test needs them.
 
 **What is judged** is the page's checks: each a rule its readers hold to,
 judged on whatever a run made (its reply, its files, its documents), by a
@@ -28,6 +28,10 @@ adds with `fromJobs`. Each is run again seeing this server as it was when
 that job was asked, so it never finds the job itself or anything since.
 Pick a few that differ from each other, and add each to every check it
 could bear on: a check that is not about a run gives no verdict on it.
+A past job's case knows the pages that job read, and a test runs only
+those that read a page it changes, since the change cannot reach the
+others; knowledge/checks lists each case with them. Name the cases
+yourself when fewer are about the change than that.
 
 knowledge/test runs both sides, the page as it is and the change
 (`changes` for more than one page). A chat's page changes are tested

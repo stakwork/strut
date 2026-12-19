@@ -498,6 +498,8 @@ export interface TestCaseRow {
   params?: Record<string, unknown>;
   /** A past job's case: when that job was asked (`Case.cut`). */
   cut?: string;
+  /** A past job's case: the pages that job read (`Case.pages`). */
+  pages?: string[];
   created_at: number;
 }
 
@@ -791,7 +793,7 @@ const CHECK_FIELDS = [
   "ref_id", "id", "name", "description", "step_type", "step_config", "run_when", "policy", "freshness_days",
   "sample_rate", "publisher", "created_at", "retired_at", "namespace",
 ] as const;
-const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_cut", "created_at"] as const;
+const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_cut", "case_pages", "created_at"] as const;
 const EVIDENCE_FIELDS = [
   "ref_id", "id", "name", "description", "content", "evidence_mode", "evidence_status", "observed_at", "created_at",
 ] as const;
@@ -1583,6 +1585,15 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
   }
   const name = typeof t["name"] === "string" && t["name"].trim() ? (t["name"] as string) : undefined;
   const cut = typeof t["case_cut"] === "string" && t["case_cut"] ? t["case_cut"] : undefined;
+  let pages: string[] | undefined;
+  if (typeof t["case_pages"] === "string" && t["case_pages"]) {
+    try {
+      const parsed: unknown = JSON.parse(t["case_pages"]);
+      if (Array.isArray(parsed)) pages = parsed.filter((p): p is string => typeof p === "string" && !!p);
+    } catch {
+      // A list that does not read is no list: the case always runs.
+    }
+  }
   return {
     ref_id: String(t["ref_id"]),
     id: String(t["id"]),
@@ -1591,6 +1602,7 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
     input: input as Record<string, unknown>,
     ...(params ? { params } : {}),
     ...(cut ? { cut } : {}),
+    ...(pages ? { pages } : {}),
     created_at: typeof t["created_at"] === "number" ? (t["created_at"] as number) : 0,
   };
 }
