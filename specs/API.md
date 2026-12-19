@@ -1568,10 +1568,24 @@ credential (`peer:person`); the shared peer key and a request with no actor
 are `403`, plain HTTP `426`. A launch's `callback` / `jobCallback` `{ room:
 true }` (§3) delivers that run's `run.end` and its jobs' `job.update`s and
 `run.end`s to every socket in the room, one JSON text message each; with
-none open the newest 1 000 wait in memory for the next join. A host that owns
+none open the newest 1 000 wait in memory for the next join. Inbox deliveries
+(below) also push `{ event: "inbox.message", message }` to every socket in
+the recipient's room. A host that owns
 the Node server routes its upgrades to `strut.upgrade(req, socket, head, {
 basePath })`. `strut/run-workflow { room: true }` asks a peer for this on its
 launch.
+
+**Inbox** — durable per-actor message store (`<dataDir>/inbox.db`, `src/inbox.ts`)
+with a persistent monotonic sequence cursor across restarts, `dedupeKey` upsert,
+and `deliver` core step. Scoped to the request's actor like `GET /rooms` (`full`
+with an actor or `peer:person`; plain `peer` key or missing actor answers `403`).
+
+| Method | Path | Response |
+| ------ | ---- | -------- |
+| GET    | `/inbox?limit=&before=&kind=` | `{ messages: [InboxEnvelope], cursor, more? }` — newest first (`seq DESC`). `limit` default 50, max 200; `before` paginates `seq < before`; `kind` filters by message kind. `cursor` is the current latest sequence number as a string, ready for `/inbox/changes` |
+| GET    | `/inbox/changes?cursor=&wait=&limit=&kind=` | `{ cursor, reset?, more?, messages: [InboxEnvelope] }` — oldest first (`seq ASC`) strictly after `cursor` (`since` also accepted; `"0"` or omitted reads from the start; `"now"` starts at current head). `cursor` persists across restarts; `reset: true` only when the cursor is invalid or ahead of the store. `wait` long-polls up to 55 000 ms; `limit` max 200 (`more: true`, read again from returned `cursor`) |
+
+Each `InboxEnvelope` carries `{ id, dedupeKey?, origin?, seq, kind, severity, title, summary?, pointer?, sender?, createdAt, updatedAt }`. Delivering with the same `dedupeKey` for the same actor updates the message in place (preserving `id` and `createdAt`) and advances `seq` so `/inbox/changes` and `GET /rooms` emit the update.
 
 **The token** is whatever the peer accepts as a bearer. Give it the peer's
 `STRUT_PEER_KEY` (Auth), not its deployment key: that is everything a call

@@ -869,3 +869,27 @@ export { hideSecrets } from "./capabilities.js";
 // What a host gate in front of strut lets anyone reach: the public view's
 // reads by path, and its POSTs by name.
 export { PUBLIC_PATH, PUBLIC_POST } from "./public-routes.js";
+// Durable per-actor inbox (`GET /inbox`, `GET /inbox/changes`, `deliver` step).
+export {
+  createInbox,
+  envelopeOf,
+  inboxPath,
+  INBOX_IN_MEMORY,
+  INBOX_DEFAULT_LIMIT,
+  INBOX_READ_MAX,
+  INBOX_MAX_WAIT_MS,
+  INBOX_SEVERITIES,
+  type Inbox,
+  type InboxCapability,
+  type InboxEnvelope,
+  type InboxMessage,
+  type InboxPointer,
+  type InboxSeverity,
+  type DeliverInput,
+  type DeliverResult,
+  type InboxListOptions,
+  type InboxListRead,
+  type InboxChangesOptions,
+  type InboxChangesRead,
+  type InboxOptions,
+} from "./inbox.js";
