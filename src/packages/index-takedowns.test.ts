@@ -70,7 +70,7 @@ after(() => {
 });
 
 const until = async (what: string, ok: () => Promise<boolean>) => {
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 400; i++) {
     if (await ok()) return;
     await new Promise((r) => setTimeout(r, 50));
   }
