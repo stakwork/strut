@@ -148,7 +148,7 @@ yarn build                  # vendor/ and dist/ (the library), ~2 s
 # release feed) and stakgraph, the code parser a package asks for in
 # `requires.binaries` (a pinned release, `STAKGRAPH_VERSION` in the
 # Dockerfile), on the GRAPH
-# backend beside its own Neo4j 5.26 LTS, pinned (jarvis ontology seeded, MiniLM embeddings on).
+# backend beside its own Neo4j 5.26 LTS, pinned (MiniLM embeddings on).
 # Data lives in named volumes: neo4j, workspace, models, uv cache. Neo4j's host
 # ports are offset (Browser :7475, bolt :7689; STRUT_NEO4J_HTTP_PORT /
 # STRUT_NEO4J_BOLT_PORT) to stay clear of a local Neo4j and the test:graph one.

@@ -15,9 +15,7 @@ export type { GraphBackend };
  * (`src/graph/*`, plans/jarvis-graph-compat.md) — the strut-native twins of
  * the lab's `jarvis/*` steps: same step names, input schemas, and output
  * shapes, so a workflow swaps backends by step type
- * (`jarvis/graph-search` ↔ `graph/graph-search`). No jarvis in the loop;
- * everything written follows jarvis's conventions so a jarvis mounted on
- * the same database later treats the `Strut` domain as native.
+ * (`jarvis/graph-search` ↔ `graph/graph-search`). No jarvis in the loop.
  *
  * The backend the SERVER wired comes first: `ctx.services.graph`
  * (`createStrut` puts the one behind its graph-backed workspace there — a
@@ -33,7 +31,7 @@ export type { GraphBackend };
  *     (`NEO4J_HOST` default `localhost:7687`).
  *   - `NEO4J_USER` / `NEO4J_PASSWORD` — credentials (default neo4j / testtest).
  *   - `NEO4J_DATABASE`        — optional database name.
- *   - `STRUT_GRAPH_NAMESPACE`  — default jarvis namespace (default "default").
+ *   - `STRUT_GRAPH_NAMESPACE`  — default namespace (default "default").
  *   - `STRUT_GRAPH_EMBEDDINGS` — "off" disables the local MiniLM embedder
  *     (writes leave vectors NULL; search is fulltext-only).
  *
@@ -126,7 +124,8 @@ export const TRUST_NOTE =
   "When the user says a fact is wrong, assert it with `refuted`; when it is merely over, with `ended`. " +
   "`planned` is a fact that begins later.";
 
-export const EXCLUDED_NODE_TYPES = ["Hint", "Memory", "Clip", "Turn", "Schema"];
+/** The types neighbors and the walk never return: the ontology's own rows. */
+export const EXCLUDED_NODE_TYPES = ["Schema"];
 
 /**
  * The backend a step reads and writes through, held to its caller's reader

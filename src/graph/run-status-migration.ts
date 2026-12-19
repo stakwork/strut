@@ -1,9 +1,9 @@
 /**
  * One-shot rename of `StrutRun.status` → `StrutRun.run_status`.
  *
- * jarvis treats a node's `status` as PROCESSING state: its reads (and the
- * reader ported from them, search.ts `visibility`) hide any node whose
- * `status` is in `BLOCKED_NODE_STATUSES` — which includes `error`. A run's
+ * A node's `status` is PROCESSING state: the reader (search.ts
+ * `visibility`) hides any node whose `status` is in
+ * `BLOCKED_NODE_STATUSES` — which includes `error`. A run's
  * outcome stored there made every failed run invisible to search, get,
  * neighbors and graph/walk. The outcome now lives in `run_status`, which
  * nothing filters on. This pass moves existing graphs over:
@@ -14,18 +14,20 @@
  *   3. the `StrutRun` Schema node: `status` attribute removed, `run_status`
  *      added, `index` list replaced with the library's (the seed that runs
  *      next is add-only and would never drop `status`);
- *   4. the Strut domain fulltext index dropped when it covers `status` but
- *      not `run_status` — the seed recreates it from the library;
+ *   4. the Strut domain's old fulltext index dropped when it covers
+ *      `status` but not `run_status` (no seed makes it any more: every
+ *      keyword search reads the search-text index);
  *   5. stamp the `Migration` ledger.
  *
  * Runs at boot before `seedStrutDomain` (backend.ts). Idempotent at every
  * step, so a crash mid-way is repaired by the next boot.
  */
 import { Bolt } from "./bolt.js";
-import { DOMAIN_FULLTEXT_INDEX_V2 } from "./schema-seed.js";
 import { getStrutSchema } from "./strut-schemas.js";
 
 export const RUN_STATUS_MIGRATION_ID = "strut_run_status_v1";
+/** The Strut domain's attribute index an older seed made. */
+export const DOMAIN_FULLTEXT_INDEX_V2 = "domain_strut_attribute_index_v2";
 const BATCH = 1000;
 
 export interface RunStatusMigrationReport {

@@ -31,9 +31,8 @@
  *
  * `reservedAppType` is also what the app door's write scope reads
  * (./tools.ts), so a manifest published before this check cannot write
- * those types either. The schema writer (and with it the Neo4j driver and
- * jarvis's ontology fixture) is imported on the first app that declares a
- * type, never at boot.
+ * those types either. The schema writer (and with it the Neo4j driver) is
+ * imported on the first app that declares a type, never at boot.
  */
 import type { GraphBackend } from "../graph/backend.js";
 import { CHECK_TYPE, CLAIM_TYPE, EVIDENCE_TYPE } from "../graph/claims.js";

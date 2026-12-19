@@ -3,14 +3,13 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import type { GraphBackend } from "./backend.js";
 import { Bolt, int } from "./bolt.js";
-import { seedJarvisOntology } from "./__fixtures__/jarvis-seed.js";
 import { seedStrutDomain } from "./schema-seed.js";
 import { GraphValidationError, NodeWriter } from "./node-writer.js";
 import { EdgeWriter, edgeKeyFor, isRegisteredEdge, typeLabelOf } from "./edge-writer.js";
 import { edgeCount, edgeDeleted, graphSnapshot, rawEdge, rawWrite, testBackends } from "./test-util.js";
 
 describe("edge registry checks (pure)", () => {
-  it("resolves the type label from jarvis's label set", () => {
+  it("resolves the type label from a Neo4j node's label set", () => {
     assert.equal(typeLabelOf(["Data_Bank", "Domain_strut", "Node", "StrutRun"]), "StrutRun");
     assert.equal(typeLabelOf(["Node", "Data_Bank", "Concept", "Domain_general"]), "Concept");
     assert.equal(typeLabelOf(["Node", "Data_Bank"]), undefined);
@@ -45,8 +44,6 @@ for (const tb of testBackends()) {
     before(async () => {
       backend = await tb.open();
       await tb.wipe(backend);
-      // Concept (the move tests) and the claim types need the jarvis ontology on Neo4j; the file has them in its registry.
-      if (neo) await seedJarvisOntology(backend);
       await seedStrutDomain(backend);
     });
     after(async () => {
@@ -185,7 +182,7 @@ for (const tb of testBackends()) {
         await assert.rejects(edges.write({ edge: "IN_JOB", source_ref_id: run, target_ref_id: job, properties: { created_at: "2026-10-01" } }), (e: unknown) => e instanceof GraphValidationError && e.code === "UNKNOWN_ATTRIBUTE");
         return;
       }
-      // jarvis's Cause -[EVIDENCED_BY]-> and EvalSet -[HAS_CASE]-> declare one.
+      // A type outside strut may declare one on an edge of its own.
       const a = await edges.write({ edge: "IN_JOB", source_ref_id: run, target_ref_id: job, properties: { created_at: "2026-10-01T00:00:00Z" } });
       const stored = async () => (await bolt().run(`MATCH ()-[r {ref_id: $r}]->() RETURN r.created_at AS own, r.date_added_to_graph AS stamp`, { r: a.ref_id }))[0]!;
       const before = await stored();
@@ -214,7 +211,7 @@ for (const tb of testBackends()) {
       assert.deepEqual(Object.keys((await rel(a.ref_id)).props).sort(), ["created_at", "edge_key", "note", "ref_id", "weight"], "flags cleared, nothing else touched");
     });
 
-    it("ACCESSED may point at any node, including a jarvis-owned one; source must still be a Strut node", neoOnly("tool calls and ACCESSED are not in the file"), async () => {
+    it("ACCESSED may point at any node, including one of no Strut type; source must still be a Strut node", neoOnly("tool calls and ACCESSED are not in the file"), async () => {
       const [session, call] = (
         await nodes.writeMany([
           { type: "StrutAgentSession", data: { run_id: "r1", path: "wf/agent" } },
@@ -222,7 +219,7 @@ for (const tb of testBackends()) {
         ])
       ).map((r) => r.ref_id) as [string, string];
       await edges.write({ edge: "IN_RUN", source_ref_id: session, target_ref_id: run });
-      // A jarvis-style Concept node: no Strut label, plain Data_Bank ref_id.
+      // A Concept node written raw: no Strut label, plain Data_Bank ref_id.
       const concept = randomUUID();
       await rawWrite(backend, `CREATE (:Concept:Node:Data_Bank:Domain_general {ref_id: $r, node_key: "concept-x", namespace: "default", name: "x"})`, { r: concept });
       const a = await edges.write({ edge: "ACCESSED", source_ref_id: call, target_ref_id: concept });
@@ -233,7 +230,7 @@ for (const tb of testBackends()) {
 
     it("IS_ALIAS rewrite lands the edge on the canonical node", neoOnly("no alias rewrite in the file"), async () => {
       const canonical = (await nodes.write({ type: "StrutJob", data: { job_id: "canon", started_at: 1 } })).ref_id;
-      // Park `job` as an alias of `canonical` (what jarvis node-merge does).
+      // Park `job` as an alias of `canonical` (what a node merge does).
       await rawWrite(backend, `MATCH (a:Data_Bank {ref_id: $a}), (c:Data_Bank {ref_id: $c}) CREATE (a)-[:IS_ALIAS {ref_id: $e}]->(c)`, { a: job, c: canonical, e: randomUUID() });
       const r = await edges.write({ edge: "IN_JOB", source_ref_id: run, target_ref_id: job });
       assert.equal(r.target_ref_id, canonical);
@@ -366,15 +363,9 @@ for (const tb of testBackends()) {
       assert.deepEqual(rs.map((r) => r.created), [true, true, true, true, true, true]);
       assert.equal((await rel(rs[2]!.ref_id)).props["strength"], 1);
       assert.equal((await rel(rs[5]!.ref_id)).props["context"], JSON.stringify({ path: "wf/step" }));
-      // The rules know the direction on both engines: no About node, so no
-      // jarvis allowlist. jarvis's library (seeded here on Neo4j) is looser
-      // only for ABOUT: Claim-[ABOUT]->Thing reaches any type by ancestry.
+      // The rules know the direction, the same on both engines.
       await assert.rejects(edges.write({ edge: "TESTS", source_ref_id: claim, target_ref_id: check }), (e: unknown) => e instanceof GraphValidationError && e.code === "WRONG_TYPE", "the other way round");
-      if (neo) {
-        assert.equal((await edges.write({ edge: "ABOUT", source_ref_id: claim, target_ref_id: run })).created, true);
-      } else {
-        await assert.rejects(edges.write({ edge: "ABOUT", source_ref_id: claim, target_ref_id: run }), (e: unknown) => e instanceof GraphValidationError && e.code === "WRONG_TYPE", "a claim is about a workflow or a step");
-      }
+      await assert.rejects(edges.write({ edge: "ABOUT", source_ref_id: claim, target_ref_id: run }), (e: unknown) => e instanceof GraphValidationError && e.code === "WRONG_TYPE", "a claim is about a workflow or a step");
     });
 
     it("move re-homes a Concept along CHILD_OF, carries the edge's properties, and refuses a cycle", async () => {

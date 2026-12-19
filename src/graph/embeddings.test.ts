@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bolt, int } from "./bolt.js";
 import { seedStrutDomain } from "./schema-seed.js";
-import { seedJarvisOntology } from "./__fixtures__/jarvis-seed.js";
 import { NodeWriter, buildSearchText, type Embedder } from "./node-writer.js";
 import { EMBEDDING_DIM, EmbeddingPass, MiniLMEmbedder, WorkerEmbedder, cosine, decideRow, meanPoolNormalize } from "./embeddings.js";
 import { SchemaResolver, fromStrut } from "./schema-resolver.js";
+import { createNodeSchema } from "./schema-crud.js";
 import { getStrutSchema } from "./strut-schemas.js";
 import { openGraphBackend } from "./backend.js";
 import { Neo4jWorkspaceStore } from "./workspace-store.js";
@@ -37,7 +37,7 @@ describe("meanPoolNormalize (pure)", () => {
     assert.ok(Math.abs(v![0]! - Math.SQRT1_2) < 1e-6);
     assert.ok(Math.abs(v![1]! - Math.SQRT1_2) < 1e-6);
   });
-  it("golden fixture is the model jarvis uses, at 256 tokens", () => {
+  it("golden fixture is the model the graph uses, at 256 tokens", () => {
     assert.equal(golden.model, "sentence-transformers/all-MiniLM-L6-v2");
     assert.equal(golden.max_seq_length, 256);
     assert.equal(golden.vectors["short"]!.length, EMBEDDING_DIM);
@@ -153,11 +153,24 @@ describe("EmbeddingPass (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J_U
     bolt = new Bolt(cfg!);
     await bolt.verify();
     await wipeGraph(bolt);
-    await seedJarvisOntology(bolt);
     await seedStrutDomain(bolt);
-    // The mark on `Turn` by hand, until the fixture is re-dumped after the
-    // jarvis PR lands (plans/semantic-search.md §4).
-    await bolt.run(`MATCH (s:Schema {type: "Turn"}) SET s.embed = false`);
+    // A code type as stakgraph's ingest writes it, and an agent's log the
+    // pass never embeds (plans/semantic-search.md §4).
+    const schemas = new SchemaResolver(bolt);
+    await createNodeSchema(bolt, schemas, {
+      type: "Function",
+      domain: "CodeArtifact",
+      attributes: { file: "?string", summary: "?string", description: "?string", body: "?string" },
+      index: ["name", "summary", "description"],
+    });
+    await createNodeSchema(bolt, schemas, {
+      type: "Turn",
+      domain: "Hive",
+      attributes: { turn_id: "string", content: "?string", tool: "?string" },
+      key_spec: "turn_id",
+      index: ["content", "tool"],
+      embed: false,
+    });
   });
   after(async () => {
     await pass?.stop();
@@ -371,7 +384,7 @@ describe("EmbeddingPass (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J_U
     assert.deepEqual(embedded, [2, 4, 5, 5]);
   });
 
-  it("no-embed: strut's execution records get text and no vector (write and update); a marked jarvis type too; a vector found on one is removed, the text kept", async () => {
+  it("no-embed: strut's execution records get text and no vector (write and update); a marked type too; a vector found on one is removed, the text kept", async () => {
     const w = new NodeWriter(bolt, { embedder: fake, resolver });
     const [tc] = await w.writeMany([{ type: "StrutToolCall", data: { run_id: "r", path: "wf/agent", seq: 1, tool_name: "bash", input_preview: "ls" } }], "upsert");
     const byRef = async (ref_id: string) => (await bolt.run(`MATCH (n:Data_Bank {ref_id: $r}) RETURN properties(n) AS p`, { r: ref_id }))[0]!["p"] as Record<string, unknown>;
@@ -392,7 +405,7 @@ describe("EmbeddingPass (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J_U
     p = await byRef(turn!.ref_id);
     assert.equal(p["Data_Bank"], "ran ls\nshell");
     assert.equal(vectorOf(p), undefined);
-    // jarvis's worker, before the PR: a Turn with a vector.
+    // A vector another writer left on a Turn.
     await bolt.run(`MATCH (n:Data_Bank {ref_id: $r}) SET n.text_embeddings = [0.5, 0.5]`, { r: turn!.ref_id });
     await bolt.run(`MATCH (n:Data_Bank {ref_id: $r}) SET n.text_embeddings = [0.5, 0.5]`, { r: tc!.ref_id });
     await pass.sweep();
@@ -403,18 +416,6 @@ describe("EmbeddingPass (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J_U
     const s = pass.status();
     assert.deepEqual(s.last["Turn"], { seen: 1, stale: 0, embedded: 0, removed: 1, errors: 0 });
     assert.deepEqual(s.last["StrutToolCall"], { seen: 1, stale: 0, embedded: 0, removed: 1, errors: 0 });
-  });
-
-  it("labels: the resolver's — none for a hidden type", async () => {
-    await bolt.run(`CREATE (:About {hidden_types: ["Var"]})`);
-    await raw("Var", "var-1", { name: "X", file: "a.ts", body: "const x = 1", Data_Bank: "X" });
-    await fn("function-l", "f", "d");
-    await pass.sweep();
-    const v = await node("var-1");
-    assert.equal(v.p["Data_Bank"], "X\nconst x = 1");
-    assert.ok(vectorOf(v.p), "hidden is a search-time filter: embedded all the same");
-    assert.ok(!v.labels.some((l) => l.startsWith("Domain_")), `${v.labels}`);
-    assert.ok((await node("function-l")).labels.includes("Domain_codeartifact"));
   });
 
   it("GET /graph/embeddings reports the sweep and the skipped types; { enabled: false } with embeddings off", async () => {

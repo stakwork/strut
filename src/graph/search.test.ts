@@ -39,11 +39,24 @@ import {
   type SearchResult,
 } from "./search.js";
 import { EMBEDDING_DIM } from "./embeddings.js";
-import { seedJarvisOntology } from "./__fixtures__/jarvis-seed.js";
 import { SchemaResolver } from "./schema-resolver.js";
 import { rawNode, seedConceptSchema, setNodeProps, testBackends, testGraphConfig, wipeGraph } from "./test-util.js";
 
 const cfg = testGraphConfig();
+
+/** A code index's types, made at runtime as an ingest or a package makes
+ *  them: their search text is the declared `index` fields, `body` among
+ *  them, and their domain has its own indexes. */
+async function codeTypes(bolt: Bolt): Promise<void> {
+  const schemas = new SchemaResolver(bolt);
+  await createNodeSchema(bolt, schemas, {
+    type: "Function",
+    domain: "CodeArtifact",
+    attributes: { file: "?string", summary: "?string", description: "?string", body: "?string" },
+    index: ["name", "summary", "description", "body"],
+  });
+  await createNodeSchema(bolt, schemas, { type: "File", domain: "CodeArtifact", attributes: { file: "?string" }, index: ["name", "file"] });
+}
 
 /** Deterministic bag-of-words embedder: each lowercase word hashes to a
  *  dimension; cosine = word overlap. Good enough to make vector ranking
@@ -663,7 +676,7 @@ for (const tb of testBackends()) {
       assert.equal(concept["domain"], undefined);
       assert.equal(concept["key_spec"], "concept-name");
       assert.equal(concept.attributes["file"], "?string");
-      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 33);
+      assert.equal(new Set(edges.map((e) => e.edge_type)).size, 32);
       assert.ok(edges.some((e) => e.edge_type === "FIRST_STEP" && e.source_type === "StrutWorkflowVersion" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "NEXT" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutWorkflowStep"));
       assert.ok(edges.some((e) => e.edge_type === "STEP_TYPE" && e.source_type === "StrutWorkflowStep" && e.target_type === "StrutStep"));
@@ -692,27 +705,25 @@ for (const tb of testBackends()) {
 }
 
 describe("index routing + typed over-fetch (pure)", () => {
-  const existing = new Set(["data_bank_attribute_index_v2", "text_embeddings_vector_index", "domain_strut_vector_index", "domain_codeartifact_vector_index", "domain_strut_attribute_index_v2"]);
-  const vec = (r: Partial<Parameters<typeof routeIndexes>[0]>) =>
-    routeIndexes({ domains: [], visibleDomains: ["strut", "codeartifact"], existing, suffix: "_vector_index", global: "text_embeddings_vector_index", ...r });
+  const existing = new Set(["strut_search_text_index", "text_embeddings_vector_index", "domain_strut_vector_index", "domain_codeartifact_vector_index"]);
+  const vec = (r: Partial<Parameters<typeof routeIndexes>[0]>) => routeIndexes({ domains: [], allDomains: ["strut", "codeartifact"], existing, ...r });
 
   it("an explicit domains filter → those domains' indexes", () => {
     assert.deepEqual(vec({ domains: ["strut"] }), ["domain_strut_vector_index"]);
     assert.deepEqual(vec({ domains: ["strut", "nope"] }), ["domain_strut_vector_index"], "absent ones dropped");
   });
-  it("a typed search → the union of the types' domain indexes; no domain, hidden, or no index → the global one", () => {
+  it("a typed search → the union of the types' domain indexes; no domain or no index → the global one", () => {
     assert.deepEqual(vec({ typeDomains: new Map([["Function", "codeartifact"]]) }), ["domain_codeartifact_vector_index"]);
     assert.deepEqual(vec({ typeDomains: new Map([["Function", "codeartifact"], ["Endpoint", "codeartifact"]]) }), ["domain_codeartifact_vector_index"]);
     assert.deepEqual(vec({ typeDomains: new Map([["Context", null]]) }), ["text_embeddings_vector_index"]);
     assert.deepEqual(vec({ typeDomains: new Map([["Document", "content"]]) }), ["text_embeddings_vector_index"], "a domain whose index is absent");
     assert.deepEqual(vec({ typeDomains: new Map([["Function", "codeartifact"], ["Context", null]]) }), ["domain_codeartifact_vector_index", "text_embeddings_vector_index"]);
   });
-  it("neither → the global index, or the visible domains' union where it is absent", () => {
+  it("neither → the global index, or the domains' union where it is absent", () => {
     assert.deepEqual(vec({}), ["text_embeddings_vector_index"]);
     const noGlobal = new Set([...existing].filter((i) => i !== "text_embeddings_vector_index"));
     assert.deepEqual(vec({ existing: noGlobal }), ["domain_strut_vector_index", "domain_codeartifact_vector_index"]);
     assert.deepEqual(vec({ existing: noGlobal, typeDomains: new Map([["Context", null]]) }), ["domain_strut_vector_index", "domain_codeartifact_vector_index"]);
-    assert.deepEqual(routeIndexes({ domains: [], visibleDomains: ["strut"], existing, suffix: "_attribute_index_v2", global: "data_bank_attribute_index_v2" }), ["data_bank_attribute_index_v2"]);
   });
   it("overfetch widens from cap × 10 by × 4 until cap survive or k reaches 2000; the query is run with each k", async () => {
     const ks: number[] = [];
@@ -758,9 +769,9 @@ describe("typed search routes through the type's domain index (live Neo4j)", { s
     await bolt.verify();
     await wipeGraph(bolt);
     await seedStrutDomain(bolt);
-    // Two jarvis-typed Schemas by hand: a code type in CodeArtifact (with
-    // the domain's vector index, as jarvis's seed and strut's ontology seed
-    // create it) and a type with no domain at all.
+    // Two Schemas by hand: a code type in CodeArtifact (with the domain's
+    // vector index, as `createNodeSchema` makes it) and a type with no
+    // domain at all.
     await bolt.run(
       `MATCH (t:Schema {type: "Thing"})
        CREATE (f:Schema {type: "Function", parent: "Thing", domain: "CodeArtifact", node_key: "function-name-file", index: ["name", "summary", "description"], name: "string", file: "string", summary: "?string", description: "?string", ref_id: "schema-function"})-[:CHILD_OF {ref_id: "e1"}]->(t)
@@ -832,22 +843,6 @@ describe("typed search routes through the type's domain index (live Neo4j)", { s
     assert.deepEqual(d.nodes.map((n) => n.properties["name"]), ["resolveWorkspaceAccess"]);
     assert.deepEqual(calls.map((c) => c.index), ["domain_codeartifact_vector_index"]);
   });
-
-  it("a hidden domain's types stay out of an untyped search, and a typed search for one falls back to the global index", async () => {
-    await bolt.run(`CREATE (:About {hidden_domains: ["CodeArtifact"]})`);
-    resolver.invalidate();
-    try {
-      const r = await reader.search({ q: Q, limit: 2000 });
-      assert.ok(!r.nodes.some((n) => n.node_type === "Function"), "hidden");
-      calls.length = 0;
-      const typed = await reader.search({ q: Q, types: ["Function"] });
-      assert.deepEqual(typed.nodes.map((n) => n.properties["name"]), ["resolveWorkspaceAccess"]);
-      assert.deepEqual(calls.map((c) => c.index), ["text_embeddings_vector_index", "text_embeddings_vector_index"]);
-    } finally {
-      await bolt.run(`MATCH (a:About) DELETE a`);
-      resolver.invalidate();
-    }
-  });
 });
 
 describe("query shape: a prose question vs an exact string (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J_URI not set" }, () => {
@@ -862,11 +857,8 @@ describe("query shape: a prose question vs an exact string (live Neo4j)", { skip
     bolt = new Bolt(cfg!);
     await bolt.verify();
     await wipeGraph(bolt);
-    // A swarm's code graph: jarvis's library and its About node, so the
-    // reader routes through jarvis's per-domain indexes as on a swarm.
-    await seedJarvisOntology(bolt);
-    await bolt.run(`CREATE (:About {hidden_domains: []})`);
     await seedStrutDomain(bolt);
+    await codeTypes(bolt);
     const resolver = new SchemaResolver(bolt);
     await new NodeWriter(bolt, { embedder: bow, resolver }).writeMany([
       // Wide semantic margins: the vector index scores approximately (by
@@ -882,7 +874,7 @@ describe("query shape: a prose question vs an exact string (live Neo4j)", { skip
     await bolt.run(
       `CREATE (n:Function:Node:Data_Bank:Domain_codeartifact)
        SET n.name = 'getPlannerPrompt', n.file = 'src/prompt.ts', n.node_key = 'function-getplannerprompt', n.ref_id = 'prompt-1',
-           n.namespace = 'default', n.Data_Bank = 'getPlannerPrompt', n.body = $body, n.date_added_to_graph = 1`,
+           n.namespace = 'default', n.Data_Bank = 'getPlannerPrompt\n' + $body, n.body = $body, n.date_added_to_graph = 1`,
       { body: "Explain how we do live updates: they reach the browser while a task is running. " + "More planner prompt text. ".repeat(50) },
     );
     await bolt.run(`CALL db.awaitIndexes(60)`);
@@ -902,8 +894,6 @@ describe("query shape: a prose question vs an exact string (live Neo4j)", { skip
   });
 
   it("a prose question: the semantic hit ranks above a keyword-only match on a long body", async () => {
-    // Six terms after the analyzer: the seeded index spans 158 properties,
-    // and Lucene refuses past 1,024 clauses (the keyword half then drops out).
     const r = await reader.search({ q: "how do live updates reach the browser", types: ["Function"] });
     assert.equal(names(r)[0], "usePusherConnection");
     assert.ok(names(r).indexOf("getPlannerPrompt") > 0, names(r).join(", "));
@@ -911,18 +901,21 @@ describe("query shape: a prose question vs an exact string (live Neo4j)", { skip
   });
 
   it("an exact string is matched as a phrase, not by its fragments, and gets no any-word fallback", async () => {
+    // A typed search reads each query at a widening k (the type is a WHERE
+    // after the index), so a query may run more than once.
+    const queries = () => [...new Set(lucene)];
     lucene.length = 0;
     const r = await reader.search({ q: "x-hub-signature-256", types: ["Function"] });
     assert.equal(names(r)[0], "handleWebhook");
     assert.equal(matchOf(r, "X"), "semantic", "`x` and `256` alone are not a keyword match");
-    assert.deepEqual(lucene, ['"x-hub-signature-256"']);
+    assert.deepEqual(queries(), ['"x-hub-signature-256"']);
     lucene.length = 0;
     await reader.search({ q: "no-such-header", types: ["Function"] });
-    assert.deepEqual(lucene, ['"no-such-header"'], "nothing found, no fallback");
+    assert.deepEqual(queries(), ['"no-such-header"'], "nothing found, no fallback");
     lucene.length = 0;
     await reader.search({ q: "how are api keys rotated", types: ["Function"] });
-    assert.equal(lucene.length, 2, "a question that finds nothing still falls back");
-    assert.ok(lucene[1]!.endsWith("~"));
+    assert.equal(queries().length, 2, "a question that finds nothing still falls back");
+    assert.ok(queries()[1]!.endsWith("~"));
   });
 });
 
@@ -931,18 +924,15 @@ describe("exclude: leaving results out by path (live Neo4j)", { skip: cfg ? fals
   let reader: Neo4jReader;
   /** Every index call the reader ran: the index and its k (a keyword call's `limit`). */
   const calls: Array<{ index: string; k: number }> = [];
-  const keywordKs = () => calls.filter((c) => c.index.endsWith("_attribute_index_v2")).map((c) => c.k);
+  const keywordKs = () => calls.filter((c) => c.index === "strut_search_text_index").map((c) => c.k);
   const names = (r: Awaited<ReturnType<GraphReader["search"]>>) => r.nodes.map((n) => String(n.properties["name"]));
   const Q = "github webhook signature";
   before(async () => {
     bolt = new Bolt(cfg!);
     await bolt.verify();
     await wipeGraph(bolt);
-    // A swarm's code graph: jarvis's library and its About node, so the
-    // reader routes through jarvis's per-domain indexes as on a swarm.
-    await seedJarvisOntology(bolt);
-    await bolt.run(`CREATE (:About {hidden_domains: []})`);
     await seedStrutDomain(bolt);
+    await codeTypes(bolt);
     const resolver = new SchemaResolver(bolt);
     await new NodeWriter(bolt, { embedder: bow, resolver }).writeMany([
       { type: "Function", data: { name: "verifySignature", file: "src/lib/github/verify.ts", description: "Checks a GitHub webhook signature" } },
@@ -956,18 +946,20 @@ describe("exclude: leaving results out by path (live Neo4j)", { skip: cfg ? fals
     // 130 keyword matches in a test directory, each a better match than the
     // one real function (the query's words in a short description; the real
     // one's in a long one) — more than the index's first `cap` (120). No
-    // vectors: only the keyword half finds any of them. `ref_id` and
-    // `node_key` are keyword fields too, so neither holds a query word.
+    // vectors: only the keyword half finds any of them. Their search text
+    // is the writer's: the name, then the description.
     await bolt.run(
       `UNWIND range(1, 130) AS i
        CREATE (n:Function:Node:Data_Bank:Domain_codeartifact)
        SET n.name = 'secretFixture' + i, n.file = 'src/__tests__/fixtures/secret-' + i + '.test.ts', n.node_key = 'function-decoy-' + i,
-           n.ref_id = 'decoy-' + i, n.namespace = 'default', n.description = 'Rotate the signing secret', n.date_added_to_graph = 1`,
+           n.ref_id = 'decoy-' + i, n.namespace = 'default', n.description = 'Rotate the signing secret', n.date_added_to_graph = 1,
+           n.Data_Bank = 'secretFixture' + i + '\nRotate the signing secret'`,
     );
     await bolt.run(
       `CREATE (n:Function:Node:Data_Bank:Domain_codeartifact)
        SET n.name = 'rotateSigningSecret', n.file = 'src/lib/secrets/rotate.ts', n.node_key = 'function-rotatesigningsecret',
-           n.ref_id = 'real-1', n.namespace = 'default', n.description = $description, n.date_added_to_graph = 1`,
+           n.ref_id = 'real-1', n.namespace = 'default', n.description = $description, n.date_added_to_graph = 1,
+           n.Data_Bank = 'rotateSigningSecret\n' + $description`,
       { description: "Rotates the signing secret of a workspace's webhooks when an admin asks. " + "It writes the new value and keeps the old one for an hour. ".repeat(10) },
     );
     await bolt.run(`CALL db.awaitIndexes(60)`);
@@ -999,14 +991,14 @@ describe("exclude: leaving results out by path (live Neo4j)", { skip: cfg ? fals
     calls.length = 0;
     const all = await reader.search({ q: Q, limit: 20 });
     assert.equal(all.nodes.length, 7, names(all).join(", "));
-    assert.deepEqual(calls, [{ index: "data_bank_attribute_index_v2", k: 120 }, { index: "text_embeddings_vector_index", k: 120 }], "no exclude: as before");
+    assert.deepEqual(calls, [{ index: "strut_search_text_index", k: 120 }, { index: "text_embeddings_vector_index", k: 120 }], "no exclude: as before");
     calls.length = 0;
     // `src` leaves out every function here; the concept has no `file`.
     const r = await reader.search({ q: Q, limit: 20, exclude: ["src"] });
     assert.deepEqual(names(r), ["GitHub webhooks"]);
     assert.deepEqual(calls, [
-      { index: "data_bank_attribute_index_v2", k: 1200 },
-      { index: "data_bank_attribute_index_v2", k: 2000 },
+      { index: "strut_search_text_index", k: 1200 },
+      { index: "strut_search_text_index", k: 2000 },
       { index: "text_embeddings_vector_index", k: 1200 },
       { index: "text_embeddings_vector_index", k: 2000 },
     ]);
@@ -1018,7 +1010,7 @@ describe("exclude: leaving results out by path (live Neo4j)", { skip: cfg ? fals
     const crowded = await reader.search({ q, types: ["Function"] });
     assert.ok(!names(crowded).includes("rotateSigningSecret"), names(crowded).join(", "));
     assert.ok(crowded.nodes.some((n) => String(n.properties["file"]).includes("/__tests__/")));
-    assert.deepEqual(keywordKs(), [120], "the index's first 120 are all fixtures");
+    assert.deepEqual(keywordKs(), [1200], "the type is a WHERE after the one index: read at cap × 10, and 120 survive");
     calls.length = 0;
     const r = await reader.search({ q, types: ["Function"], exclude: ["__tests__"] });
     assert.equal(names(r)[0], "rotateSigningSecret");
@@ -1038,14 +1030,11 @@ describe("linked: keeping results tied by an edge (live Neo4j)", { skip: cfg ? f
     bolt = new Bolt(cfg!);
     await bolt.verify();
     await wipeGraph(bolt);
-    // A swarm's code graph: jarvis's library and its About node, so the
-    // reader routes through jarvis's per-domain indexes as on a swarm.
-    await seedJarvisOntology(bolt);
-    await bolt.run(`CREATE (:About {hidden_domains: []})`);
     await seedStrutDomain(bolt);
+    await codeTypes(bolt);
     const resolver = new SchemaResolver(bolt);
-    // The Concepts a swarm holds: a summary of code (gitree's, tied to the
-    // files it covers), an agent's learning, a playbook in a tree — all
+    // The Concepts a code graph holds: a summary of code (gitree's, tied to
+    // the files it covers), an agent's learning, a playbook in a tree — all
     // about the same words.
     const [summary, learning, playbook, root, stale, verify, old] = await new NodeWriter(bolt, { embedder: bow, resolver }).writeMany([
       { type: "Concept", data: { name: "GitHub webhooks", description: "How a GitHub webhook signature is checked" } },
@@ -1101,8 +1090,8 @@ describe("linked: keeping results tied by an edge (live Neo4j)", { skip: cfg ? f
     const r = await reader.search({ q: Q, limit: 20, linked: ["MODIFIES>File"] });
     assert.deepEqual(names(r), ["GitHub webhooks"]);
     assert.deepEqual(calls, [
-      { index: "data_bank_attribute_index_v2", k: 1200 },
-      { index: "data_bank_attribute_index_v2", k: 2000 },
+      { index: "strut_search_text_index", k: 1200 },
+      { index: "strut_search_text_index", k: 2000 },
       { index: "text_embeddings_vector_index", k: 1200 },
       { index: "text_embeddings_vector_index", k: 2000 },
     ]);
