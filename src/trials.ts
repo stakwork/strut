@@ -641,6 +641,27 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
   const casesOf = async (claim: string): Promise<TestCase[]> =>
     (await linkedTo(claim)).map(({ id, workflow, input, params, cut, pages }) => ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}), ...(pages ? { pages } : {}) }));
+  const caseNode = (c: Case) => {
+    const p = canonicalParams(c.params);
+    return {
+      type: TESTCASE_TYPE,
+      data: {
+        id: caseIdOf(c),
+        name: labelOf(c),
+        case_workflow: c.workflow,
+        case_input: JSON.stringify(c.input),
+        ...(p ? { case_params: p } : {}),
+        ...(c.cut ? { case_cut: c.cut } : {}),
+        ...(c.pages?.length ? { case_pages: JSON.stringify(c.pages) } : {}),
+      },
+    };
+  };
+  /** The pages a past job read, on its case: one kept before cases knew
+   *  them learns them when the job is kept again (its age stays). */
+  const notePages = async (cases: readonly Case[]) => {
+    const known = cases.filter((c) => c.pages?.length);
+    if (known.length) await graph.nodes.writeMany(known.map(caseNode), "upsert");
+  };
   /** Each case written (in the default namespace; the same one again is the node it was)
    *  and linked to the claim; none unlinked. */
   const link = async (claim: string, cases: readonly Case[]) => {
@@ -649,24 +670,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const have = new Set((await linkedTo(claim)).map((t) => t.id));
     const added = cases.filter((c) => !have.has(caseIdOf(c)));
     if (!added.length) return;
-    const written = await graph.nodes.writeMany(
-      added.map((c) => {
-        const p = canonicalParams(c.params);
-        return {
-          type: TESTCASE_TYPE,
-          data: {
-            id: caseIdOf(c),
-            name: labelOf(c),
-            case_workflow: c.workflow,
-            case_input: JSON.stringify(c.input),
-            ...(p ? { case_params: p } : {}),
-            ...(c.cut ? { case_cut: c.cut } : {}),
-            ...(c.pages?.length ? { case_pages: JSON.stringify(c.pages) } : {}),
-          },
-        };
-      }),
-      "create",
-    );
+    const written = await graph.nodes.writeMany(added.map(caseNode), "create");
     const edgeNs = row.sealed ? { namespace: SEALED_CLAIMS_NAMESPACE } : {};
     await graph.edges.writeMany(written.map((w) => ({ edge: CLAIM_EDGES.TESTS, source_ref_id: w.ref_id, target_ref_id: row.ref_id, ...edgeNs })));
   };
@@ -1378,7 +1382,10 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
           (multi ? judged : list).map((c) => [
             c.id,
             multi && s.runs
-              ? (byRun.get(c.id) ?? []).filter((x) => s.runs!.includes(x.run))
+              ? // The verdicts on the claims each case was run for: a judge that
+                // also judged a run on a rule of another page it read leaves no
+                // case on it, and would count on one side alone.
+                (byRun.get(c.id) ?? []).filter((x) => !!x.case && s.runs!.includes(x.run))
               : multi && s.treeVersion
                 ? (treeVerdicts.get(c.id)?.get(s.treeVersion) ?? [])
                 : (verdicts.get(c.id)?.get(s.version) ?? []),
@@ -1451,6 +1458,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       if ("error" in made) return { error: made.error };
       const problem = await validCases([made]);
       if (problem) return { error: problem };
+      await notePages([made]);
       const opts = sealedCaller(caller) ? { includeSealed: true } : {};
       const pages: Array<{ concept: string; checks: number }> = [];
       // On a check, which keeps its newest cases: one already there stays
@@ -1504,6 +1512,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       // Taken away: this claim's edge alone. The case, its other claims and every verdict on it stay.
       const wanted = new Set(kept.map(caseIdOf));
       for (const t of await linkedTo(claim)) if (!wanted.has(t.id)) await graph.edges.delete({ ref_id: t.edge_ref_id, edge: CLAIM_EDGES.TESTS });
+      await notePages(jobCases);
       await link(claim, kept);
       return { ok: true, cases: await casesOf(claim) };
     },

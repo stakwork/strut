@@ -497,7 +497,12 @@ index. A change in this area updates this file, not AGENTS.md.
   knowledge/test `cases`, ids from knowledge/checks, which lists each case's
   `pages`): that test's alone, kept on its record (`TestRecord.cases`) for
   running it again, from every case its checks hold, never changing a
-  check's own list. The step answers with what runs (`cases: [{ id,
+  check's own list. A job kept again fills in the pages on a case kept
+  before cases knew them (`notePages`, an upsert: the case keeps its age).
+  A side counts only the verdicts on the claims each case was run for (they
+  carry the `case`): a judge that also judged a run on another rule of a
+  page it read leaves no case on that verdict, which would count on one
+  side alone. The step answers with what runs (`cases: [{ id,
   request }]`, `skipped`). Each sample carries the side of the record it
   runs for (`Sampled.side`): a test run again after its change was taken
   has its sides the other way round, its base the change. Replaced
