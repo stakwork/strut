@@ -90,3 +90,39 @@ export function testTotals(r: Pick<TestResult, "checks">): { runs: number; costU
   const costUsd = [...seen.values()].reduce((n, c) => n + c, 0);
   return { runs: seen.size, costUsd: Math.round(costUsd * 100) / 100 };
 }
+
+/** The card's headline: how many checks moved each way, in words, and
+ *  every verdict on either side pooled — how often the rules held, without
+ *  the change and with it. */
+export interface Headline {
+  better: number;
+  worse: number;
+  words: string;
+  /** What the words are: a gain, a loss (any check worse), or neither. */
+  tone: "better" | "worse" | "neutral";
+  before: { held: number; of: number };
+  after: { held: number; of: number };
+}
+
+const rules = (n: number) => `${n} ${n === 1 ? "rule" : "rules"}`;
+
+export function headlineOf(checks: ReadonlyArray<Pick<CheckResult, "before" | "after">>): Headline {
+  const shifts = checks.map(shiftOf);
+  const better = shifts.filter((s) => s === "better").length;
+  const worse = shifts.filter((s) => s === "worse").length;
+  const pool = (side: "before" | "after") => checks.reduce((n, c) => ({ held: n.held + c[side].held, of: n.of + c[side].of }), { held: 0, of: 0 });
+  const words =
+    !checks.length || shifts.every((s) => s === "unjudged")
+      ? "Not judged yet"
+      : worse && better
+        ? `Better on ${rules(better)}, worse on ${worse}`
+        : worse
+          ? `Worse on ${rules(worse)}`
+          : better
+            ? `Better on ${better} of ${rules(checks.length)}${better < checks.length ? ", none worse" : ""}`
+            : "No clear difference";
+  return { better, worse, words, tone: worse ? "worse" : better ? "better" : "neutral", before: pool("before"), after: pool("after") };
+}
+
+/** "78%", or "–" for no judged run. */
+export const shareText = (s: { held: number; of: number }): string => (s.of ? `${Math.round((s.held / s.of) * 100)}%` : "–");

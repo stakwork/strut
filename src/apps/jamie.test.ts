@@ -28,7 +28,7 @@ import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
-import { CLEAR_P, SHIFT_WORDS, fisherP, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
+import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
@@ -2782,6 +2782,24 @@ describe("a test's card: how often each check held, and whether that is more tha
     assert.equal(shiftOf({ before: side(4, 4), after: side(0, 0) }), "unjudged");
     assert.equal(SHIFT_WORDS.unclear, "No clear difference");
     assert.equal(CLEAR_P, 0.05);
+  });
+
+  it("heads the card with what moved, in words, and how often the rules held on each side", () => {
+    // The end-to-end run's three checks.
+    const run = [
+      { before: side(24, 25), after: side(23, 24) },
+      { before: side(22, 22), after: side(26, 26) },
+      { before: side(0, 12), after: side(7, 12) },
+    ];
+    const h = headlineOf(run);
+    assert.deepEqual([h.words, h.tone, shareText(h.before), shareText(h.after)], ["Better on 1 of 3 rules, none worse", "better", "78%", "90%"]);
+    assert.deepEqual(h.before, { held: 46, of: 59 });
+    assert.equal(headlineOf([{ before: side(7, 12), after: side(0, 12) }]).words, "Worse on 1 rule");
+    assert.equal(headlineOf([{ before: side(0, 12), after: side(7, 12) }]).words, "Better on 1 of 1 rule");
+    assert.equal(headlineOf([run[2]!, { before: side(7, 12), after: side(0, 12) }]).tone, "worse", "a loss outweighs a gain in the headline's colour");
+    assert.equal(headlineOf([run[0]!]).words, "No clear difference");
+    assert.equal(headlineOf([{ before: side(0, 0), after: side(0, 0) }]).words, "Not judged yet");
+    assert.equal(shareText({ held: 0, of: 0 }), "–");
   });
 
   it("counts a run judged by two checks once, with its cost", () => {

@@ -1,20 +1,23 @@
 // A test of a change to a page (knowledge/test), the card a `Testing a Page
 // Change` job hands over (`{ kind: "test", test, concept }`): read live
 // from what was judged (knowledge/test-result), so the numbers a person
-// decides on are the ones on file, never a model's retelling. One row per
-// check, how often it held without the change and with it, and "Better" or
-// "Worse" only when the difference is more than chance; a row opens on each
-// run's verdict and the judge's line. "See the wording" draws the page's
-// text with the change, the lines it changed marked (the kit's lineDiff). Use this wording and Run more are the job's next turn, the person's
-// words as its prompt, naming this conversation so its end wakes it (as the
-// Requirements card's Go does).
+// decides on are the ones on file, never a model's retelling. Its HEADLINE
+// says what moved ("Better on 1 of 3 rules, none worse") and how often the
+// rules held on each side, every verdict pooled ("78% → 90%"); the rest is
+// folded until asked for. The rules: one row per check, how often it held
+// without the change and with it, and "Better" or "Worse" only when the
+// difference is more than chance; a row opens on each run's verdict and
+// the judge's line. The wording: the page's text with the change, the
+// lines it changed marked (the kit's lineDiff). Use this wording and Run
+// more are the job's next turn, the person's words as its prompt, naming
+// this conversation so its end wakes it (as the Requirements card's Go does).
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, Check, ChevronDown, ChevronRight, Loader2, X } from "lucide-react";
 import { foldDiffLines, lineDiff, useStrutClient } from "@strut/kit";
 import { cn } from "@/lib/utils";
 import { modelParams, sendRefusal } from "../lib/chat";
-import { SHIFT_WORDS, shiftOf, testTotals, type CheckResult, type Shift, type SideResult, type TestResult } from "../lib/test-result";
+import { SHIFT_WORDS, headlineOf, shareText, shiftOf, testTotals, type CheckResult, type Headline, type Shift, type SideResult, type TestResult } from "../lib/test-result";
 import { jobViewQuery, useModelPick } from "../hooks";
 import { useReadOnly } from "../viewer";
 import { PILL } from "./ClaimsPanel";
@@ -25,6 +28,13 @@ const RUNNING_MS = 15_000;
 
 const SHIFT_PILL: Record<Shift, string> = { better: PILL.supported, worse: PILL.refuted, unclear: PILL.unknown, unjudged: PILL.unknown };
 
+/** The headline's colour: a gain, a loss, or neither. */
+const TONE: Record<Headline["tone"], string> = {
+  better: "text-emerald-700 dark:text-emerald-300",
+  worse: "text-amber-700 dark:text-amber-300",
+  neutral: "text-foreground",
+};
+
 const SHIFT_HINT: Record<Shift, string> = {
   better: "Held more often with the change, by more than chance would explain.",
   worse: "Held less often with the change, by more than chance would explain.",
@@ -34,6 +44,7 @@ const SHIFT_HINT: Record<Shift, string> = {
 
 export function TestCard({ test, concept, job, conversation }: { test: string; concept: string; job?: string; conversation?: string }) {
   const client = useStrutClient();
+  const [rules, setRules] = useState(false);
   const [wording, setWording] = useState(false);
   const q = useQuery({
     queryKey: ["assistant", "test", concept, test],
@@ -46,37 +57,57 @@ export function TestCard({ test, concept, job, conversation }: { test: string; c
   const r = q.data;
   if (r.error) return <Notice tone="muted">{r.error}</Notice>;
   const checks = r.checks ?? [];
+  if (!checks.length) return <Notice tone="muted">This page has no checks to judge the change by.</Notice>;
   const totals = testTotals(r);
+  const head = headlineOf(checks);
+  const toggle = "inline-flex items-center gap-0.5 hover:text-foreground hover:underline";
   return (
-    <div className="space-y-2" data-testid="test-card" data-settled={r.settled ? "yes" : "no"}>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        {r.settled ? (
-          <span>
-            Done · {totals.runs} {totals.runs === 1 ? "run" : "runs"} · ${totals.costUsd.toFixed(2)}
-          </span>
-        ) : (
-          <span className="inline-flex items-center gap-1">
-            <Loader2 className="size-3 animate-spin" />
-            Running · {r.running?.done ?? 0} of {r.running?.total ?? 0} judged
-          </span>
-        )}
+    <div className="space-y-3" data-testid="test-card" data-settled={r.settled ? "yes" : "no"}>
+      <div className="flex items-start justify-between gap-4" data-testid="test-headline" data-tone={head.tone}>
+        <div className="min-w-0 space-y-0.5">
+          <p className={cn("text-base font-semibold leading-snug", r.settled ? TONE[head.tone] : "text-foreground")}>
+            {r.settled ? (
+              head.words
+            ) : (
+              <span className="inline-flex items-center gap-1.5">
+                <Loader2 className="size-4 animate-spin" />
+                Running · {r.running?.done ?? 0} of {r.running?.total ?? 0} judged
+              </span>
+            )}
+          </p>
+          <p className="text-xs text-muted-foreground">
+            {r.settled ? `${totals.runs} ${totals.runs === 1 ? "run" : "runs"} · $${totals.costUsd.toFixed(2)}` : `So far: ${head.words.toLowerCase()}`}
+          </p>
+        </div>
+        <div className="shrink-0 text-right" title="How often the rules held across every run, without the change and with it">
+          <p className="text-lg font-semibold tabular-nums leading-snug">
+            <span className="text-muted-foreground">{shareText(head.before)}</span>
+            <ArrowRight className="mx-1 inline size-4 align-[-2px] text-muted-foreground" />
+            <span className={TONE[head.tone]}>{shareText(head.after)}</span>
+          </p>
+          <p className="text-[11px] text-muted-foreground">rules held</p>
+        </div>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+        <button type="button" onClick={() => setRules(!rules)} aria-expanded={rules} className={toggle} data-testid="test-rules-toggle">
+          {rules ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+          {checks.length === 1 ? "The rule" : `The ${checks.length} rules`}
+        </button>
         {r.wording && (
-          <button type="button" onClick={() => setWording(!wording)} aria-expanded={wording} className="inline-flex items-center gap-0.5 hover:text-foreground hover:underline" data-testid="test-wording-toggle">
+          <button type="button" onClick={() => setWording(!wording)} aria-expanded={wording} className={toggle} data-testid="test-wording-toggle">
             {wording ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-            See the wording
+            The wording
           </button>
         )}
       </div>
-      {wording && r.wording && <WordingDiff before={r.wording.before} after={r.wording.after} />}
-      {checks.length ? (
+      {rules && (
         <ul className="divide-y rounded-md border" data-testid="test-checks">
           {checks.map((c) => (
             <CheckRow key={c.claim} check={c} />
           ))}
         </ul>
-      ) : (
-        <Notice tone="muted">This page has no checks to judge the change by.</Notice>
       )}
+      {wording && r.wording && <WordingDiff before={r.wording.before} after={r.wording.after} />}
       {r.problem && <p className="text-xs text-muted-foreground">{r.problem}</p>}
       {r.settled && job && <Actions test={test} concept={concept} job={job} {...(conversation ? { conversation } : {})} />}
     </div>
