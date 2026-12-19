@@ -231,6 +231,23 @@ const SCHEMA = `
     ON inbox_messages(actor, seq);
 `;
 
+/** strut#1435 copied every proposal into its proposer's inbox (kind
+ *  `proposal`, key `proposal:<id>`, no sender); proposals are read from
+ *  their own feed now. Drop those copies once per store: a message of that
+ *  shape delivered afterwards stays. */
+function dropProposalCopies(conn: DatabaseSync): void {
+  if (conn.prepare("SELECT 1 FROM inbox_meta WHERE k = 'proposal-copies-dropped'").get()) return;
+  conn.exec("BEGIN IMMEDIATE");
+  try {
+    conn.exec("DELETE FROM inbox_messages WHERE kind = 'proposal' AND dedupe_key LIKE 'proposal:%' AND sender IS NULL");
+    conn.exec("INSERT INTO inbox_meta(k, v) VALUES('proposal-copies-dropped', 1)");
+    conn.exec("COMMIT");
+  } catch (err) {
+    conn.exec("ROLLBACK");
+    throw err;
+  }
+}
+
 export function createInbox(path: string, opts: InboxOptions = {}): Inbox {
   const memory = path === INBOX_IN_MEMORY;
   let db: DatabaseSync | undefined;
@@ -265,6 +282,7 @@ export function createInbox(path: string, opts: InboxOptions = {}): Inbox {
           conn.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
         }
         conn.exec(SCHEMA);
+        dropProposalCopies(conn);
         db = conn;
         return conn;
       })();

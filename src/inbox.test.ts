@@ -224,6 +224,37 @@ describe("inbox store", () => {
     }
   });
 
+  it("drops the proposal copies an earlier build wrote, once", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-inbox-copies-"));
+    try {
+      const file = inboxPath(dir);
+      // A store as that build left it: a proposal copy beside other messages.
+      const old = createInbox(file, { gatherMs: 0 });
+      await old.deliver({ to: "bob", title: "Alert", kind: "alert" });
+      await old.deliver({ to: "bob", title: "Copied proposal", kind: "proposal", dedupeKey: "proposal:p1", pointer: { proposalId: "p1", status: "pending" } });
+      await old.deliver({ to: "bob", title: "A workflow's own", kind: "proposal", dedupeKey: "proposal:p2", sender: "tom" });
+      await old.close();
+      const { DatabaseSync } = await import("node:sqlite");
+      const raw = new DatabaseSync(file);
+      raw.exec("DELETE FROM inbox_meta WHERE k = 'proposal-copies-dropped'");
+      raw.close();
+
+      const inbox = createInbox(file, { gatherMs: 0 });
+      assert.deepEqual(
+        (await inbox.list("bob")).messages.map((m) => m.title),
+        ["A workflow's own", "Alert"],
+      );
+      // Once: a message of that shape delivered now survives a reopen.
+      await inbox.deliver({ to: "bob", title: "Delivered later", kind: "proposal", dedupeKey: "proposal:p3" });
+      await inbox.close();
+      const again = createInbox(file, { gatherMs: 0 });
+      assert.equal((await again.list("bob")).messages[0]!.title, "Delivered later");
+      await again.close();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("keeps a person's newest INBOX_KEEP messages; a cursor from before the dropped ones reads again with reset", async () => {
     const inbox = createInbox(INBOX_IN_MEMORY, { gatherMs: 0 });
     try {
