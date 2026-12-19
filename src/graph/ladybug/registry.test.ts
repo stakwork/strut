@@ -13,8 +13,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
         ...LADYBUG_STRUT_TYPES,
         "Claim", "Check", "Evidence", "TestCase", "Concept", "Person", "Plan", "PlanStep",
         "Content", "Video", "Article", "SocialMediaPost", "WebPage", "TextContent", "Image",
-        "YouTubeVideo", "VimeoVideo", "TikTokPost", "XPost", "RedditPost", "FacebookPost",
-        "Account", "SocialMediaAccount", "Topic",
+        "Account", "Topic",
         "Lingo", "EdgeText", "Merge", "Mishearing",
       ],
     );
@@ -149,22 +148,20 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:6a0bb2d461cf667c");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:ac3fbbe1e951f2bf");
   });
 
-  it("seeds Content, its media and source subtypes, Account, and Topic with descriptions and edges", () => {
+  it("seeds Content, its kinds of media, Account, and Topic with descriptions and edges", () => {
     const content = ladybugSchema("Content")!;
     assert.equal(content.key_spec, "ref_id");
-    assert.deepEqual(content.identifiers, ["url"]);
+    assert.deepEqual(content.identifiers ?? [], [], "url is a field, never an identifier");
     assert.equal(content.embed, true);
     assert.equal(content.parent, "Thing");
     assert.ok(content.type_description);
     assert.equal(ladybugSchema("Video")!.parent, "Content");
-    assert.equal(ladybugSchema("YouTubeVideo")!.parent, "Video");
-    assert.equal(ladybugSchema("XPost")!.parent, "SocialMediaPost");
+    assert.equal(ladybugSchema("SocialMediaPost")!.parent, "Content");
+    for (const t of ["YouTubeVideo", "XPost", "SocialMediaAccount"]) assert.equal(ladybugSchema(t), null, `${t}: a package's`);
     assert.equal(ladybugSchema("Account")!.key_spec, "account-platform-handle");
-    assert.equal(ladybugSchema("SocialMediaAccount")!.parent, "Account");
-    assert.equal(ladybugSchema("SocialMediaAccount")!.key_spec, "socialmediaaccount-platform-handle");
     const topic = ladybugSchema("Topic")!;
     assert.equal(topic.parent, "Thing");
     assert.equal(topic.key_spec, "topic-name");

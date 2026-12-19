@@ -5,7 +5,7 @@ import { Bolt } from "./bolt.js";
 import { seedStrutDomain, flattenSchema, STRUT_MIGRATION_ID, DOMAIN_VECTOR_INDEX, DOMAIN_FULLTEXT_INDEX_V2, GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX } from "./schema-seed.js";
 import { SchemaResolver } from "./schema-resolver.js";
 import { TESTCASE_TYPE } from "./claims.js";
-import { ACCOUNT_TYPE, CONTENT_TYPE, PLAN_STEP_TYPE, PLAN_TYPE, SEED_DOMAINS, SEED_EDGES, SEED_TYPES, SOCIAL_MEDIA_ACCOUNT_TYPE, TOPIC_TYPE, VIDEO_TYPE, VOCABULARY_TYPES } from "./seed-types.js";
+import { ACCOUNT_TYPE, CONTENT_TYPE, PLAN_STEP_TYPE, PLAN_TYPE, SEED_DOMAINS, SEED_EDGES, SEED_TYPES, TOPIC_TYPE, VIDEO_TYPE, VOCABULARY_TYPES } from "./seed-types.js";
 import { seedJarvisOntology } from "./__fixtures__/jarvis-seed.js";
 import { THING_SCHEMA, STRUT_EDGES, STRUT_SCHEMAS, assertLibraryWellFormed, searchableAttributes, vectorIndexName } from "./strut-schemas.js";
 import { graphSnapshot, schemaObjectNames, testGraphConfig, wipeGraph } from "./test-util.js";
@@ -142,7 +142,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     const contentSchema = schemas.find((s) => s.properties["type"] === "Content")!;
     assert.equal(contentSchema.properties["domain"], "Content");
     assert.equal(contentSchema.properties["node_key"], "ref_id");
-    assert.deepEqual(contentSchema.properties["identifiers"], ["url"]);
+    assert.equal(contentSchema.properties["identifiers"], undefined, "url is a field, never an identifier");
     assert.ok(typeof contentSchema.properties["type_description"] === "string");
     const accountSchema = schemas.find((s) => s.properties["type"] === "Account")!;
     assert.equal(accountSchema.properties["domain"], "Entity");
@@ -291,7 +291,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // jarvis's own: Claim, Check, Evidence, Concept, Content, Video — plus
     // Person (checked on its own below). Subtypes of jarvis's foreign Content
     // / Video are skipped so we never graft our subtypes onto jarvis's types.
-    const ours = new Set([TESTCASE_TYPE, PLAN_TYPE, PLAN_STEP_TYPE, ACCOUNT_TYPE, SOCIAL_MEDIA_ACCOUNT_TYPE]);
+    const ours = new Set([TESTCASE_TYPE, PLAN_TYPE, PLAN_STEP_TYPE, ACCOUNT_TYPE]);
     const foreignContentSubtypes = new Set(
       SEED_TYPES.map((t) => t.type).filter((t) => SEED_DOMAINS[t] === "Content" && t !== CONTENT_TYPE && t !== VIDEO_TYPE && t !== TOPIC_TYPE),
     );
