@@ -498,7 +498,7 @@ export interface TestCaseRow {
   params?: Record<string, unknown>;
   /** A past job's case: when that job was asked (`Case.cut`). */
   cut?: string;
-  /** A past job's case: the pages that job read (`Case.pages`). */
+  /** The pages the case read (`Case.pages`): its past job's and its runs'. */
   pages?: string[];
   created_at: number;
 }

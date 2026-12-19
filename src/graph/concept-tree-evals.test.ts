@@ -319,7 +319,8 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
   });
 
   /** Reads an entire local Concept subtree (root + children + grandchildren) via typed `graph.reader`
-   *  (branch-safe!) and emits `withAccessedNodes` with `version` and `treeVersion`. */
+   *  (branch-safe!) and emits `withAccessedNodes`: the root with `version` and `treeVersion`, and
+   *  every page under it it read, as a step says what it read. */
   const readSubtreeStep = defineStep({
     type: "test/read-subtree",
     input: z.object({ root: z.string(), model: z.string().optional(), skipOpen: z.boolean().optional() }),
@@ -373,7 +374,10 @@ for (const tb of testBackends()) describe(`Item 2 Concept-tree evals on ${tb.nam
         children: directChildren,
       });
       const treeVersion = conceptTreeVersionOf([...nodes.values()].map((n) => ({ name: n.name, description: n.description, docs: n.docs, parents: [...n.parents] })));
-      return withAccessedNodes(out, [{ ref_id: rootNode.ref_id, node_type: "Concept", name: cfg.root, version, treeVersion }]);
+      return withAccessedNodes(out, [
+        { ref_id: rootNode.ref_id, node_type: "Concept", name: cfg.root, version, treeVersion },
+        ...[...nodes.entries()].filter(([ref]) => ref !== rootNode.ref_id).map(([ref_id, n]) => ({ ref_id, node_type: "Concept", name: n.name })),
+      ]);
     },
   });
 

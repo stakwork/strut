@@ -28,9 +28,9 @@ adds with `fromJobs`. Each is run again seeing this server as it was when
 that job was asked, so it never finds the job itself or anything since.
 Pick a few that differ from each other, and add each to every check it
 could bear on: a check that is not about a run gives no verdict on it.
-A past job's case knows the pages that job read, and a test runs only
-those that read a page it changes, since the change cannot reach the
-others; knowledge/checks lists each case with them. Name the cases
+A case knows the pages it read (its past job's, and its runs'), and a
+test runs only those that read a page it changes, since the change
+cannot reach the others; knowledge/checks lists each case with them. Name the cases
 yourself when fewer are about the change than that.
 
 knowledge/test runs both sides, the page as it is and the change

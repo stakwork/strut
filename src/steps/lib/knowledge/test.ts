@@ -31,7 +31,7 @@ export default defineStep({
   effect: "write",
   description:
     "TEST a change to one Concept or a Concept tree against its base: the checks' cases run `n` times on the changed version, and the base is topped up to as many, so the two are measured alike. " +
-    "The cases are each check's newest that read a changed page (a past job that read none of them cannot be changed by it; one written by hand always runs), or the ones you name in `cases`, by id, for this test alone (knowledge/checks lists each check's cases with the pages each read): name the ones the change is about to make a test smaller, never take cases off a check. " +
+    "The cases are each check's newest that read a changed page (a case that read none of them cannot be changed by it; one that has never run, written by hand, always runs), or the ones you name in `cases`, by id, for this test alone (knowledge/checks lists each check's cases with the pages each read): name the ones the change is about to make a test smaller, never take cases off a check. " +
     "Pass `concept` + `docs` (single-Concept change), `changes` (multi-Concept edits, additions with `parent`, or removals with `docs: null`, with optional `root` and `from` chaining off an earlier test's changed side), `conversation` (a chat's page changes: its page cards, waiting or accepted, the pages without them against the pages with them), or `test` (an existing test id, `n` more on both). " +
     "Nothing on main changes, and the test is kept with both sides and their verdicts. " +
     "Returns at once with { ok, test, batch, cases: [{ id, request }] (what runs), skipped? (cases that read no changed page) }; the verdicts arrive as they are judged (knowledge/test-result { concept: batch.concept, test }). " +

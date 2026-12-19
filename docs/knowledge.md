@@ -490,10 +490,18 @@ index. A change in this area updates this file, not AGENTS.md.
   pages its first turn read (`Case.pages`, `case_pages`, `runConcepts` off
   that turn's log, never another strut's), and a test runs only those that
   read a page it changes (`touchedOf`: each page different on its two
-  sides, and the page one added or taken away is under) — for a page under
-  the root, not every case of the whole tree. A case that does not say
-  (written by hand) always runs; none left is an error that says how many
-  were skipped. Or the test runs the cases named for it (`test({ cases })`,
+  sides, and the page one added, taken away or described anew is under,
+  since its readers see its pages' names and descriptions) — for a page
+  under the root, not every case of the whole tree. Every case LEARNS FROM
+  ITS RUNS: each trial run's pages (`runConcepts` off its log) are added to
+  its case's (`learnPages`, an upsert one case at a time), so one written
+  by hand says what it reads once it has run, and a past job's grows by
+  what its replays read. It rests on steps saying what they read (a
+  step's `withAccessedNodes`): a `treeVersion` there is not a read of the
+  whole tree, since a trial's graph/get and its root carry one on every
+  page. A case that has never said (written by hand,
+  never run) always runs; none left is an error that says how many were
+  skipped. Or the test runs the cases named for it (`test({ cases })`,
   knowledge/test `cases`, ids from knowledge/checks, which lists each case's
   `pages`): that test's alone, kept on its record (`TestRecord.cases`) for
   running it again, from every case its checks hold, never changing a

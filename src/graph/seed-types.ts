@@ -108,7 +108,7 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     case_params: "?string",
     /** A past job's case: when that job was asked, ISO (src/job-case.ts). */
     case_cut: "?string",
-    /** A past job's case: the pages that job read, as a JSON list of names. */
+    /** The pages the case read (its past job's, its runs'), as a JSON list of names. */
     case_pages: "?string",
   }), embed: false },
   seedType(CONCEPT_TYPE, "concept-name", ["name", "description", "docs"], "name", "description", {

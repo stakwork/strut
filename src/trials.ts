@@ -53,6 +53,7 @@ import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./
 import { budgetSpentMessage, jobRoot, readJobRecord, type JobBudget } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
 import { caseFromJob } from "./job-case.js";
+import { runConcepts } from "./run-concepts.js";
 import { pathInside } from "./links.js";
 import { isAdminPage, sealedCaller } from "./sealed.js";
 import { listProposals, proposalsRoot, type Proposal } from "./proposals.js";
@@ -336,7 +337,8 @@ export interface TrialsDeps {
   claims: ClaimsAuthoring;
   /** The pass over a sample's run: `subjects`, what it observed that carries claims, says whether it opened the page. */
   verifier: { verifyRun(key: string, runId: string): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
-  /** `getRunEvents`: what a past job's first turn was launched with, to make a case of it. */
+  /** `getRunEvents`: what a past job's first turn was launched with, to make a case of it,
+   *  and the pages each trial run read, which its case learns. */
   store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents">>;
   branches?: BranchesCapability;
   sources?: ConceptSources;
@@ -661,6 +663,39 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   const notePages = async (cases: readonly Case[]) => {
     const known = cases.filter((c) => c.pages?.length);
     if (known.length) await graph.nodes.writeMany(known.map(caseNode), "upsert");
+  };
+  /**
+   * The pages a case's runs read, added to its own: a case written by hand
+   * learns them from its first run, so a test after that runs it only when
+   * it read a page the test changes; every run adds what it read. One write
+   * at a time a case, each reading what the case holds then.
+   */
+  const pageWrites = new Map<string, Promise<void>>();
+  const learnPages = (c: TestCase, workflow: string, run: string): Promise<void> => {
+    const getRunEvents = deps.store.getRunEvents?.bind(deps.store);
+    if (!getRunEvents) return Promise.resolve();
+    const next = (pageWrites.get(c.id) ?? Promise.resolve()).then(async () => {
+      const read = runConcepts(await getRunEvents(workflow, run)).filter((x) => !x.peer).map((x) => x.name);
+      if (!read.length) return;
+      const d = graph.dialect;
+      const [row] = await graph.query(
+        `MATCH ${d.node("t", TESTCASE_TYPE, { namespace: "$ns", id: "$id" })} RETURN t.case_pages AS pages LIMIT 1`,
+        { ns: graph.namespace, id: c.id },
+      );
+      let have: string[] = [];
+      try {
+        const parsed: unknown = typeof row?.["pages"] === "string" && row["pages"] ? JSON.parse(row["pages"]) : [];
+        if (Array.isArray(parsed)) have = parsed.filter((x): x is string => typeof x === "string");
+      } catch {
+        // A list that does not read is rebuilt from what the runs read.
+      }
+      const pages = [...new Set([...have, ...read])];
+      if (pages.length === have.length) return;
+      await graph.nodes.writeMany([caseNode({ ...c, pages })], "upsert");
+    });
+    const done = next.catch((err) => console.warn(`[trials] case ${c.id}: the pages its run ${run} read were not kept: ${errorText(err)}`));
+    pageWrites.set(c.id, done);
+    return done;
   };
   /** Each case written (in the default namespace; the same one again is the node it was)
    *  and linked to the claim; none unlinked. */
@@ -998,8 +1033,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
    * The cases a test runs. `picked`: those, by id, from every case its
    * checks hold (the test's alone; the checks keep theirs). Else each
    * check's newest that read a page the test changes, `touched`: a past
-   * job that read none of them cannot be changed by it. A case that does
-   * not say what its job read (one written by hand) always runs.
+   * job that read none of them cannot be changed by it. A case that has
+   * never said what it read (written by hand, never run) always runs.
    */
   const casesForTest = async (
     claims: ReadonlyArray<{ id: string }>,
@@ -1022,18 +1057,19 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const skipped = new Set<string>();
     for (const c of claims) {
       for (const t of await casesOfClaim(c.id)) {
-        if (t.pages && !t.pages.some((p) => touched.has(p))) skipped.add(t.id);
+        if (t.pages?.length && !t.pages.some((p) => touched.has(p))) skipped.add(t.id);
         else out.set(t.id, t);
       }
     }
     for (const id of out.keys()) skipped.delete(id);
     if (!out.size && skipped.size) {
-      return { error: `none of the ${skipped.size} past jobs kept to test these checks read ${[...touched].map((t) => `"${t}"`).join(" or ")}: keep one that did, or name the cases to run` };
+      return { error: `none of the ${skipped.size} cases these checks hold read ${[...touched].map((t) => `"${t}"`).join(" or ")}: keep a job that did, or name the cases to run` };
     }
     return { cases: out, skipped: skipped.size };
   };
   /** The pages a multi-page test changes: each page different on its two
-   *  sides, and for one added or taken away, the page it is under. */
+   *  sides, and for one added, taken away or described anew, the page it is
+   *  under, whose readers see its pages' names and descriptions. */
   const touchedOf = (a: Record<string, SideSnapshot>, b: Record<string, SideSnapshot>): Set<string> => {
     const out = new Set<string>();
     for (const name of new Set([...Object.keys(a), ...Object.keys(b)])) {
@@ -1041,8 +1077,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const y = b[name] ?? null;
       if (JSON.stringify(x) === JSON.stringify(y)) continue;
       out.add(name);
-      const parent = !x || !y ? (x ?? y)?.parent : undefined;
-      if (parent) out.add(parent);
+      const parent = x?.parent ?? y?.parent;
+      if (parent && (!x || !y || (x.description ?? "") !== (y.description ?? ""))) out.add(parent);
     }
     return out;
   };
@@ -1200,6 +1236,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       ran.get(batch.id)?.push(sample);
       const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId);
       if (batch.test && s.side !== undefined) await recordSideRun(batch.test, s.side, res.runId);
+      await learnPages(s.c, s.c.workflow, res.runId);
       // A run that ended well and whose pass observed no such page never opened it: nothing judged it on the page.
       if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => x.kind === "concept" && x.name === batch.concept);
     } catch (err) {

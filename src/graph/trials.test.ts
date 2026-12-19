@@ -772,6 +772,15 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.equal(made.skipped, 1);
     assert.equal(made.cases.find((c) => c.id === both!.id)?.request, "Say bye.");
     await settled(strut, "Tone");
+    // The one written by hand learned what its runs read (the page under the
+    // root, never the root): a change to the root alone skips it now.
+    const learned = (await trials.checks("Tone"))!.checks.find((c) => c.id === polite.id)!.cases;
+    assert.deepEqual(learned.find((c) => c.id === byHand!.id)?.pages, ["Brevity"]);
+    assert.deepEqual(learned.find((c) => c.id === rootOnly!.id)?.pages, ["Tone"], "one not run keeps its own");
+    const rooted = ok(await trials.test({ root: "Tone", changes: [{ concept: "Tone", docs: "Be kind." }], n: 1 }));
+    assert.deepEqual(rooted.cases.map((c) => c.id).sort(), [rootOnly!.id, both!.id].sort());
+    assert.equal(rooted.skipped, 1);
+    await settled(strut, "Tone");
 
     // Named: those alone, for this test, kept for running it again; the check keeps all three.
     const named = ok(await trials.test({ test: made.test, cases: [rootOnly!.id], n: 1 }));
@@ -784,8 +793,12 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.match((await trials.test({ test: made.test, cases: ["nope"], n: 1 }) as { error: string }).error, /is not one of this test's checks' cases/);
 
     // None read it: said, not run.
-    ok(await trials.setCases({ claim: polite.id, cases: [{ workflow: "job", input: { prompt: "Say hello." }, pages: ["Tone"] }] }));
-    assert.match((await trials.test({ root: "Tone", changes: [{ concept: "Brevity", docs: "Two words." }], n: 1 }) as { error: string }).error, /none of the 1 past jobs kept to test these checks read "Brevity"/);
+    ok(await trials.setCases({ claim: polite.id, cases: [{ workflow: "job", input: { prompt: "Say good night." }, pages: ["Tone"] }] }));
+    assert.match((await trials.test({ root: "Tone", changes: [{ concept: "Brevity", docs: "Two words." }], n: 1 }) as { error: string }).error, /none of the 1 cases these checks hold read "Brevity"/);
+    // Its description is what the page above it shows of it: a change to that reaches those who read the page above.
+    const described = ok(await trials.test({ root: "Tone", changes: [{ concept: "Brevity", docs: "Keep it short.", description: "how short replies are" }], n: 1 }));
+    assert.equal(described.cases.length, 1, "the one that read the page above it runs");
+    await settled(strut, "Tone");
   });
 
   it("a trial a job asked for spends that job's budget: each sample's cost and its judging are on the job's ledger after the samples' own jobs are gone, and a spent budget runs no more", async () => {
