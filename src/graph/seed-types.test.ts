@@ -85,7 +85,7 @@ for (const tb of testBackends()) {
       const { schemas } = await b.reader.listSchemas({ domains: ["content"] });
       assert.deepEqual(
         schemas.map((s) => s.type).sort(),
-        ["Article", "Content", "FacebookPost", "Image", "RedditPost", "SocialMediaPost", "TextContent", "TikTokPost", "Video", "VimeoVideo", "WebPage", "XPost", "YouTubeVideo"],
+        ["Article", "Content", "FacebookPost", "Image", "RedditPost", "SocialMediaPost", "TextContent", "TikTokPost", "Topic", "Video", "VimeoVideo", "WebPage", "XPost", "YouTubeVideo"],
       );
       assert.ok(typeof schemas.find((s) => s.type === "XPost")?.["type_description"] === "string");
       assert.ok(typeof (await b.reader.getSchema("Account"))?.["type_description"] === "string");
@@ -131,6 +131,47 @@ for (const tb of testBackends()) {
         }),
         /identifier|url/i,
       );
+    });
+
+    it("seeds Topic with name keying, alt_names, and RELATED_TO from Content subtypes", async () => {
+      const topicSchema = (await b.schemas.schema("Topic"))!;
+      assert.equal(topicSchema.parent, "Thing");
+      assert.equal(topicSchema.key_spec, "topic-name");
+      assert.equal(topicSchema.role, "entity");
+      assert.equal(topicSchema.embed, true);
+      assert.equal(typeof (await b.reader.getSchema("Topic"))?.["type_description"], "string");
+      for (const attr of ["name", "description", "alt_names"]) {
+        assert.ok(attr in topicSchema.attributes, `Topic.${attr}`);
+      }
+
+      // Edge-rule inheritance: Content -[RELATED_TO]-> Topic applies to subtypes like TextContent and Video.
+      assert.ok(await b.schemas.edgeSchema("RELATED_TO", "Content", "Topic"));
+      assert.ok(await b.schemas.edgeSchema("RELATED_TO", "TextContent", "Topic"));
+      assert.ok(await b.schemas.edgeSchema("RELATED_TO", "Video", "Topic"));
+
+      // End-to-end write flow: transcript section -[RELATED_TO]-> Topic, deduplicated by name.
+      const topic = await b.nodes.write({
+        type: "Topic",
+        data: {
+          name: "ufo sightings",
+          description: "Reports and discussions of unidentified flying objects",
+          alt_names: ["UAP", "unidentified aerial phenomena"],
+        },
+      });
+      const sameTopic = await b.nodes.write({
+        type: "Topic",
+        data: { name: "UFO Sightings" },
+      });
+      assert.equal(sameTopic.ref_id, topic.ref_id);
+
+      const section = await b.nodes.write({
+        type: "TextContent",
+        data: {
+          name: "Podcast transcript segment: UFO sightings",
+          text: "Guest discusses recent UFO sightings reported by pilots.",
+        },
+      });
+      assert.equal((await b.edges.write({ edge: "RELATED_TO", source_ref_id: section.ref_id, target_ref_id: topic.ref_id })).created, true);
     });
   });
 }

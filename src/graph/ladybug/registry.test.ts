@@ -14,7 +14,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
         "Claim", "Check", "Evidence", "TestCase", "Concept", "Person", "Plan", "PlanStep",
         "Content", "Video", "Article", "SocialMediaPost", "WebPage", "TextContent", "Image",
         "YouTubeVideo", "VimeoVideo", "TikTokPost", "XPost", "RedditPost", "FacebookPost",
-        "Account", "SocialMediaAccount",
+        "Account", "SocialMediaAccount", "Topic",
         "Lingo", "EdgeText", "Merge", "Mishearing",
       ],
     );
@@ -83,7 +83,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.ok(ladybugEdge("ACCESSED", "StrutRun", "Concept"), "what a run read, from the run itself");
     assert.ok(ladybugEdge("PUBLISHED_BY", "StrutStepVersion", "Person"), "the Strut row to Person, now that the file has Person");
     assert.equal(ladybugEdge("RELATED_TO", "Concept", "Concept"), null, "no jarvis allowlist");
-    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "AFTER", "AUTHORED_BY", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "FIRST_STEP", "HAS_ACCOUNT", "HAS_ARTIFACT", "HAS_CHILD_STEP", "HAS_SOURCE", "HAS_STEP", "IN_JOB", "IN_RUN", "LAUNCHED", "NEXT", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "PUBLISHED_BY", "STARTED", "STEP_TYPE", "SUPERSEDES", "TESTS", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
+    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "AFTER", "AUTHORED_BY", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "FIRST_STEP", "HAS_ACCOUNT", "HAS_ARTIFACT", "HAS_CHILD_STEP", "HAS_SOURCE", "HAS_STEP", "IN_JOB", "IN_RUN", "LAUNCHED", "NEXT", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "PUBLISHED_BY", "RELATED_TO", "STARTED", "STEP_TYPE", "SUPERSEDES", "TESTS", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
     assert.ok(ladybugEdge("FIRST_STEP", "StrutWorkflowVersion", "StrutWorkflowStep"));
     assert.ok(ladybugEdge("NEXT", "StrutWorkflowStep", "StrutWorkflowStep"));
     assert.ok(ladybugEdge("STEP_TYPE", "StrutWorkflowStep", "StrutStep"));
@@ -149,10 +149,10 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:e892055c821e1f98");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:6a0bb2d461cf667c");
   });
 
-  it("seeds Content, its media and source subtypes, and Account with descriptions and edges", () => {
+  it("seeds Content, its media and source subtypes, Account, and Topic with descriptions and edges", () => {
     const content = ladybugSchema("Content")!;
     assert.equal(content.key_spec, "ref_id");
     assert.deepEqual(content.identifiers, ["url"]);
@@ -165,11 +165,21 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.equal(ladybugSchema("Account")!.key_spec, "account-platform-handle");
     assert.equal(ladybugSchema("SocialMediaAccount")!.parent, "Account");
     assert.equal(ladybugSchema("SocialMediaAccount")!.key_spec, "socialmediaaccount-platform-handle");
+    const topic = ladybugSchema("Topic")!;
+    assert.equal(topic.parent, "Thing");
+    assert.equal(topic.key_spec, "topic-name");
+    assert.equal(topic.role, "entity");
+    assert.equal(topic.embed, true);
+    assert.ok(topic.type_description);
     assert.ok(ladybugEdge("AUTHORED_BY", "Content", "Account"));
     assert.ok(ladybugEdge("HAS_ACCOUNT", "Person", "Account"));
+    assert.ok(ladybugEdge("RELATED_TO", "Content", "Topic"));
     const seededContent = ontologySeed().schemas.find((s) => s["type"] === "Content")!;
     assert.equal(seededContent["domain"], "Content");
     assert.equal(seededContent["type_description"], content.type_description);
+    const seededTopic = ontologySeed().schemas.find((s) => s["type"] === "Topic")!;
+    assert.equal(seededTopic["domain"], "Content");
+    assert.equal(seededTopic["type_description"], topic.type_description);
   });
 
   it("holds the types and edge rules both engines seed (seed-types.ts), in place", () => {

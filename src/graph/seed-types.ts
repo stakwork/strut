@@ -54,6 +54,8 @@ export const FACEBOOK_POST_TYPE = "FacebookPost";
 /** An account or handle on an external platform, linked to Content and Person. */
 export const ACCOUNT_TYPE = "Account";
 export const SOCIAL_MEDIA_ACCOUNT_TYPE = "SocialMediaAccount";
+/** A subject or theme of discussion, study, or interest. */
+export const TOPIC_TYPE = "Topic";
 
 const CONTENT_INDEX = ["name", "description", "text", "url", "author_handle"];
 const ACCOUNT_INDEX = ["name", "handle", "platform", "description"];
@@ -323,6 +325,17 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     role: "entity",
     type_description: "A social media account on a platform such as X, YouTube, TikTok, Reddit, or Facebook",
   }),
+  // A subject or theme of discussion, study, or interest (e.g. "ufo sightings"
+  // extracted from a transcript). Keyed by name so repeated mentions resolve to
+  // one shared node, with `alt_names` for alias resolution.
+  seedType(TOPIC_TYPE, "topic-name", ["name", "description"], "name", "description", {
+    name: "string",
+    description: "?string",
+    alt_names: "?list",
+  }, {
+    role: "entity",
+    type_description: "A subject or theme of discussion, study, or interest",
+  }),
 ];
 
 /** A word or phrase dictation learns (src/audio's fixer reads the type). */
@@ -400,6 +413,7 @@ export const SEED_DOMAINS: Readonly<Record<string, string>> = {
   [FACEBOOK_POST_TYPE]: "Content",
   [ACCOUNT_TYPE]: "Entity",
   [SOCIAL_MEDIA_ACCOUNT_TYPE]: "Entity",
+  [TOPIC_TYPE]: "Content",
 };
 
 export interface SeedEdgeDef {
@@ -460,7 +474,8 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "HAS_STEP", source: PLAN_TYPE, target: PLAN_STEP_TYPE },
   { edge: "AFTER", source: PLAN_STEP_TYPE, target: PLAN_STEP_TYPE },
   { edge: "IN_JOB", source: PLAN_STEP_TYPE, target: "StrutJob" },
-  // Content attribution and account ownership (inherited by all Content and Account subtypes).
+  // Content attribution, account ownership, and topic links (inherited by all Content and Account subtypes).
   { edge: "AUTHORED_BY", source: CONTENT_TYPE, target: ACCOUNT_TYPE },
   { edge: "HAS_ACCOUNT", source: PERSON_TYPE, target: ACCOUNT_TYPE },
+  { edge: "RELATED_TO", source: CONTENT_TYPE, target: TOPIC_TYPE },
 ];
