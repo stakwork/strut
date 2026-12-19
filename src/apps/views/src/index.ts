@@ -29,7 +29,7 @@ export { TaskForm, type TaskFormProps } from "./components/TaskForm";
 export { workerHeading } from "./lib/heading";
 export { WorkerPage, WorkHome, WorkerTask, TaskPhotos, TaskReplyView, PayPill, PayInfo, taskAsk, shownFields, isInternalKey, satsText, typeLabel, type WorkerPageProps, type WorkerTaskProps, type TaskPhotosProps } from "./components/WorkerTask";
 export { ArtifactView, type ArtifactViewProps, type RunFile } from "./components/ArtifactView";
-export { ZoomImage, type ZoomImageProps } from "./components/ZoomImage";
+export { ZoomImage, type ZoomImageProps, type ImageNavigation } from "./components/ZoomImage";
 export { WalkthroughPlayer, WalkthroughStep, type WalkthroughPlayerProps, type WalkthroughMode } from "./components/WalkthroughPlayer";
 export { DocumentView, SafeHtml, type DocumentViewProps, type DocumentKind, type SafeHtmlProps } from "./components/DocumentView";
 export { MermaidDiagram, MermaidDiagrams, type MermaidDiagramProps } from "./components/MermaidDiagram";

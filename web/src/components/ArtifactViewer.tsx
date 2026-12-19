@@ -2,9 +2,9 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { createPortal } from "preact/compat";
 import { artifactUrl, downloadArtifact, fetchArtifactBlob, fetchArtifactText, fileScopeOf } from "../api";
 import { artifactKind, artifactRel, directoryEntries, isPeerPath, isServedFilePath, parseWalkthrough, resolveArtifactLink, viewerKind, walkthroughManifest } from "@strut/kit/folds";
-import { artifactSoloAddress } from "../app-links";
+import { artifactSoloAddress, type ArtifactGalleryItem } from "../app-links";
 import { artifactTitle, pdfFilename, pdfModeOf } from "../artifact-pdf";
-import { ArrowLeftIcon, CloseIcon, PauseIcon, PlayIcon, ReloadIcon } from "../icons";
+import { ArrowLeftIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, PauseIcon, PlayIcon, ReloadIcon } from "../icons";
 import { useFileBlob, useFileScope } from "../use-artifact-url";
 import { Markdown, type MarkdownLink } from "./Markdown";
 import { AppHost, type HostedApp } from "./AppHost";
@@ -47,6 +47,8 @@ export function ArtifactViewer(props: {
   path: string;
   /** Short human-readable title shown in the header instead of the raw path. */
   title?: string;
+  /** Optional sibling image gallery to step through with prev/next arrows and arrow keys. */
+  gallery?: readonly ArtifactGalleryItem[];
   onClose?: () => void;
   solo?: boolean;
   /** An app to render through the host (the path is its document). */
@@ -60,6 +62,19 @@ export function ArtifactViewer(props: {
   const [textLoading, setTextLoading] = useState(false);
   const [frameLoading, setFrameLoading] = useState(false);
   useEffect(() => { setPath(props.path); setTrail([]); setReload(0); setFrameLoading(false); }, [props.path]);
+
+  const gallery = props.gallery && props.gallery.length > 1 && trail.length === 0 ? props.gallery : undefined;
+  const galleryIndex = gallery ? gallery.findIndex((g) => g.path === path) : -1;
+  const hasGallery = !!gallery && galleryIndex >= 0;
+  const canPrev = hasGallery && galleryIndex > 0;
+  const canNext = hasGallery && galleryIndex < gallery.length - 1;
+  const galleryTitle = hasGallery ? gallery[galleryIndex]?.title : undefined;
+  const goGallery = (nextIndex: number) => {
+    const item = gallery?.[nextIndex];
+    if (!item) return;
+    setPath(item.path);
+    setReload(0);
+  };
 
   const scope = useFileScope(path, reload);
   const files = scope?.files ?? null;
@@ -85,10 +100,11 @@ export function ArtifactViewer(props: {
   const reloading = textLoading || frameLoading;
 
   const walkthroughTitle = kind === "walkthrough" && text ? parseWalkthrough(text, file)?.title : undefined;
+  const explicitTitle = galleryTitle ?? (path === props.path ? props.title : undefined);
   const displayTitle = hosted
     ? (props.title?.trim() || hosted.name)
     : artifactTitle(path, {
-        title: path === props.path ? props.title : undefined,
+        title: explicitTitle,
         text,
         kind,
         walkthroughTitle,
@@ -122,11 +138,28 @@ export function ArtifactViewer(props: {
 
   useEffect(() => {
     const close = props.onClose;
-    if (!close) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    if (!close && !hasGallery) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && close) {
+        close();
+        return;
+      }
+      if (!hasGallery || e.altKey || e.ctrlKey || e.metaKey) return;
+      const t = e.target;
+      if (t instanceof HTMLElement && (t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement || t.isContentEditable)) {
+        return;
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        if (canPrev) goGallery(galleryIndex - 1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        if (canNext) goGallery(galleryIndex + 1);
+      }
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [props.onClose]);
+  }, [props.onClose, hasGallery, canPrev, canNext, galleryIndex, gallery]);
 
   useEffect(() => {
     if (!wantsText) { setTextLoading(false); return; }
@@ -171,7 +204,37 @@ export function ArtifactViewer(props: {
     switch (kind) {
       case "markdown": return <Markdown source={text ?? ""} resolveLink={resolveLink} />;
       case "text": return <pre class="artifact-text">{text}</pre>;
-      case "image": return <img key={reload} class="artifact-img" src={viewUrl} alt={path} />;
+      case "image": return (
+        <div class="artifact-img-stage">
+          {hasGallery && (
+            <button
+              type="button"
+              class="artifact-gallery-nav is-prev"
+              onClick={() => goGallery(galleryIndex - 1)}
+              disabled={!canPrev}
+              aria-label="Previous image"
+              title="Previous image (←)"
+              data-testid="artifact-gallery-prev"
+            >
+              <ChevronLeftIcon size={18} />
+            </button>
+          )}
+          <img key={`${path}:${reload}`} class="artifact-img" src={viewUrl} alt={displayTitle} />
+          {hasGallery && (
+            <button
+              type="button"
+              class="artifact-gallery-nav is-next"
+              onClick={() => goGallery(galleryIndex + 1)}
+              disabled={!canNext}
+              aria-label="Next image"
+              title="Next image (→)"
+              data-testid="artifact-gallery-next"
+            >
+              <ChevronRightIcon size={18} />
+            </button>
+          )}
+        </div>
+      );
       case "video": return <video key={reload} class="artifact-media" src={viewUrl} controls />;
       case "audio": return <audio key={reload} class="artifact-audio" src={viewUrl} controls />;
       case "pdf": return <iframe key={reload} class="artifact-frame" src={viewUrl} title={path} onLoad={() => setFrameLoading(false)} />;
@@ -191,6 +254,9 @@ export function ArtifactViewer(props: {
           <button class="copy-btn" onClick={back} aria-label="Back" title="Back"><ArrowLeftIcon /></button>
         )}
         <span class="artifact-dialog-title" title={displayTitle}>{displayTitle}</span>
+        {hasGallery && (
+          <span class="artifact-gallery-count" data-testid="artifact-gallery-count">{galleryIndex + 1} / {gallery.length}</span>
+        )}
         {!peer && url && kind !== "directory" && (
           <a class="artifact-dialog-open" href={url} target="_blank" rel="noopener">Open in new tab ↗</a>
         )}
@@ -217,7 +283,7 @@ export function ArtifactViewer(props: {
         </button>
         {!hosted && isServedFilePath(path) && (
           <ShareLinkButton
-            url={artifactSoloAddress(location.href, path, path === props.path ? props.title : undefined)}
+            url={artifactSoloAddress(location.href, path, explicitTitle)}
             label={`Share ${displayTitle}`}
           />
         )}
