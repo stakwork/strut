@@ -283,7 +283,7 @@ export function deriveNodeName(node: any, p: Record<string, any>): string {
     node?.name, p.name, p.title, p.label, p.display_name, p.displayName,
     p.identifier, p.file_name, p.fileName, p.file, p.path, p.symbol,
     p.function_name, p.class_name, p.method_name, p.operation_id, p.endpoint,
-    p.route, p.url, p.entity, p.key, p.slug, p.episode_title, p.show_title,
+    p.route, p.url, p.entity, p.value, p.key, p.slug, p.episode_title, p.show_title,
     p.username, p.email, p.summary, p.description, p.text, p.content, p.body, p.docs,
     p.workflow_name, p.step_type, p.run_id, p.tool_name, p.chat_id,
   ];
