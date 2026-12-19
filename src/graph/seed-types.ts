@@ -37,8 +37,28 @@ export const PERSON_TYPE = "Person";
  *  items. Written by the projector from the file's items block (plans.ts). */
 export const PLAN_TYPE = "Plan";
 export const PLAN_STEP_TYPE = "PlanStep";
+/** External reference material (videos, articles, posts, pages, text, images). */
+export const CONTENT_TYPE = "Content";
+export const VIDEO_TYPE = "Video";
+export const ARTICLE_TYPE = "Article";
+export const SOCIAL_MEDIA_POST_TYPE = "SocialMediaPost";
+export const WEB_PAGE_TYPE = "WebPage";
+export const TEXT_CONTENT_TYPE = "TextContent";
+export const IMAGE_TYPE = "Image";
+export const YOUTUBE_VIDEO_TYPE = "YouTubeVideo";
+export const VIMEO_VIDEO_TYPE = "VimeoVideo";
+export const TIKTOK_POST_TYPE = "TikTokPost";
+export const X_POST_TYPE = "XPost";
+export const REDDIT_POST_TYPE = "RedditPost";
+export const FACEBOOK_POST_TYPE = "FacebookPost";
+/** An account or handle on an external platform, linked to Content and Person. */
+export const ACCOUNT_TYPE = "Account";
+export const SOCIAL_MEDIA_ACCOUNT_TYPE = "SocialMediaAccount";
 
-/** A seed type under `Thing`, as the resolver reports one. */
+const CONTENT_INDEX = ["name", "description", "text", "url", "author_handle"];
+const ACCOUNT_INDEX = ["name", "handle", "platform", "description"];
+
+/** A seed type under `Thing` (or `rules.parent`), as the resolver reports one. */
 export const seedType = (
   type: string,
   key_spec: string,
@@ -46,7 +66,7 @@ export const seedType = (
   title_key: string,
   description_key: string,
   attributes: Record<string, AttrType>,
-  rules: Pick<NodeSchema, "role" | "identifiers"> = {},
+  rules: Pick<NodeSchema, "parent" | "role" | "identifiers" | "type_description"> = {},
 ): NodeSchema => ({
   type,
   parent: "Thing",
@@ -163,6 +183,146 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     state: "string",
     position: "?int",
   }),
+  // Content hierarchy (ordered parents-before-children): external reference
+  // material keyed by ref_id with url as a unique identifier, so two ingests
+  // of the same URL resolve to one node while URL-less notes/text still work.
+  seedType(CONTENT_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    name: "string",
+    description: "?string",
+    url: "?string",
+    source: "?string",
+    external_id: "?string",
+    text: "?string",
+    local_path: "?string",
+    thumbnail_url: "?string",
+    media_urls: "?list",
+    author_handle: "?string",
+    author_name: "?string",
+    published_at: "?datetime",
+    ingested_at: "?datetime",
+    raw_metadata: "?string",
+  }, {
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "External reference material such as a video, article, social media post, web page, text snippet, or image",
+  }),
+  // Media subtypes under Content.
+  seedType(VIDEO_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    duration_seconds: "?int",
+    transcript: "?string",
+    views: "?int",
+    likes: "?int",
+    comments: "?int",
+  }, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A video recording or stream",
+  }),
+  seedType(ARTICLE_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    site_name: "?string",
+    word_count: "?int",
+  }, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A long-form written article or blog post",
+  }),
+  seedType(SOCIAL_MEDIA_POST_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    views: "?int",
+    likes: "?int",
+    comments: "?int",
+    shares: "?int",
+    reposts: "?int",
+    bookmarks: "?int",
+  }, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A post published on a social media platform",
+  }),
+  seedType(WEB_PAGE_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    site_name: "?string",
+  }, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A general web page or reference URL",
+  }),
+  seedType(TEXT_CONTENT_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {}, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A plain text snippet, note, or excerpt",
+  }),
+  seedType(IMAGE_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    width: "?int",
+    height: "?int",
+    alt_text: "?string",
+  }, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A still image, diagram, or photograph",
+  }),
+  // Source subtypes under Video and SocialMediaPost.
+  seedType(YOUTUBE_VIDEO_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {}, {
+    parent: VIDEO_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A video published on YouTube",
+  }),
+  seedType(VIMEO_VIDEO_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {}, {
+    parent: VIDEO_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A video published on Vimeo",
+  }),
+  seedType(TIKTOK_POST_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {}, {
+    parent: SOCIAL_MEDIA_POST_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A post published on TikTok",
+  }),
+  seedType(X_POST_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {}, {
+    parent: SOCIAL_MEDIA_POST_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A post published on X (formerly Twitter)",
+  }),
+  seedType(REDDIT_POST_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {}, {
+    parent: SOCIAL_MEDIA_POST_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A post published on Reddit",
+  }),
+  seedType(FACEBOOK_POST_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {}, {
+    parent: SOCIAL_MEDIA_POST_TYPE,
+    role: "entity",
+    identifiers: ["url"],
+    type_description: "A post published on Facebook",
+  }),
+  // External accounts (parent before child), keyed by platform + handle.
+  seedType(ACCOUNT_TYPE, "account-platform-handle", ACCOUNT_INDEX, "name", "description", {
+    name: "string",
+    description: "?string",
+    platform: "string",
+    handle: "string",
+    profile_url: "?string",
+    external_id: "?string",
+    bio: "?string",
+    avatar_url: "?string",
+    verified: "?boolean",
+    followers_count: "?int",
+  }, {
+    role: "entity",
+    type_description: "An account or handle on an external platform",
+  }),
+  seedType(SOCIAL_MEDIA_ACCOUNT_TYPE, "socialmediaaccount-platform-handle", ACCOUNT_INDEX, "name", "description", {}, {
+    parent: ACCOUNT_TYPE,
+    role: "entity",
+    type_description: "A social media account on a platform such as X, YouTube, TikTok, Reddit, or Facebook",
+  }),
 ];
 
 /** A word or phrase dictation learns (src/audio's fixer reads the type). */
@@ -225,6 +385,21 @@ export const SEED_DOMAINS: Readonly<Record<string, string>> = {
   [PERSON_TYPE]: "Entity",
   [PLAN_TYPE]: "General",
   [PLAN_STEP_TYPE]: "General",
+  [CONTENT_TYPE]: "Content",
+  [VIDEO_TYPE]: "Content",
+  [ARTICLE_TYPE]: "Content",
+  [SOCIAL_MEDIA_POST_TYPE]: "Content",
+  [WEB_PAGE_TYPE]: "Content",
+  [TEXT_CONTENT_TYPE]: "Content",
+  [IMAGE_TYPE]: "Content",
+  [YOUTUBE_VIDEO_TYPE]: "Content",
+  [VIMEO_VIDEO_TYPE]: "Content",
+  [TIKTOK_POST_TYPE]: "Content",
+  [X_POST_TYPE]: "Content",
+  [REDDIT_POST_TYPE]: "Content",
+  [FACEBOOK_POST_TYPE]: "Content",
+  [ACCOUNT_TYPE]: "Entity",
+  [SOCIAL_MEDIA_ACCOUNT_TYPE]: "Entity",
 };
 
 export interface SeedEdgeDef {
@@ -285,4 +460,7 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "HAS_STEP", source: PLAN_TYPE, target: PLAN_STEP_TYPE },
   { edge: "AFTER", source: PLAN_STEP_TYPE, target: PLAN_STEP_TYPE },
   { edge: "IN_JOB", source: PLAN_STEP_TYPE, target: "StrutJob" },
+  // Content attribution and account ownership (inherited by all Content and Account subtypes).
+  { edge: "AUTHORED_BY", source: CONTENT_TYPE, target: ACCOUNT_TYPE },
+  { edge: "HAS_ACCOUNT", source: PERSON_TYPE, target: ACCOUNT_TYPE },
 ];
