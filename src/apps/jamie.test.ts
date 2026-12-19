@@ -33,7 +33,7 @@ import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixLabel, fixPrompt, isPermanentPrError, prExternalLabel, prFixState, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
-import { acceptLook, conceptGraphConfig, conceptProposalTarget, isUnifiedDiffText, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
+import { acceptLook, applyDraftToEditable, conceptGraphConfig, conceptProposalTarget, inlineDocsField, isUnifiedDiffText, mergeInlineEdits, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
 import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
@@ -1781,6 +1781,41 @@ describe("strut/jamie — the pure parts", () => {
       { type: "ACCESSED", direction: "in", count: 42 },
       { type: "ABOUT", direction: "out", count: 5 },
       { type: "DERIVED_FROM", direction: "in", count: 5 },
+    ]);
+  });
+
+  it("inlineDocsField, mergeInlineEdits, and applyDraftToEditable: inline docs editing for Add Concept proposals", () => {
+    const editable = [
+      { key: "name", label: "Name", value: "Company and Product Research", required: true },
+      { key: "description", label: "Description", value: "Open when asked to research a company." },
+      { key: "docs", label: "Text", value: "Initial concept docs.", kind: "multiline" as const },
+    ];
+    const addTarget = { kind: "add" as const, parentRefId: "root", name: "Company and Product Research", edgeType: "PARENT_OF" };
+    const editTarget = { kind: "edit" as const, refId: "existing" };
+
+    // Only Add Concept proposals expose the inline docs field.
+    assert.equal(inlineDocsField(addTarget, editable)?.key, "docs");
+    assert.equal(inlineDocsField(editTarget, editable), undefined);
+    assert.equal(inlineDocsField(null, editable), undefined);
+    assert.equal(inlineDocsField(addTarget, undefined), undefined);
+
+    // Unmodified draft returns undefined so Accept does not mark the proposal as Edited.
+    assert.equal(mergeInlineEdits(editable, "docs", null), undefined);
+    assert.equal(mergeInlineEdits(editable, "docs", "Initial concept docs."), undefined);
+
+    // Modified draft returns all editable fields with the updated docs value.
+    assert.deepEqual(mergeInlineEdits(editable, "docs", "Updated concept docs."), {
+      name: "Company and Product Research",
+      description: "Open when asked to research a company.",
+      docs: "Updated concept docs.",
+    });
+
+    // Opening Edit carries the inline docs draft into the full edit form.
+    assert.equal(applyDraftToEditable(editable, "docs", null), editable);
+    assert.deepEqual(applyDraftToEditable(editable, "docs", "Draft in progress"), [
+      editable[0],
+      editable[1],
+      { ...editable[2], value: "Draft in progress" },
     ]);
   });
 
