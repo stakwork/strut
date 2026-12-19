@@ -9,6 +9,12 @@
  * cleanly after disconnects or server restarts without losing events or
  * resetting cursors.
  *
+ * The table is the record; waiting is a `LiveFeed` (live-feed.ts), the same
+ * notification the other feeds wait on: a long poll holds on it, gathers as
+ * they do, and reads the table again. A person keeps their newest
+ * `INBOX_KEEP` messages; a cursor from before the oldest one dropped reads
+ * from the start with `reset: true`, as a live feed's does.
+ *
  * `node:sqlite` is imported on first use, and a read opens no file that does
  * not exist yet, so a strut with no inbox traffic makes no `inbox.db`.
  * `:memory:` (`INBOX_IN_MEMORY`) is the same store in memory for tests and
@@ -18,6 +24,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { FEED_MAX_WAIT_MS, LiveFeed } from "./live-feed.js";
 
 /** The store in memory, gone with the process. */
 export const INBOX_IN_MEMORY = ":memory:";
@@ -25,10 +32,10 @@ export const INBOX_IN_MEMORY = ":memory:";
 export const INBOX_DEFAULT_LIMIT = 50;
 /** Maximum items returned by a single read. */
 export const INBOX_READ_MAX = 200;
-/** Longest a long-poll read may wait, under a client's request timeout. */
-export const INBOX_MAX_WAIT_MS = 55_000;
-/** Short gather window after a waiter wakes so bursts batch into one response. */
-export const INBOX_GATHER_MS = 250;
+/** Longest a long-poll read may wait: the live feeds'. */
+export const INBOX_MAX_WAIT_MS = FEED_MAX_WAIT_MS;
+/** The messages a person keeps; past it the oldest go. */
+export const INBOX_KEEP = 1_000;
 
 export const INBOX_TITLE_MAX = 500;
 export const INBOX_SUMMARY_MAX = 4_000;
@@ -127,7 +134,7 @@ export interface InboxOptions {
   origin?: string | (() => string | undefined);
   /** Hook called after each durable write (e.g. to push onto `GET /rooms`). */
   onDeliver?: (message: InboxMessage) => void;
-  /** Tests shorten the long-poll gather window. */
+  /** Tests shorten the long-poll gather window (the live feed's). */
   gatherMs?: number;
 }
 
@@ -190,11 +197,11 @@ function rowToMessage(row: RawRow): InboxMessage {
   };
 }
 
-interface Waiter {
+/** What the waiting reads are told of a delivery: enough to filter on. */
+interface Ring {
+  id: string;
   actor: string;
-  kind?: string;
-  wake(msg: InboxMessage): void;
-  done(): void;
+  kind: string;
 }
 
 const SCHEMA = `
@@ -224,12 +231,30 @@ const SCHEMA = `
     ON inbox_messages(actor, seq);
 `;
 
+/** strut#1435 copied every proposal into its proposer's inbox (kind
+ *  `proposal`, key `proposal:<id>`, no sender); proposals are read from
+ *  their own feed now. Drop those copies once per store: a message of that
+ *  shape delivered afterwards stays. */
+function dropProposalCopies(conn: DatabaseSync): void {
+  if (conn.prepare("SELECT 1 FROM inbox_meta WHERE k = 'proposal-copies-dropped'").get()) return;
+  conn.exec("BEGIN IMMEDIATE");
+  try {
+    conn.exec("DELETE FROM inbox_messages WHERE kind = 'proposal' AND dedupe_key LIKE 'proposal:%' AND sender IS NULL");
+    conn.exec("INSERT INTO inbox_meta(k, v) VALUES('proposal-copies-dropped', 1)");
+    conn.exec("COMMIT");
+  } catch (err) {
+    conn.exec("ROLLBACK");
+    throw err;
+  }
+}
+
 export function createInbox(path: string, opts: InboxOptions = {}): Inbox {
   const memory = path === INBOX_IN_MEMORY;
   let db: DatabaseSync | undefined;
   let opening: Promise<DatabaseSync> | undefined;
   let closed = false;
-  const waiters = new Set<Waiter>();
+  // The doorbell: a long poll waits here, then reads the table again.
+  const bell = new LiveFeed<Ring>({ max: INBOX_KEEP, keyOf: (r) => r.id, ...(opts.gatherMs !== undefined ? { gatherMs: opts.gatherMs } : {}) });
 
   const defaultOrigin = (): string | undefined => {
     const raw = typeof opts.origin === "function" ? opts.origin() : opts.origin;
@@ -257,6 +282,7 @@ export function createInbox(path: string, opts: InboxOptions = {}): Inbox {
           conn.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
         }
         conn.exec(SCHEMA);
+        dropProposalCopies(conn);
         db = conn;
         return conn;
       })();
@@ -273,12 +299,19 @@ export function createInbox(path: string, opts: InboxOptions = {}): Inbox {
     return row?.v ? Number(row.v) : 0;
   };
 
-  const parseCursor = (raw: string | undefined, latest: number): { from: number; reset: boolean } => {
+  /** The newest seq dropped from `actor`'s inbox: a cursor before it missed something. */
+  const droppedSeq = (conn: DatabaseSync | undefined, actor: string): number => {
+    if (!conn) return 0;
+    const row = conn.prepare("SELECT v FROM inbox_meta WHERE k = ?").get(`dropped:${actor}`) as { v?: number } | undefined;
+    return row?.v ? Number(row.v) : 0;
+  };
+
+  const parseCursor = (raw: string | undefined, latest: number, dropped: number): { from: number; reset: boolean } => {
     if (raw === undefined || raw === "" || raw === "0") return { from: 0, reset: false };
     if (raw === "now") return { from: latest, reset: false };
     if (!/^\d+$/.test(raw)) return { from: 0, reset: true };
     const n = Number(raw);
-    if (!Number.isSafeInteger(n) || n < 0 || n > latest) return { from: 0, reset: true };
+    if (!Number.isSafeInteger(n) || n < 0 || n > latest || n < dropped) return { from: 0, reset: true };
     return { from: n, reset: false };
   };
 
@@ -401,6 +434,17 @@ export function createInbox(path: string, opts: InboxOptions = {}): Inbox {
             updatedAt: now,
           };
           created = true;
+          // Past INBOX_KEEP the oldest go; remember the newest dropped, so a
+          // cursor from before it is told to read again.
+          const past = conn
+            .prepare("SELECT seq FROM inbox_messages WHERE actor = ? ORDER BY seq DESC LIMIT 1 OFFSET ?")
+            .get(actor, INBOX_KEEP) as { seq: number } | undefined;
+          if (past) {
+            conn.prepare("DELETE FROM inbox_messages WHERE actor = ? AND seq <= ?").run(actor, past.seq);
+            conn
+              .prepare("INSERT INTO inbox_meta(k, v) VALUES(?, ?) ON CONFLICT(k) DO UPDATE SET v = max(v, excluded.v)")
+              .run(`dropped:${actor}`, past.seq);
+          }
         }
         conn.exec("COMMIT");
       } catch (err) {
@@ -412,7 +456,7 @@ export function createInbox(path: string, opts: InboxOptions = {}): Inbox {
         throw err;
       }
 
-      for (const w of [...waiters]) w.wake(msg);
+      bell.push({ id: msg.id, actor: msg.actor, kind: msg.kind });
       try {
         opts.onDeliver?.(msg);
       } catch (err) {
@@ -456,36 +500,18 @@ export function createInbox(path: string, opts: InboxOptions = {}): Inbox {
       const limit = Math.min(INBOX_READ_MAX, o.limit && o.limit > 0 ? Math.floor(o.limit) : INBOX_READ_MAX);
       const conn = await open(false);
       const latest = currentSeq(conn);
-      const { from, reset } = parseCursor(o.cursor, latest);
+      const { from, reset } = parseCursor(o.cursor, latest, droppedSeq(conn, actor));
       const first = collectChanges(conn, actor, from, reset, limit, o.kind);
-      const wait = Math.min(INBOX_MAX_WAIT_MS, Math.max(0, o.wait ?? 0));
+      // Taken in the same tick as the read above: nothing lands between them.
+      const since = bell.cursor();
+      const wait = Math.max(0, o.wait ?? 0);
       if (first.messages.length > 0 || reset || wait === 0 || o.signal?.aborted) return first;
 
-      await new Promise<void>((resolve) => {
-        let timer: ReturnType<typeof setTimeout>;
-        let woken = false;
-        const done = () => {
-          clearTimeout(timer);
-          waiters.delete(waiter);
-          o.signal?.removeEventListener("abort", done);
-          resolve();
-        };
-        const waiter: Waiter = {
-          actor,
-          ...(o.kind ? { kind: o.kind } : {}),
-          wake: (msg) => {
-            if (woken || msg.actor !== actor || (o.kind && msg.kind !== o.kind)) return;
-            woken = true;
-            clearTimeout(timer);
-            const gather = opts.gatherMs ?? INBOX_GATHER_MS;
-            if (gather <= 0) done();
-            else timer = setTimeout(done, gather);
-          },
-          done,
-        };
-        timer = setTimeout(done, wait);
-        waiters.add(waiter);
-        o.signal?.addEventListener("abort", done);
+      await bell.read({
+        since,
+        wait,
+        filter: (r) => r.actor === actor && (!o.kind || r.kind === o.kind),
+        ...(o.signal ? { signal: o.signal } : {}),
       });
 
       if (closed) return { cursor: String(currentSeq(db)), messages: [] };
@@ -495,7 +521,7 @@ export function createInbox(path: string, opts: InboxOptions = {}): Inbox {
 
     async close() {
       closed = true;
-      for (const w of [...waiters]) w.done();
+      bell.wakeAll();
       if (opening) {
         try {
           await opening;

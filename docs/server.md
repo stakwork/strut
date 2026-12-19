@@ -198,6 +198,12 @@ index. A change in this area updates this file, not AGENTS.md.
   header any strut sets. Not durable: a room with no socket open queues
   the newest 1 000 in memory. `strut/run-workflow { room: true }` asks a
   peer for one (`specs/CALLBACKS.md` §8).
+  **Inbox** (`src/inbox.ts`): what a workflow tells a person (the `deliver`
+  core step), kept in `<dataDir>/inbox.db` because it lives nowhere else.
+  Each message also goes to the person's room as `inbox.message`; a client
+  that was away catches up on `GET /inbox/changes` from its cursor, which
+  survives a restart. Only for messages that are their own record: a
+  proposal, a job or a run is read from its own feed, never copied here.
 
 - **The caller's MCP servers — a host's way back into itself**
   (`src/mcp-servers.ts`). The pull-direction twin of `callback`: `POST
@@ -339,6 +345,10 @@ host callbacks, shared by `POST …/run { callback }` and `POST /chat { callback
 ### `src/rooms.ts`
 
 ROOMS (plans/chained-orchestrators.md §3): the callback contract over a socket the CLIENT holds open — a room per ACTOR, every open socket gets each `run.end` / `job.update`, none open → a bounded in-memory queue (1 000) flushed in order on the next join, a 30 s ping; `roomsFor(dataDir)` (one registry per data directory: the job callbacks' deliverer finds it from the job's root). createStrut's `GET /rooms` + `strut.upgrade(req, socket, head, { basePath })` run the upgrade through the app's own gate and hooks (`env.incoming` = the Node request, as on HTTP), so a standalone strut (`listen()` hooks it) and a host that owns the server (mcp routes `/lab/rooms`) decide the room the same way; only a `full` or `peer:person` request with an actor joins
+
+### `src/inbox.ts`
+
+INBOX: a durable per-person message store (`node:sqlite`, `<dataDir>/inbox.db`, opened on the first write; `INBOX_IN_MEMORY` where the run store is in memory) behind the `deliver` core step and `ctx.services.inbox`. A message is `{ title, summary?, kind, severity, pointer?, dedupeKey?, origin?, sender? }`; one sequence number across all people (`inbox_meta.seq`) orders every write, and a `dedupeKey` write updates that person's message in place (same `id` and `createdAt`, a new `seq`). `list` reads newest first; `changes` reads after a cursor, oldest first, and long-polls on a `LiveFeed` (src/live-feed.ts) used only as the doorbell: the table is the record, so a woken read reads it again. A person keeps their newest `INBOX_KEEP` (1 000); `dropped:<actor>` in `inbox_meta` is the newest seq dropped, and a cursor before it reads from the start with `reset: true`. Opening a store drops, once (`proposal-copies-dropped` in `inbox_meta`), the proposal copies strut#1435 wrote (kind `proposal`, key `proposal:<id>`, no sender). createStrut pushes each write to the person's room (`inbox.message`) and serves `GET /inbox` and `GET /inbox/changes` to a `full` or `peer:person` request with an actor
 
 ### `src/drain.ts`
 

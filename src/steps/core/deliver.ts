@@ -13,13 +13,10 @@ import {
 const EXAMPLE = `- id: notify
   type: deliver
   config:
-    title: "Prod deploy waiting for approval"
-    summary: "PR #1430 passed checks and needs admin approval."
-    kind: proposal
+    title: "Nightly backup failed"
+    summary: "The backup of {{ input.database }} stopped with an error."
     severity: high
-    dedupeKey: "proposal:{{ input.proposalId }}"
-    pointer:
-      proposalId: "{{ input.proposalId }}"`;
+    dedupeKey: "backup:{{ input.database }}"`;
 
 export default defineStep({
   type: "deliver",
