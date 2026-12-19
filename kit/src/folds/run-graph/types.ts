@@ -26,6 +26,10 @@ export interface RunGraphNodeRef {
   name?: string;
   /** Set for a node in ANOTHER workspace's graph: that workspace's slug (strut's peer id). */
   peer?: string;
+  /** True when this Concept is sourced from git (strut's own or a package's). */
+  seeded?: true;
+  /** Repository the seeded Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 export type RunGraphAccess = "read" | "write";
