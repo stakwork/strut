@@ -5,7 +5,7 @@ import { Bolt } from "./bolt.js";
 import { seedStrutDomain, flattenSchema, STRUT_MIGRATION_ID, DOMAIN_VECTOR_INDEX, DOMAIN_FULLTEXT_INDEX_V2, GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX } from "./schema-seed.js";
 import { SchemaResolver } from "./schema-resolver.js";
 import { TESTCASE_TYPE } from "./claims.js";
-import { PLAN_STEP_TYPE, PLAN_TYPE, SEED_EDGES, SEED_TYPES, VOCABULARY_TYPES } from "./seed-types.js";
+import { ACCOUNT_TYPE, CONTENT_TYPE, PLAN_STEP_TYPE, PLAN_TYPE, SEED_DOMAINS, SEED_EDGES, SEED_TYPES, SOCIAL_MEDIA_ACCOUNT_TYPE, VIDEO_TYPE, VOCABULARY_TYPES } from "./seed-types.js";
 import { seedJarvisOntology } from "./__fixtures__/jarvis-seed.js";
 import { THING_SCHEMA, STRUT_EDGES, STRUT_SCHEMAS, assertLibraryWellFormed, searchableAttributes, vectorIndexName } from "./strut-schemas.js";
 import { graphSnapshot, schemaObjectNames, testGraphConfig, wipeGraph } from "./test-util.js";
@@ -87,7 +87,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // node's two rules are registered when its first claim is, never seeded
     // (plans/workspace-journey-claims.md).
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
-    assert.equal(seedRows.length, 27);
+    assert.equal(seedRows.length, 29);
     assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), "Person-[SENT]->StrutAgentSession", ...seedRows]);
     assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));
@@ -130,11 +130,24 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     assert.equal(concept.properties["domain"], "General");
     const childOf = snap1.rels.filter((r) => r.type === "CHILD_OF");
     assert.equal(childOf.length, schemas.length - 1, "every type but Thing");
+    const expectedParent = new Map<string, string>(
+      [...STRUT_SCHEMAS, ...SEED_TYPES, ...VOCABULARY_TYPES].map((s) => [s.type, s.parent ?? "Thing"]),
+    );
     for (const r of childOf) {
-      assert.equal((r.to as { type: string }).type, "Thing");
+      const fromType = (r.from as { type: string }).type;
+      assert.equal((r.to as { type: string }).type, expectedParent.get(fromType) ?? "Thing", fromType);
       assert.ok(typeof r.properties["ref_id"] === "string");
       assert.deepEqual(Object.keys(r.properties), ["ref_id"]);
     }
+    const contentSchema = schemas.find((s) => s.properties["type"] === "Content")!;
+    assert.equal(contentSchema.properties["domain"], "Content");
+    assert.equal(contentSchema.properties["node_key"], "ref_id");
+    assert.deepEqual(contentSchema.properties["identifiers"], ["url"]);
+    assert.ok(typeof contentSchema.properties["type_description"] === "string");
+    const accountSchema = schemas.find((s) => s.properties["type"] === "Account")!;
+    assert.equal(accountSchema.properties["domain"], "Entity");
+    assert.equal(accountSchema.properties["node_key"], "account-platform-handle");
+    assert.ok(typeof accountSchema.properties["type_description"] === "string");
     const accessed = snap1.rels.filter((r) => r.type === "ACCESSED");
     assert.deepEqual(accessed.map((r) => (r.from as { type: string }).type).sort(), ["StrutProposal", "StrutToolCall"]);
     for (const r of accessed) assert.equal((r.to as { type: string }).type, "Thing");
@@ -146,7 +159,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
 
     // Domain registered by existence.
     const domains = await bolt.run(`MATCH (s:Schema) WHERE s.domain IS NOT NULL RETURN DISTINCT toLower(s.domain) AS d`);
-    assert.deepEqual(domains.map((d) => d["d"]).sort(), ["entity", "epistemic", "general", "strut"]);
+    assert.deepEqual(domains.map((d) => d["d"]).sort(), ["content", "entity", "epistemic", "general", "strut"]);
 
     // Constraints + indexes.
     const names = await schemaObjectNames(bolt);
@@ -275,11 +288,14 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // A swarm: jarvis's library, and its About node (its migrations make one).
     await seedJarvisOntology(bolt);
     await bolt.run(`CREATE (:About {hidden_domains: []})`);
-    // jarvis's own: every seed type but strut's (TestCase, Plan, PlanStep),
-    // which a swarm lacks, and Person, whose rules to strut's own types strut
-    // has always added (PUBLISHED_BY, SENT); checked on its own below.
-    const ours = new Set([TESTCASE_TYPE, PLAN_TYPE, PLAN_STEP_TYPE]);
-    const jarvis = new Set(SEED_TYPES.map((t) => t.type).filter((t) => !ours.has(t) && t !== "Person"));
+    // jarvis's own: Claim, Check, Evidence, Concept, Content, Video — plus
+    // Person (checked on its own below). Subtypes of jarvis's foreign Content
+    // / Video are skipped so we never graft our subtypes onto jarvis's types.
+    const ours = new Set([TESTCASE_TYPE, PLAN_TYPE, PLAN_STEP_TYPE, ACCOUNT_TYPE, SOCIAL_MEDIA_ACCOUNT_TYPE]);
+    const foreignContentSubtypes = new Set(
+      SEED_TYPES.map((t) => t.type).filter((t) => SEED_DOMAINS[t] === "Content" && t !== CONTENT_TYPE && t !== VIDEO_TYPE),
+    );
+    const jarvis = new Set(SEED_TYPES.map((t) => t.type).filter((t) => !ours.has(t) && !foreignContentSubtypes.has(t) && t !== "Person"));
     const typeOf = (end: unknown) => String((end as { type?: string }).type);
     const touching = (snap: Awaited<ReturnType<typeof graphSnapshot>>) => ({
       nodes: snap.nodes.filter((n) => n.labels.includes("Schema") && jarvis.has(String(n.properties["type"]))),
@@ -289,6 +305,10 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     assert.equal(before.nodes.length, jarvis.size);
     const r = await seedStrutDomain(bolt);
     for (const t of jarvis) assert.ok(!r.createdSchemas.includes(t), t);
+    for (const t of foreignContentSubtypes) {
+      assert.ok(!r.createdSchemas.includes(t), `subtype of foreign Content/Video is skipped: ${t}`);
+      assert.match(r.foreign[t] ?? "", /parent .* is foreign/);
+    }
     for (const t of ours) assert.ok(r.createdSchemas.includes(t), `strut's own type, which a swarm lacks, is made: ${t}`);
     assert.ok(r.createdEdgeSchemas.includes(`${PLAN_TYPE}-[HAS_STEP]->${PLAN_STEP_TYPE}`), "and a plan's rules with it");
     const seedRows = new Set(SEED_EDGES.filter((e) => !ours.has(e.source)).map((e) => `${e.source}-[${e.edge}]->${e.target}`));
@@ -296,7 +316,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     assert.ok(!r.createdEdgeSchemas.includes(`${TESTCASE_TYPE}-[TESTS]->Claim`), "TESTS is on jarvis's allowlist: a test case needs no rule of its own there");
     assert.deepEqual(touching(await graphSnapshot(bolt)), before);
     // jarvis's Person is keyed by its name: not ours, so neither made nor
-    // given LAUNCHED or STARTED.
+    // given LAUNCHED, STARTED, or HAS_ACCOUNT.
     assert.ok(!r.createdSchemas.includes("Person"));
     assert.match(r.foreign["Person"] ?? "", /keyed by person-name, not ref_id/);
     assert.ok(!(await schemaObjectNames(bolt)).indexes.includes(SEARCH_TEXT_INDEX), "jarvis's per-domain keyword indexes stay the ones read");
