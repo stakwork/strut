@@ -608,7 +608,7 @@ for (const tb of testBackends()) {
 
     it("ontology: listSchemas and getSchema mirror jarvis's shapes", { skip: neoOnly("the Schema meta-graph with Thing") }, async () => {
       const { schemas, edges } = await reader.listSchemas();
-      assert.equal(schemas.length, 42, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep, Content + 12 subtypes, Account, SocialMediaAccount, Topic) and dictation's (Lingo, Mishearing)");
+      assert.equal(schemas.length, 35, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep, Content + its 6 kinds of media, Account, Topic) and dictation's (Lingo, Mishearing)");
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
       assert.equal(run["parent"], "Thing");
@@ -645,11 +645,11 @@ for (const tb of testBackends()) {
       const { schemas, edges } = await reader.listSchemas();
       assert.deepEqual(schemas.map((s) => s.type).sort(), [
         "Account", "Article", "Check", "Claim", "Concept", "Content", "EdgeText", "Evidence",
-        "FacebookPost", "Image", "Lingo", "Merge", "Mishearing", "Person", "Plan", "PlanStep",
-        "RedditPost", "SocialMediaAccount", "SocialMediaPost", "StrutApp", "StrutAppVersion",
+        "Image", "Lingo", "Merge", "Mishearing", "Person", "Plan", "PlanStep",
+        "SocialMediaPost", "StrutApp", "StrutAppVersion",
         "StrutArtifact", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion",
         "StrutWorkflow", "StrutWorkflowStep", "StrutWorkflowVersion", "TestCase", "TextContent",
-        "TikTokPost", "Topic", "Video", "VimeoVideo", "WebPage", "XPost", "YouTubeVideo",
+        "Topic", "Video", "WebPage",
       ]);
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
