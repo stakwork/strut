@@ -35,7 +35,7 @@ export { DocumentView, SafeHtml, type DocumentViewProps, type DocumentKind, type
 export { MermaidDiagram, MermaidDiagrams, type MermaidDiagramProps } from "./components/MermaidDiagram";
 export { RunHealth, type RunHealthProps } from "./components/RunHealth";
 export { WorkProducts, type WorkProductsProps, type WorkProductRenderer, type WorkProductRendererProps } from "./components/WorkProducts";
-export { PrdCard, type PrdCardProps } from "./components/PrdCard";
+export { PrdCard, type PrdCardProps, type PrdOptionPoints } from "./components/PrdCard";
 export { PlanChart, type PlanChartProps } from "./components/PlanChart";
 export { NodeCard, type NodeCardProps } from "./components/NodeCard";
 export { SheetView, SHEETS_STEP, SHEET_INTERVAL_MS, type SheetViewProps } from "./components/SheetView";
