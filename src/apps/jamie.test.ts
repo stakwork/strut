@@ -2513,11 +2513,17 @@ describe("strut/jamie — its steps, as its viewer", () => {
         body: JSON.stringify({ value }),
       });
     const drop = (name: string) => strut.app.request(`/secrets/${name}`, { method: "DELETE", headers: { authorization: `Bearer ${KEY}` } });
-    assert.equal((await put("STRUT_MODELS", JSON.stringify(["numes/z-ai/glm-5.3-flash", "anthropic/claude-opus-5-5"]))).status, 200);
+    assert.equal((await put("STRUT_MODELS", JSON.stringify(["numes/z-ai/glm-5.3-flash", "google/gemini-helium", "google/gemini-4-neon", "anthropic/claude-opus-5-5"]))).status, 200);
     assert.equal((await put("STRUT_DEFAULT_MODEL", "anthropic/claude-opus-5-5")).status, 200);
     try {
       const listed = await alice.ok("llm/models");
-      assert.deepEqual(modelChoices(listed).flatMap((g) => g.items.map((c) => c.value)), ["", "anthropic/claude-opus-5-5", "numes/z-ai/glm-5.3-flash"]);
+      assert.deepEqual(modelChoices(listed).flatMap((g) => g.items.map((c) => c.value)), [
+        "",
+        "anthropic/claude-opus-5-5",
+        "google/gemini-4-neon",
+        "google/gemini-helium",
+        "numes/z-ai/glm-5.3-flash",
+      ]);
       assert.equal(listed.default, "anthropic/claude-opus-5-5");
       assert.equal(sentModel("anthropic/claude-sonnet-5-5", listed), "", "a pick the host took off the list is Default");
     } finally {

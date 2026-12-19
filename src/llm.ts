@@ -893,7 +893,8 @@ export interface ModelCatalog {
 
 /** Every model aieo knows — its aliases, and every Maple, Numes and Token Factory model
  *  it lists — plus any name the host lists in `STRUT_MODELS` that aieo does
- *  not, each with whether people may pick it. The default is
+ *  not, each with whether people may pick it. Grouped by provider (`PROVIDERS`
+ *  order, then any other providers in first-seen order). The default is
  *  `STRUT_DEFAULT_MODEL`, else `opts.default`. Never returns key values,
  *  only whether one exists. */
 export async function listModelOptions(
@@ -974,5 +975,11 @@ export async function listModelOptions(
   } catch {
     def = want ?? ""; // a misconfigured default still lists the catalog
   }
-  return { default: def, models: [...models.values()], listed: !!allowed, keyNames: { ...aieo.API_KEY_ENV } };
+  const byProvider = new Map<string, ModelOption[]>();
+  for (const m of models.values()) {
+    const group = byProvider.get(m.provider);
+    if (group) group.push(m);
+    else byProvider.set(m.provider, [m]);
+  }
+  return { default: def, models: [...byProvider.values()].flat(), listed: !!allowed, keyNames: { ...aieo.API_KEY_ENV } };
 }
