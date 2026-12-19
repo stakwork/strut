@@ -245,6 +245,11 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
       }
       continue;
     }
+    if (t.parent && notOurs.has(t.parent)) {
+      notOurs.add(t.type);
+      report.foreign[t.type] = `${t.type}: parent ${t.parent} is foreign`;
+      continue;
+    }
     await createNodeSchema(engine, resolver, seedTypeInput(t));
     report.createdSchemas.push(t.type);
   }
@@ -383,6 +388,7 @@ function seedTypeInput(t: NodeSchema): NodeSchemaInput {
     title_key: t.title_key,
     description_key: t.description_key,
     domain: SEED_DOMAINS[t.type],
+    ...(t.type_description ? { type_description: t.type_description } : {}),
     ...(t.role ? { role: t.role } : {}),
     ...(t.identifiers?.length ? { identifiers: [...t.identifiers] } : {}),
   };

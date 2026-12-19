@@ -141,6 +141,8 @@ export interface NodeSchema {
   title_key: string;
   /** The field that describes a node. Default `description`. */
   description_key: string;
+  /** Human/LLM-facing description of what the type represents. */
+  type_description?: string;
   /** True when the writer refuses a node whose title comes out empty: an
    *  Entity or a Concept — a type whose `role` is `entity` or `concept`,
    *  and (jarvis's types, which carry no role) the `Concept` type and every
