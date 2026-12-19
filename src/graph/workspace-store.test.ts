@@ -31,6 +31,8 @@ for (const tb of testBackends()) {
     let scratch: string;
     before(async () => {
       backend = await tb.open();
+      await tb.wipe(backend);
+      await seedStrutDomain(backend);
       scratch = await mkdtemp(join(tmpdir(), "strut-graph-ws-"));
     });
     after(async () => {
@@ -38,8 +40,7 @@ for (const tb of testBackends()) {
       await rm(scratch, { recursive: true, force: true });
     });
     const reset = async () => {
-      await tb.wipe(backend);
-      await seedStrutDomain(backend);
+      await tb.clear(backend);
       await rm(scratch, { recursive: true, force: true });
     };
     const make = () => new GraphWorkspaceStore(backend, { materializeDir: join(scratch, "steps"), appsDir: join(scratch, "apps") });
