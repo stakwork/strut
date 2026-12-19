@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { Bolt } from "./bolt.js";
 import { seedStrutDomain, flattenSchema, STRUT_MIGRATION_ID, DOMAIN_VECTOR_INDEX, GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX, domainSearchTextIndex } from "./schema-seed.js";
 import { SchemaResolver } from "./schema-resolver.js";
-import { CONTENT_TYPE, SEED_DOMAINS, SEED_EDGES, SEED_TYPES, VOCABULARY_TYPES } from "./seed-types.js";
+import { CONTENT_TYPE, SEED_EDGES, SEED_TYPES, VOCABULARY_TYPES } from "./seed-types.js";
 import { THING_SCHEMA, STRUT_EDGES, STRUT_SCHEMAS, assertLibraryWellFormed, vectorIndexName } from "./strut-schemas.js";
 import { graphSnapshot, schemaObjectNames, testGraphConfig, wipeGraph } from "./test-util.js";
 
@@ -81,7 +81,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // node's two rules are registered when its first claim is, never seeded
     // (plans/workspace-journey-claims.md). Last, a Jamie turn's speaker.
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
-    assert.equal(seedRows.length, 29);
+    assert.equal(seedRows.length, 30);
     assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ...seedRows, "Person-[SENT]->StrutAgentSession"]);
     assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));
@@ -136,7 +136,7 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     const contentSchema = schemas.find((s) => s.properties["type"] === "Content")!;
     assert.equal(contentSchema.properties["domain"], "Content");
     assert.equal(contentSchema.properties["node_key"], "ref_id");
-    assert.deepEqual(contentSchema.properties["identifiers"], ["url"]);
+    assert.equal(contentSchema.properties["identifiers"], undefined, "url is a field, never an identifier");
     assert.ok(typeof contentSchema.properties["type_description"] === "string");
     const accountSchema = schemas.find((s) => s.properties["type"] === "Account")!;
     assert.equal(accountSchema.properties["domain"], "Entity");
@@ -282,14 +282,15 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     );
     const before = (await graphSnapshot(bolt)).nodes.find((n) => n.properties["type"] === CONTENT_TYPE);
     const r = await seedStrutDomain(bolt);
-    const under = SEED_TYPES.map((t) => t.type).filter((t) => SEED_DOMAINS[t] === "Content" && t !== CONTENT_TYPE);
+    const under: string[] = [];
+    for (const t of SEED_TYPES) if (t.parent === CONTENT_TYPE || under.includes(t.parent ?? "")) under.push(t.type);
     assert.ok(under.length > 0);
     assert.match(r.foreign[CONTENT_TYPE] ?? "", /keyed by content-name, not ref_id/);
     for (const t of under) {
       assert.ok(!r.createdSchemas.includes(t), t);
       assert.match(r.foreign[t] ?? "", /parent .* is foreign/, t);
     }
-    assert.ok(!r.createdEdgeSchemas.some((e) => e.includes("AUTHORED_BY")), "no rule of ours on a Content that is not ours");
+    assert.ok(!r.createdEdgeSchemas.some((e) => e.startsWith(`${CONTENT_TYPE}-`)), "no rule of ours on a Content that is not ours");
     assert.deepEqual((await graphSnapshot(bolt)).nodes.find((n) => n.properties["type"] === CONTENT_TYPE), before);
   });
 });
