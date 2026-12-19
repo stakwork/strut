@@ -40,11 +40,14 @@ export { isArtifactPath, fileScopeOf } from "@strut/kit/folds";
  *  gets the bare path: no token minted here opens the read-through, the
  *  listing's is the peer's, and the key never rides there — the viewer
  *  shows such a file from its bytes (`useFileBlob`). */
-export function artifactUrl(path: string, token = ""): string {
+export function artifactUrl(path: string, token = "", bust?: string | number): string {
   if (isPeerPath(path)) return `${BASE}${path}`;
   const key = token ? "" : getApiKey();
-  const q = token ? `?t=${encodeURIComponent(token)}` : key ? `?key=${encodeURIComponent(key)}` : "";
-  return `${BASE}${path}${q}`;
+  const params: string[] = [];
+  if (token) params.push(`t=${encodeURIComponent(token)}`);
+  else if (key) params.push(`key=${encodeURIComponent(key)}`);
+  if (bust !== undefined && bust !== "") params.push(`_r=${encodeURIComponent(String(bust))}`);
+  return params.length ? `${BASE}${path}?${params.join("&")}` : `${BASE}${path}`;
 }
 
 /** A scope's listing: the files under it, as the listing route spells them
@@ -60,13 +63,14 @@ const fileScopes = new Map<string, Promise<FileScope>>();
 /** The listing of the scope a served-file path (or the scope itself)
  *  belongs to. Rejects for a path that is not a served file, and when the
  *  listing cannot be read — on an open server the bare URL still works, on
- *  a gated one the 401 opens Settings. */
-export function fileScope(path: string): Promise<FileScope> {
+ *  a gated one the 401 opens Settings. Pass `{ fresh: true }` to bypass the
+ *  in-memory and HTTP caches (e.g. when the viewer reloads). */
+export function fileScope(path: string, opts?: { fresh?: boolean }): Promise<FileScope> {
   const scope = fileScopeOf(path);
   if (!scope) return Promise.reject(new Error(`not a served file: ${path}`));
-  let p = fileScopes.get(scope);
+  let p = opts?.fresh ? undefined : fileScopes.get(scope);
   if (!p) {
-    p = apiFetch(scope).then(async (res) => {
+    p = apiFetch(scope, opts?.fresh ? { cache: "no-store" } : undefined).then(async (res) => {
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
       const body = (await res.json()) as { files?: unknown; token?: unknown };
       return {
@@ -74,7 +78,7 @@ export function fileScope(path: string): Promise<FileScope> {
         token: typeof body.token === "string" ? body.token : "",
       };
     });
-    p.catch(() => fileScopes.delete(scope));
+    p.catch(() => { if (fileScopes.get(scope) === p) fileScopes.delete(scope); });
     fileScopes.set(scope, p);
   }
   return p;
@@ -99,8 +103,8 @@ export async function fetchArtifactText(path: string, init?: RequestInit): Promi
 /** An artifact's bytes, read with the UI's own credential — for a peer's
  *  file (`isPeerPath`), which no `?t=` link opens. `type`, when given, is
  *  the type they are kept as: a PDF a frame renders must be one. */
-export async function fetchArtifactBlob(path: string, type?: string): Promise<Blob> {
-  const res = await apiFetch(path);
+export async function fetchArtifactBlob(path: string, type?: string, init?: RequestInit): Promise<Blob> {
+  const res = await apiFetch(path, init);
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   const blob = await res.blob();
   return type ? new Blob([blob], { type }) : blob;

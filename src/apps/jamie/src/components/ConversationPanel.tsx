@@ -9,13 +9,14 @@
 // card hands to the host (a page, markdown, text, a PDF, an app, a link) a
 // click hands there too, as in the thread, rather than opening here.
 import { useMemo, useState, type ReactNode } from "react";
-import { ArrowLeft, Bot, ChevronDown, Maximize2, Minimize2, X } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Bot, ChevronDown, Maximize2, Minimize2, RotateCw, X } from "lucide-react";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { useHost, useUiBase } from "@strut/kit";
 import type { InspectorTarget } from "strut/views";
 import { cn } from "@/lib/utils";
-import { artifactShareUrl } from "../lib/artifacts";
+import { artifactShareUrl, placeArtifact } from "../lib/artifacts";
 import { groupDeliverables, type ConversationDeliverable, type ConversationTraceNode, type TraceRun } from "../lib/trace";
 import { ArtifactCard, artifactLook, ShareArtifactButton, type ArtifactIcon, type TurnRuns } from "./ArtifactCard";
 import { ConversationTrace } from "./ConversationTrace";
@@ -84,6 +85,7 @@ export function ConversationPanel({
   onExpandedChange,
 }: ConversationPanelProps) {
   const [artifactWide, setArtifactWide] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const [localTraceModal, setLocalTraceModal] = useState(false);
   const [selectedTarget, setSelectedTarget] = useState<InspectorTarget | null>(null);
   const traceModalOpen = view === "trace" && (expanded !== undefined ? expanded : localTraceModal);
@@ -91,6 +93,7 @@ export function ConversationPanel({
     if (onExpandedChange) onExpandedChange(next);
     else setLocalTraceModal(next);
   };
+  const qc = useQueryClient();
   const host = useHost();
   const uiBase = useUiBase();
   /** Open an entry: here, or the host's when its card hands it over (closing
@@ -127,9 +130,22 @@ export function ConversationPanel({
   const open = entries.find((e) => e.view === view);
   const openDeliverable = view.startsWith("artifact:") ? deliverables.find((d) => `artifact:${deliverableKey(d)}` === view) : undefined;
   const openShareUrl = openDeliverable ? artifactShareUrl(openDeliverable.item.artifact, uiBase) : null;
+  const canReloadOpen = !!openDeliverable && placeArtifact(openDeliverable.item.artifact, runs).show !== "content";
+  const reloadOpen = () => {
+    void qc.invalidateQueries({ queryKey: ["strut"] });
+    if (openDeliverable?.item.job) {
+      void qc.invalidateQueries({ queryKey: ["assistant", "job", openDeliverable.item.job] });
+    }
+    setReloadKey((n) => n + 1);
+  };
 
   const sizeAndClose = (
     <div className="ml-auto flex shrink-0 items-center gap-1">
+      {open && canReloadOpen && (
+        <IconButton label="Reload" onClick={reloadOpen} className="size-7 [&_svg]:size-4">
+          <RotateCw />
+        </IconButton>
+      )}
       {open && openShareUrl && (
         <ShareArtifactButton
           url={openShareUrl}
@@ -202,7 +218,7 @@ export function ConversationPanel({
     body = openDeliverable && (
       <div className="h-full overflow-y-auto p-3" data-testid="panel-artifact">
         <ArtifactCard
-          key={view}
+          key={`${view}:${reloadKey}`}
           artifact={openDeliverable.item.artifact}
           runs={runs}
           conversation={conversation}
