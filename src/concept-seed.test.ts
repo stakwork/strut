@@ -122,6 +122,15 @@ describe("concept files (pure)", () => {
     assert.equal(planConceptSeed({ ...node, description: "Added in the graph." }, stamp, [], { attributes: {}, docs: file.docs }), "keep", "a field the file does not set is left as it is");
     assert.equal(planConceptSeed({ ref_id: "r", docs: "A person wrote this." }, stamp, [], file), "skip", "a person's page stays theirs");
 
+    // A page made here and then shipped in git: its text is the file's, so it is the file's page.
+    const handed = { ref_id: "r", description: "The job.", docs: "How a job works." };
+    assert.equal(planConceptSeed(handed, stamp, [], file), "update", "the file's text, no stamp: taken and stamped");
+    assert.equal(planConceptSeed({ ...handed, extra: "kept" }, stamp, [], file), "update", "a field the file does not set is no difference");
+    assert.equal(planConceptSeed({ ...handed, description: "Other." }, stamp, [], file), "skip", "another description: a person's page");
+    assert.equal(planConceptSeed({ ...handed, deleted: true }, stamp, [], file), "skip", "a deleted page with no stamp stays deleted");
+    assert.equal(planConceptSeed({ ...handed, unique_source_id: "other/Job.md@aaaaaaaaaaaa" }, stamp, [], file), "skip", "someone else's stamp: never taken");
+    assert.equal(planConceptSeed({ ref_id: "r", description: "The job." }, stamp, [], { attributes: { description: "The job." } }), "skip", "a file with no docs has no text to know its page by");
+
     // A package's set (`keepEdited`, plans/marketplace.md §3): an edit is kept,
     // and a deleted node under the name is taken — the install checked every live one.
     assert.equal(planConceptSeed({ ...node, docs: "Edited in the graph." }, stamp, [], file, true), "keep", "an edit made here stays");
@@ -602,6 +611,19 @@ for (const tb of testBackends()) {
       assert.equal((await props(theirs))["docs"], "A person wrote this.");
       assert.equal((await props(theirs))["unique_source_id"] ?? null, null);
       assert.deepEqual(await children(theirs), [out["Under"]!.ref_id]);
+    });
+
+    it("takes a page made here whose text a file now ships: the same node, stamped and parented", async () => {
+      await page("Root", "r");
+      const root = byName(await seedConcepts(b, [set()]))["Root"]!.ref_id!;
+      const mine = await concept("Mine", { description: "Mine.", docs: "Written here." });
+      await page("Mine", "Written here.", { description: "Mine.", parent: "Root" });
+      const out = byName(await seedConcepts(b, [set()]))["Mine"]!;
+      assert.deepEqual([out.action, out.ref_id], ["update", mine], "the same node");
+      assert.equal((await props(mine))["docs"], "Written here.");
+      assert.match(String((await props(mine))["unique_source_id"]), /^test\/concepts\/Mine\.md@[0-9a-f]{12}$/);
+      assert.deepEqual(await children(root), [mine], "under the parent its file names");
+      assert.equal(byName(await seedConcepts(b, [set()]))["Mine"]!.action, "keep", "the next seed keeps it");
     });
 
     it("takes over a page made here once it carries the set's stamp: left as it is until its file ships, then the same node takes the file's text", async () => {
