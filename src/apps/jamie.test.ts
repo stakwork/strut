@@ -2283,7 +2283,7 @@ describe("strut/jamie — seeded at boot beside strut/views", () => {
     assert.deepEqual([app.version, app.publisher, app.versions[app.version]?.source, app.stale], ["v1", "strut", "seed", false]);
     assert.equal(app.hash, await treeHash(JAMIE_DIR));
     assert.equal(app.manifest.title, "Jamie");
-    assert.deepEqual(app.manifest.grants.workflows, ["orchestrator", "job", "builder"]);
+    assert.deepEqual(app.manifest.grants.workflows, ["orchestrator", "job", "builder", "prd-choice-points"]);
     const info = JSON.parse(await readFile(join(app.dir, "dist", "build.json"), "utf8"));
     const views = (await first.apps.get(VIEWS_APP))!;
     assert.deepEqual(info.imports, [{ name: VIEWS_APP, version: views.version, hash: views.hash }], "strut/views compiled in");

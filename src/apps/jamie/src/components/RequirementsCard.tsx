@@ -5,7 +5,7 @@
 // it (as a pull request's Fix does). Nothing is sent before Go.
 import { useContext, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { parsePrd, useAppState, useStrutClient } from "@strut/kit";
+import { parsePrd, useAppState, useStrutClient, type Prd, type PrdDecision } from "@strut/kit";
 import { PrdCard } from "strut/views";
 import { threadCardKey, type FileRun } from "../lib/artifacts";
 import { modelParams, sendRefusal } from "../lib/chat";
@@ -109,6 +109,36 @@ export function RequirementsCard({ artifact, job, path, run: given, conversation
       throw new Error(r.kind === "busy" ? "The job is still working — try again in a minute." : r.text);
     }
   };
+  const analyzeOption = async ({ prd, decision, option }: { prd: Prd; decision: PrdDecision; option: string }) => {
+    const existing = decision.options
+      .map((o) => `- ${o.text}${o.pros.length ? ` | pros: ${o.pros.join("; ")}` : ""}${o.cons.length ? ` | cons: ${o.cons.join("; ")}` : ""}`)
+      .join("\n");
+    const { runId } = await client.run<{ runId: string }>("run/launch", {
+      workflow: "prd-choice-points",
+      input: {
+        title: prd.title,
+        why: prd.why,
+        question: decision.question,
+        choice: option,
+        existing,
+      },
+    });
+    const done = await client.run<{ status: string; output?: { pros?: unknown; cons?: unknown; short?: unknown }; error?: { message?: string } }>("run/get", {
+      workflow: "prd-choice-points",
+      runId,
+      wait: 30_000,
+    });
+    if (done.status !== "success" || !done.output) {
+      throw new Error(done.error?.message || "Could not generate pros and cons");
+    }
+    const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim().length > 0) : []);
+    const short = typeof done.output.short === "string" && done.output.short.trim() ? done.output.short.trim() : undefined;
+    return {
+      pros: strings(done.output.pros),
+      cons: strings(done.output.cons),
+      ...(short ? { short } : {}),
+    };
+  };
   // A newer version is a new card: what was changed on the last one is gone with it.
-  return <PrdCard key={version} prd={file.data.text} version={version} answered={answered} {...(readOnly ? {} : { onGo: go })} />;
+  return <PrdCard key={version} prd={file.data.text} version={version} answered={answered} {...(readOnly ? {} : { onGo: go, onAnalyzeOption: analyzeOption })} />;
 }
