@@ -553,3 +553,16 @@ export function hostPlace(host: string): string {
 export function offersConnect(answer: Pick<AccountLinks, "jamieConnect"> | undefined): boolean {
   return answer !== undefined && answer.jamieConnect !== false;
 }
+
+/** Whether pressing Enter in the composer sends the message (desktop) or
+ *  inserts a newline (Shift+Enter, IME composition, or a coarse-pointer /
+ *  touch device where the person taps Send). */
+export function enterSends(e: { key: string; shiftKey: boolean; isComposing?: boolean }, touch: boolean): boolean {
+  return e.key === "Enter" && !e.shiftKey && !e.isComposing && !touch;
+}
+
+/** The textarea's `enterKeyHint`: "enter" on touch screens so mobile keyboards
+ *  label the Return key for a newline, "send" on desktop where Enter sends. */
+export function composerEnterKeyHint(touch: boolean): "enter" | "send" {
+  return touch ? "enter" : "send";
+}
