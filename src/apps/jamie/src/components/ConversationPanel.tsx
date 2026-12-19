@@ -16,9 +16,9 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useHost, useUiBase } from "@strut/kit";
 import type { InspectorTarget } from "strut/views";
 import { cn } from "@/lib/utils";
-import { artifactShareUrl, placeArtifact } from "../lib/artifacts";
+import { artifactShareUrl, galleryPosition, placeArtifact, servedPathOf } from "../lib/artifacts";
 import { groupDeliverables, type ConversationDeliverable, type ConversationTraceNode, type TraceRun } from "../lib/trace";
-import { ArtifactCard, artifactLook, ShareArtifactButton, type ArtifactIcon, type TurnRuns } from "./ArtifactCard";
+import { ArtifactCard, artifactLook, ShareArtifactButton, type ArtifactGallery, type ArtifactIcon, type TurnRuns } from "./ArtifactCard";
 import { ConversationTrace } from "./ConversationTrace";
 import { IconButton } from "./bits";
 
@@ -129,8 +129,30 @@ export function ConversationPanel({
   const entries = made.flatMap((g) => g.entries);
   const open = entries.find((e) => e.view === view);
   const openDeliverable = view.startsWith("artifact:") ? deliverables.find((d) => `artifact:${deliverableKey(d)}` === view) : undefined;
+  const openPlace = openDeliverable ? placeArtifact(openDeliverable.item.artifact, runs) : undefined;
+  const openIsImage = openPlace?.show === "file" && openPlace.kind === "image";
+  const imageEntries = useMemo(
+    () =>
+      groups.flatMap((g) => g.items).flatMap((d) => {
+        const p = placeArtifact(d.item.artifact, runs);
+        if (p.show !== "file" || p.kind !== "image") return [];
+        const path = servedPathOf(d.item.artifact.url);
+        return [{ key: deliverableKey(d), ...(path ? { path } : {}), title: d.item.artifact.title }];
+      }),
+    [groups, runs],
+  );
+  const openGalleryPos = openDeliverable && openIsImage ? galleryPosition(imageEntries, deliverableKey(openDeliverable)) : null;
+  const openGallery: ArtifactGallery | undefined = openGalleryPos
+    ? {
+        index: openGalleryPos.index,
+        count: openGalleryPos.count,
+        ...(openGalleryPos.prevKey ? { onPrev: () => onViewChange(`artifact:${openGalleryPos.prevKey!}`) } : {}),
+        ...(openGalleryPos.nextKey ? { onNext: () => onViewChange(`artifact:${openGalleryPos.nextKey!}`) } : {}),
+        ...(openGalleryPos.links.length > 1 ? { links: openGalleryPos.links } : {}),
+      }
+    : undefined;
   const openShareUrl = openDeliverable ? artifactShareUrl(openDeliverable.item.artifact, uiBase) : null;
-  const canReloadOpen = !!openDeliverable && placeArtifact(openDeliverable.item.artifact, runs).show !== "content";
+  const canReloadOpen = !!openPlace && openPlace.show !== "content";
   const reloadOpen = () => {
     void qc.invalidateQueries({ queryKey: ["strut"] });
     if (openDeliverable?.item.job) {
@@ -218,12 +240,13 @@ export function ConversationPanel({
     body = openDeliverable && (
       <div className="h-full overflow-y-auto p-3" data-testid="panel-artifact">
         <ArtifactCard
-          key={`${view}:${reloadKey}`}
+          key={openIsImage ? `image:${reloadKey}` : `${view}:${reloadKey}`}
           artifact={openDeliverable.item.artifact}
           runs={runs}
           conversation={conversation}
           defaultOpen
           bare
+          {...(openGallery ? { gallery: openGallery } : {})}
           {...(openDeliverable.item.job ? { job: openDeliverable.item.job } : {})}
         />
       </div>

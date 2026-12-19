@@ -26,7 +26,7 @@ import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
-import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
+import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, galleryPosition, inlineKind, openable, placeArtifact, placementOf, servedFile, servedPathOf, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
@@ -1132,6 +1132,48 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(artifactShareUrl({ id: "c", kind: "markdown", title: "Inline", content: "# Hi" }, ui), null);
     assert.equal(artifactShareUrl({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }, ui), null);
     assert.equal(artifactShareUrl({ id: "k", kind: "claims", title: "Claims", app: { name: "x" } }, ui), null);
+  });
+
+  it("galleryPosition tracks prev/next boundaries and artifactLink carries multi-image galleries for the side panel", () => {
+    assert.equal(servedPathOf("/jobs/j1/files/shots/001.png?t=tok"), "/jobs/j1/files/shots/001.png");
+    assert.equal(servedPathOf("https://example.com/a.png"), null);
+    assert.equal(servedPathOf(undefined), null);
+
+    const entries = [
+      { key: "j1:s1", path: "/jobs/j1/files/shots/001.png", title: "First shot" },
+      { key: "j1:s2", path: "/jobs/j1/files/shots/002.png", title: "Second shot" },
+      { key: "j1:s3", path: "/jobs/j1/files/shots/003.png", title: "Third shot" },
+    ];
+    assert.equal(galleryPosition([entries[0]!], "j1:s1"), null, "single screenshot needs no gallery nav");
+    assert.equal(galleryPosition(entries, "j1:missing"), null);
+
+    const first = galleryPosition(entries, "j1:s1")!;
+    assert.equal(first.index, 0);
+    assert.equal(first.count, 3);
+    assert.equal(first.prevKey, undefined);
+    assert.equal(first.nextKey, "j1:s2");
+    assert.equal(first.links.length, 3);
+
+    const mid = galleryPosition(entries, "j1:s2")!;
+    assert.equal(mid.index, 1);
+    assert.equal(mid.prevKey, "j1:s1");
+    assert.equal(mid.nextKey, "j1:s3");
+
+    const last = galleryPosition(entries, "j1:s3")!;
+    assert.equal(last.index, 2);
+    assert.equal(last.prevKey, "j1:s2");
+    assert.equal(last.nextKey, undefined);
+
+    const link = artifactLink("/jobs/j1/files/shots/001.png", "First shot", first.links);
+    const params = new URLSearchParams(link.slice(1));
+    assert.equal(params.get("artifact"), "/jobs/j1/files/shots/001.png");
+    assert.equal(params.get("title"), "First shot");
+    assert.deepEqual(JSON.parse(params.get("gallery")!), [
+      { p: "/jobs/j1/files/shots/001.png", t: "First shot" },
+      { p: "/jobs/j1/files/shots/002.png", t: "Second shot" },
+      { p: "/jobs/j1/files/shots/003.png", t: "Third shot" },
+    ]);
+    assert.equal(new URLSearchParams(artifactLink("/jobs/j1/files/shots/001.png", "Only", [first.links[0]!]).slice(1)).get("gallery"), null, "single-item gallery omitted");
   });
 
   it("an app named only by its document's link is still an app; an entry that opens nothing is no card", () => {
