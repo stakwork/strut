@@ -1,7 +1,8 @@
 // The composer (Hive's `SidebarChatInput`): a growing textarea, files by the
 // paperclip, a drop or a paste, the model and effort pickers, "/" for a Concept, and
-// Send — Stop while a turn runs. Enter sends; Shift+Enter is a new line. Its
-// text is each chat's own draft, kept until it is sent (`useDraft`); files
+// Send — Stop while a turn runs. Enter sends on desktop (Shift+Enter is a new
+// line); on a touch screen Return inserts a new line and the person taps Send.
+// Its text is each chat's own draft, kept until it is sent (`useDraft`); files
 // are not kept. A chat opened puts the focus in it, except on a touch screen.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowUp, Check, ChevronDown, FileText, Loader2, Lock, Paperclip, Square, X } from "lucide-react";
@@ -9,7 +10,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import { cn } from "@/lib/utils";
-import { EFFORTS, agentPick, detectSlash, effortLockedTooltip, effortUnlockedTooltip, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type EffortLockReason, type SlashTrigger } from "../lib/chat";
+import { EFFORTS, agentPick, composerEnterKeyHint, detectSlash, effortLockedTooltip, effortUnlockedTooltip, enterSends, insertSlash, modelChoices, pickLabel, pickedAgent, pickedAgentModel, turnPick, type EffortLockReason, type SlashTrigger } from "../lib/chat";
 import { isImageMediaType } from "../lib/attachments";
 import { ConceptNodeIcon, SeededConceptIcon } from "strut/views";
 import { useAgentModels, useAgents, useClock, useConcepts, useDraft, useModelPick, useModels } from "../hooks";
@@ -24,8 +25,8 @@ const MB = 1024 * 1024;
 const MAX_FILE_BYTES = 200 * MB;
 const MAX_TOTAL_BYTES = 200 * MB;
 
-/** A touch screen's keyboard would cover the thread: there the input takes
- *  the focus only when the person taps it. */
+/** A touch screen's primary pointer is coarse: auto-focusing would cover the
+ *  thread with the keyboard, and Return inserts a newline instead of sending. */
 const touchScreen = () => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches;
 
 /** The focus in the input, its caret after the text. */
@@ -85,10 +86,20 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
   const model = turnPick(remembered, started, models.data, agents.data, agentModels);
   const [slash, setSlash] = useState<SlashTrigger | null>(null);
   const [slashAt, setSlashAt] = useState(0);
+  const [coarse, setCoarse] = useState(touchScreen);
   const area = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
   const concepts = useConcepts(slash ? slash.query : null);
   const hits = concepts.data ?? [];
+
+  useEffect(() => {
+    const mql = typeof window !== "undefined" ? window.matchMedia?.("(pointer: coarse)") : undefined;
+    if (!mql) return;
+    const onChange = () => setCoarse(mql.matches);
+    onChange();
+    mql.addEventListener?.("change", onChange);
+    return () => mql.removeEventListener?.("change", onChange);
+  }, []);
 
   const addFiles = (list: FileList | File[] | null) => {
     if (!list) return;
@@ -279,6 +290,7 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
         disabled={disabled}
         placeholder={placeholder}
         aria-label="Message"
+        enterKeyHint={composerEnterKeyHint(coarse)}
         onChange={(e) => {
           setText(e.target.value);
           setSlash(detectSlash(e.target.value, e.target.selectionStart ?? e.target.value.length));
@@ -302,7 +314,7 @@ export function Composer({ placeholder, draft, focusKey, onSend, running, restor
             if (e.key === "Enter" || e.key === "Tab") return void (e.preventDefault(), pick(hits[Math.min(slashAt, hits.length - 1)]!.name));
           }
           if (slash && e.key === "Escape") return void (e.preventDefault(), setSlash(null));
-          if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+          if (enterSends({ key: e.key, shiftKey: e.shiftKey, isComposing: e.nativeEvent.isComposing }, touchScreen())) {
             e.preventDefault();
             void send();
           }
