@@ -1583,9 +1583,9 @@ with an actor or `peer:person`; plain `peer` key or missing actor answers `403`)
 | Method | Path | Response |
 | ------ | ---- | -------- |
 | GET    | `/inbox?limit=&before=&kind=` | `{ messages: [InboxEnvelope], cursor, more? }` — newest first (`seq DESC`). `limit` default 50, max 200; `before` paginates `seq < before`; `kind` filters by message kind. `cursor` is the current latest sequence number as a string, ready for `/inbox/changes` |
-| GET    | `/inbox/changes?cursor=&wait=&limit=&kind=` | `{ cursor, reset?, more?, messages: [InboxEnvelope] }` — oldest first (`seq ASC`) strictly after `cursor` (`since` also accepted; `"0"` or omitted reads from the start; `"now"` starts at current head). `cursor` persists across restarts; `reset: true` only when the cursor is invalid or ahead of the store. `wait` long-polls up to 55 000 ms; `limit` max 200 (`more: true`, read again from returned `cursor`) |
+| GET    | `/inbox/changes?cursor=&wait=&limit=&kind=` | `{ cursor, reset?, more?, messages: [InboxEnvelope] }` — oldest first (`seq ASC`) strictly after `cursor` (`since` also accepted; `"0"` or omitted reads from the start; `"now"` starts at current head). `cursor` persists across restarts; `reset: true` (read from the start) when the cursor is invalid, ahead of the store, or before a message dropped from the person's inbox. `wait` long-polls up to 55 000 ms; `limit` max 200 (`more: true`, read again from returned `cursor`) |
 
-Each `InboxEnvelope` carries `{ id, dedupeKey?, origin?, seq, kind, severity, title, summary?, pointer?, sender?, createdAt, updatedAt }`. Delivering with the same `dedupeKey` for the same actor updates the message in place (preserving `id` and `createdAt`) and advances `seq` so `/inbox/changes` and `GET /rooms` emit the update. Proposal lifecycle updates automatically upsert into the proposer's inbox under `dedupeKey: "proposal:<id>"` with `pointer.status`.
+Each `InboxEnvelope` carries `{ id, dedupeKey?, origin?, seq, kind, severity, title, summary?, pointer?, sender?, createdAt, updatedAt }`. Delivering with the same `dedupeKey` for the same actor updates the message in place (preserving `id` and `createdAt`) and advances `seq` so `/inbox/changes` and `GET /rooms` emit the update. A person keeps their newest 1 000 messages. Only what the `deliver` step sends lands here: proposals are on `GET /proposals/changes`, jobs on `GET /jobs/:id/updates`.
 
 **The token** is whatever the peer accepts as a bearer. Give it the peer's
 `STRUT_PEER_KEY` (Auth), not its deployment key: that is everything a call
@@ -4358,11 +4358,11 @@ What goes in:
   come along up to a type every strut has (`Thing`, strut's own, the
   seed's Claim / Check / Evidence / Concept) or one a required package
   carries. Its `key_spec` is the attributes after the key's type prefix,
-  whoever declared the key: a type with none of its own (jarvis's
-  `Content`, `Legal`, which inherit Thing's `thing-name`) is keyed by
+  whoever declared the key: a type with none of its own (an older graph's
+  `Legal`, which inherits Thing's `thing-name`) is keyed by
   `name`, the default, and writes no `key_spec`. The edges are the ontology's rules among the carried types and
-  every edge the graph HOLDS between two of them — so an edge a Jarvis
-  graph let through on its allowlist, with no rule, travels as a rule.
+  every edge the graph HOLDS between two of them — so an edge an older
+  graph holds with no rule (jarvis's old allowlist) travels as a rule.
   Rules carry no `temporal`, `cardinality` or aliases yet. An edge the
   graph holds between a carried type and one the package does not carry
   is a warning. A type no package carries (strut's own, the seed's) or

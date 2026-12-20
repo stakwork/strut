@@ -36,8 +36,7 @@
  * its source (`SourceContext.version`).
  *
  * None of the three is a Strut type: their schemas live in the database
- * (jarvis migrations 119/120/124/125, or the bundled ontology fixture) and
- * writes go through the ordinary `NodeWriter` / `EdgeWriter`, which resolve
+ * (seeded from `seed-types.ts` on both engines) and writes go through the ordinary `NodeWriter` / `EdgeWriter`, which resolve
  * them with `SchemaResolver`. This module owns what is strut's: the ids,
  * the shapes a check reads and returns, the status rule, and the reads.
  *

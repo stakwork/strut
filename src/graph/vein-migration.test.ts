@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Bolt } from "./bolt.js";
 import { openGraphBackend, type Neo4jBackend } from "./backend.js";
-import { seedStrutDomain, STRUT_MIGRATION_ID, DOMAIN_VECTOR_INDEX, DOMAIN_FULLTEXT_INDEX_V2 } from "./schema-seed.js";
-import { STRUT_SCHEMAS, STRUT_DOMAIN_LABEL, searchableAttributes, vectorIndexedPairs, vectorIndexName, embeddingColumn } from "./strut-schemas.js";
+import { seedStrutDomain, STRUT_MIGRATION_ID, DOMAIN_VECTOR_INDEX } from "./schema-seed.js";
+import { STRUT_SCHEMAS, STRUT_DOMAIN_LABEL, vectorIndexedPairs, vectorIndexName, embeddingColumn } from "./strut-schemas.js";
 import { graphSnapshot, testGraphConfig, wipeGraph, type GraphSnapshot } from "./test-util.js";
 import { Neo4jWorkspaceStore } from "./workspace-store.js";
 import {
@@ -89,7 +89,7 @@ async function demigrate(bolt: Bolt): Promise<void> {
     await bolt.run(`CREATE INDEX IF NOT EXISTS FOR (n:\`${t.legacy}\`) ON (n.node_key)`);
   }
   const legacyDomainVector = DOMAIN_VECTOR_INDEX.replace("strut", "vein");
-  const legacyDomainFulltext = DOMAIN_FULLTEXT_INDEX_V2.replace("strut", "vein");
+  const legacyDomainFulltext = "domain_vein_attribute_index_v2";
   await bolt.run(
     `CREATE VECTOR INDEX \`${legacyDomainVector}\` IF NOT EXISTS FOR (n:\`${LEGACY_DOMAIN_LABEL}\`) ON n.text_embeddings ${VECTOR_OPTIONS}`,
   );
@@ -100,7 +100,7 @@ async function demigrate(bolt: Bolt): Promise<void> {
        FOR (n:\`${legacy}\`) ON n.${embeddingColumn(prop)} ${VECTOR_OPTIONS}`,
     );
   }
-  const props = [...searchableAttributes(), "node_key"].map((p) => `n.\`${p}\``).join(", ");
+  const props = ["name", "description", "node_key"].map((p) => `n.\`${p}\``).join(", ");
   await bolt.run(
     `CREATE FULLTEXT INDEX \`${legacyDomainFulltext}\` IF NOT EXISTS
      FOR (n:\`${LEGACY_DOMAIN_LABEL}\`) ON EACH [${props}]

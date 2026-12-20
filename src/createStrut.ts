@@ -1721,26 +1721,6 @@ export async function createStrut<TServices = unknown>(
     proposalChanges.push(p);
     projectProposal?.(p);
     proposalDecided?.(p);
-    if (p.by.actor) {
-      const severity = p.status === "pending" || p.status === "failed" ? "high" : "normal";
-      void inbox
-        .deliver({
-          to: p.by.actor,
-          dedupeKey: `proposal:${p.id}`,
-          kind: "proposal",
-          severity,
-          title: p.title,
-          ...(p.summary ? { summary: p.summary } : {}),
-          pointer: {
-            proposalId: p.id,
-            jobId: p.by.job ?? null,
-            session: p.by.conversation ?? p.by.session ?? null,
-            about: null,
-            status: p.status,
-          },
-        })
-        .catch((err) => console.error(`[inbox] proposal ${p.id} delivery failed:`, err));
-    }
   };
   const ownProposals: ProposalsCapability = proposalsCapability(dataDir, {
     changed: proposalChanged,

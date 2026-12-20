@@ -497,7 +497,6 @@ describe("graph/* lib steps (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO
   });
 
   it("move-node: re-points the edge that places a node, either direction; refuses cycles, ambiguity, bad triples", async () => {
-    assert.equal((await run("graph/create-schema", { type: "Topic", attributes: {} })).status, "Success");
     const topic = async (name: string) => (await run("graph/create-node", { node_type: "Topic", namespace: NS, node_data: { name } })).ref_id as string;
     const [root, a, b, a1, a1x] = [await topic("root"), await topic("a"), await topic("b"), await topic("a1"), await topic("a1x")];
     const link = async (source_ref_id: string, target_ref_id: string, edge_type = "PARENT_OF", extra = {}) => {
