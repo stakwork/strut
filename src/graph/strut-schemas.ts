@@ -214,10 +214,19 @@ export const SCHEMA_CORE_PROPERTIES = new Set([
   // `find_by`: the fields the type's nodes are looked up by, each with an
   // index on Neo4j (schema-crud.ts `ensureFindIndexes`).
   "find_by",
+  // `package_stamps`: the releases that declare the type, one per package
+  // (packages/graph-types.ts `stampPackageTypes`), so a package of graph
+  // types alone is listed as installed.
+  "package_stamps",
   // Soft-delete tombstone markers on `:Schema` nodes (`schema-crud.ts`).
   "is_deleted",
   "deleted_at",
 ]);
+
+/** The Schema property an install stamps a type with (see above): strut's
+ *  own bookkeeping, kept out of the ontology a reader lists (search.ts
+ *  `splitSchema`). */
+export const PACKAGE_STAMPS = "package_stamps";
 
 /** Attribute names a schema may not declare (jarvis reserved keys, plus the
  *  delete markers `deletion.ts` owns). */

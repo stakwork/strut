@@ -693,6 +693,45 @@ for (const tb of testBackends()) {
     });
     const state = async (): Promise<SubscriptionInfo> => (await strut.subscriptions.get("pods"))!;
 
+    it("follows a package of graph types alone: lists it under the subscription, takes a push, and an uninstall with it unlists it", async () => {
+      const media = join(root, "media");
+      const release = async (version: string, types: string[]) => {
+        await rm(join(media, "pkg", "graph"), { recursive: true, force: true });
+        await mkdir(join(media, "pkg", "graph"), { recursive: true });
+        await writeFile(join(media, "pkg", "strut.yaml"), `package: acme/media\nversion: ${version}\n`);
+        for (const t of types) await writeFile(join(media, "pkg", "graph", `${t}.yaml`), "attributes: { url: ?string }\n");
+        if (version === "0.1.0") git(media, "-c", "init.defaultBranch=stable", "init", "--quiet");
+        git(media, "add", "-A");
+        git(media, "commit", "--quiet", "-m", version);
+      };
+      const listed = async () => ((await (await strut.app.request("/packages", { headers: auth })).json()) as { packages: Array<{ package: string; version?: string; door?: string; source?: { ref: string }; graphTypes?: string[]; items: unknown[] }> }).packages.find((p) => p.package === "acme/media");
+      await release("0.1.0", ["Clip", "Reel"]);
+      const put = await strut.app.request("/packages/subscriptions/media", json({ ref: `git+${pathToFileURL(media).href}@stable#pkg` }, "PUT"));
+      assert.equal(put.status, 200, await put.clone().text());
+      await strut.subscriptions.sync("media");
+      let sub = (await strut.subscriptions.get("media"))!;
+      assert.equal(sub.error, undefined);
+      assert.deepEqual(sub.packages, [{ package: "acme/media", version: "0.1.0", digest: sub.applied?.digest, diverged: [] }], "the subscription holds it");
+      let p = (await listed())!;
+      assert.deepEqual([p.version, p.door, p.source?.ref, p.graphTypes, p.items], ["0.1.0", "distro", "subscription:media", ["Clip", "Reel"], []]);
+
+      // A push that drops a type and adds one: the subscription updates it, as any package.
+      await release("0.2.0", ["Clip", "Frame"]);
+      const out = await strut.subscriptions.sync("media");
+      assert.equal(out.status, "applied", JSON.stringify(out));
+      sub = (await strut.subscriptions.get("media"))!;
+      assert.deepEqual(sub.packages.map((x) => x.version), ["0.2.0"]);
+      p = (await listed())!;
+      assert.deepEqual([p.version, p.graphTypes], ["0.2.0", ["Clip", "Frame"]]);
+
+      // Stopped with ?uninstall=1: no longer listed; its types stay.
+      const del = await strut.app.request("/packages/subscriptions/media?uninstall=1", { method: "DELETE", headers: auth });
+      assert.equal(del.status, 200, await del.clone().text());
+      assert.deepEqual(((await del.json()) as { uninstalled: string[] }).uninstalled, ["acme/media"]);
+      assert.equal(await listed(), undefined);
+      for (const t of ["Clip", "Reel", "Frame"]) assert.ok(await backend.schemas.resolveType(t), `${t} stays`);
+    });
+
     it("waits with nothing of the package here, goes in once the secret is set, and out (edits kept) once it is removed — with no new commit", async () => {
       const put = await strut.app.request("/packages/subscriptions/pods", json({ ref: `git+${pathToFileURL(repo).href}@stable#pkg` }, "PUT"));
       assert.equal(put.status, 200, await put.clone().text());

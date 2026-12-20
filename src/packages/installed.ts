@@ -31,6 +31,7 @@ import {
 import type { PackageCache } from "./cache.js";
 import type { PackageChange } from "./pushes.js";
 import { MANIFEST_FILE, PACKAGE_DIGEST, type DeclaredImage } from "./format.js";
+import { packageTypeStamps, type TypeStamp } from "./graph-types.js";
 
 /** The stamp prefix of a package's Concepts (`seedConcepts`' set prefix). */
 export const conceptPrefix = (pkg: string): string => `pkg/${pkg}/`;
@@ -52,8 +53,9 @@ export interface InstalledItem {
 
 export interface InstalledPackage {
   package: string;
-  /** Read off the install's version records; for a package of Concepts
-   *  alone, off its directory in the cache when it is there. */
+  /** Read off the install's version records (for a package of graph types
+   *  alone, the stamps on its types); for a package of Concepts alone, off
+   *  its directory in the cache when it is there. */
   version?: string;
   digest?: string;
   source?: { ref: string; url?: string };
@@ -96,8 +98,10 @@ export interface InstalledPackage {
    *  its own (`holdsItsOwn`: uninstalled, a fork kept). */
   calls?: { kind: string; app: string };
   /** The graph types its release declares (`graph/*.yaml`, `upstream.graphTypes`):
-   *  what the node-claims fence reads. Absent for a release installed before
-   *  they were recorded (read off the cache then, src/packages/fence.ts
+   *  what the node-claims fence reads. For a package of graph types alone
+   *  (no `items` of those kinds), the types that carry its stamp
+   *  (graph-types.ts `stampPackageTypes`). Absent for a release installed
+   *  before they were recorded (read off the cache then, src/packages/fence.ts
    *  `graphTypesResolver`). */
   graphTypes?: string[];
   /** `private.domains` in its `strut.yaml`: the graph domains it keeps to
@@ -397,6 +401,26 @@ export async function listInstalledPackages(deps: InstalledDeps): Promise<Instal
     // An attribute this graph does not declare was never written: not an edit.
     const page = file && schema ? { ...file, attributes: declaredAttributes(schema, file.attributes).kept } : file;
     p.items.push({ kind: "concept", name: c.name, ...(page ? { modified: conceptEdited(c.props, page) } : {}) });
+  }
+  // A package of graph types alone has no version record: the stamp an
+  // install puts on each of its types says what one would (graph-types.ts
+  // `stampPackageTypes`). Its release is the newest stamp's; its types, the
+  // ones that carry that release.
+  const stamps = await packageTypeStamps(deps.graph);
+  const stamped = new Map<string, { stamp: TypeStamp; types: string[] }>();
+  for (const t of stamps) {
+    for (const s of t.stamps) {
+      const seen = stamped.get(s.package);
+      if (!seen || s.at > seen.stamp.at) stamped.set(s.package, { stamp: s, types: [] });
+    }
+  }
+  for (const t of stamps) {
+    for (const s of t.stamps) if (stamped.get(s.package)?.stamp.digest === s.digest) stamped.get(s.package)!.types.push(t.type);
+  }
+  for (const [pkg, { stamp, types }] of stamped) {
+    const p = entry(pkg);
+    if (!p.digest) Object.assign(p, { version: stamp.version, digest: stamp.digest, source: stamp.source, ...(stamp.commit ? { commit: stamp.commit } : {}), door: stamp.door });
+    if (!p.graphTypes && p.digest === stamp.digest) p.graphTypes = types.sort();
   }
 
   const kinds = ["workflow", "step", "app", "concept"];

@@ -23,8 +23,9 @@ import { loadYaml } from "../yaml.js";
 import { buildPackage, type BuildRequest, type BuildResult } from "./build.js";
 import { packageCache } from "./cache.js";
 import { readPackage } from "./format.js";
-import { parseTypeFile, typeFileText } from "./graph-types.js";
+import { packageTypeStamps, parseTypeFile, stampPackageTypes, typeFileText, type TypeStamp } from "./graph-types.js";
 import type { InstallResult } from "./install.js";
+import type { InstalledPackage } from "./installed.js";
 
 describe("graph types in a package: the format", () => {
   let dir: string;
@@ -389,6 +390,77 @@ for (const tb of testBackends()) {
         const w = await buyerGraph.nodes.write({ type, data }, "create");
         assert.ok(w.ref_id, type);
       }
+    });
+
+    it("lists a package of graph types alone, unlists it on an uninstall that keeps its types, and lists the next release", async () => {
+      const graph = await freshGraph();
+      const pkgDir = async (name: string, version: string, types: Record<string, string>) => {
+        const dir = join(scratch, name.replace("/", "-"), version);
+        await mkdir(join(dir, "graph"), { recursive: true });
+        await writeFile(join(dir, "strut.yaml"), `package: ${name}\nversion: ${version}\n`);
+        for (const [t, body] of Object.entries(types)) await writeFile(join(dir, "graph", `${t}.yaml`), body);
+        return dir;
+      };
+      const buyer = await strutOn(graph, "buyer");
+      const listed = async (name: string) => ((await (await buyer.app.request("/packages")).json()) as { packages: InstalledPackage[] }).packages.find((p) => p.package === name);
+
+      const v1 = await pkgDir("acme/media", "1.0.0", { Clip: "attributes: { url: ?string }\n", Reel: "attributes: {}\n" });
+      const r1 = await install(buyer, `file:${v1}`);
+      assert.equal(r1.status, 201, JSON.stringify(r1.body));
+      const one = (await listed("acme/media"))!;
+      assert.ok(one, "a package of types alone is listed");
+      assert.equal(one.version, "1.0.0");
+      assert.equal(one.digest, r1.body.digest);
+      assert.deepEqual(one.graphTypes, ["Clip", "Reel"]);
+      assert.deepEqual(one.items, []);
+      assert.equal(one.door, "install");
+      assert.equal(one.source?.ref, `file:${v1}`);
+      assert.equal((await install(buyer, `file:${v1}`)).body.packages[0]!.status, "present", "the same release again is all here");
+
+      // Another package that ships one of the same types: both are listed with it.
+      const other = await pkgDir("acme/clips", "1.0.0", { Clip: "attributes: { url: ?string }\n" });
+      assert.equal((await install(buyer, `file:${other}`)).status, 201);
+      assert.deepEqual((await listed("acme/clips"))?.graphTypes, ["Clip"]);
+
+      // A person's door installs no other release over it, as for any package (a subscription updates).
+      const v2 = await pkgDir("acme/media", "1.1.0", { Clip: "attributes: { url: ?string }\n", Frame: "attributes: {}\n" });
+      const r2 = await install(buyer, `file:${v2}`);
+      assert.equal(r2.status, 409, JSON.stringify(r2.body));
+      assert.match(r2.body.error!, /package_update_not_built: acme\/media 1\.0\.0 is installed here/);
+
+      // An uninstall: no longer listed, its types stay, the other package keeps its own.
+      const del = await buyer.app.request("/packages/acme/media", { method: "DELETE" });
+      assert.equal(del.status, 200);
+      const out = (await del.json()) as { removed: unknown[]; kept: Array<{ kind: string; name: string }> };
+      assert.deepEqual(out.removed, []);
+      assert.deepEqual(out.kept.map((k) => `${k.kind}:${k.name}`).sort(), ["type:Clip", "type:Reel"]);
+      assert.equal(await listed("acme/media"), undefined);
+      for (const t of ["Clip", "Reel"]) assert.ok(await graph.schemas.resolveType(t), `${t} stays`);
+      assert.deepEqual((await listed("acme/clips"))?.graphTypes, ["Clip"]);
+
+      // Installed again at the next release: listed with that release's types alone.
+      const r3 = await install(buyer, `file:${v2}`);
+      assert.equal(r3.status, 201, JSON.stringify(r3.body));
+      const two = (await listed("acme/media"))!;
+      assert.equal(two.version, "1.1.0");
+      assert.deepEqual(two.graphTypes, ["Clip", "Frame"]);
+    });
+
+    it("stamps each release's types, takes a dropped type's stamp away, and keeps another package's", async () => {
+      const graph = await freshGraph();
+      for (const type of ["Xa", "Ya", "Za"]) await createNodeSchema(graph, graph.schemas, { type, attributes: {} });
+      const stamp = (pkg: string, version: string, at: string): TypeStamp => ({ package: pkg, version, digest: `sha256:${version.replace(/\./g, "")}`, source: { ref: `file:/${pkg}` }, door: "distro", at });
+      const of = async () => Object.fromEntries((await packageTypeStamps(graph)).map((t) => [t.type, t.stamps.map((s) => `${s.package}@${s.version}`)]));
+      await stampPackageTypes(graph, [{ package: "acme/a", stamp: stamp("acme/a", "1.0.0", "2026-01-01"), types: ["Xa", "Ya"] }, { package: "acme/b", stamp: stamp("acme/b", "1.0.0", "2026-01-01"), types: ["Xa"] }]);
+      assert.deepEqual(await of(), { Xa: ["acme/a@1.0.0", "acme/b@1.0.0"], Ya: ["acme/a@1.0.0"] });
+      graph.schemas.invalidate();
+      assert.ok(!("package_stamps" in (await graph.reader.getSchema("Xa"))!), "the ontology a reader lists leaves the stamps out");
+      assert.ok(!("package_stamps" in (await graph.reader.listSchemas()).schemas.find((t) => t.type === "Xa")!));
+      await stampPackageTypes(graph, [{ package: "acme/a", stamp: stamp("acme/a", "2.0.0", "2026-02-01"), types: ["Xa", "Za"] }]);
+      assert.deepEqual(await of(), { Xa: ["acme/a@2.0.0", "acme/b@1.0.0"], Za: ["acme/a@2.0.0"] }, "Ya, dropped, loses acme/a's stamp");
+      await stampPackageTypes(graph, [{ package: "acme/a", types: [] }]);
+      assert.deepEqual(await of(), { Xa: ["acme/b@1.0.0"] }, "no stamp: every one of the package's goes");
+      for (const type of ["Xa", "Ya", "Za"]) assert.ok(await graph.schemas.resolveType(type), `${type} stays`);
     });
 
     it("refuses a type the graph holds with another key, before anything is written", async () => {
