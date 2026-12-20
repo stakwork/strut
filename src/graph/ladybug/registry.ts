@@ -47,7 +47,7 @@ export const MERGE_TYPE = "Merge";
 export const SCHEMA_TYPE = "Schema";
 
 /** The Strut types in the file (plans/ladybug-backend.md §3). */
-export const LADYBUG_STRUT_TYPES: readonly string[] = ["StrutWorkflow", "StrutWorkflowVersion", "StrutWorkflowStep", "StrutStep", "StrutStepVersion", "StrutApp", "StrutAppVersion", "StrutRun", "StrutJob", "StrutArtifact", "StrutProposal"];
+export const LADYBUG_STRUT_TYPES: readonly string[] = ["StrutWorkflow", "StrutWorkflowVersion", "StrutWorkflowStep", "StrutStep", "StrutStepVersion", "StrutApp", "StrutAppVersion", "StrutRun", "StrutJob", "StrutArtifact", "StrutProposal", "StrutMessage"];
 
 /** Thing's attributes nothing on the desktop reads: not in the table. */
 const THING_VESTIGES = ["weight", "is_muted", "unique_source_id", "image_url"];
@@ -126,6 +126,10 @@ export const LADYBUG_EDGES: readonly LadybugEdgeDef[] = [
   // What a run read (the projector): the registry's wildcard lets it point
   // at any node the file holds; this row gives the file its rel table.
   { edge: "ACCESSED", source: "StrutRun", target: CONCEPT_TYPE },
+  // Who sent an inbox message: the registry's wildcard lets it point at any
+  // node the file holds (Person, StrutWorkflow, StrutApp, StrutRun); this row
+  // gives the file its rel table.
+  { edge: "FROM", source: "StrutMessage", target: PERSON_TYPE },
 ];
 
 /** The rel tables, sorted. */

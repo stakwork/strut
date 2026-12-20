@@ -188,6 +188,12 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
       await ddl(`CREATE INDEX IF NOT EXISTS FOR (n:\`StrutAppVersion\`) ON (n.namespace)`);
       await ddl(`CREATE INDEX IF NOT EXISTS FOR (n:\`StrutAppVersion\`) ON (n.namespace, n.name)`);
     }
+    if (schema.type === "StrutMessage") {
+      // Inbox reads filter by (namespace, recipient, seq) and (namespace, recipient, message_status, seq).
+      await ddl(`CREATE INDEX IF NOT EXISTS FOR (n:\`StrutMessage\`) ON (n.namespace, n.recipient, n.seq)`);
+      await ddl(`CREATE INDEX IF NOT EXISTS FOR (n:\`StrutMessage\`) ON (n.namespace, n.recipient, n.message_status, n.seq)`);
+      await ddl(`CREATE INDEX IF NOT EXISTS FOR (n:\`StrutMessage\`) ON (n.namespace, n.seq)`);
+    }
   }
 
   // 4a. The search-text keyword index: every type's searchable fields,

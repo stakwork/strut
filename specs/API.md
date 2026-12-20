@@ -1575,15 +1575,20 @@ the Node server routes its upgrades to `strut.upgrade(req, socket, head, {
 basePath })`. `strut/run-workflow { room: true }` asks a peer for this on its
 launch.
 
-**Inbox** — durable per-actor message store (`<dataDir>/inbox.db`, `src/inbox.ts`)
-with a persistent monotonic sequence cursor across restarts, `dedupeKey` upsert,
-and `deliver` core step. Scoped to the request's actor like `GET /rooms` (`full`
-with an actor or `peer:person`; plain `peer` key or missing actor answers `403`).
+**Inbox** — durable per-actor message store backed natively by `StrutMessage`
+nodes in the workspace graph (`src/inbox.ts`, Neo4j and LadybugDB; in-memory
+fallback when no graph is configured), with a persistent monotonic sequence
+cursor across restarts, `dedupeKey` upsert, `deliver` core step, and
+`message/list` / `message/get` / `message/update` lib steps. Scoped to the
+request's actor like `GET /rooms` (`full` with an actor or `peer:person`; plain
+`peer` key or missing actor answers `403`).
 
 | Method | Path | Response |
 | ------ | ---- | -------- |
-| GET    | `/inbox?limit=&before=&kind=` | `{ messages: [InboxEnvelope], cursor, more? }` — newest first (`seq DESC`). `limit` default 50, max 200; `before` paginates `seq < before`; `kind` filters by message kind. `cursor` is the current latest sequence number as a string, ready for `/inbox/changes` |
+| GET    | `/inbox?limit=&before=&kind=&status=&origin=&unread=&full=` | `{ messages: [InboxEnvelope \| MessageRecord], cursor, more? }` — newest first (`seq DESC`). `limit` default 50, max 200; `before` paginates `seq < before`; `kind`, `status`, `origin`, `unread=1` filter; `full=1` returns full `MessageRecord` fields. `cursor` is the current latest sequence number as a string, ready for `/inbox/changes` |
 | GET    | `/inbox/changes?cursor=&wait=&limit=&kind=` | `{ cursor, reset?, more?, messages: [InboxEnvelope] }` — oldest first (`seq ASC`) strictly after `cursor` (`since` also accepted; `"0"` or omitted reads from the start; `"now"` starts at current head). `cursor` persists across restarts; `reset: true` (read from the start) when the cursor is invalid, ahead of the store, or before a message dropped from the person's inbox. `wait` long-polls up to 55 000 ms; `limit` max 200 (`more: true`, read again from returned `cursor`) |
+| GET    | `/inbox/:id` | `{ message: MessageRecord }` for one message owned by the request's actor (`404` if not found) |
+| PATCH  | `/inbox/:id` | `{ message: MessageRecord }` — updates `status`, `urgency`, `severity`, `readAt`, `resolvedAt`, `snoozeUntil`, `priorityScore`, `tags`, `meta` (merged unless `metaReplace: true`), `title`, `summary`, `pointer`, `replyKind`, `replyTarget`, `draftReply` in place and advances `seq` (`404` if not found) |
 
 Each `InboxEnvelope` carries `{ id, dedupeKey?, origin?, seq, kind, severity, title, summary?, pointer?, sender?, createdAt, updatedAt }`. Delivering with the same `dedupeKey` for the same actor updates the message in place (preserving `id` and `createdAt`) and advances `seq` so `/inbox/changes` and `GET /rooms` emit the update. A person keeps their newest 1 000 messages. Only what the `deliver` step sends lands here: proposals are on `GET /proposals/changes`, jobs on `GET /jobs/:id/updates`.
 

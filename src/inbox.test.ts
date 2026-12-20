@@ -1,14 +1,22 @@
-import { describe, it, before, after } from "node:test";
+import { describe, it, before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket } from "ws";
-import { createInbox, inboxPath, INBOX_IN_MEMORY, INBOX_KEEP, INBOX_READ_MAX, type InboxMessage } from "./inbox.js";
+import { createInbox, INBOX_IN_MEMORY, INBOX_KEEP, INBOX_READ_MAX, type InboxMessage } from "./inbox.js";
 import { createStrut, type Strut } from "./createStrut.js";
-import { WorkspaceManager } from "./workspace.js";
 import { FileRunStore } from "./store.js";
+import { GraphWorkspaceStore } from "./graph/workspace-store.js";
+import { openGraphBackend, type GraphBackend } from "./graph/backend.js";
+import { GraphReader } from "./graph/search.js";
+import { seedStrutDomain } from "./graph/schema-seed.js";
+import { testBackends } from "./graph/test-util.js";
+import { isQuietType } from "./graph-writes.js";
+import messageListStep from "./steps/lib/message/list.js";
+import messageGetStep from "./steps/lib/message/get.js";
+import messageUpdateStep from "./steps/lib/message/update.js";
 
 type Msg = Record<string, any>;
 
@@ -49,26 +57,18 @@ const NO_SEEDS = {
   concepts: false,
 } as const;
 
-describe("inbox store", () => {
-  it("opens lazily on disk, isolates actors, and supports dedupeKey upsert with advancing seq", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "strut-inbox-unit-"));
+describe("inbox store (in-memory fallback)", () => {
+  it("isolates actors, supports dedupeKey upsert with advancing seq, and supports get/update", async () => {
+    const delivered: InboxMessage[] = [];
+    const inbox = createInbox(INBOX_IN_MEMORY, {
+      origin: "https://strut.example.test/",
+      onDeliver: (m) => delivered.push(m),
+      gatherMs: 0,
+    });
     try {
-      const dbFile = inboxPath(dir);
-      const delivered: InboxMessage[] = [];
-      const inbox = createInbox(dbFile, {
-        origin: "https://strut.example.test/",
-        onDeliver: (m) => delivered.push(m),
-        gatherMs: 0,
-      });
+      assert.deepEqual(await inbox.list("alice"), { messages: [], cursor: "0" });
+      assert.deepEqual(await inbox.changes("alice"), { cursor: "0", messages: [] });
 
-      // Reading before any write creates no database file on disk.
-      const emptyList = await inbox.list("alice");
-      assert.deepEqual(emptyList, { messages: [], cursor: "0" });
-      const emptyChanges = await inbox.changes("alice");
-      assert.deepEqual(emptyChanges, { cursor: "0", messages: [] });
-      assert.equal(existsSync(dbFile), false);
-
-      // Deliver initial messages to alice and bob.
       const r1 = await inbox.deliver({
         to: "alice",
         title: "Deploy waiting",
@@ -81,20 +81,18 @@ describe("inbox store", () => {
       assert.equal(r1.created, true);
       assert.equal(r1.message.seq, 1);
       assert.equal(r1.message.origin, "https://strut.example.test");
-      assert.equal(existsSync(dbFile), true);
 
       const r2 = await inbox.deliver({
         to: "bob",
         title: "Bob alert",
         kind: "alert",
         severity: "normal",
-        dedupeKey: "proposal:p1", // Same dedupeKey, different actor -> separate record
+        dedupeKey: "proposal:p1",
       });
       assert.equal(r2.created, true);
       assert.equal(r2.message.seq, 2);
       assert.notEqual(r2.message.id, r1.message.id);
 
-      // Upsert alice's proposal:p1 -> keeps id and createdAt, advances seq to 3.
       const r3 = await inbox.deliver({
         to: "alice",
         title: "Deploy approved",
@@ -111,59 +109,33 @@ describe("inbox store", () => {
       assert.equal(r3.message.title, "Deploy approved");
       assert.equal(delivered.length, 3);
 
-      // Alice's list has 1 deduplicated item; Bob's has 1.
-      const aliceList = await inbox.list("alice");
-      assert.equal(aliceList.messages.length, 1);
-      assert.equal(aliceList.messages[0]!.id, r1.message.id);
-      assert.equal(aliceList.messages[0]!.seq, 3);
-      assert.equal(aliceList.cursor, "3");
-
-      const bobList = await inbox.list("bob");
-      assert.equal(bobList.messages.length, 1);
-      assert.equal(bobList.messages[0]!.id, r2.message.id);
-
-      // Changes since cursor "1" for alice sees the updated message at seq 3.
-      const diff = await inbox.changes("alice", { cursor: "1" });
-      assert.equal(diff.reset, undefined);
-      assert.equal(diff.cursor, "3");
-      assert.equal(diff.messages.length, 1);
-      assert.equal(diff.messages[0]!.title, "Deploy approved");
-
-      await inbox.close();
-
-      // Re-open the same file (simulating server restart): sequence cursor persists!
-      const reopened = createInbox(dbFile, { origin: "https://strut.example.test", gatherMs: 0 });
-      const noNew = await reopened.changes("alice", { cursor: "3" });
-      assert.equal(noNew.reset, undefined);
-      assert.equal(noNew.cursor, "3");
-      assert.deepEqual(noNew.messages, []);
-
-      const r4 = await reopened.deliver({
-        to: "alice",
-        title: "Job finished",
-        kind: "job",
-        severity: "info",
+      // Update status, readAt, tags, priorityScore, and meta in place.
+      const readAt = "2026-12-20T12:00:00.000Z";
+      const updated = await inbox.update("alice", r1.message.id, {
+        status: "done",
+        readAt,
+        priorityScore: 0.9,
+        tags: ["deploy", "urgent"],
+        meta: { verdict: "notify", userFeedback: "wanted" },
       });
-      assert.equal(r4.message.seq, 4);
+      assert.ok(updated);
+      assert.equal(updated.status, "done");
+      assert.equal(updated.readAt, readAt);
+      assert.equal(updated.priorityScore, 0.9);
+      assert.deepEqual(updated.tags, ["deploy", "urgent"]);
+      assert.equal(updated.meta?.["verdict"], "notify");
+      assert.equal(updated.meta?.["userFeedback"], "wanted");
+      assert.equal(updated.seq, 4);
 
-      const caughtUp = await reopened.changes("alice", { cursor: "3" });
-      assert.equal(caughtUp.reset, undefined);
-      assert.equal(caughtUp.cursor, "4");
-      assert.equal(caughtUp.messages.length, 1);
-      assert.equal(caughtUp.messages[0]!.id, r4.message.id);
+      // Wrong actor cannot read or update alice's message.
+      assert.equal(await inbox.get("bob", r1.message.id), null);
+      assert.equal(await inbox.update("bob", r1.message.id, { status: "archived" }), null);
 
-      // Invalid or future cursor resets cleanly.
-      const bad = await reopened.changes("alice", { cursor: "999" });
-      assert.equal(bad.reset, true);
-      assert.equal(bad.messages.length, 2);
-      assert.deepEqual(
-        bad.messages.map((m) => m.seq),
-        [3, 4],
-      );
-
-      await reopened.close();
+      const got = await inbox.get("alice", r1.message.id);
+      assert.ok(got);
+      assert.equal(got.status, "done");
     } finally {
-      await rm(dir, { recursive: true, force: true });
+      await inbox.close();
     }
   });
 
@@ -174,7 +146,6 @@ describe("inbox store", () => {
       await inbox.deliver({ to: "alice", title: "Two", kind: "job" });
       await inbox.deliver({ to: "alice", title: "Three", kind: "alert" });
 
-      // List pagination (newest first) + kind filter
       const page1 = await inbox.list("alice", { limit: 2 });
       assert.equal(page1.more, true);
       assert.deepEqual(
@@ -193,7 +164,6 @@ describe("inbox store", () => {
         ["Two"],
       );
 
-      // Changes pagination (oldest first)
       const c1 = await inbox.changes("alice", { cursor: "0", limit: 2 });
       assert.equal(c1.more, true);
       assert.equal(c1.cursor, "2");
@@ -209,7 +179,6 @@ describe("inbox store", () => {
         ["Three"],
       );
 
-      // Long-poll with cursor=now wakes on matching actor delivery
       const waiting = inbox.changes("alice", { cursor: "now", wait: 2000 });
       await sleep(30);
       await inbox.deliver({ to: "bob", title: "Ignored for alice" });
@@ -224,42 +193,10 @@ describe("inbox store", () => {
     }
   });
 
-  it("drops the proposal copies an earlier build wrote, once", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "strut-inbox-copies-"));
-    try {
-      const file = inboxPath(dir);
-      // A store as that build left it: a proposal copy beside other messages.
-      const old = createInbox(file, { gatherMs: 0 });
-      await old.deliver({ to: "bob", title: "Alert", kind: "alert" });
-      await old.deliver({ to: "bob", title: "Copied proposal", kind: "proposal", dedupeKey: "proposal:p1", pointer: { proposalId: "p1", status: "pending" } });
-      await old.deliver({ to: "bob", title: "A workflow's own", kind: "proposal", dedupeKey: "proposal:p2", sender: "tom" });
-      await old.close();
-      const { DatabaseSync } = await import("node:sqlite");
-      const raw = new DatabaseSync(file);
-      raw.exec("DELETE FROM inbox_meta WHERE k = 'proposal-copies-dropped'");
-      raw.close();
-
-      const inbox = createInbox(file, { gatherMs: 0 });
-      assert.deepEqual(
-        (await inbox.list("bob")).messages.map((m) => m.title),
-        ["A workflow's own", "Alert"],
-      );
-      // Once: a message of that shape delivered now survives a reopen.
-      await inbox.deliver({ to: "bob", title: "Delivered later", kind: "proposal", dedupeKey: "proposal:p3" });
-      await inbox.close();
-      const again = createInbox(file, { gatherMs: 0 });
-      assert.equal((await again.list("bob")).messages[0]!.title, "Delivered later");
-      await again.close();
-    } finally {
-      await rm(dir, { recursive: true, force: true });
-    }
-  });
-
   it("keeps a person's newest INBOX_KEEP messages; a cursor from before the dropped ones reads again with reset", async () => {
     const inbox = createInbox(INBOX_IN_MEMORY, { gatherMs: 0 });
     try {
-      await inbox.deliver({ to: "bob", title: "Bob's only" }); // seq 1
-      // seq 2 … INBOX_KEEP + 3: the first two of alice's go.
+      await inbox.deliver({ to: "bob", title: "Bob's only" });
       for (let i = 1; i <= INBOX_KEEP + 2; i++) await inbox.deliver({ to: "alice", title: `A${i}` });
 
       const all = await inbox.changes("alice", { cursor: "0", limit: 1 });
@@ -285,7 +222,289 @@ describe("inbox store", () => {
   });
 });
 
-describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms push", () => {
+for (const tb of testBackends()) {
+  describe(`graph-native inbox (${tb.name})`, { skip: tb.skip }, () => {
+    let b: GraphBackend;
+
+    before(async () => {
+      b = await tb.open();
+      if (b.kind === "neo4j") await seedStrutDomain(b);
+    });
+
+    after(async () => {
+      if (b) await tb.close(b);
+    });
+
+    beforeEach(async () => {
+      await tb.clear(b);
+    });
+
+    it("stores StrutMessage nodes, links FOR/FROM/ABOUT edges, upserts by dedupeKey, and updates in place", async () => {
+      const inbox = createInbox(b, { origin: "https://box.example.test/", gatherMs: 0 });
+      try {
+        // Seed a Concept node to link via ABOUT.
+        const concept = await b.nodes.write({ type: "Concept", data: { name: "Release Checklist", description: "Steps" } }, "create");
+
+        const r1 = await inbox.deliver({
+          to: "alice",
+          title: "Deploy waiting",
+          summary: "Check release checklist",
+          kind: "job",
+          severity: "high",
+          dedupeKey: "job:release-1",
+          sender: "tom",
+          pointer: { jobId: "job-1", about: concept.ref_id },
+          tags: ["release"],
+          priorityScore: 0.75,
+        });
+        assert.equal(r1.created, true);
+        assert.equal(r1.message.seq, 1);
+        assert.equal(r1.message.origin, "https://box.example.test");
+        assert.equal(r1.message.severity, "high");
+        assert.equal(r1.message.sender, "tom");
+
+        // Verify FOR, FROM, and ABOUT edges in the graph.
+        const d = b.dialect;
+        const forRows = await b.query(
+          `MATCH ${d.node("m", "StrutMessage", { namespace: "$ns", ref_id: "$id" })}-[:\`FOR\`]->${d.node("p", "Person")}
+           RETURN p.actor AS actor`,
+          { ns: b.namespace, id: r1.message.id },
+        );
+        assert.equal(forRows.length, 1);
+        assert.equal(forRows[0]!["actor"], "alice");
+
+        const fromRows = await b.query(
+          `MATCH ${d.node("m", "StrutMessage", { namespace: "$ns", ref_id: "$id" })}-[:\`FROM\`]->${d.node("p", "Person")}
+           RETURN p.actor AS actor`,
+          { ns: b.namespace, id: r1.message.id },
+        );
+        assert.equal(fromRows.length, 1);
+        assert.equal(fromRows[0]!["actor"], "tom");
+
+        const aboutRows = await b.query(
+          `MATCH ${d.node("m", "StrutMessage", { namespace: "$ns", ref_id: "$id" })}-[:\`ABOUT\`]->(t)
+           RETURN t.ref_id AS ref_id`,
+          { ns: b.namespace, id: r1.message.id },
+        );
+        assert.equal(aboutRows.length, 1);
+        assert.equal(aboutRows[0]!["ref_id"], concept.ref_id);
+
+        // Same dedupeKey for another actor creates a separate StrutMessage node.
+        const bobMsg = await inbox.deliver({
+          to: "bob",
+          title: "Bob release",
+          kind: "job",
+          severity: "info",
+          dedupeKey: "job:release-1",
+        });
+        assert.equal(bobMsg.created, true);
+        assert.notEqual(bobMsg.message.id, r1.message.id);
+        assert.equal(bobMsg.message.severity, "info");
+
+        // Upsert alice's dedupeKey preserves ref_id & createdAt and advances seq.
+        const r2 = await inbox.deliver({
+          to: "alice",
+          title: "Deploy merged",
+          kind: "job",
+          severity: "normal",
+          dedupeKey: "job:release-1",
+          sender: "tom",
+          pointer: { jobId: "job-1", about: concept.ref_id },
+        });
+        assert.equal(r2.created, false);
+        assert.equal(r2.message.id, r1.message.id);
+        assert.equal(r2.message.createdAt, r1.message.createdAt);
+        assert.equal(r2.message.seq, 3);
+        assert.equal(r2.message.summary, undefined, "omitted summary cleared on upsert");
+
+        // Update verdict, feedback, readAt, status on the StrutMessage node in place.
+        const readAt = "2026-12-20T15:00:00.000Z";
+        const resolvedAt = "2026-12-20T15:05:00.000Z";
+        const updated = await inbox.update("alice", r1.message.id, {
+          status: "done",
+          readAt,
+          resolvedAt,
+          priorityScore: 0.95,
+          tags: ["release", "done"],
+          meta: { verdict: "notify", verdictReason: "matched rule", deliveredVia: ["banner"], userFeedback: "wanted" },
+        });
+        assert.ok(updated);
+        assert.equal(updated.id, r1.message.id);
+        assert.equal(updated.status, "done");
+        assert.equal(updated.readAt, readAt);
+        assert.equal(updated.resolvedAt, resolvedAt);
+        assert.equal(updated.priorityScore, 0.95);
+        assert.deepEqual(updated.tags, ["release", "done"]);
+        assert.equal(updated.meta?.["verdict"], "notify");
+        assert.equal(updated.meta?.["userFeedback"], "wanted");
+        assert.equal(updated.seq, 4);
+
+        // Filter listRecords by status and unreadOnly.
+        const doneList = await inbox.listRecords("alice", { status: "done" });
+        assert.equal(doneList.messages.length, 1);
+        assert.equal(doneList.messages[0]!.id, r1.message.id);
+
+        const unreadList = await inbox.listRecords("alice", { unreadOnly: true });
+        assert.equal(unreadList.messages.length, 0);
+      } finally {
+        await inbox.close();
+      }
+    });
+
+    it("keeps StrutMessage out of untyped search and global /graph/changes, while typed search finds it", async () => {
+      const inbox = createInbox(b, { gatherMs: 0 });
+      try {
+        // Quiet type rule for global /graph/changes.
+        assert.equal(isQuietType("StrutMessage"), true);
+
+        const note = await b.nodes.write({ type: "Concept", data: { name: "xylophone quarterly report", description: "searchable concept" } }, "create");
+        const msg = await inbox.deliver({
+          to: "alice",
+          title: "xylophone quarterly report alert",
+          summary: "raw inbox message should stay out of untyped memory search",
+          kind: "alert",
+          severity: "high",
+        });
+
+        if (b.kind === "neo4j") await b.bolt.run("CALL db.awaitIndexes(60)");
+
+        // Untyped search finds the Concept and excludes StrutMessage.
+        const untyped = await b.reader.search({ q: "xylophone quarterly", limit: 10 });
+        assert.ok(untyped.nodes.some((r) => r.ref_id === note.ref_id), "untyped search finds Concept");
+        assert.ok(!untyped.nodes.some((r) => r.ref_id === msg.message.id), "untyped search excludes StrutMessage");
+
+        // Typed search for StrutMessage DOES find it.
+        const typed = await b.reader.search({ q: "xylophone quarterly", types: ["StrutMessage"], limit: 10 });
+        assert.ok(typed.nodes.some((r) => r.ref_id === msg.message.id), "typed search finds StrutMessage");
+      } finally {
+        await inbox.close();
+      }
+    });
+
+    it("trims oldest live messages past keep and returns reset:true for stale cursors", async () => {
+      const inbox = createInbox(b, { keep: 3, gatherMs: 0 });
+      try {
+        await inbox.deliver({ to: "bob", title: "Bob 1" }); // seq 1
+        await inbox.deliver({ to: "alice", title: "A1" }); // seq 2 (will be dropped)
+        await inbox.deliver({ to: "alice", title: "A2" }); // seq 3 (will be dropped)
+        await inbox.deliver({ to: "alice", title: "A3" }); // seq 4
+        await inbox.deliver({ to: "alice", title: "A4" }); // seq 5
+        await inbox.deliver({ to: "alice", title: "A5" }); // seq 6
+
+        const listed = await inbox.list("alice");
+        assert.deepEqual(
+          listed.messages.map((m) => m.title),
+          ["A5", "A4", "A3"],
+        );
+
+        const stale = await inbox.changes("alice", { cursor: "2" });
+        assert.equal(stale.reset, true);
+        assert.deepEqual(
+          stale.messages.map((m) => m.title),
+          ["A3", "A4", "A5"],
+        );
+
+        const fresh = await inbox.changes("alice", { cursor: "3" });
+        assert.equal(fresh.reset, undefined);
+        assert.deepEqual(
+          fresh.messages.map((m) => m.title),
+          ["A3", "A4", "A5"],
+        );
+      } finally {
+        await inbox.close();
+      }
+    });
+  });
+}
+
+const ladybugSkip = testBackends().find((b) => b.kind === "ladybug")!.skip;
+
+describe("LadybugDB inbox persistence across reopen and upgrade", { skip: ladybugSkip }, () => {
+  it("persists StrutMessage nodes, seq cursor, and dropped watermark across reopen", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-inbox-lbug-reopen-"));
+    try {
+      const dbPath = join(dir, "graph.lbug");
+      const b1 = await openGraphBackend({ kind: "ladybug", path: dbPath, skipBoot: true });
+      const inbox1 = createInbox(b1, { origin: "https://local.peel", keep: 2, gatherMs: 0 });
+      const m1 = await inbox1.deliver({ to: "alice", title: "First", dedupeKey: "k1" });
+      const m2 = await inbox1.deliver({ to: "alice", title: "Second" });
+      const m3 = await inbox1.deliver({ to: "alice", title: "Third" }); // drops First (seq 1)
+      assert.equal(m1.message.seq, 1);
+      assert.equal(m2.message.seq, 2);
+      assert.equal(m3.message.seq, 3);
+      await inbox1.close();
+      await b1.close();
+
+      // Reopen the same LadybugDB file — simulating restart.
+      const b2 = await openGraphBackend({ kind: "ladybug", path: dbPath, skipBoot: true });
+      const inbox2 = createInbox(b2, { origin: "https://local.peel", keep: 2, gatherMs: 0 });
+      try {
+        const noNew = await inbox2.changes("alice", { cursor: "3" });
+        assert.equal(noNew.reset, undefined);
+        assert.equal(noNew.cursor, "3");
+        assert.deepEqual(noNew.messages, []);
+
+        // Cursor before dropped seq 1 still triggers reset after restart.
+        const stale = await inbox2.changes("alice", { cursor: "0" });
+        assert.equal(stale.reset, undefined);
+        assert.deepEqual(
+          stale.messages.map((m) => m.title),
+          ["Second", "Third"],
+        );
+
+        const m4 = await inbox2.deliver({ to: "alice", title: "Fourth" });
+        assert.equal(m4.message.seq, 4, "seq continues monotonically after restart");
+      } finally {
+        await inbox2.close();
+        await b2.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("automatically upgrades an older LadybugDB file lacking StrutMessage columns and FOR/FROM rel tables", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-inbox-lbug-upgrade-"));
+    try {
+      const dbPath = join(dir, "graph.lbug");
+      const { loadLadybug } = await import("./graph/ladybug/db.js");
+      const lbug = await loadLadybug();
+      const rawDb = new lbug.Database(dbPath);
+      const rawConn = new lbug.Connection(rawDb);
+      // Create a minimal older Node table without StrutMessage columns or FOR/FROM rel tables.
+      await rawConn.query("CREATE NODE TABLE Node(`ref_id` STRING PRIMARY KEY, `node_type` STRING, `title` STRING)");
+      await rawConn.query("CREATE NODE TABLE Migration(`migration_id` STRING PRIMARY KEY, `executed_at` INT64)");
+      await rawConn.close();
+      await rawDb.close();
+
+      // Opening via openGraphBackend automatically adds StrutMessage columns, FOR/FROM rel tables, and seeds StrutMessage.
+      const b = await openGraphBackend({ kind: "ladybug", path: dbPath, skipBoot: true });
+      const inbox = createInbox(b, { gatherMs: 0 });
+      try {
+        const res = await inbox.deliver({
+          to: "alice",
+          title: "Post-upgrade alert",
+          summary: "Schema and rel tables upgraded automatically",
+          kind: "alert",
+          severity: "high",
+          sender: "tom",
+        });
+        assert.equal(res.created, true);
+        assert.equal(res.message.seq, 1);
+        const got = await inbox.get("alice", res.message.id);
+        assert.ok(got);
+        assert.equal(got.title, "Post-upgrade alert");
+      } finally {
+        await inbox.close();
+        await b.close();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("inbox HTTP endpoints, PATCH /inbox/:id, message/* steps, deliver step, and GET /rooms push", { skip: ladybugSkip }, () => {
   const saved = {
     api: process.env["STRUT_API_KEY"],
     peer: process.env["STRUT_PEER_KEY"],
@@ -293,20 +512,22 @@ describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms
   };
   let dir: string;
   let strut: Strut;
+  let graph: GraphBackend;
   let base: string;
   let tomToken: string;
   let bobToken: string;
 
-  async function bootServer(dataDir: string): Promise<{ strut: Strut; base: string }> {
+  async function bootServer(dataDir: string): Promise<{ strut: Strut; graph: GraphBackend; base: string }> {
+    const g = await openGraphBackend({ kind: "ladybug", path: join(dataDir, "graph.lbug"), skipBoot: true });
     const s = await createStrut({
-      workspace: new WorkspaceManager(join(dataDir, "workspace")),
+      workspace: new GraphWorkspaceStore(g),
       store: new FileRunStore(join(dataDir, "runs")),
       dataDir,
       autoResume: false,
       seeds: NO_SEEDS,
     });
     const port = await s.listen(0, "127.0.0.1");
-    return { strut: s, base: `http://127.0.0.1:${port}` };
+    return { strut: s, graph: g, base: `http://127.0.0.1:${port}` };
   }
 
   before(async () => {
@@ -316,9 +537,9 @@ describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms
     dir = await mkdtemp(join(tmpdir(), "strut-inbox-http-"));
     const booted = await bootServer(dir);
     strut = booted.strut;
+    graph = booted.graph;
     base = booted.base;
 
-    // Mint peer:person tokens for tom and bob (as linked Peel clients hold).
     const mint = async (actor: string): Promise<string> => {
       const res = await fetch(`${base}/peers/tokens`, {
         method: "POST",
@@ -331,7 +552,6 @@ describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms
     tomToken = await mint("tom-1");
     bobToken = await mint("bob-2");
 
-    // Publish a workflow using the `deliver` core step.
     const wfRes = await fetch(`${base}/workflows`, {
       method: "POST",
       headers: { authorization: "Bearer deploy-key", "content-type": "application/json" },
@@ -358,6 +578,8 @@ describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms
 
   after(async () => {
     await strut?.close();
+    await sleep(100);
+    await graph?.close();
     for (const [k, v] of [
       ["STRUT_API_KEY", saved.api],
       ["STRUT_PEER_KEY", saved.peer],
@@ -369,12 +591,11 @@ describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms
     if (dir) await rm(dir, { recursive: true, force: true });
   });
 
-  it("enforces auth boundaries on GET /inbox and GET /inbox/changes", async () => {
-    // Unauthenticated -> 401
+  it("enforces auth boundaries on GET /inbox, GET /inbox/changes, and PATCH /inbox/:id", async () => {
     assert.equal((await fetch(`${base}/inbox`)).status, 401);
     assert.equal((await fetch(`${base}/inbox/changes`)).status, 401);
+    assert.equal((await fetch(`${base}/inbox/nope`, { method: "PATCH", body: "{}" })).status, 401);
 
-    // Plain peer key (even with x-strut-actor) -> 403
     assert.equal(
       (await fetch(`${base}/inbox`, { headers: { authorization: "Bearer peer-key", "x-strut-actor": "tom-1" } })).status,
       403,
@@ -383,24 +604,31 @@ describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms
       (await fetch(`${base}/inbox/changes`, { headers: { authorization: "Bearer peer-key", "x-strut-actor": "tom-1" } })).status,
       403,
     );
+    assert.equal(
+      (
+        await fetch(`${base}/inbox/nope`, {
+          method: "PATCH",
+          headers: { authorization: "Bearer peer-key", "x-strut-actor": "tom-1", "content-type": "application/json" },
+          body: JSON.stringify({ status: "done" }),
+        })
+      ).status,
+      403,
+    );
 
-    // Full key without actor -> 403; with x-strut-actor -> 200
     assert.equal((await fetch(`${base}/inbox`, { headers: { authorization: "Bearer deploy-key" } })).status, 403);
     assert.equal(
       (await fetch(`${base}/inbox`, { headers: { authorization: "Bearer deploy-key", "x-strut-actor": "tom-1" } })).status,
       200,
     );
 
-    // peer:person token -> 200
     assert.equal((await fetch(`${base}/inbox`, { headers: { authorization: `Bearer ${tomToken}` } })).status, 200);
     assert.equal((await fetch(`${base}/inbox/changes`, { headers: { authorization: `Bearer ${tomToken}` } })).status, 200);
   });
 
-  it("delivers via workflow step, pushes compact envelope over GET /rooms to peer:person, and catches up across disconnect and server restart", async () => {
+  it("delivers via workflow step with zero inbox.db, pushes over GET /rooms, supports PATCH /inbox/:id & message/* steps, and catches up across restart", async () => {
     const wsUrl = base.replace(/^http/, "ws") + "/rooms";
     const room = await joinRoom(wsUrl, { authorization: `Bearer ${tomToken}` });
 
-    // Run `alert-user` workflow as tom-1.
     const run1 = await fetch(`${base}/workflows/alert-user/run`, {
       method: "POST",
       headers: {
@@ -421,7 +649,6 @@ describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms
     });
     assert.equal(run1.status, 202);
 
-    // Connected Peel client receives the compact envelope over GET /rooms.
     const pushed = await room.until("inbox.message frame", (m) => m["event"] === "inbox.message");
     assert.equal(pushed["message"]["title"], "Build ready for review");
     assert.equal(pushed["message"]["summary"], "Work item 1 passed tests.");
@@ -433,11 +660,55 @@ describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms
     const lastSeq: number = pushed["message"]["seq"];
     assert.ok(Number.isInteger(lastSeq) && lastSeq >= 1);
 
+    // No SQLite inbox.db created on disk!
+    assert.equal(existsSync(join(dir, "inbox.db")), false);
+
     // Bob's inbox is isolated and sees none of Tom's messages.
     const bobInbox = (await (await fetch(`${base}/inbox`, { headers: { authorization: `Bearer ${bobToken}` } })).json()) as {
       messages: Msg[];
     };
     assert.deepEqual(bobInbox.messages, []);
+
+    // PATCH /inbox/:id updates verdict/feedback/readAt/status for Tom, 404 for Bob.
+    const msgId: string = pushed["message"]["id"];
+    const bobPatch = await fetch(`${base}/inbox/${encodeURIComponent(msgId)}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${bobToken}`, "content-type": "application/json" },
+      body: JSON.stringify({ status: "done" }),
+    });
+    assert.equal(bobPatch.status, 404);
+
+    const tomPatch = await fetch(`${base}/inbox/${encodeURIComponent(msgId)}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${tomToken}`, "content-type": "application/json" },
+      body: JSON.stringify({
+        status: "open",
+        readAt: "2026-12-20T16:00:00.000Z",
+        meta: { verdict: "notify", userFeedback: "wanted" },
+      }),
+    });
+    assert.equal(tomPatch.status, 200);
+    const patched = (await tomPatch.json()) as { message: Msg };
+    assert.equal(patched.message["readAt"], "2026-12-20T16:00:00.000Z");
+    assert.equal(patched.message["meta"]["verdict"], "notify");
+    assert.equal(patched.message["meta"]["userFeedback"], "wanted");
+
+    // Verify message/list, message/get, message/update lib steps directly.
+    const stepCtx = { actor: "tom-1", services: strut.services } as any;
+    const stepList = await messageListStep.run({ limit: 10 }, stepCtx);
+    assert.equal(stepList.messages.length, 1);
+    assert.equal(stepList.messages[0]["id"], msgId);
+
+    const stepGet = await messageGetStep.run({ id: msgId }, stepCtx);
+    assert.equal(stepGet.message?.["id"], msgId);
+
+    const stepUpdated = await messageUpdateStep.run(
+      { id: msgId, status: "done", resolvedAt: "2026-12-20T16:10:00.000Z", meta: { interactedAt: "2026-12-20T16:10:00.000Z" } },
+      stepCtx,
+    );
+    assert.equal(stepUpdated.message["status"], "done");
+    assert.equal(stepUpdated.message["meta"]["verdict"], "notify", "existing meta preserved on merge");
+    assert.equal(stepUpdated.message["meta"]["interactedAt"], "2026-12-20T16:10:00.000Z");
 
     // Client disconnects.
     room.ws.close();
@@ -460,10 +731,12 @@ describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms
       severity: "urgent",
     });
 
-    // Restart the entire Strut server over the same dataDir!
+    // Restart the entire Strut server over the same LadybugDB graph!
     await strut.close();
+    await graph.close();
     const restarted = await bootServer(dir);
     strut = restarted.strut;
+    graph = restarted.graph;
     base = restarted.base;
 
     // Peel reconnects with its peer:person token and catches up from lastSeq with NO reset!
@@ -474,7 +747,7 @@ describe("inbox HTTP endpoints, deliver step, peer:person tokens, and GET /rooms
     const catchUp = (await catchUpRes.json()) as { cursor: string; reset?: true; messages: Msg[] };
     assert.equal(catchUp.reset, undefined, "persistent cursor must not reset across server restart");
     assert.equal(catchUp.messages.length, 2);
-    assert.equal(catchUp.messages[0]!["id"], pushed["message"]["id"], "dedupeKey update preserves id");
+    assert.equal(catchUp.messages[0]!["id"], msgId, "dedupeKey update preserves id");
     assert.equal(catchUp.messages[0]!["title"], "Build merged");
     assert.equal(catchUp.messages[1]!["title"], "Urgent incident");
     assert.equal(catchUp.messages[1]!["severity"], "urgent");

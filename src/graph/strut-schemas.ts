@@ -749,6 +749,67 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       log_ref: "?string",
     },
   },
+  {
+    ...base,
+    type: "StrutMessage",
+    // Durable per-person inbox message stored natively in the graph.
+    // `embed: false` and `untyped_search: false` keep raw inbox traffic out of
+    // semantic memory search while typed queries and keyword search still work.
+    // `exact_key: true` preserves punctuation in `recipient` and `message_key`
+    // (`dedupe:<key>` or `id:<msgId>`).
+    key_spec: "strutmessage-recipient-message_key",
+    exact_key: true,
+    embed: false,
+    untyped_search: false,
+    index: ["title", "body"],
+    title_key: "title",
+    description_key: "body",
+    type_description: "A durable inbox message for a person — alerts, updates, and notifications stored natively in the graph",
+    attributes: {
+      /** Recipient actor id. */
+      recipient: "string",
+      /** Unique key within recipient: `dedupe:<dedupeKey>` or `id:<msgId>`. */
+      message_key: "string",
+      /** Optional caller-provided deduplication key for in-place upserts. */
+      dedupe_key: "?string",
+      title: "string",
+      body: "?string",
+      /** fyi | action | urgent (mapped cleanly to/from wire severity). */
+      urgency: "string",
+      /** proposal | job | run | commitment | mention | alert | system (or custom). */
+      kind: "?string",
+      /** scheduled | open | snoozed | done | archived. */
+      message_status: "string",
+      deliver_at: "?datetime",
+      delivered_at: "?datetime",
+      snooze_until: "?datetime",
+      read_at: "?datetime",
+      resolved_at: "?datetime",
+      /** person | workflow | app | system. */
+      sender_kind: "string",
+      /** Sender identifier (actor id, workflow name, app name, or "system"). */
+      sender_id: "string",
+      sender_actor: "?string",
+      sender_package: "?string",
+      /** Normalized origin server URL (e.g. STRUT_PUBLIC_URL or remote peer). */
+      origin_peer: "?string",
+      /** Remote message id when ingested from another server. */
+      origin_id: "?string",
+      /** Optional triage priority score. */
+      priority_score: "?float",
+      /** Optional classification tags. */
+      message_tags: "?list",
+      /** Structured pointer / refs JSON (`InboxPointer`). */
+      refs_json: "?string",
+      /** Extensible metadata JSON (wire severity, filter verdict, user feedback, etc.). */
+      meta_json: "?string",
+      reply_kind: "?string",
+      reply_target: "?string",
+      draft_reply: "?string",
+      /** Monotonic per-server sequence number for `GET /inbox/changes` cursor catch-up. */
+      seq: "?int",
+    },
+  },
 ];
 
 // ── Edge registry ───────────────────────────────────────────────────────────
@@ -806,6 +867,10 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   // itself points at each node its steps reported (projector.ts). Neo4j
   // keeps the tool-call form above.
   { edge: "ACCESSED", source: "StrutRun", target: "Thing", note: "any node", ladybugOnly: true },
+  // Inbox messages (StrutMessage): recipient person, sender node, and subjects.
+  { edge: "FOR", source: "StrutMessage", target: "Person", note: "recipient person" },
+  { edge: "FROM", source: "StrutMessage", target: "Thing", note: "any node" },
+  { edge: "ABOUT", source: "StrutMessage", target: "Thing", note: "any node" },
 ];
 
 /** The Strut types whose own time had the name the core `created_at` now
@@ -830,7 +895,7 @@ export const OWN_CREATED_AT: Readonly<Record<string, "published_at" | "started_a
 export const OWN_CREATED_BY: ReadonlySet<string> = new Set(["StrutChat", "StrutJob", "Lingo", "Mishearing", "Concept"]);
 
 /** Edge types whose declared target is a wildcard (any node label). */
-export const WILDCARD_TARGET_EDGES = new Set(["ACCESSED", "DERIVED_FROM", "ABOUT"]);
+export const WILDCARD_TARGET_EDGES = new Set(["ACCESSED", "DERIVED_FROM", "ABOUT", "FROM"]);
 
 // ── Lookups ─────────────────────────────────────────────────────────────────
 
