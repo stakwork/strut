@@ -8,9 +8,8 @@
  *   2b. `migrateExactKeys` — one-shot re-key of the workspace nodes from the
  *       sanitized name to the exact one (hex);
  *   3. `seedStrutDomain` — schema meta-graph, the native seed types,
- *      constraints, indexes (§4). strut bundles no jarvis library: a graph
- *      jarvis shares has jarvis's own types, and any other type is made at
- *      runtime (plans/ontology.md);
+ *      constraints, indexes (§4); any other type is made at runtime
+ *      (plans/ontology.md);
  *   4. the `EmbeddingPass` is STARTED (semantic-search.md §1): a timer in
  *      this process that embeds every marked node whoever wrote it, strips
  *      the no-embed types, and keeps up with newcomers. Nothing waits on it.
@@ -104,7 +103,7 @@ export interface GraphBackendBase extends GraphEngine {
 }
 
 /** The Neo4j backend: the driver, and the one-shot migrations a long-lived
- *  jarvis graph needs (a fresh Ladybug file has none of them). */
+ *  graph needs (a fresh Ladybug file has none of them). */
 export interface Neo4jBackend extends GraphBackendBase {
   readonly kind: "neo4j";
   readonly cfg: Neo4jConfig;

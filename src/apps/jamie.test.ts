@@ -26,14 +26,14 @@ import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
 import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, composerEnterKeyHint, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, enterSends, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
-import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
+import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, galleryPosition, inlineKind, openable, placeArtifact, placementOf, servedFile, servedPathOf, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixLabel, fixPrompt, isPermanentPrError, prExternalLabel, prFixState, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
-import { acceptLook, conceptGraphConfig, conceptProposalTarget, isUnifiedDiffText, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
+import { acceptLook, applyDraftToEditable, conceptGraphConfig, conceptProposalTarget, inlineDocsField, isUnifiedDiffText, mergeInlineEdits, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
 import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
@@ -1134,6 +1134,48 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(artifactShareUrl({ id: "k", kind: "claims", title: "Claims", app: { name: "x" } }, ui), null);
   });
 
+  it("galleryPosition tracks prev/next boundaries and artifactLink carries multi-image galleries for the side panel", () => {
+    assert.equal(servedPathOf("/jobs/j1/files/shots/001.png?t=tok"), "/jobs/j1/files/shots/001.png");
+    assert.equal(servedPathOf("https://example.com/a.png"), null);
+    assert.equal(servedPathOf(undefined), null);
+
+    const entries = [
+      { key: "j1:s1", path: "/jobs/j1/files/shots/001.png", title: "First shot" },
+      { key: "j1:s2", path: "/jobs/j1/files/shots/002.png", title: "Second shot" },
+      { key: "j1:s3", path: "/jobs/j1/files/shots/003.png", title: "Third shot" },
+    ];
+    assert.equal(galleryPosition([entries[0]!], "j1:s1"), null, "single screenshot needs no gallery nav");
+    assert.equal(galleryPosition(entries, "j1:missing"), null);
+
+    const first = galleryPosition(entries, "j1:s1")!;
+    assert.equal(first.index, 0);
+    assert.equal(first.count, 3);
+    assert.equal(first.prevKey, undefined);
+    assert.equal(first.nextKey, "j1:s2");
+    assert.equal(first.links.length, 3);
+
+    const mid = galleryPosition(entries, "j1:s2")!;
+    assert.equal(mid.index, 1);
+    assert.equal(mid.prevKey, "j1:s1");
+    assert.equal(mid.nextKey, "j1:s3");
+
+    const last = galleryPosition(entries, "j1:s3")!;
+    assert.equal(last.index, 2);
+    assert.equal(last.prevKey, "j1:s2");
+    assert.equal(last.nextKey, undefined);
+
+    const link = artifactLink("/jobs/j1/files/shots/001.png", "First shot", first.links);
+    const params = new URLSearchParams(link.slice(1));
+    assert.equal(params.get("artifact"), "/jobs/j1/files/shots/001.png");
+    assert.equal(params.get("title"), "First shot");
+    assert.deepEqual(JSON.parse(params.get("gallery")!), [
+      { p: "/jobs/j1/files/shots/001.png", t: "First shot" },
+      { p: "/jobs/j1/files/shots/002.png", t: "Second shot" },
+      { p: "/jobs/j1/files/shots/003.png", t: "Third shot" },
+    ]);
+    assert.equal(new URLSearchParams(artifactLink("/jobs/j1/files/shots/001.png", "Only", [first.links[0]!]).slice(1)).get("gallery"), null, "single-item gallery omitted");
+  });
+
   it("an app named only by its document's link is still an app; an entry that opens nothing is no card", () => {
     assert.equal(appKey({ id: "a", kind: "app", title: "Ask X", url: "/apps/x-research/v2/files/dist/index.html?t=tok" }), "x-research@v2");
     assert.equal(appKey({ id: "a", kind: "app", title: "Dash", url: "/apps/acme%2Fdash/v3/files/dist/index.html" }), "acme/dash@v3");
@@ -1784,6 +1826,41 @@ describe("strut/jamie — the pure parts", () => {
     ]);
   });
 
+  it("inlineDocsField, mergeInlineEdits, and applyDraftToEditable: inline docs editing for Add Concept proposals", () => {
+    const editable = [
+      { key: "name", label: "Name", value: "Company and Product Research", required: true },
+      { key: "description", label: "Description", value: "Open when asked to research a company." },
+      { key: "docs", label: "Text", value: "Initial concept docs.", kind: "multiline" as const },
+    ];
+    const addTarget = { kind: "add" as const, parentRefId: "root", name: "Company and Product Research", edgeType: "PARENT_OF" };
+    const editTarget = { kind: "edit" as const, refId: "existing" };
+
+    // Only Add Concept proposals expose the inline docs field.
+    assert.equal(inlineDocsField(addTarget, editable)?.key, "docs");
+    assert.equal(inlineDocsField(editTarget, editable), undefined);
+    assert.equal(inlineDocsField(null, editable), undefined);
+    assert.equal(inlineDocsField(addTarget, undefined), undefined);
+
+    // Unmodified draft returns undefined so Accept does not mark the proposal as Edited.
+    assert.equal(mergeInlineEdits(editable, "docs", null), undefined);
+    assert.equal(mergeInlineEdits(editable, "docs", "Initial concept docs."), undefined);
+
+    // Modified draft returns all editable fields with the updated docs value.
+    assert.deepEqual(mergeInlineEdits(editable, "docs", "Updated concept docs."), {
+      name: "Company and Product Research",
+      description: "Open when asked to research a company.",
+      docs: "Updated concept docs.",
+    });
+
+    // Opening Edit carries the inline docs draft into the full edit form.
+    assert.equal(applyDraftToEditable(editable, "docs", null), editable);
+    assert.deepEqual(applyDraftToEditable(editable, "docs", "Draft in progress"), [
+      editable[0],
+      editable[1],
+      { ...editable[2], value: "Draft in progress" },
+    ]);
+  });
+
   it("parseUnifiedDiff: parses hunk headers, section anchors, line numbers, gaps, and counts", async () => {
     const { parseUnifiedDiff } = await import("./jamie/src/lib/proposals.js");
     const parsed = parseUnifiedDiff(
@@ -2299,7 +2376,7 @@ describe("strut/jamie — seeded at boot beside strut/views", () => {
     assert.deepEqual([app.version, app.publisher, app.versions[app.version]?.source, app.stale], ["v1", "strut", "seed", false]);
     assert.equal(app.hash, await treeHash(JAMIE_DIR));
     assert.equal(app.manifest.title, "Jamie");
-    assert.deepEqual(app.manifest.grants.workflows, ["orchestrator", "job", "builder"]);
+    assert.deepEqual(app.manifest.grants.workflows, ["orchestrator", "job", "builder", "prd-choice-points"]);
     const info = JSON.parse(await readFile(join(app.dir, "dist", "build.json"), "utf8"));
     const views = (await first.apps.get(VIEWS_APP))!;
     assert.deepEqual(info.imports, [{ name: VIEWS_APP, version: views.version, hash: views.hash }], "strut/views compiled in");

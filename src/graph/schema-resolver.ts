@@ -10,12 +10,10 @@
  *     every CHILD_OF ancestor's, child wins, ancestors' `type_description`
  *     ignored;
  *   - domain labels (`domain_helper.get_domain_labels_for_node`): the
- *     schema's `domain` → `Domain_<lower>`, dropped when the type or an
- *     ancestor is in `About.hidden_types` or the domain in `hidden_domains`;
+ *     schema's `domain` → `Domain_<lower>`;
  *   - edge schemas (`schema_crud.get_schema_edge_by_edge_type`): exact,
  *     then source-ancestor, target-ancestor, both-ancestor walks (depth 10),
- *     then the `*`→`*` wildcard; short-circuited by jarvis's `EDGE_TYPES`
- *     allowlist;
+ *     then the `*`→`*` wildcard;
  *   - `create_schema_if_missing` (`schema_crud.create_edge_schema`).
  *
  * Strut's own types resolve from the in-code registry (`strut-schemas.ts`)
@@ -27,8 +25,7 @@
  * The reads and the one write live behind `SchemaSource` (`engine.ts`):
  * the `:Schema` meta-graph on Neo4j, the `Schema` rows of the `Node` table
  * on Ladybug (`ladybug/ontology.ts`) — the same lookups, so a type resolves
- * the same way on both. A Ladybug file has no `About` (no hidden domains)
- * and no label catalog. This file merges, walks, caches and canonicalizes;
+ * the same way on both. A Ladybug file has no label catalog. This file merges, walks, caches and canonicalizes;
  * it issues no Cypher.
  */
 import { randomUUID } from "node:crypto";
@@ -51,27 +48,11 @@ import {
   type StrutSchema,
 } from "./strut-schemas.js";
 
-/** jarvis `ApplicationConstant.EDGE_TYPES` — edge types accepted WITHOUT an
- *  edge schema, on a graph jarvis shares (it holds jarvis's `About` node) and
- *  nowhere else (plans/ontology.md ruling 1): there an edge needs a rule, as
- *  on a Ladybug file, and strut's own have theirs from the seed. */
-export const EDGE_TYPES_ALLOWLIST = new Set([
-  "RELATED_TO", "CREATED_BY", "PARENT_OF", "CHILD_OF", "ALIAS_OF", "TYPE_OF", "PART_OF", "MENTIONS",
-  "ORGANIZES", "BELONGS_TO", "OPINION", "USES", "FEATURES", "MEMBER_OF", "SUMMARIZED_AS", "CONTRIBUTES_TO",
-  "DEPENDS_ON", "INFLUENCES", "OWNED_BY", "MANAGES", "REPORTS_TO", "COLLABORATES_WITH", "SUPPORTS", "REPLACES",
-  "REQUIRES", "INTEGRATES_WITH", "ASSOCIATED_WITH", "PRODUCED_BY", "CONSISTS_OF", "HOSTED_ON", "DEVELOPED_BY",
-  "FUNDED_BY", "REGULATED_BY", "HAS_ATTRIBUTE", "INTERACTS_WITH", "EXPORTS_TO", "IMPORTS_FROM", "SYNONYM_OF",
-  "TRANSLATED_AS", "CAUSED_BY", "OFFERS", "IMPACT_ON", "IMPACTED", "REFLECTED_ON", "AFFECTED", "SHAPED",
-  "INFORMED_BY", "CONTAINS", "HAS", "CALLS", "TESTS", "IS_PREREQUISITE_FOR", "ANSWERS", "FEEDBACK", "REFERS_TO",
-  "WORKS_AT", "HAS_PRICE", "HAS_WEATHER", "HAS_CAPITAL", "BORN_ON", "CAUSE_CHILD_OF", "TARGETS_CAUSE",
-  "TARGETS_CONCEPT", "SCRATCHPAD_EDGE",
-]);
-
 const TYPE_GRAMMAR = /^\??(string|boolean|int|float|complex|datetime|list)$/;
 
-/** The types whose nodes must have a title (`NodeSchema.requiresTitle`). */
+/** A `Concept` Schema an older graph holds may carry no `role`, and its
+ *  nodes must have a title all the same (`NodeSchema.requiresTitle`). */
 const CONCEPT_TYPE = "Concept";
-const ENTITY_TYPE = "Entity";
 
 /** What a type's nodes are: a Schema's `role`, inherited down CHILD_OF
  *  (plans/graph-memory-plan.md step 2). An `entity` or `concept` needs a
@@ -104,7 +85,7 @@ export function edgeRuleOf(props: Record<string, unknown>): EdgeRule {
 }
 
 /** The schema shape the writers validate against — Strut registry entries
- *  and DB-resolved jarvis schemas both reduce to this. */
+ *  and the graph's own Schemas both reduce to this. */
 export interface NodeSchema {
   /** Canonical type label. */
   type: string;
@@ -141,10 +122,12 @@ export interface NodeSchema {
   title_key: string;
   /** The field that describes a node. Default `description`. */
   description_key: string;
+  /** Human/LLM-facing description of what the type represents. */
+  type_description?: string;
   /** True when the writer refuses a node whose title comes out empty: an
    *  Entity or a Concept — a type whose `role` is `entity` or `concept`,
-   *  and (jarvis's types, which carry no role) the `Concept` type and every
-   *  type with `Entity` in its parent chain. */
+   *  and the `Concept` type, whose Schema an older graph may hold with no
+   *  role. */
   requiresTitle?: boolean;
   /** What the type's nodes are (`NODE_ROLES`); inherited. */
   role?: NodeRole;
@@ -154,8 +137,7 @@ export interface NodeSchema {
   /** The type's `erase_on_delete: true`, or an ancestor's: a delete removes
    *  the node for good instead of hiding it (`NodeWriter.deleteNode`). */
   erase_on_delete?: true;
-  /** `Domain_<x>` labels to stamp on nodes of this type (already filtered
-   *  by hidden types/domains). */
+  /** `Domain_<x>` labels to stamp on nodes of this type. */
   domainLabels: string[];
   /** True for Strut's own types (strut's in-code rules apply). */
   isStrut: boolean;
@@ -168,7 +150,7 @@ export interface EdgeSchemaMatch {
   properties: Record<string, unknown>;
   /** The edge type's rule (`edgeRuleOf(properties)`). */
   rule: EdgeRule;
-  via: "exact" | "ancestor" | "wildcard" | "allowlist";
+  via: "exact" | "ancestor" | "wildcard";
 }
 
 interface Cached<T> {
@@ -180,7 +162,6 @@ export class SchemaResolver {
   private readonly types = new Map<string, Cached<string | null>>();
   private readonly schemas = new Map<string, Cached<NodeSchema | null>>();
   private readonly edges = new Map<string, Cached<EdgeSchemaMatch | null>>();
-  private hidden: Cached<{ domains: Set<string>; types: Set<string>; jarvis: boolean }> | undefined;
 
   private readonly engine: GraphEngine;
 
@@ -202,7 +183,6 @@ export class SchemaResolver {
     this.types.clear();
     this.schemas.clear();
     this.edges.clear();
-    this.hidden = undefined;
   }
 
   private fresh<T>(c: Cached<T> | undefined): c is Cached<T> {
@@ -239,20 +219,17 @@ export class SchemaResolver {
     if (!type) return null;
     const c = this.schemas.get(type);
     if (this.fresh(c)) return c.value;
-    const hidden = await this.hiddenSets(tx);
-    let out: NodeSchema | null;
     const strut = this.strut(type);
-    if (strut) out = fromStrut(strut, hidden);
-    else out = await this.fromDb(type, hidden, tx);
+    const out = strut ? fromStrut(strut) : await this.fromDb(type, tx);
     this.schemas.set(type, { at: Date.now(), value: out });
     return out;
   }
 
-  private async fromDb(type: string, hidden: { domains: Set<string>; types: Set<string> }, tx?: GraphTx): Promise<NodeSchema | null> {
+  private async fromDb(type: string, tx?: GraphTx): Promise<NodeSchema | null> {
     const row = await this.source.schemaRow(type, {}, tx);
     if (!row || row.type !== type) return null;
     const own = row.props;
-    const { chain, rows: ancestors } = await this.source.ancestors(type, tx);
+    const { rows: ancestors } = await this.source.ancestors(type, tx);
     const merged: Record<string, unknown> = { ...own };
     for (const a of ancestors) {
       for (const [k, v] of Object.entries(a)) {
@@ -277,8 +254,7 @@ export class SchemaResolver {
       attributes[k] = neverRequired && !v.startsWith("?") ? `?${v}` : v;
     }
     const domain = typeof own["domain"] === "string" ? (own["domain"] as string) : undefined;
-    const typeHidden = hidden.types.has(type) || chain.some((t) => hidden.types.has(t));
-    const domainLabels = !domain || typeHidden || hidden.domains.has(domain.toLowerCase()) ? [] : [`Domain_${domain.toLowerCase()}`];
+    const domainLabels = domain ? [`Domain_${domain.toLowerCase()}`] : [];
     const rawIndex = merged["index"];
     const index = Array.isArray(rawIndex) ? rawIndex.map(String).filter(Boolean) : typeof rawIndex === "string" && rawIndex ? [rawIndex] : [];
     const rawVi = merged["vector_index"];
@@ -298,7 +274,7 @@ export class SchemaResolver {
       attributes,
       title_key: typeof merged["title_key"] === "string" && merged["title_key"] ? (merged["title_key"] as string) : "name",
       description_key: typeof merged["description_key"] === "string" && merged["description_key"] ? (merged["description_key"] as string) : "description",
-      ...(role === "entity" || role === "concept" || type === CONCEPT_TYPE || chain.includes(ENTITY_TYPE) ? { requiresTitle: true } : {}),
+      ...(role === "entity" || role === "concept" || type === CONCEPT_TYPE ? { requiresTitle: true } : {}),
       ...(role ? { role } : {}),
       ...(identifiers.length ? { identifiers } : {}),
       ...(merged["erase_on_delete"] === true ? { erase_on_delete: true as const } : {}),
@@ -307,32 +283,12 @@ export class SchemaResolver {
     };
   }
 
-  /** `About.hidden_domains` (lowercased) and `hidden_types`, and whether
-   *  jarvis shares the graph (it holds an `About` node). */
-  async hiddenSets(tx?: GraphTx): Promise<{ domains: Set<string>; types: Set<string>; jarvis: boolean }> {
-    if (this.fresh(this.hidden)) return this.hidden.value;
-    const { domains: d, types: t, about } = await this.source.hidden(tx);
-    const value = {
-      domains: new Set(Array.isArray(d) ? d.map((x) => String(x).toLowerCase()) : []),
-      types: new Set(Array.isArray(t) ? t.map(String) : []),
-      jarvis: about === true,
-    };
-    this.hidden = { at: Date.now(), value };
-    return value;
-  }
-
   /**
-   * Is `source -[edge]-> target` allowed? jarvis's allowlist first, on a
-   * graph jarvis shares; then the edge-schema lookup (exact → ancestor
-   * walks → wildcard). Types are canonical labels. Returns the match, or null.
+   * Is `source -[edge]-> target` allowed? The edge-schema lookup (exact →
+   * ancestor walks → wildcard): an edge needs a rule (plans/ontology.md
+   * ruling 1). Types are canonical labels. Returns the match, or null.
    */
   async edgeSchema(edge: string, sourceType: string, targetType: string, tx?: GraphTx): Promise<EdgeSchemaMatch | null> {
-    // jarvis's allowlist is jarvis's: it applies where jarvis is. A graph
-    // strut alone holds (a Ladybug file, a Neo4j with no `About` node)
-    // allows only the edges its ontology holds.
-    if (!this.source.holdsStrutTypes && EDGE_TYPES_ALLOWLIST.has(edge) && (await this.hiddenSets(tx)).jarvis) {
-      return { source: sourceType, target: targetType, edge_type: edge, properties: {}, rule: {}, via: "allowlist" };
-    }
     const key = `${sourceType}|${edge}|${targetType}`;
     const c = this.edges.get(key);
     if (this.fresh(c)) return c.value;
@@ -430,9 +386,8 @@ export function checkEdgeRule(edge: string, rule: EdgeRule): EdgeRule {
 }
 
 /** A Strut registry schema as a `NodeSchema` (Thing's attributes inherited,
- *  `Domain_strut` unless hidden). */
-export function fromStrut(strut: StrutSchema, hidden?: { domains: Set<string>; types: Set<string> }): NodeSchema {
-  const hide = hidden ? hidden.types.has(strut.type) || hidden.types.has("Thing") || hidden.domains.has(STRUT_DOMAIN.toLowerCase()) : false;
+ *  `Domain_strut`). */
+export function fromStrut(strut: StrutSchema): NodeSchema {
   return {
     type: strut.type,
     parent: strut.parent,
@@ -445,12 +400,12 @@ export function fromStrut(strut: StrutSchema, hidden?: { domains: Set<string>; t
     attributes: { ...effectiveAttributes(strut) },
     title_key: strut.title_key,
     description_key: strut.description_key,
-    domainLabels: hide ? [] : [`Domain_${STRUT_DOMAIN.toLowerCase()}`],
+    domainLabels: [`Domain_${STRUT_DOMAIN.toLowerCase()}`],
     isStrut: true,
   };
 }
 
-/** Every Strut registry schema as `NodeSchema` (no DB, no hidden filtering). */
+/** Every Strut registry schema as `NodeSchema` (no DB). */
 export function strutNodeSchemas(): NodeSchema[] {
   return STRUT_SCHEMAS.map((s) => fromStrut(s));
 }

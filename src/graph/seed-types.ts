@@ -5,12 +5,16 @@
  * job agent and the orchestrator read (`context/concept`), with the edge
  * rules between them and the Strut types.
  *
- * They keep jarvis's names and key specs, so a fresh graph's ids and keys
- * match a swarm's, but declare exactly the attributes strut writes and
- * reads (`claims.ts`'s field lists, `concept-seed.ts`), and `Person`, whom
+ * Their names and key specs came from jarvis's library, so the graphs
+ * strut once shared with jarvis keep their ids and keys; they declare
+ * exactly the attributes strut writes and reads (`claims.ts`'s field lists, `concept-seed.ts`), and `Person`, whom
  * the projector links to the runs they launch, and `Plan` / `PlanStep`, a
  * job's plan and its items (plans/plan-nodes.md). Beside them, dictation's
  * vocabulary (`VOCABULARY_TYPES`: `Lingo`, `Mishearing`), strut's own names.
+ * And the types where different writers meet, so every graph defines them
+ * once: `Content` with its kinds of media, `Account` and `Topic`. A type for one
+ * platform (a YouTube video, an X post) is not one of them: only that
+ * platform's workflow writes it, so a package carries it.
  * Every other type is created at runtime (`graph/create-schema`, an app's
  * `data.graph`, a package).
  *
@@ -19,10 +23,10 @@
  *     types).
  *   - Neo4j seeds each one at boot ONLY WHEN IT IS MISSING
  *     (`schema-seed.ts`), through `createNodeSchema`, the call an agent
- *     makes. On a swarm jarvis's own rows for these names are already
- *     there, and they are jarvis's: nothing is extended. A vocabulary type
- *     the graph holds already is extended only when it is dictation's
- *     (`notDictations`), and otherwise left as it is.
+ *     makes; a row it holds is extended add-only, unless it is keyed
+ *     another way (a box's own `Person`). A vocabulary type the graph holds
+ *     already is extended only when it is dictation's (`notDictations`),
+ *     and otherwise left as it is.
  *
  * Pure: no engine.
  */
@@ -37,8 +41,23 @@ export const PERSON_TYPE = "Person";
  *  items. Written by the projector from the file's items block (plans.ts). */
 export const PLAN_TYPE = "Plan";
 export const PLAN_STEP_TYPE = "PlanStep";
+/** External reference material (videos, articles, posts, pages, text, images). */
+export const CONTENT_TYPE = "Content";
+export const VIDEO_TYPE = "Video";
+export const ARTICLE_TYPE = "Article";
+export const SOCIAL_MEDIA_POST_TYPE = "SocialMediaPost";
+export const WEB_PAGE_TYPE = "WebPage";
+export const TEXT_CONTENT_TYPE = "TextContent";
+export const IMAGE_TYPE = "Image";
+/** An account or handle on an external platform, linked to Content and Person. */
+export const ACCOUNT_TYPE = "Account";
+/** A subject or theme of discussion, study, or interest. */
+export const TOPIC_TYPE = "Topic";
 
-/** A seed type under `Thing`, as the resolver reports one. */
+const CONTENT_INDEX = ["name", "description", "text", "url", "author_handle"];
+const ACCOUNT_INDEX = ["name", "handle", "platform", "description"];
+
+/** A seed type under `Thing` (or `rules.parent`), as the resolver reports one. */
 export const seedType = (
   type: string,
   key_spec: string,
@@ -46,7 +65,7 @@ export const seedType = (
   title_key: string,
   description_key: string,
   attributes: Record<string, AttrType>,
-  rules: Pick<NodeSchema, "role" | "identifiers"> = {},
+  rules: Pick<NodeSchema, "parent" | "role" | "identifiers" | "type_description"> = {},
 ): NodeSchema => ({
   type,
   parent: "Thing",
@@ -163,6 +182,114 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     state: "string",
     position: "?int",
   }),
+  // Content and its kinds of media (parents before children): external
+  // reference material, keyed by ref_id. A type for one platform (a YouTube
+  // video, an X post) is a package's, under the kind it is. `url` is a plain
+  // field, never an identifier: a child inherits its parent's identifiers
+  // and no install takes one away, and parts of a piece (a clip of a video, a
+  // section of a document) share its URL. A type whose items are whole pages
+  // may make `url` its own identifier.
+  seedType(CONTENT_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    name: "string",
+    description: "?string",
+    url: "?string",
+    source: "?string",
+    external_id: "?string",
+    text: "?string",
+    local_path: "?string",
+    thumbnail_url: "?string",
+    media_urls: "?list",
+    author_handle: "?string",
+    author_name: "?string",
+    published_at: "?datetime",
+    ingested_at: "?datetime",
+    raw_metadata: "?string",
+  }, {
+    role: "entity",
+    type_description: "External reference material such as a video, article, social media post, web page, text snippet, or image",
+  }),
+  // Media subtypes under Content.
+  seedType(VIDEO_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    duration_seconds: "?int",
+    transcript: "?string",
+    views: "?int",
+    likes: "?int",
+    comments: "?int",
+  }, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    type_description: "A video recording or stream",
+  }),
+  seedType(ARTICLE_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    site_name: "?string",
+    word_count: "?int",
+  }, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    type_description: "A long-form written article or blog post",
+  }),
+  seedType(SOCIAL_MEDIA_POST_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    views: "?int",
+    likes: "?int",
+    comments: "?int",
+    shares: "?int",
+    reposts: "?int",
+    bookmarks: "?int",
+  }, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    type_description: "A post published on a social media platform",
+  }),
+  seedType(WEB_PAGE_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    site_name: "?string",
+  }, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    type_description: "A general web page or reference URL",
+  }),
+  seedType(TEXT_CONTENT_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {}, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    type_description: "A plain text snippet, note, or excerpt",
+  }),
+  seedType(IMAGE_TYPE, "ref_id", CONTENT_INDEX, "name", "description", {
+    width: "?int",
+    height: "?int",
+    alt_text: "?string",
+  }, {
+    parent: CONTENT_TYPE,
+    role: "entity",
+    type_description: "A still image, diagram, or photograph",
+  }),
+  // An account on an external platform, keyed by platform + handle: two
+  // writers that see the same handle (a saved post's author, a follower)
+  // meet at one node. Which platform it is lives in `platform`.
+  seedType(ACCOUNT_TYPE, "account-platform-handle", ACCOUNT_INDEX, "name", "description", {
+    name: "string",
+    description: "?string",
+    platform: "string",
+    handle: "string",
+    profile_url: "?string",
+    external_id: "?string",
+    bio: "?string",
+    avatar_url: "?string",
+    verified: "?boolean",
+    followers_count: "?int",
+  }, {
+    role: "entity",
+    type_description: "An account or handle on an external platform",
+  }),
+  // A subject or theme of discussion, study, or interest (e.g. "ufo sightings"
+  // extracted from a transcript). Keyed by name so repeated mentions resolve to
+  // one shared node, with `alt_names` for alias resolution.
+  seedType(TOPIC_TYPE, "topic-name", ["name", "description"], "name", "description", {
+    name: "string",
+    description: "?string",
+    alt_names: "?list",
+  }, {
+    role: "entity",
+    type_description: "A subject or theme of discussion, study, or interest",
+  }),
 ];
 
 /** A word or phrase dictation learns (src/audio's fixer reads the type). */
@@ -213,9 +340,9 @@ export function notDictations(held: Pick<NodeSchema, "key_spec" | "attributes">,
   return null;
 }
 
-/** The domain each seed type has on Neo4j: jarvis's, so a fresh graph's
- *  nodes carry the labels a swarm's do (`Domain_epistemic`,
- *  `Domain_general`). A Ladybug file's seed rows name no domain. */
+/** The domain each seed type has on Neo4j (`Domain_epistemic`,
+ *  `Domain_general`, as jarvis's library named them, so older graphs'
+ *  nodes keep their labels). A Ladybug file's seed rows name no domain. */
 export const SEED_DOMAINS: Readonly<Record<string, string>> = {
   [CLAIM_TYPE]: "Epistemic",
   [CHECK_TYPE]: "Epistemic",
@@ -225,6 +352,15 @@ export const SEED_DOMAINS: Readonly<Record<string, string>> = {
   [PERSON_TYPE]: "Entity",
   [PLAN_TYPE]: "General",
   [PLAN_STEP_TYPE]: "General",
+  [CONTENT_TYPE]: "Content",
+  [VIDEO_TYPE]: "Content",
+  [ARTICLE_TYPE]: "Content",
+  [SOCIAL_MEDIA_POST_TYPE]: "Content",
+  [WEB_PAGE_TYPE]: "Content",
+  [TEXT_CONTENT_TYPE]: "Content",
+  [IMAGE_TYPE]: "Content",
+  [ACCOUNT_TYPE]: "Entity",
+  [TOPIC_TYPE]: "Content",
 };
 
 export interface SeedEdgeDef {
@@ -270,9 +406,8 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "SUPERSEDES", source: CLAIM_TYPE, target: CLAIM_TYPE },
   { edge: "SUPERSEDES", source: CHECK_TYPE, target: CHECK_TYPE },
   { edge: "CHILD_OF", source: CONCEPT_TYPE, target: CONCEPT_TYPE },
-  // The tree as jarvis keeps it and every reader walks it — a parent points
-  // at its children (graph/graph-get `children: "PARENT_OF"`, the seeded
-  // pages).
+  // The tree as every reader walks it — a parent points at its children
+  // (graph/graph-get `children: "PARENT_OF"`, the seeded pages).
   { edge: "PARENT_OF", source: CONCEPT_TYPE, target: CONCEPT_TYPE },
   // Who launched a run, for the runs a person launches themself (the
   // projector, `personOf`): their Jamie turns, a page's or an app's runs.
@@ -285,4 +420,8 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "HAS_STEP", source: PLAN_TYPE, target: PLAN_STEP_TYPE },
   { edge: "AFTER", source: PLAN_STEP_TYPE, target: PLAN_STEP_TYPE },
   { edge: "IN_JOB", source: PLAN_STEP_TYPE, target: "StrutJob" },
+  // Content attribution, account ownership, and topic links (inherited by all Content and Account subtypes).
+  { edge: "AUTHORED_BY", source: CONTENT_TYPE, target: ACCOUNT_TYPE },
+  { edge: "HAS_ACCOUNT", source: PERSON_TYPE, target: ACCOUNT_TYPE },
+  { edge: "RELATED_TO", source: CONTENT_TYPE, target: TOPIC_TYPE },
 ];

@@ -4,7 +4,7 @@
 // apps beside a rail (`?apps=1`, and a MEMBER's page), or the operator's
 // shell. Pure, so the root test run covers
 // it (no web/node_modules there).
-import { soloAccount, soloTheme } from "./app-links";
+import { parseArtifactGallery, soloAccount, soloTheme, type ArtifactGalleryItem } from "./app-links";
 import { remoteBase } from "./remote-app";
 
 /** The session the page runs under, as `GET /auth/session` says: a host's
@@ -29,7 +29,7 @@ export type Page =
   | { kind: "app"; app: string; input: string | null; visitor: boolean; from?: string; theme?: "light" | "dark"; noAccount?: boolean }
   /** A `from` this host does not open (./remote-app `remoteBase`): why. */
   | { kind: "refused"; message: string }
-  | { kind: "artifact"; artifact: string; title?: string }
+  | { kind: "artifact"; artifact: string; title?: string; gallery?: ArtifactGalleryItem[] }
   /** The apps beside a rail (./components/AppsPage): `app` the one shown
    *  first, none for the assistant; `member` a member's session, which pins
    *  nothing. */
@@ -89,7 +89,8 @@ export function pickPage(search: string | URLSearchParams, signedIn: PageSession
     const artifact = p.get("artifact");
     if (artifact) {
       const title = p.get("title") || undefined;
-      return { kind: "artifact", artifact, ...(title ? { title } : {}) };
+      const gallery = parseArtifactGallery(p.get("gallery"));
+      return { kind: "artifact", artifact, ...(title ? { title } : {}), ...(gallery ? { gallery } : {}) };
     }
   }
   if (!rail && !member) return { kind: "shell" };

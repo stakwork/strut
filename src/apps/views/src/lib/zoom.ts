@@ -169,3 +169,10 @@ export function resizeModalRect(start: Rect, dir: ResizeDir, dx: number, dy: num
 export function moveModalRect(start: Rect, dx: number, dy: number, win: Size): Rect {
   return clampModalRect({ ...start, x: start.x + dx, y: start.y + dy }, win);
 }
+
+/** Next gallery index in `dir` (-1 previous, +1 next), or null when single-image or at a boundary. */
+export function galleryStep(index: number, count: number, dir: -1 | 1): number | null {
+  if (count <= 1) return null;
+  const next = index + dir;
+  return next >= 0 && next < count ? next : null;
+}

@@ -16,7 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import type { Tone } from "../lib/jobs";
 import type { CardField, EditableField, Proposal, ProposalBrief, ProposalStatus } from "../lib/types";
-import { ADMIN_MUST_APPROVE, acceptLook, conceptProposalTarget, isUnifiedDiffText, stepLabel, waitingFor } from "../lib/proposals";
+import { ADMIN_MUST_APPROVE, acceptLook, applyDraftToEditable, conceptProposalTarget, inlineDocsField, isUnifiedDiffText, mergeInlineEdits, stepLabel, waitingFor } from "../lib/proposals";
 import { useReadOnly } from "../viewer";
 import { ConceptTreePreview } from "./ConceptTreePreview";
 import { DiffPreview } from "./DiffPreview";
@@ -182,6 +182,7 @@ export function ProposalCard({
   const [deciding, setDeciding] = useState<"accept" | "reject" | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [editing, setEditing] = useState(false);
+  const [inlineDocsDraft, setInlineDocsDraft] = useState<string | null>(null);
   const [open, setOpen] = useState(defaultOpen);
   const p = live.data;
   const status: ProposalStatus = p?.status ?? brief.status;
@@ -193,13 +194,19 @@ export function ProposalCard({
   const rationale = p?.rationale ?? brief.rationale;
   const dangers = card?.fields.filter((f) => f.danger) ?? [];
   const diffs = card?.fields.filter((f) => !f.danger && f.kind === "diff") ?? [];
-  const details: CardField[] = [...(card?.fields.filter((f) => !f.danger && f.kind !== "diff") ?? []), ...(rationale ? [{ label: "Why", value: rationale }] : [])];
-  const hasDetails = details.length > 0 || (summary?.length ?? 0) > SUMMARY_CLAMP;
   const others = p?.viewer?.decides === false;
   const canDecide = !readOnly && !others && (status === "pending" || status === "failed");
   const accept = acceptLook(p?.approver ?? brief.approver, p?.viewer ?? (isAdmin ? { admin: true } : undefined));
   const editable = card?.editable;
   const canEdit = canDecide && accept === "accept" && !!editable?.length;
+  const conceptTarget = conceptProposalTarget(step, p?.input, { resultOutput: p?.result?.output, edits: p?.decision?.edits });
+  const inlineDocs = canEdit ? inlineDocsField(conceptTarget, editable) : undefined;
+  const docsValue = inlineDocsDraft ?? inlineDocs?.value ?? "";
+  const details: CardField[] = [
+    ...(card?.fields.filter((f) => !f.danger && f.kind !== "diff" && !(inlineDocs && f.label === inlineDocs.label)) ?? []),
+    ...(rationale ? [{ label: "Why", value: rationale }] : []),
+  ];
+  const hasDetails = details.length > 0 || (summary?.length ?? 0) > SUMMARY_CLAMP;
   const edited = status === "applied" && !!(p?.decision?.edits || p?.decision?.input);
   const look =
     status === "pending" && (readOnly || (others && accept !== "admin")) ? WAITING : status === "pending" && accept === "admin" ? WAITING_ON_ADMIN : (STATUS[status] ?? STATUS.pending);
@@ -214,6 +221,7 @@ export function ProposalCard({
       void qc.invalidateQueries({ queryKey: ["assistant", "list"] });
       if (out.status === "applied") {
         setEditing(false);
+        setInlineDocsDraft(null);
         if (step.startsWith("knowledge/") || step === "graph/create-triplet") {
           void qc.invalidateQueries({ queryKey: ["strut", "concept-tree"] });
         }
@@ -231,7 +239,6 @@ export function ProposalCard({
   };
 
   if (replaced) return null;
-  const conceptTarget = conceptProposalTarget(step, p?.input, { resultOutput: p?.result?.output, edits: p?.decision?.edits });
   const showEdit = editing && canEdit;
   const reason = p?.decision?.reason && status === "rejected" ? p.decision.reason : undefined;
   const outcome = status === "applied" ? p?.result?.outcome : undefined;
@@ -259,7 +266,7 @@ export function ProposalCard({
           <div className={cn("break-words text-sm font-medium", status === "rejected" && "line-through decoration-1")}>{title}</div>
           {showEdit ? (
             <EditFieldsForm
-              fields={editable!}
+              fields={applyDraftToEditable(editable!, "docs", inlineDocsDraft)}
               busy={deciding !== null}
               error={note}
               onCancel={() => {
@@ -276,6 +283,19 @@ export function ProposalCard({
                 </p>
               )}
               {conceptTarget && <ConceptTreePreview target={conceptTarget} status={status} />}
+              {inlineDocs && (
+                <label className="mt-2 block space-y-1" data-testid="proposal-inline-docs">
+                  <span className="text-[11px] font-medium text-muted-foreground">{inlineDocs.label}</span>
+                  <Textarea
+                    value={docsValue}
+                    onChange={(e) => setInlineDocsDraft(e.target.value)}
+                    disabled={deciding !== null}
+                    rows={7}
+                    className="min-h-28 text-xs leading-relaxed"
+                    data-testid="proposal-inline-docs-input"
+                  />
+                </label>
+              )}
               {dangers.length ? <Fields fields={dangers} /> : null}
               {diffs.length > 0 && <DiffPreview fields={diffs} fullTexts={fullTextsFor(p?.step ?? brief.step, p?.input, editable)} />}
               {reason && <p className="text-xs text-muted-foreground">Reason: {reason}</p>}
@@ -322,7 +342,7 @@ export function ProposalCard({
                         </Button>
                       )}
                       {accept === "accept" && (
-                        <Button size="sm" variant="ghost" className="h-7 text-emerald-700 dark:text-emerald-300" disabled={deciding !== null} onClick={() => void decide("accept")} data-testid="proposal-accept-btn">
+                        <Button size="sm" variant="ghost" className="h-7 text-emerald-700 dark:text-emerald-300" disabled={deciding !== null} onClick={() => void decide("accept", mergeInlineEdits(editable, "docs", inlineDocsDraft))} data-testid="proposal-accept-btn">
                           {deciding === "accept" ? <Loader2 className="animate-spin" /> : status === "failed" ? <RotateCcw /> : <Check />}
                           {status === "failed" ? "Accept again" : (card?.actions.accept ?? "Approve")}
                         </Button>

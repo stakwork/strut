@@ -19,8 +19,7 @@
  *
  * Types: Strut's own come from the in-code registry; any other type
  * (Document, EvalSet, Concept, …) is resolved from the live `:Schema`
- * meta-graph by `SchemaResolver` — the same source jarvis validates against
- * — so the writer is a drop-in for jarvis on jarvis-typed data too.
+ * meta-graph by `SchemaResolver`.
  *
  * Two modes:
  *   - `create`: no-op on an existing node (returns its ref_id) — except a
@@ -293,8 +292,11 @@ export function composeNodeKey(schema: { type: string; key_spec: string; exact_k
 
 // ── search_text (§2: jarvis's Data_Bank) ────────────────────────────────────
 
-/** jarvis `DATA_BANK_EXCLUDED_FIELDS` — never part of kitchen-sink search
- *  text — plus the shared names of its core keys. */
+/** The fields never part of the fallback search text (`searchFieldsFor`):
+ *  jarvis's `DATA_BANK_EXCLUDED_FIELDS`, kept as strut's own, plus the
+ *  shared names of the core keys. Every node of a type with no usable
+ *  `index` is searched by this rule and `PRIORITY_FIELDS`, so changing
+ *  either changes the text strut writes for those nodes. */
 export const DATA_BANK_EXCLUDED_FIELDS = new Set([
   "ref_id", "node_key", "date_added_to_graph", "namespace", "Data_Bank", "text_embeddings", "_search_fields_used",
   "key", "search_text",
@@ -309,7 +311,7 @@ export const DATA_BANK_EXCLUDED_FIELDS = new Set([
   "status", "type", "parent", "shape", "icon", "primary_color", "secondary_color", "phase_priority", "number",
 ]);
 
-/** jarvis priority order for the kitchen-sink fallback. */
+/** The fallback's order (jarvis's, kept as strut's own). */
 const PRIORITY_FIELDS = [
   "name", "title", "episode_title", "show_title", "description", "graph_description", "type_description", "text",
   "content", "body", "code", "docs", "summary", "one_sentence_summary", "deliverables", "github_description",
@@ -326,7 +328,7 @@ export const ALT_NAMES = "alt_names";
  * among them (a Ladybug node's `alt_names`: its other names are always
  * searched, whatever its type's `index`); when the schema has no real index
  * (`["node_key"]`) or none of its index fields are usable, fall through to
- * jarvis's priority list + every other non-excluded property.
+ * the priority list + every other non-excluded property.
  */
 export function searchFieldsFor(schema: Pick<NodeSchema, "index">, values: Record<string, unknown>, also: readonly string[] = []): string[] {
   if (!(schema.index.length === 1 && schema.index[0] === "node_key")) {
@@ -351,9 +353,9 @@ export function searchFieldsFor(schema: Pick<NodeSchema, "index">, values: Recor
 
 /** `build_search_text`: values of the chosen fields, trimmed, joined with
  *  "\n" — no field-name prefixes. Null when nothing qualifies. The ONE
- *  composition: the writer, the pass (`embeddings.ts`) and jarvis's
- *  `build_search_text` all produce this text, which is why "stored
- *  search text ≠ composed text" is the pass's stale test. */
+ *  composition: the writer and the pass (`embeddings.ts`) both produce
+ *  this text, which is why "stored search text ≠ composed text" is the
+ *  pass's stale test. */
 export function buildSearchText(schema: Pick<NodeSchema, "index">, values: Record<string, unknown>, also: readonly string[] = []): { text: string | null; fields: string[] } {
   const fields = searchFieldsFor(schema, values, also);
   const parts = fields.map((f) => String(values[f]).trim()).filter(Boolean);
@@ -530,8 +532,9 @@ export class NodeWriter {
       if (by && (this.engine.kind !== "neo4j" || OWN_CREATED_BY.has(v.schema.type))) props["created_by"] = by;
       // A type that declares `title` itself (StrutApp, StrutJob: title_key
       // `title`) owns it: the caller's value is the title, or there is none.
-      // So does a jarvis type that breaks the title_key rule (Person, whose
-      // `title` is a job title): its stored `title` is left as it is. A
+      // So does a type from an older graph that breaks the title_key rule (a
+      // Person whose `title` is a job title): its stored `title` is left as
+      // it is. A
       // Neo4j graph stores no core title (no new data shapes there): its
       // readers compose one from `title_key` (`nodeTitle`).
       if (!("title" in v.schema.attributes)) {

@@ -43,7 +43,7 @@
  * the way `seedStrutDomain` reconciles: attributes the schema lacks are
  * added, nothing existing is changed, identity keys (`type`, `parent`,
  * `key_spec`, `index`) are never touched. That is what lets a workflow add
- * `verdict` to a jarvis-seeded `Claim` without editing the ontology by hand.
+ * `verdict` to a seeded `Claim` without editing the ontology by hand.
  * The rules are the exception: a `role`, `embed`, `identifiers`,
  * `untyped_search`, `erase_on_delete` or `find_by` given is set, and a `key` given re-keys every node of the type. Both check the
  * stored nodes first — two live nodes sharing an identifier value, or two
@@ -54,7 +54,7 @@
  * (plans/memory-in-workspace-graph.md decision 9): a type's name and its
  * `aliases` may not be another type's name or alias, case-blind, and a type
  * `managed_by` an owner (memory) is extended by that owner only. Neo4j
- * keeps jarvis's rules (`SchemaSource.typesNamed` is Ladybug's).
+ * checks neither (`SchemaSource.typesNamed` is Ladybug's).
  *
  * Strut's own types are a closed in-code registry (`strut-schemas.ts`) and
  * are refused here. On Ladybug the same calls write `Schema` rows, and a
@@ -68,37 +68,9 @@ import type { Bolt } from "./bolt.js";
 import { asEngine, storedName } from "./neo4j-engine.js";
 import { GraphValidationError, composeNodeKey, keyedByRef, refNodeKey } from "./node-writer.js";
 import { NODE_ROLES, isNodeRole, type NodeSchema, type SchemaResolver } from "./schema-resolver.js";
-import { SEARCH_TEXT_INDEX, domainSearchTextIndexDdl, schemaStatement } from "./schema-seed.js";
-import { RESERVED_ATTRIBUTE_NAMES, SCHEMA_CORE_PROPERTIES, STRUT_SCHEMAS, THING_TYPE, TYPE_OWNABLE_CORE, isGenericProperty, isStrutType } from "./strut-schemas.js";
+import { domainSearchTextIndexDdl, schemaStatement } from "./schema-seed.js";
+import { RESERVED_ATTRIBUTE_NAMES, STRUT_SCHEMAS, THING_TYPE, TYPE_OWNABLE_CORE, isGenericProperty, isStrutType } from "./strut-schemas.js";
 import { titleFields } from "./title.js";
-
-/**
- * `get_searchable_attributes_from_schema`: with an explicit index → index
- * fields + title_key + description_key; otherwise every string-typed
- * non-core attribute (plus index/title/description keys).
- */
-export function searchableAttributesOf(schema: Record<string, unknown>): Set<string> {
-  const out = new Set<string>();
-  const rawIndex = schema["index"];
-  const indexFields = Array.isArray(rawIndex) ? rawIndex.map(String).filter(Boolean) : typeof rawIndex === "string" && rawIndex ? [rawIndex] : [];
-  const add = (k: unknown) => {
-    if (typeof k === "string" && k.trim()) out.add(k.trim());
-  };
-  if (indexFields.length) {
-    for (const f of indexFields) add(f);
-    add(schema["title_key"]);
-    add(schema["description_key"]);
-    return out;
-  }
-  for (const [k, v] of Object.entries(schema)) {
-    if (SCHEMA_CORE_PROPERTIES.has(k)) continue;
-    if (v === "string" || v === "?string") out.add(k);
-  }
-  out.add("node_key");
-  add(schema["title_key"]);
-  add(schema["description_key"]);
-  return out;
-}
 
 export interface NodeSchemaInput {
   /** New type label, e.g. `Evidence`. */
@@ -434,20 +406,10 @@ export async function createNodeSchema(e: EngineLike, resolver: SchemaResolver, 
     await schemaStatement(bolt, `CREATE CONSTRAINT ${`unique_${t.toLowerCase()}_node_key`} IF NOT EXISTS FOR (n:\`${t}\`) REQUIRE (n.node_key, n.namespace) IS UNIQUE`);
     await schemaStatement(bolt, `CREATE INDEX IF NOT EXISTS FOR (n:\`${t}\`) ON (n.node_key)`);
     const d = plan.domain.toLowerCase();
-    // A graph with the search-text index keyword-searches every type through
-    // it, and keeps the same text per domain for an untyped search to read
-    // around a type that says `untyped_search: false`; a graph jarvis shares
-    // keeps an attribute index per domain, as jarvis does.
-    const searchText = await bolt.run(`SHOW INDEXES YIELD name WHERE name = $name RETURN count(*) AS c`, { name: SEARCH_TEXT_INDEX });
-    if (Number(searchText[0]?.["c"] ?? 0) > 0) await schemaStatement(bolt, domainSearchTextIndexDdl(d));
-    else {
-      const props = [...new Set([...searchableAttributesOf(plan.flat), "node_key"])].sort().map((p) => `n.\`${p}\``).join(", ");
-      await schemaStatement(
-        bolt,
-        `CREATE FULLTEXT INDEX \`domain_${d}_attribute_index_v2\` IF NOT EXISTS FOR (n:\`Domain_${d}\`) ON EACH [${props}]
-         OPTIONS { indexConfig: { \`fulltext.analyzer\`: 'english' } }`,
-      );
-    }
+    // Every type is keyword-searched through the one search-text index; the
+    // same text per domain is what an untyped search reads around a type
+    // that says `untyped_search: false`.
+    await schemaStatement(bolt, domainSearchTextIndexDdl(d));
     await schemaStatement(bolt, `CREATE VECTOR INDEX \`domain_${d}_vector_index\` IF NOT EXISTS FOR (n:\`Domain_${d}\`) ON n.text_embeddings ${VECTOR_OPTIONS}`);
   }
 

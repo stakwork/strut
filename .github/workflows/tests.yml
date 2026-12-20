@@ -204,6 +204,14 @@ jobs:
           npm run build:aieo
           node --input-type=module -e "const m = await import('./aieo/dist/index.js'); if (m.canonicalModelName('sonnet').provider !== 'anthropic') process.exit(1)"
 
+      # strut/jamie and the strut/views sources it imports, on the kit's own
+      # TypeScript: the app build (esbuild) checks no types, so nothing else
+      # would catch an error there (#1425 landed 24). Under a second.
+      - name: Type-check the Jamie app
+        if: matrix.shard == 1
+        working-directory: kit
+        run: npx tsc -p tsconfig.jamie.json
+
   graph:
     name: graph (${{ matrix.shard }}/6)
     needs: changes

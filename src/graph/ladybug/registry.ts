@@ -30,7 +30,7 @@
 import { createHash } from "node:crypto";
 import type { EdgeSchemaRow } from "../engine.js";
 import { fromStrut, type NodeSchema } from "../schema-resolver.js";
-import { CONCEPT_TYPE, LINGO_SCHEMA, LINGO_TYPE, MISHEARING_SCHEMA, MISHEARING_TYPE, PERSON_TYPE, SEED_EDGES, SEED_TYPES, seedType } from "../seed-types.js";
+import { CONCEPT_TYPE, LINGO_SCHEMA, LINGO_TYPE, MISHEARING_SCHEMA, MISHEARING_TYPE, PERSON_TYPE, SEED_DOMAINS, SEED_EDGES, SEED_TYPES, seedType } from "../seed-types.js";
 import { STRUT_DOMAIN, STRUT_EDGES, THING_TYPE, getStrutSchema, type AttrBase } from "../strut-schemas.js";
 
 export { CONCEPT_TYPE, LINGO_TYPE, MISHEARING_TYPE, PERSON_TYPE };
@@ -268,6 +268,7 @@ export const SCHEMA_COLUMNS: Readonly<Record<string, ColumnType>> = {
   identifiers: "STRING[]",
   naming: "STRING",
   managed_by: "STRING",
+  package_stamps: "STRING[]",
 };
 
 const baseOf = (t: string) => t.replace(/^\?/, "") as AttrBase | "complex";
@@ -328,6 +329,7 @@ const THING_SEED: NodeSchema = {
  *  The Strut types carry their domain and display keys. */
 function seedFlat(s: NodeSchema): Record<string, unknown> {
   const strut = getStrutSchema(s.type);
+  const domain = SEED_DOMAINS[s.type] === "Content" ? "Content" : undefined;
   return {
     type: s.type,
     ...(s.parent ? { parent: s.parent } : {}),
@@ -336,11 +338,13 @@ function seedFlat(s: NodeSchema): Record<string, unknown> {
     vector_index: [...s.vector_index],
     ...(s.title_key ? { title_key: s.title_key } : {}),
     ...(s.description_key ? { description_key: s.description_key } : {}),
+    ...(s.type_description ? { type_description: s.type_description } : {}),
     embed: s.embed,
     ...(s.untyped_search === false ? { untyped_search: false } : {}),
     ...(s.exact_key ? { exact_key: true } : {}),
     ...(s.role ? { role: s.role } : {}),
     ...(s.identifiers?.length ? { identifiers: [...s.identifiers] } : {}),
+    ...(domain ? { domain } : {}),
     ...(strut
       ? { domain: STRUT_DOMAIN, icon: strut.icon, shape: strut.shape, primary_color: strut.primary_color, secondary_color: strut.secondary_color, type_description: strut.type_description }
       : {}),

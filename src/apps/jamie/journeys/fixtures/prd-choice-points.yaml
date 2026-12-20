@@ -1,0 +1,10 @@
+# Fixture for prd-choice-points in Jamie journeys: returns deterministic
+# pros, cons, and short label without calling a model.
+name: prd-choice-points
+steps:
+  - id: out
+    type: pack
+    config:
+      short: "Invoice after pickup"
+      pros: ["Zero friction when ordering", "Matches custom bakery trust"]
+      cons: ["Manual follow-up for late payers"]

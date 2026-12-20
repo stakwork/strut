@@ -10,7 +10,7 @@
  * `int()` HERE, from the schema the caller hands over. Nothing above this
  * file wraps a number.
  *
- * Names: a graph jarvis shares keeps jarvis's names for the core
+ * Names: a Neo4j graph keeps the storage names jarvis gave the core
  * attributes (`NEO4J_NAMES`). Everything above this file uses the shared
  * ones; the statements here, and the dialect's `node` / `project`, map them.
  * The Strut types whose own time is now `published_at` / `started_at`
@@ -591,11 +591,6 @@ class Neo4jSchemas implements SchemaSource {
       chain: ((rows[0]!["chain"] as string[] | null) ?? []).filter(Boolean),
       rows: ((rows[0]!["ancestors"] as Array<Record<string, unknown>> | null) ?? []).map(schemaFromNeo4j),
     };
-  }
-
-  async hidden(tx?: GraphTx) {
-    const rows = await on(this.bolt, tx, `MATCH (a:About) RETURN a.hidden_domains AS d, a.hidden_types AS t LIMIT 1`);
-    return { domains: rows[0]?.["d"], types: rows[0]?.["t"], about: rows.length > 0 };
   }
 
   async findEdgeSchema(walk: EdgeSchemaWalk, source: string, edge: string, target: string, tx?: GraphTx): Promise<EdgeSchemaRow | null> {

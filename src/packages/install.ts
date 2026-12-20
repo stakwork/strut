@@ -79,7 +79,7 @@ import { humanProviderProblems } from "../human-provider.js";
 import { MANIFEST_FILE, readableSecrets, strutGrants, type DeclaredImage, type PackageItem } from "./format.js";
 import { strutGrantProblem } from "../job-seed.js";
 import type { InstallProgress } from "./progress.js";
-import { checkPackageTypes, checkPrivateDomains, registerPackageTypes, type CheckedTypes } from "./graph-types.js";
+import { checkPackageTypes, checkPrivateDomains, packageTypeStamps, registerPackageTypes, stampPackageTypes, type CheckedTypes } from "./graph-types.js";
 import {
   conceptHash,
   conceptPrefix,
@@ -596,6 +596,22 @@ async function installSet(
   } catch (err) {
     await takeBack(deps, wrote, conceptsWritten);
     throw err;
+  }
+
+  // Each release's types carry its stamp, so a package of graph types alone
+  // is listed as installed (installed.ts); a type its earlier release
+  // declared and this one does not loses it. Once everything else is in, as
+  // the versions' stamps: a failed install leaves its package unlisted (its
+  // types stay, as types always do).
+  if (deps.graph) {
+    await stampPackageTypes(
+      deps.graph,
+      members.map((m) => ({
+        package: m.info.manifest.package,
+        stamp: { package: m.info.manifest.package, version: m.info.manifest.version, digest: m.info.digest, source: m.source, ...(m.commit ? { commit: m.commit } : {}), door: opts.door, at },
+        types: m.info.items.filter((i) => i.kind === "type").map((i) => i.name),
+      })),
+    );
   }
 
   // The repo's door: the versions whose content is the commit's, stamped
@@ -1440,6 +1456,13 @@ export async function uninstallPackage(
     retire.splice(0, retire.length, ...retire.filter((r) => !held.has(r.name)));
     const retired = schema ? new Set(await retireConcepts(deps.graph, schema, { dir: "", prefix: conceptPrefix(pkg) }, retire)) : new Set<string>();
     for (const name of pages.map((i) => i.name).filter((n) => retired.has(n))) result.removed.push({ kind: "concept", name });
+  }
+  // Its graph types stay (a type is never removed: nodes may be of it); they
+  // stop carrying its stamp, so it is no longer listed for them.
+  if (deps.graph) {
+    const types = (await packageTypeStamps(deps.graph)).filter((t) => t.stamps.some((s) => s.package === pkg)).map((t) => t.type);
+    for (const name of types) result.kept.push({ kind: "type", name, reason: "a graph type stays: nodes may be of it" });
+    if (types.length) await stampPackageTypes(deps.graph, [{ package: pkg, types: [] }]);
   }
   return result;
 }

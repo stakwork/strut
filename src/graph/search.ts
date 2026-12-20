@@ -37,7 +37,7 @@ import { worldTime } from "./world-time.js";
 import type { SchemaResolver } from "./schema-resolver.js";
 import { GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX, domainSearchTextIndex } from "./schema-seed.js";
 import { HIDDEN_TYPES } from "./ladybug/registry.js";
-import { OWN_CREATED_AT, SCHEMA_CORE_PROPERTIES, THING_TYPE, getStrutSchema, vectorIndexedPairs, vectorStem } from "./strut-schemas.js";
+import { OWN_CREATED_AT, PACKAGE_STAMPS, SCHEMA_CORE_PROPERTIES, THING_TYPE, getStrutSchema, vectorIndexedPairs, vectorStem } from "./strut-schemas.js";
 
 // ── Constants (jarvis) ──────────────────────────────────────────────────────
 
@@ -92,7 +92,6 @@ export const RESPONSE_STRIPPED_EDGE_PROPERTIES = new Set([
 export { SCHEMA_CORE_PROPERTIES };
 const SCHEMA_PARENT_PROPERTIES_TO_IGNORE = new Set(["type_description"]);
 
-const DATA_BANK_FULLTEXT_INDEX_V2 = "data_bank_attribute_index_v2";
 const LUCENE_SPECIAL = new Set('+-!(){}[]^"~*?:\\/'.split(""));
 
 /** A typed search's semantic over-fetch (plans/semantic-search.md ruling
@@ -322,30 +321,29 @@ export interface RouteInput {
   /** The explicit `domains` filter (lowercased suffixes). */
   domains: string[];
   /** For a typed search: each requested type → the lowercased domain its
-   *  Schema's label names, or null (no domain, or hidden). */
+   *  Schema's label names, or null (no domain). */
   typeDomains?: Map<string, string | null>;
-  visibleDomains: string[];
+  /** Every domain the graph's Schemas name (lowercased). */
+  allDomains: string[];
   /** Index names the database has (`SHOW INDEXES`, read once up front). */
   existing: Set<string>;
-  suffix: "_attribute_index_v2" | "_vector_index";
-  global: string;
 }
 
 /**
- * Which indexes one retriever reads (jarvis `_resolve_index_names`, with
- * `type` as a reason to route): an explicit `domains` filter → those
+ * Which vector indexes a search reads: an explicit `domains` filter → those
  * domains'; a typed search → the union of the requested types' domain
- * indexes, a type with no domain (or a hidden one, or a domain whose index
- * is absent) contributing the global index instead; neither → the global
- * index. When the global index is absent (jarvis never mounted it, a strut
- * DB seeded without it) the visible domains' union stands in, for fulltext
- * and vectors alike. The domain route is what lets a typed search see a
- * rare type: `Endpoint` is a few hundred of ~40k vectors in
- * `Domain_codeartifact`, and a few hundred of ~330k globally.
+ * indexes, a type with no domain (or a domain whose index is absent)
+ * contributing the global index instead; neither → the global index. When
+ * the global index is absent (a graph seeded without it) the domains' union
+ * stands in. The domain route is what lets a typed search see a rare type:
+ * `Endpoint` is a few hundred of ~40k vectors in `Domain_codeartifact`, and
+ * a few hundred of ~330k globally. The keyword half reads one index over
+ * every node's search text (`SEARCH_TEXT_INDEX`), its types and domains a
+ * WHERE after it.
  */
 export function routeIndexes(r: RouteInput): string[] {
-  const domain = (d: string) => `domain_${d}${r.suffix}`;
-  const fallback = () => (r.existing.has(r.global) ? [r.global] : r.visibleDomains.map(domain));
+  const domain = (d: string) => `domain_${d}_vector_index`;
+  const fallback = () => (r.existing.has(GLOBAL_VECTOR_INDEX) ? [GLOBAL_VECTOR_INDEX] : r.allDomains.map(domain));
   let out: string[];
   if (r.domains.length) out = r.domains.map(domain);
   else if (r.typeDomains) {
@@ -944,7 +942,7 @@ function registeredNames(rows: Array<Record<string, unknown>>): Set<string> {
   return new Set(rows.flatMap((r) => (Array.isArray(r["data"]) ? r["data"].map(String) : [])));
 }
 
-/** jarvis's read paths over bolt: the live `:Schema` meta-graph, domain
+/** The read surface over bolt: the live `:Schema` meta-graph, domain
  *  routing, Lucene. */
 export class Neo4jReader implements GraphReader {
   constructor(
@@ -988,18 +986,10 @@ export class Neo4jReader implements GraphReader {
     return rows.map((r) => String(r["d"]));
   }
 
-  /** `About.hidden_domains` (lowercased), [] when unset. */
-  async hiddenDomains(tx?: ManagedTransaction): Promise<string[]> {
-    const rows = await this.rows(tx, `MATCH (a:About) WHERE a.hidden_domains IS NOT NULL RETURN a.hidden_domains AS h LIMIT 1`);
-    const h = rows[0]?.["h"];
-    return Array.isArray(h) ? h.map((d) => String(d).toLowerCase()) : [];
-  }
-
-  /** `visible_domain_labels`: `Domain_<d>` for every non-hidden domain. */
-  async visibleDomainLabels(tx?: ManagedTransaction): Promise<string[]> {
-    const [all, hidden] = await Promise.all([this.listDomains(tx), this.hiddenDomains(tx)]);
-    const h = new Set(hidden);
-    return all.filter((d) => !h.has(d)).map((d) => `Domain_${d}`);
+  /** `Domain_<d>` for every domain the Schemas name: a neighbor counts
+   *  when it carries one. */
+  async domainLabels(tx?: ManagedTransaction): Promise<string[]> {
+    return (await this.listDomains(tx)).map((d) => `Domain_${d}`);
   }
 
   /** Registered namespaces: the lowercased names on the `:NameSpace`
@@ -1122,7 +1112,7 @@ export class Neo4jReader implements GraphReader {
       ns = (r[0]?.["ns"] as string | null | undefined) || DEFAULT_NAMESPACE;
     }
     if (isSealedNamespace(ns)) return [];
-    const visible = await this.visibleDomainLabels();
+    const visible = await this.domainLabels();
     const rows = await this.bolt.run(
       `MATCH (n:Data_Bank {ref_id: $ref_id})-[r]-(m)
        WHERE coalesce(n.namespace, $default_ns) = $namespace AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}
@@ -1150,7 +1140,7 @@ export class Neo4jReader implements GraphReader {
   async edgeCounts(ref_ids: string[], namespace: string, pinNamespace = false, tx?: ManagedTransaction): Promise<Record<string, Record<string, number>>> {
     if (ref_ids.length === 0) return {};
     if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
-    const visible = await this.visibleDomainLabels(tx);
+    const visible = await this.domainLabels(tx);
     const nsCond = pinNamespace
       ? "coalesce(n.namespace, $default_ns) = $namespace AND coalesce(m.namespace, $default_ns) = $namespace"
       : "coalesce(m.namespace, $default_ns) = coalesce(n.namespace, $default_ns)";
@@ -1285,19 +1275,15 @@ export class Neo4jReader implements GraphReader {
     {
       const allDomains = await this.listDomains(tx);
       for (const d of domains) if (!allDomains.includes(d)) throw new GraphReadError("INVALID_DOMAIN", `unknown domain ${d}`);
-      const hidden = new Set(await this.hiddenDomains(tx));
-      const visibleDomains = allDomains.filter((d) => !hidden.has(d));
 
-      // Index existence is read once, up front. A graph strut alone holds has
-      // ONE keyword index, over every node's search text (`SEARCH_TEXT_INDEX`,
-      // schema-seed.ts); a graph jarvis shares has one per domain.
+      // Index existence is read once, up front. The keyword half reads ONE
+      // index, over every node's search text (`SEARCH_TEXT_INDEX`,
+      // schema-seed.ts).
       const indexRows = await this.rows(tx, `SHOW INDEXES YIELD name, state RETURN name, state`);
       const existing = new Set(indexRows.map((r) => String(r["name"])));
       const online = new Set(indexRows.filter((r) => r["state"] === "ONLINE").map((r) => String(r["name"])));
-      const searchText = existing.has(SEARCH_TEXT_INDEX);
 
-      // Filter: namespace + visibility + optional type list; untyped search
-      // also excludes types whose domain is hidden.
+      // Filter: namespace + visibility + optional type list.
       // On a branch its Concepts are in the branch's namespace (`sc` keeps
       // only those, and only Concepts there).
       const clauses = [this.scope?.concepts ? `n.namespace IN [$namespace, $scope_concepts]` : `n.namespace = $namespace`, visibility("n") + this.sc("n")];
@@ -1305,13 +1291,6 @@ export class Neo4jReader implements GraphReader {
       if (types?.length) {
         clauses.push(`ANY(t IN $node_types WHERE t IN labels(n))`);
         base["node_types"] = types;
-      } else if (hidden.size) {
-        const rows = await this.rows(tx, `MATCH (s:Schema) WHERE s.domain IS NOT NULL AND toLower(s.domain) IN $hidden RETURN s.type AS t`, { hidden: [...hidden] });
-        const labels = rows.map((r) => String(r["t"]));
-        if (labels.length) {
-          clauses.push(`NOT ANY(t IN $hidden_type_labels WHERE t IN labels(n))`);
-          base["hidden_type_labels"] = labels;
-        }
       }
       // An untyped search leaves out the types that say `untyped_search:
       // false` (`untypedOut`). The global indexes hold their nodes too, so
@@ -1327,7 +1306,7 @@ export class Neo4jReader implements GraphReader {
       const outRoute = (name: (d: string) => string): { indexes: string[]; dropped: boolean } | null => {
         if (!out?.closed.length) return null;
         const closed = new Set(out.closed);
-        const indexes = visibleDomains.filter((d) => !closed.has(d)).map(name);
+        const indexes = allDomains.filter((d) => !closed.has(d)).map(name);
         return !out.undomained && indexes.every((i) => online.has(i)) ? { indexes, dropped: out.mixed.length > 0 } : null;
       };
       if (out) base["untyped_out"] = out.types;
@@ -1346,29 +1325,24 @@ export class Neo4jReader implements GraphReader {
       const postFilter = Boolean(excludeRe || linked || this.scope);
       const cap = fetchLimit(limit, skip);
 
-      // An explicit `domains` filter picks indexes on a graph jarvis shares;
-      // over the one search-text index it is a WHERE on the domain labels.
-      if (searchText && domains.length) {
+      // An explicit `domains` filter is a WHERE on the domain labels.
+      if (domains.length) {
         clauses.push(`ANY(l IN labels(n) WHERE l IN $domain_labels)`);
         base["domain_labels"] = domains.map((d) => `Domain_${d}`);
       }
       const filter = clauses.join(" AND ");
 
       // Index routing — `routeIndexes` above; a typed search routes through
-      // the types' domain indexes. The keyword half reads the search-text
-      // index where it exists, its type and domain filters a WHERE after the
-      // index's limit, like the vector half's.
+      // the types' domain vector indexes. The keyword half reads the
+      // search-text index (none on a graph never seeded), its type and domain
+      // filters a WHERE after the index's limit, like the vector half's.
       const typeDomains = types?.length ? await this.typeDomains(types) : undefined;
-      const ftOut = outRoute(searchText ? domainSearchTextIndex : (d) => `domain_${d}_attribute_index_v2`);
-      const ftIndexes = ftOut
-        ? ftOut.indexes
-        : searchText
-          ? [SEARCH_TEXT_INDEX]
-          : routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_attribute_index_v2", global: DATA_BANK_FULLTEXT_INDEX_V2 });
-      const ftFiltered = postFilter || (searchText && Boolean(types?.length || domains.length));
+      const ftOut = outRoute(domainSearchTextIndex);
+      const ftIndexes = ftOut ? ftOut.indexes : existing.has(SEARCH_TEXT_INDEX) ? [SEARCH_TEXT_INDEX] : [];
+      const ftFiltered = postFilter || Boolean(types?.length || domains.length);
       const ftLeaves = Boolean(out && (!ftOut || ftOut.dropped));
       const vecOut = outRoute((d) => `domain_${d}_vector_index`);
-      const vecIndexes = vecOut ? vecOut.indexes : routeIndexes({ domains, typeDomains, visibleDomains, existing, suffix: "_vector_index", global: GLOBAL_VECTOR_INDEX });
+      const vecIndexes = vecOut ? vecOut.indexes : routeIndexes({ domains, typeDomains, allDomains, existing });
       const vecLeaves = Boolean(out && (!vecOut || vecOut.dropped));
 
       let fulltext: Hit[] = [];
@@ -1588,9 +1562,6 @@ export class Neo4jReader implements GraphReader {
     return split;
   }
 
-  /** Each canonical type → the lowercased domain its Schema's label names
-   *  (the resolver's: null for a hidden type or domain, or no domain; null
-   *  for every type without a resolver). */
   /** Every live Schema's type, parent, domain and `untyped_search`. */
   private async schemaRows(tx?: ManagedTransaction): Promise<UntypedRow[]> {
     const rows = await this.rows(tx,
@@ -1600,6 +1571,9 @@ export class Neo4jReader implements GraphReader {
     return rows.map((r) => ({ type: String(r["type"]), parent: r["parent"], domain: r["domain"], untyped_search: r["untyped_search"] }));
   }
 
+  /** Each canonical type → the lowercased domain its Schema's label names
+   *  (the resolver's: null for no domain; null for every type without a
+   *  resolver). */
   private async typeDomains(types: string[]): Promise<Map<string, string | null>> {
     const out = new Map<string, string | null>();
     for (const t of types) {
@@ -1626,7 +1600,7 @@ export class Neo4jReader implements GraphReader {
 export function splitSchema(merged: Record<string, unknown>): SchemaEnvelope {
   const core: Record<string, unknown> = {};
   const attributes: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(merged)) (SCHEMA_CORE_PROPERTIES.has(k) ? core : attributes)[k] = v;
+  for (const [k, v] of Object.entries(merged)) if (k !== PACKAGE_STAMPS) (SCHEMA_CORE_PROPERTIES.has(k) ? core : attributes)[k] = v;
   return { ...core, type: String(merged["type"]), attributes, inherited_attributes: {} };
 }
 

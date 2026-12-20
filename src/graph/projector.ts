@@ -107,8 +107,8 @@ import { waited } from "../pulse.js";
 import { PLAN_FILE, holdsPlans, readPlanFile, writePlan } from "./plans.js";
 
 /** Does this backend's ontology hold nodes of `type`? Every type where
- *  Strut's own types come from code (Neo4j: jarvis's meta-graph is open, and
- *  a stand-in with no store); on a Ladybug file, what its Schema rows hold. */
+ *  Strut's own types come from code (Neo4j, and a stand-in with no store);
+ *  on a Ladybug file, what its Schema rows hold. */
 async function holds(backend: GraphBackend, type: string): Promise<boolean> {
   if (!backend.schemaSource?.holdsStrutTypes) return true;
   return (await backend.schemas.schema(type)) !== null;
@@ -264,11 +264,6 @@ export interface RunProjection {
   stepHashes?: Record<string, string>;
   /** The job the run was launched under (`run.start.job`), if any. */
   job?: string;
-  /** WHO SENT the orchestrator turn: the hive user id taken from the run's
-   *  actor (`run.start.actor`, else the summary's) — never from a prompt.
-   *  Set only for the `orchestrator` workflow's person launches; `session`
-   *  is the ref path of the turn's `StrutAgentSession`. */
-  speaker?: { userId: string; actor: string; sessionPath: string };
   /** WHO LAUNCHED it, when a person launched it themself (`personOf`): the
    *  actor, whose `Person` gets `LAUNCHED` to the run. */
   person?: string;
@@ -278,19 +273,6 @@ export interface RunProjection {
  *  (`src/orchestrator-seed.ts`, step `turn`). */
 export const ORCHESTRATOR_WORKFLOW_NAME = "orchestrator";
 export const ORCHESTRATOR_TURN_PATH = "orchestrator/turn";
-/** A hive user id is a cuid: `c` + 20–31 lowercase alphanumerics. */
-const USER_ID = /^c[a-z0-9]{20,31}$/;
-
-/** The hive user id in an actor of the form `<github_username>-<user_id>`
- *  (the part after the LAST hyphen), or the whole value when it is a bare id.
- *  Anything else — no actor, a non-person principal, an empty id, a bare
- *  handle — names nobody: undefined. */
-export function speakerUserId(actor: string | undefined): string | undefined {
-  const a = actor?.trim();
-  if (!a) return undefined;
-  const id = a.slice(a.lastIndexOf("-") + 1);
-  return USER_ID.test(id) ? id : undefined;
-}
 
 /**
  * The actor of a run a PERSON launched themself — their Jamie turn, a page's
@@ -473,18 +455,6 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
     });
   }
 
-  // The speaker of an orchestrator turn: a PERSON's launch only (a peer's
-  // run without a person credential, a schedule's fire and a verify pass
-  // are not someone speaking).
-  let speaker: RunProjection["speaker"];
-  const origin = start?.origin ?? summary?.origin;
-  const actor = start?.actor ?? summary?.actor;
-  const personLaunch = origin === undefined || origin === "app" || origin === "host" || (origin === "peer" && start?.peerPerson === true);
-  const userId = speakerUserId(actor);
-  if (workflow === ORCHESTRATOR_WORKFLOW_NAME && personLaunch && userId && actor && sessionPaths.includes(ORCHESTRATOR_TURN_PATH)) {
-    speaker = { userId, actor, sessionPath: ORCHESTRATOR_TURN_PATH };
-  }
-
   const accessed = new Map<string, AccessedNode>();
   for (const e of events) {
     if (e.type !== "step.end") continue;
@@ -492,7 +462,7 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
   }
 
   const launcher = personOf(start);
-  return { run, sessions, toolCalls, accessed: [...accessed.values()], workflowHash: executedWorkflowHash(events), stepHashes: start?.stepHashes, job, speaker, ...(launcher ? { person: launcher } : {}) };
+  return { run, sessions, toolCalls, accessed: [...accessed.values()], workflowHash: executedWorkflowHash(events), stepHashes: start?.stepHashes, job, ...(launcher ? { person: launcher } : {}) };
 }
 
 /** The job's node (plans/job-index.md §6), from the index's view: the
@@ -1126,14 +1096,6 @@ export async function projectRun(
       console.warn(`[projector] run ${workflow}/${runId}: proposals not written: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
-  // WHO SENT the turn — optional, and never allowed to fail the projection.
-  if (p.speaker && sessionRef.has(p.speaker.sessionPath)) {
-    try {
-      report.edges += await writeSpeakerEdges(backend, p.speaker.userId, sessionRef.get(p.speaker.sessionPath)!);
-    } catch {
-      // The graph has no member type / no SENT edge schema yet: nothing written.
-    }
-  }
   // PEOPLE: who launched it (`personOf`) -LAUNCHED-> the run and -SENT-> a
   // Jamie turn's session; who started its job -STARTED-> the job. Each
   // optional, and never allowed to fail the projection.
@@ -1162,8 +1124,8 @@ const personWrites = new WeakMap<GraphBackend, Map<string, Promise<string | null
 
 /**
  * The ref_id of the `Person` whose `actor` this is, made when there is none,
- * or null where strut keeps no actor on a Person (a swarm's `Person` is
- * jarvis's: keyed by its name, with no `actor`). A new Person is named as
+ * or null where strut keeps no actor on a Person (a `Person` a box declared
+ * keyed by its name, with no `actor`). A new Person is named as
  * this strut names them (`people`), else by the actor; a name that is still
  * the bare actor takes their name once one is known, and a name the graph
  * gave them since (memory learned it) stays. One at a time per actor, so
@@ -1322,34 +1284,6 @@ export async function backfillPeople(
   if (opts.stopped?.()) return { ...report, status: "stopped" };
   await stamp();
   return report;
-}
-
-/**
- * `SENT`: the speaker's EXISTING `HiveWorkspaceMember` (matched on `user_id`;
- * one per workspace they belong to, each its own node) → the turn's
- * `StrutAgentSession`. Nothing is ever created: no member, no edge. The edge
- * writer keeps one edge per (source, type, target), so projecting a run again
- * adds none.
- *
- * ONTOLOGY LIMIT: `SENT` is jarvis's (Person→Message/Email). Strut declares
- * and seeds `HiveWorkspaceMember/Person -SENT-> StrutAgentSession`
- * (`STRUT_EDGES`) wherever the source type exists; against a jarvis graph
- * whose ontology lacks that edge schema (and that strut did not seed) the
- * write is refused and swallowed — the schema then has to come from
- * jarvis-backend or a graph proposal. A `Person`'s own `SENT` is written
- * with the run's people (`personNode`), matched on its `actor`.
- */
-async function writeSpeakerEdges(backend: GraphBackend, userId: string, sessionRef: string): Promise<number> {
-  if (!(await holds(backend, "HiveWorkspaceMember"))) return 0;
-  const { namespace: ns, dialect: d } = backend;
-  const rows = await backend.query(
-    `MATCH ${d.node("m", "HiveWorkspaceMember", { namespace: "$ns", user_id: "$uid" })} WHERE ${d.live("m")} RETURN DISTINCT m.ref_id AS ref_id`,
-    { ns, uid: userId },
-  );
-  const refs = [...new Set(rows.map((r) => r["ref_id"]).filter((r): r is string => typeof r === "string" && r !== ""))];
-  if (!refs.length) return 0;
-  await backend.edges.writeMany(refs.map((ref) => ({ edge: "SENT", source_ref_id: ref, target_ref_id: sessionRef })));
-  return refs.length;
 }
 
 /** One run that read a node (`runsThatRead`). */

@@ -770,9 +770,6 @@ export class LadybugSchemas implements SchemaSource {
   async ancestors(type: string, tx?: GraphTx): Promise<{ chain: string[]; rows: Array<Record<string, unknown>> }> {
     return ontology.ancestors(this.reader(tx), type);
   }
-  async hidden(): Promise<{ domains: unknown; types: unknown }> {
-    return { domains: undefined, types: undefined }; // no About node
-  }
   async findEdgeSchema(walk: EdgeSchemaWalk, source: string, edge: string, target: string, tx?: GraphTx): Promise<EdgeSchemaRow | null> {
     return ontology.findEdgeSchema(this.reader(tx), walk, source, edge, target);
   }

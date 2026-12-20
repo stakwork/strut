@@ -1568,10 +1568,24 @@ credential (`peer:person`); the shared peer key and a request with no actor
 are `403`, plain HTTP `426`. A launch's `callback` / `jobCallback` `{ room:
 true }` (§3) delivers that run's `run.end` and its jobs' `job.update`s and
 `run.end`s to every socket in the room, one JSON text message each; with
-none open the newest 1 000 wait in memory for the next join. A host that owns
+none open the newest 1 000 wait in memory for the next join. Inbox deliveries
+(below) also push `{ event: "inbox.message", message }` to every socket in
+the recipient's room. A host that owns
 the Node server routes its upgrades to `strut.upgrade(req, socket, head, {
 basePath })`. `strut/run-workflow { room: true }` asks a peer for this on its
 launch.
+
+**Inbox** — durable per-actor message store (`<dataDir>/inbox.db`, `src/inbox.ts`)
+with a persistent monotonic sequence cursor across restarts, `dedupeKey` upsert,
+and `deliver` core step. Scoped to the request's actor like `GET /rooms` (`full`
+with an actor or `peer:person`; plain `peer` key or missing actor answers `403`).
+
+| Method | Path | Response |
+| ------ | ---- | -------- |
+| GET    | `/inbox?limit=&before=&kind=` | `{ messages: [InboxEnvelope], cursor, more? }` — newest first (`seq DESC`). `limit` default 50, max 200; `before` paginates `seq < before`; `kind` filters by message kind. `cursor` is the current latest sequence number as a string, ready for `/inbox/changes` |
+| GET    | `/inbox/changes?cursor=&wait=&limit=&kind=` | `{ cursor, reset?, more?, messages: [InboxEnvelope] }` — oldest first (`seq ASC`) strictly after `cursor` (`since` also accepted; `"0"` or omitted reads from the start; `"now"` starts at current head). `cursor` persists across restarts; `reset: true` (read from the start) when the cursor is invalid, ahead of the store, or before a message dropped from the person's inbox. `wait` long-polls up to 55 000 ms; `limit` max 200 (`more: true`, read again from returned `cursor`) |
+
+Each `InboxEnvelope` carries `{ id, dedupeKey?, origin?, seq, kind, severity, title, summary?, pointer?, sender?, createdAt, updatedAt }`. Delivering with the same `dedupeKey` for the same actor updates the message in place (preserving `id` and `createdAt`) and advances `seq` so `/inbox/changes` and `GET /rooms` emit the update. A person keeps their newest 1 000 messages. Only what the `deliver` step sends lands here: proposals are on `GET /proposals/changes`, jobs on `GET /jobs/:id/updates`.
 
 **The token** is whatever the peer accepts as a bearer. Give it the peer's
 `STRUT_PEER_KEY` (Auth), not its deployment key: that is everything a call
@@ -4140,7 +4154,7 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. `graphTypes`: the types its release declares (`graph/*.yaml`), absent for a release from before they were recorded. Each with `git: true` and `pay: true` when its `strut.yaml` requires them ("Git credentials by host", "A package records pay" below), and `missing: { secrets, binaries?, runtimes?, images?, types? }`: `types` the task types its apps declare that are not turned on here ("An app's task types" below), present when they declare any. Each says its `home` (`PackageHome`): where its newest version is kept and where a change to it goes — `{ here: true }` (this box's own catalog: Commit… releases it here), `{ repository }` (opened here, or followed from a branch; `host/owner/name`), `{ peer }` (a team's, followed from that peer's `main`) or `{ publisher, url? }` (installed by a person, or followed from a catalog at an address). A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }`, and it and one kept here `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
+| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. `graphTypes`: the types its release declares (`graph/*.yaml`), absent for a release from before they were recorded. A package of graph types alone is listed too, with `items: []`, its release read off the stamps an install puts on its types; `DELETE /packages/:publisher/:name` lists each of its types under `kept` (a type is never removed). Each with `git: true` and `pay: true` when its `strut.yaml` requires them ("Git credentials by host", "A package records pay" below), and `missing: { secrets, binaries?, runtimes?, images?, types? }`: `types` the task types its apps declare that are not turned on here ("An app's task types" below), present when they declare any. Each says its `home` (`PackageHome`): where its newest version is kept and where a change to it goes — `{ here: true }` (this box's own catalog: Commit… releases it here), `{ repository }` (opened here, or followed from a branch; `host/owner/name`), `{ peer }` (a team's, followed from that peer's `main`) or `{ publisher, url? }` (installed by a person, or followed from a catalog at an address). A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }`, and it and one kept here `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
 | POST   | `/packages/build` | `BuildRequest` → 201 `{ package, version, digest, files, requires, warnings, leftToInstaller, suggested }` (`src/packages/build.ts`): a package built from this workspace into the cache. With `dryRun: true`, 200 and the same answer with nothing kept: the package page's preview of what comes along. Both pack the package as the archive route would and read it back as a fetching strut does: one past what a strut fetches (10,000 files, 256 MB unpacked, 64 MB as `.tar.gz`) is 400 `package_unarchivable: …`, and nothing is kept. A person's act like install: full scope, one at a time with install and uninstall |
 | POST   | `/packages/export` | A `BuildRequest` (`version` optional, default `export-<date>`). Runs the build DETACHED (a big app's build outlasts one request): 202 `{ export: { id: "exp_…", status: "running", package, version } }`. Poll `GET /packages/export/:id` → `{ export: { id, status: running\|done\|failed, package, version, digest?, warnings?, error? } }` (404 once forgotten: the last 20 are kept, in memory); the file is `GET /packages/:publisher/:name/archive?digest=<digest>&format=zip`. No release, channel or publisher key. 400 for a malformed request; a build's refusal is the record's `error`. Full scope, one at a time with the other package writes |
 | POST   | `/packages/import` | Body: an exported `.zip` (`application/zip`). 200 a PREVIEW `{ package, version, digest, description, items: [{ kind, name }], requires }`, nothing installed; with `?install=true`, 202 `{ install }` — the ordinary install of the same file (`file:` of the cached package) in the background, followed at `GET /packages/installs/:id`. 400 `bad_package: …` for a file that is no zip, a path out of the directory, or no package in it; the install's own refusals as `POST /packages/install`. Full scope |
@@ -4341,11 +4355,11 @@ What goes in:
   come along up to a type every strut has (`Thing`, strut's own, the
   seed's Claim / Check / Evidence / Concept) or one a required package
   carries. Its `key_spec` is the attributes after the key's type prefix,
-  whoever declared the key: a type with none of its own (jarvis's
-  `Content`, `Legal`, which inherit Thing's `thing-name`) is keyed by
+  whoever declared the key: a type with none of its own (an older graph's
+  `Legal`, which inherits Thing's `thing-name`) is keyed by
   `name`, the default, and writes no `key_spec`. The edges are the ontology's rules among the carried types and
-  every edge the graph HOLDS between two of them — so an edge a Jarvis
-  graph let through on its allowlist, with no rule, travels as a rule.
+  every edge the graph HOLDS between two of them — so an edge an older
+  graph holds with no rule (jarvis's old allowlist) travels as a rule.
   Rules carry no `temporal`, `cardinality` or aliases yet. An edge the
   graph holds between a carried type and one the package does not carry
   is a warning. A type no package carries (strut's own, the seed's) or
@@ -4982,6 +4996,7 @@ has `aheadCount` 0.
   // "calls": { "kind": "Call Canvas", "app": "stadeum/canvas/canvas" },  // its strut.yaml's calls, the app by its full name: what a group call records onto (absent when it has none, and once only forks of the package are left)
   // "commit": "8f2c…",               // a git+ ref: the commit its newest installed version was read at
   "door": "install",                  // or "distro": the distro wrote it (absent for a package of Concepts alone)
+  // "graphTypes": ["XPost"],         // its release's graph/*.yaml types; a package of types alone has these and "items": []
   "items": [
     { "kind": "workflow", "name": "acme/linear/sync", "installed": "v1", "active": "v2", "modified": true },
     { "kind": "step", "name": "acme/linear/_shared", "helper": true, "installed": "v1", "active": "v1", "modified": false },

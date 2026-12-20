@@ -279,6 +279,26 @@ describe("strut/knowledge: the ontology and a node's links", () => {
     assert.equal(linkLabel("PARENT_OF", "forward"), "Children");
     assert.equal(linkLabel("PARENT_OF", "reverse"), "Parents");
     assert.equal(linkLabel("WORKS_AT", "forward"), "Works at");
+    assert.equal(linkLabel("MISHEARING_OF", "forward"), "Mishearing of");
+    assert.equal(linkLabel("MISHEARING_OF", "reverse"), "Mishearings");
+
+    // Dictation mishearings appear under Mishearings / Mishearing of while other system types stay filtered out.
+    assert.equal(isSystemType("Lingo"), false);
+    assert.equal(isSystemType("Mishearing"), true);
+    const lingoGroups = groupLinks([
+      n("m1", "Mishearing", "MISHEARING_OF", "reverse"),
+      n("m2", "Mishearing", "MISHEARING_OF", "reverse"),
+      n("c1", "Claim", "ABOUT", "reverse"),
+    ]);
+    assert.deepEqual(lingoGroups.map((g) => [g.label, g.nodes.map((m) => m.ref_id)]), [
+      ["Mishearings", ["m1", "m2"]],
+    ]);
+    const mishearingGroups = groupLinks([
+      n("l1", "Lingo", "MISHEARING_OF", "forward"),
+    ]);
+    assert.deepEqual(mishearingGroups.map((g) => [g.label, g.nodes.map((m) => m.ref_id)]), [
+      ["Mishearing of", ["l1"]],
+    ]);
   });
 
   it("a node's text: description (or summary) and docs (or body), blank as none", () => {
@@ -1345,6 +1365,54 @@ describe("strut/knowledge — its page reads the tree on a graph", { skip: ladyb
 
     const writeQuery = await admin("knowledge/query", { cypher: "CREATE (n:Concept {name: 'Evil'}) RETURN n" });
     assert.match(writeQuery.error!, /read-only Cypher/i, "write clause blocked");
+  });
+
+  it("links Lingo terms and their dictation Mishearing records in both directions while keeping Mishearing out of search", async () => {
+    const call = page();
+    const hemburg = (await b.nodes.write({ type: "Lingo", data: { name: "Hemburg", alt_names: ["Hemburgers"] } })).ref_id;
+    const hamburg = (await b.nodes.write({ type: "Mishearing", data: { entity_ref_id: hemburg, value: "Hamburg", form: "Hemburg" } })).ref_id;
+
+    // From the Lingo term: Mishearing appears as a reverse MISHEARING_OF neighbor and groups under "Mishearings".
+    const termNeighbors = await call("graph/graph-neighbors", { ref_id: hemburg });
+    assert.equal(termNeighbors.error, undefined, termNeighbors.error);
+    assert.deepEqual(
+      termNeighbors.result.map((n: any) => ({ ref_id: n.ref_id, node_type: n.node_type, name: n.name, edge_type: n.edge_type, direction: n.direction })),
+      [{ ref_id: hamburg, node_type: "Mishearing", name: "Hamburg", edge_type: "MISHEARING_OF", direction: "reverse" }],
+    );
+    assert.deepEqual(
+      groupLinks(termNeighbors.result).map((g) => [g.label, g.nodes.map((n) => n.name)]),
+      [["Mishearings", ["Hamburg"]]],
+    );
+
+    // Resolving both nodes via graph-get-batched returns the Lingo's incoming mishearing count and the Mishearing's details.
+    const batched = await call("graph/graph-get-batched", { ref_ids: [hemburg, hamburg] });
+    assert.equal(batched.error, undefined, batched.error);
+    const byId = new Map<string, any>(batched.result.nodes.map((n: any) => [n.ref_id, n]));
+    assert.equal(byId.get(hemburg)?.edges?.["<-MISHEARING_OF"], 1);
+    assert.equal(byId.get(hamburg)?.node_type, "Mishearing");
+    assert.equal(byId.get(hamburg)?.name, "Hamburg");
+    assert.equal(byId.get(hamburg)?.properties?.value, "Hamburg");
+    assert.equal(byId.get(hamburg)?.properties?.form, "Hemburg");
+    assert.equal(byId.get(hamburg)?.edges?.["MISHEARING_OF"], 1);
+
+    // From the Mishearing node: the Lingo term appears as a forward MISHEARING_OF neighbor and groups under "Mishearing of".
+    const mishearingNeighbors = await call("graph/graph-neighbors", { ref_id: hamburg });
+    assert.equal(mishearingNeighbors.error, undefined, mishearingNeighbors.error);
+    assert.deepEqual(
+      mishearingNeighbors.result.map((n: any) => ({ ref_id: n.ref_id, node_type: n.node_type, name: n.name, edge_type: n.edge_type, direction: n.direction })),
+      [{ ref_id: hemburg, node_type: "Lingo", name: "Hemburg", edge_type: "MISHEARING_OF", direction: "forward" }],
+    );
+    assert.deepEqual(
+      groupLinks(mishearingNeighbors.result).map((g) => [g.label, g.nodes.map((n) => n.name)]),
+      [["Mishearing of", ["Hemburg"]]],
+    );
+
+    // Mishearing stays hidden from general graph search and find.
+    const search = await call("graph/graph-search", { q: "Hamburg" });
+    assert.equal(search.error, undefined, search.error);
+    assert.ok(!search.result.some((n: any) => n.node_type === "Mishearing"));
+    const findMishearing = await call("graph/find", { node_type: "Mishearing" });
+    assert.match(findMishearing.error ?? JSON.stringify(findMishearing.result), /unknown node type/i);
   });
 
   it("reads a Concept's history and the tree between two moments through history/read (plans/concept-history.md §8 item 4)", async () => {
