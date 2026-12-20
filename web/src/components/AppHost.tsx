@@ -671,6 +671,7 @@ export function AppHost(props: {
           ask={camera.ask}
           {...(camera.actions ? { actions: camera.actions } : {})}
           {...(camera.scan ? { scan: camera.scan } : {})}
+          {...(camera.autoShutter ? { autoShutter: camera.autoShutter } : {})}
           onDone={camera.done}
           {...(camera.title ? { title: camera.title } : {})}
         />
