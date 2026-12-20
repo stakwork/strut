@@ -268,6 +268,7 @@ export const SCHEMA_COLUMNS: Readonly<Record<string, ColumnType>> = {
   identifiers: "STRING[]",
   naming: "STRING",
   managed_by: "STRING",
+  package_stamps: "STRING[]",
 };
 
 const baseOf = (t: string) => t.replace(/^\?/, "") as AttrBase | "complex";

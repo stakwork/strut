@@ -49,9 +49,10 @@ import { checkAgainstGraph, registerTypes, reservedAppType } from "../apps/graph
 import type { GraphBackend } from "../graph/backend.js";
 import type { NodeSchemaInput } from "../graph/schema-crud.js";
 import { SEED_TYPES } from "../graph/seed-types.js";
-import { THING_TYPE, isStrutType, typeValue } from "../graph/strut-schemas.js";
+import { PACKAGE_STAMPS, THING_TYPE, isStrutType, typeValue } from "../graph/strut-schemas.js";
 import { titleFields } from "../graph/title.js";
 import { dumpYaml, loadYaml } from "../yaml.js";
+import type { VersionSource } from "../workspace.js";
 import { GRAPH_TYPE_NAME, type PackageItem } from "./format.js";
 
 const EDGE_NAME = /^[A-Z][A-Z0-9_]*$/;
@@ -640,4 +641,71 @@ export async function registerPackageTypes(graph: GraphBackend, checked: Checked
     status.set(t.type, one.created ? "installed" : one.added.length || checked.loosen?.has(t.type) ? "updated" : "present");
   });
   return status;
+}
+
+/* Where an install records the packages that declare a type: a list on the
+ * type's Schema (`PACKAGE_STAMPS`), one stamp per package, each the JSON of
+ * a `TypeStamp`. The installed list reads them, so a package of graph types
+ * alone is listed as installed (installed.ts), as its items' version
+ * records list any other. The ontology a reader lists leaves them out. */
+
+/** What a stamp says of the release that declares the type: what an item's
+ *  version record says of it (`upstream` and its door). */
+export interface TypeStamp {
+  package: string;
+  version: string;
+  digest: string;
+  source: { ref: string; url?: string };
+  commit?: string;
+  door: Extract<VersionSource, "install" | "distro" | "repo">;
+  /** When the release went in. */
+  at: string;
+}
+
+const readStamp = (raw: unknown): TypeStamp | undefined => {
+  try {
+    const v = JSON.parse(String(raw)) as Partial<TypeStamp>;
+    return typeof v.package === "string" && typeof v.version === "string" && typeof v.digest === "string" && typeof v.at === "string" && typeof v.source?.ref === "string" && typeof v.door === "string"
+      ? (v as TypeStamp)
+      : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Every live type that carries a stamp, with its stamps. */
+export async function packageTypeStamps(graph: GraphBackend | undefined): Promise<Array<{ type: string; stamps: TypeStamp[] }>> {
+  if (!graph) return [];
+  const rows = await graph.query(
+    `MATCH ${graph.dialect.node("s", "Schema")} WHERE s.${PACKAGE_STAMPS} IS NOT NULL AND s.deleted_at IS NULL RETURN s.type AS type, s.${PACKAGE_STAMPS} AS stamps`,
+  );
+  const out: Array<{ type: string; stamps: TypeStamp[] }> = [];
+  for (const r of rows) {
+    const stamps = (Array.isArray(r["stamps"]) ? r["stamps"] : []).map(readStamp).filter((x): x is TypeStamp => !!x);
+    if (stamps.length) out.push({ type: String(r["type"]), stamps });
+  }
+  return out.sort((a, b) => a.type.localeCompare(b.type));
+}
+
+/** INSTALL: stamp each release's types with it, after `registerPackageTypes`.
+ *  A type its package's earlier release declared and this one does not
+ *  loses that package's stamp (the type stays: types are never removed).
+ *  No `stamp` takes every stamp of the package away (an uninstall), as does
+ *  a release that declares no types. */
+export async function stampPackageTypes(graph: GraphBackend, releases: ReadonlyArray<{ package: string; stamp?: TypeStamp; types: readonly string[] }>): Promise<void> {
+  if (!releases.length) return;
+  const text = (s: TypeStamp) => JSON.stringify(s);
+  const held = new Map((await packageTypeStamps(graph)).map((t) => [t.type, t.stamps]));
+  const next = new Map<string, TypeStamp[]>();
+  const current = (type: string) => next.get(type) ?? held.get(type) ?? [];
+  for (const r of releases) {
+    const wanted = new Set(r.stamp ? r.types : []);
+    for (const [type] of held) if (!wanted.has(type) && current(type).some((s) => s.package === r.package)) next.set(type, current(type).filter((s) => s.package !== r.package));
+    for (const type of wanted) next.set(type, [...current(type).filter((s) => s.package !== r.package), r.stamp!].sort((a, b) => a.package.localeCompare(b.package)));
+  }
+  const changed = [...next].filter(([type, stamps]) => JSON.stringify(stamps.map(text)) !== JSON.stringify((held.get(type) ?? []).map(text)));
+  if (!changed.length) return;
+  await graph.tx(async (tx) => {
+    for (const [type, stamps] of changed) await graph.schemaSource.extendSchema(type, { [PACKAGE_STAMPS]: stamps.map(text) }, tx);
+  });
 }
