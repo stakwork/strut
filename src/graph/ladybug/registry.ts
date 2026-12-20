@@ -129,7 +129,7 @@ export const LADYBUG_EDGES: readonly LadybugEdgeDef[] = [
   // Who sent an inbox message: the registry's wildcard lets it point at any
   // node the file holds (Person, StrutWorkflow, StrutApp, StrutRun); this row
   // gives the file its rel table.
-  { edge: "FROM", source: "StrutMessage", target: PERSON_TYPE },
+  { edge: "SENT_BY", source: "StrutMessage", target: PERSON_TYPE },
 ];
 
 /** The rel tables, sorted. */

@@ -869,7 +869,7 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   { edge: "ACCESSED", source: "StrutRun", target: "Thing", note: "any node", ladybugOnly: true },
   // Inbox messages (StrutMessage): recipient person, sender node, and subjects.
   { edge: "FOR", source: "StrutMessage", target: "Person", note: "recipient person" },
-  { edge: "FROM", source: "StrutMessage", target: "Thing", note: "any node" },
+  { edge: "SENT_BY", source: "StrutMessage", target: "Thing", note: "any node" },
   { edge: "ABOUT", source: "StrutMessage", target: "Thing", note: "any node" },
 ];
 
@@ -895,7 +895,7 @@ export const OWN_CREATED_AT: Readonly<Record<string, "published_at" | "started_a
 export const OWN_CREATED_BY: ReadonlySet<string> = new Set(["StrutChat", "StrutJob", "Lingo", "Mishearing", "Concept"]);
 
 /** Edge types whose declared target is a wildcard (any node label). */
-export const WILDCARD_TARGET_EDGES = new Set(["ACCESSED", "DERIVED_FROM", "ABOUT", "FROM"]);
+export const WILDCARD_TARGET_EDGES = new Set(["ACCESSED", "DERIVED_FROM", "ABOUT", "SENT_BY"]);
 
 // ── Lookups ─────────────────────────────────────────────────────────────────
 

@@ -82,7 +82,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     assert.ok(ladybugEdge("ACCESSED", "StrutRun", "Concept"), "what a run read, from the run itself");
     assert.equal(ladybugEdge("PUBLISHED_BY", "StrutStepVersion", "Person"), null, "a row nothing wrote, gone");
     assert.equal(ladybugEdge("RELATED_TO", "Concept", "Concept"), null, "no jarvis allowlist");
-    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "AFTER", "AUTHORED_BY", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "FIRST_STEP", "FOR", "FROM", "HAS_ACCOUNT", "HAS_ARTIFACT", "HAS_CHILD_STEP", "HAS_SOURCE", "HAS_STEP", "IN_JOB", "IN_RUN", "LAUNCHED", "NEXT", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "RELATED_TO", "STARTED", "STEP_TYPE", "SUPERSEDES", "TESTS", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
+    assert.deepEqual(LADYBUG_EDGE_TYPES, ["ABOUT", "ACCESSED", "ACTIVE_VERSION", "AFTER", "AUTHORED_BY", "CHILD_OF", "DELIVERED", "DEPENDS_ON", "DERIVED_FROM", "EVIDENCED_BY", "EXECUTED", "FIRST_STEP", "FOR", "HAS_ACCOUNT", "HAS_ARTIFACT", "HAS_CHILD_STEP", "HAS_SOURCE", "HAS_STEP", "IN_JOB", "IN_RUN", "LAUNCHED", "NEXT", "PARENT_OF", "PRODUCED_BY", "PROMOTED_FROM", "RELATED_TO", "SENT_BY", "STARTED", "STEP_TYPE", "SUPERSEDES", "TESTS", "USES_STEP", "USES_WORKFLOW", "VERSION_OF"]);
     assert.ok(ladybugEdge("FIRST_STEP", "StrutWorkflowVersion", "StrutWorkflowStep"));
     assert.ok(ladybugEdge("NEXT", "StrutWorkflowStep", "StrutWorkflowStep"));
     assert.ok(ladybugEdge("STEP_TYPE", "StrutWorkflowStep", "StrutStep"));
@@ -148,7 +148,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:309ec5d573617caa");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:4383d66a665e5374");
   });
 
   it("seeds Content, its kinds of media, Account, and Topic with descriptions and edges", () => {

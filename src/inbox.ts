@@ -609,7 +609,7 @@ function createGraphInbox(backend: GraphBackend, opts: InboxOptions = {}): Inbox
         senderRef = typeof rows[0]?.["ref_id"] === "string" ? (rows[0]["ref_id"] as string) : null;
       }
       if (senderRef) {
-        await backend.edges.write({ edge: "FROM", source_ref_id: msgRefId, target_ref_id: senderRef });
+        await backend.edges.write({ edge: "SENT_BY", source_ref_id: msgRefId, target_ref_id: senderRef });
       }
     } catch {
       // Best-effort.

@@ -274,7 +274,7 @@ for (const tb of testBackends()) {
         assert.equal(forRows[0]!["actor"], "alice");
 
         const fromRows = await b.query(
-          `MATCH ${d.node("m", "StrutMessage", { namespace: "$ns", ref_id: "$id" })}-[:\`FROM\`]->${d.node("p", "Person")}
+          `MATCH ${d.node("m", "StrutMessage", { namespace: "$ns", ref_id: "$id" })}-[:SENT_BY]->${d.node("p", "Person")}
            RETURN p.actor AS actor`,
           { ns: b.namespace, id: r1.message.id },
         );
