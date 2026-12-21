@@ -13,8 +13,8 @@ const cfg = testGraphConfig();
 describe("strut-schemas (pure)", () => {
   it("library is well-formed", () => {
     assertLibraryWellFormed();
-    assert.equal(STRUT_SCHEMAS.length, 15);
-    assert.equal(STRUT_EDGES.length, 30, "30 since PUBLISHED_BY, which nothing wrote, went");
+    assert.equal(STRUT_SCHEMAS.length, 16);
+    assert.equal(STRUT_EDGES.length, 33, "33 including StrutMessage FOR/FROM/ABOUT");
     assert.deepEqual(STRUT_EDGES.filter((e) => e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ["StrutRun-[ACCESSED]->Thing"]);
     const wfStep = STRUT_SCHEMAS.find((s) => s.type === "StrutWorkflowStep")!;
     assert.equal(wfStep.key_spec, "strutworkflowstep-workflow_name-content_hash-step_path");

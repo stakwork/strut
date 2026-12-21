@@ -199,7 +199,8 @@ index. A change in this area updates this file, not AGENTS.md.
   the newest 1 000 in memory. `strut/run-workflow { room: true }` asks a
   peer for one (`specs/CALLBACKS.md` §8).
   **Inbox** (`src/inbox.ts`): what a workflow tells a person (the `deliver`
-  core step), kept in `<dataDir>/inbox.db` because it lives nowhere else.
+  core step), stored natively as `StrutMessage` nodes in the workspace graph
+  (Neo4j or LadybugDB; in-memory fallback when no graph is configured).
   Each message also goes to the person's room as `inbox.message`; a client
   that was away catches up on `GET /inbox/changes` from its cursor, which
   survives a restart. Only for messages that are their own record: a
@@ -348,7 +349,7 @@ ROOMS (plans/chained-orchestrators.md §3): the callback contract over a socket 
 
 ### `src/inbox.ts`
 
-INBOX: a durable per-person message store (`node:sqlite`, `<dataDir>/inbox.db`, opened on the first write; `INBOX_IN_MEMORY` where the run store is in memory) behind the `deliver` core step and `ctx.services.inbox`. A message is `{ title, summary?, kind, severity, pointer?, dedupeKey?, origin?, sender? }`; one sequence number across all people (`inbox_meta.seq`) orders every write, and a `dedupeKey` write updates that person's message in place (same `id` and `createdAt`, a new `seq`). `list` reads newest first; `changes` reads after a cursor, oldest first, and long-polls on a `LiveFeed` (src/live-feed.ts) used only as the doorbell: the table is the record, so a woken read reads it again. A person keeps their newest `INBOX_KEEP` (1 000); `dropped:<actor>` in `inbox_meta` is the newest seq dropped, and a cursor before it reads from the start with `reset: true`. Opening a store drops, once (`proposal-copies-dropped` in `inbox_meta`), the proposal copies strut#1435 wrote (kind `proposal`, key `proposal:<id>`, no sender). createStrut pushes each write to the person's room (`inbox.message`) and serves `GET /inbox` and `GET /inbox/changes` to a `full` or `peer:person` request with an actor
+INBOX: a durable per-person message store backed natively by `StrutMessage` nodes in the workspace graph (`GraphBackend`, both Neo4j and LadybugDB via `Dialect` + `NodeWriter`/`EdgeWriter`, with an in-memory fallback when no graph is configured) behind the `deliver` core step, `message/{list,get,update}` lib steps, and `ctx.services.inbox`. `StrutMessage` carries `embed: false`, `untyped_search: false`, and `exact_key: true` (`strutmessage-recipient-message_key`), stays out of untyped search and global `/graph/changes` (`isQuietType`), and links `FOR` (recipient `Person`), `SENT_BY` (sender), and `ABOUT` (referenced nodes). One monotonic sequence number (`seq`) orders every write, and a `dedupeKey` write updates that person's message in place (same `id` and `createdAt`, a new `seq`). `list`/`listRecords` read newest first; `changes` reads after a cursor, oldest first, and long-polls on a `LiveFeed` (src/live-feed.ts) used only as the doorbell. A person keeps their newest `INBOX_KEEP` (1 000) live messages; older ones are soft-deleted and their max `seq` is the dropped watermark, so a cursor before it reads from the start with `reset: true`. createStrut pushes each delivery to the person's room (`inbox.message`) and serves `GET /inbox`, `GET /inbox/changes`, `GET /inbox/:id`, and `PATCH /inbox/:id` to a `full` or `peer:person` request with an actor
 
 ### `src/drain.ts`
 

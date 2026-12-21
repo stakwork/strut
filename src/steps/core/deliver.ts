@@ -7,6 +7,8 @@ import {
   INBOX_SEVERITIES,
   INBOX_SUMMARY_MAX,
   INBOX_TITLE_MAX,
+  MESSAGE_STATUSES,
+  MESSAGE_URGENCIES,
   type InboxPointer,
 } from "../../inbox.js";
 
@@ -52,6 +54,25 @@ export default defineStep({
       .max(512)
       .optional()
       .describe("Origin server URL; defaults to this server's STRUT_PUBLIC_URL when set."),
+    originId: z
+      .string()
+      .trim()
+      .min(1)
+      .max(256)
+      .optional()
+      .describe("Optional remote message id when ingesting a message from another server."),
+    urgency: z
+      .enum(MESSAGE_URGENCIES)
+      .optional()
+      .describe("Optional graph urgency override: fyi | action | urgent."),
+    status: z
+      .enum(MESSAGE_STATUSES)
+      .optional()
+      .describe("Optional initial status (default open): scheduled | open | snoozed | done | archived."),
+    priorityScore: z.number().finite().optional().describe("Optional triage priority score."),
+    tags: z.array(z.string()).optional().describe("Optional classification tags."),
+    meta: z.record(z.string(), z.unknown()).optional().describe("Optional extensible metadata object."),
+    aboutRefIds: z.array(z.string()).optional().describe("Optional graph node ref_ids to link via ABOUT edges."),
   }),
   output: z.object({
     id: z.string(),
@@ -74,9 +95,16 @@ export default defineStep({
       ...(cfg.summary !== undefined ? { summary: cfg.summary } : {}),
       kind: cfg.kind,
       severity: cfg.severity,
+      ...(cfg.urgency !== undefined ? { urgency: cfg.urgency } : {}),
+      ...(cfg.status !== undefined ? { status: cfg.status } : {}),
       ...(cfg.dedupeKey !== undefined ? { dedupeKey: cfg.dedupeKey } : {}),
       ...(cfg.pointer !== undefined ? { pointer: cfg.pointer as InboxPointer } : {}),
       ...(cfg.origin !== undefined ? { origin: cfg.origin } : {}),
+      ...(cfg.originId !== undefined ? { originId: cfg.originId } : {}),
+      ...(cfg.priorityScore !== undefined ? { priorityScore: cfg.priorityScore } : {}),
+      ...(cfg.tags !== undefined ? { tags: cfg.tags } : {}),
+      ...(cfg.meta !== undefined ? { meta: cfg.meta } : {}),
+      ...(cfg.aboutRefIds !== undefined ? { aboutRefIds: cfg.aboutRefIds } : {}),
       ...(ctx?.actor ? { sender: ctx.actor } : {}),
     });
     return { id: message.id, seq: message.seq, created, message };

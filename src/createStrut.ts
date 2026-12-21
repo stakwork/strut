@@ -226,7 +226,20 @@ import { readLexicon } from "./steps/lib/dictation/_shared.js";
 import { createAudioUpgradeHandler } from "./audio/ws.js";
 import { driveLookStream, LOOK_STREAM_PATH, type LookTarget } from "./browser/look-stream.js";
 import { roomsFor } from "./rooms.js";
-import { createInbox, envelopeOf, INBOX_DEFAULT_LIMIT, INBOX_IN_MEMORY, INBOX_READ_MAX, inboxPath, type Inbox } from "./inbox.js";
+import {
+  createInbox,
+  envelopeOf,
+  INBOX_DEFAULT_LIMIT,
+  INBOX_READ_MAX,
+  INBOX_SEVERITIES,
+  MESSAGE_STATUSES,
+  MESSAGE_URGENCIES,
+  type Inbox,
+  type InboxSeverity,
+  type InboxUpdateInput,
+  type MessageStatus,
+  type MessageUrgency,
+} from "./inbox.js";
 import { createChannels, type ChannelApp, type ChannelConnection, type Channels, type ChannelTransport } from "./channels.js";
 import { pipeChannelToPeer } from "./channels-peer.js";
 import { WebSocketServer, type WebSocket as WsSocket } from "ws";
@@ -1749,11 +1762,12 @@ export async function createStrut<TServices = unknown>(
         if (self) await postCallback(self.hook, { event: "places" }, { tag: `[places] ${host} nudge` });
       })().catch((err) => console.error(`[places] ${host} was not nudged:`, err)),
   });
-  // INBOX (src/inbox.ts): durable per-actor message store with persistent
-  // sequence cursor and GET /rooms push. Opened lazily on first write; memory
-  // where the run store is.
-  const inbox = createInbox(store instanceof MemoryRunStore ? INBOX_IN_MEMORY : inboxPath(dataDir), {
+  // INBOX (src/inbox.ts): durable per-actor message store backed by
+  // `StrutMessage` nodes in the workspace graph (Neo4j or LadybugDB), with an
+  // in-memory fallback when no graph is configured (`STRUT_WORKSPACE_BACKEND=fs`).
+  const inbox = createInbox(graph, {
     origin: () => bootEnv()["STRUT_PUBLIC_URL"],
+    people,
     onDeliver: (msg) => {
       roomsFor(dataDir).deliver(msg.actor, { event: "inbox.message", message: envelopeOf(msg) });
     },
@@ -3489,6 +3503,7 @@ export async function createStrut<TServices = unknown>(
   // app's `step_run` alone, as itself, the way a person token does.
   const UI_FILE = /^\/($|index\.html$|favicon\.ico$|assets\/)/;
   const PROPOSAL_DECIDE = /^\/proposals\/[^/]+\/decide$/;
+  const INBOX_ONE = /^\/inbox\/[^/]+$/;
   const CHANNEL_TICKET_POST = /^\/apps\/[^/]+\/channel-ticket$/;
   const CONVERSATION_POSTS = new Set(["/conversations/update", "/conversations/fork"]);
   const PEER_POST = /^\/workflows\/[^/]+\/(?:[^/]+\/run|run|runs\/[^/]+\/(?:cancel|pause|resume))$/;
@@ -3697,7 +3712,8 @@ export async function createStrut<TServices = unknown>(
       const post = c.req.method === "POST";
       const personPost = scope === "peer:person" && (path === "/mcp" || path === "/packages/releases" || VOICE_POSTS.has(path) || (homeRole === "box" && HOME_POSTS.has(path)) || PROPOSAL_DECIDE.test(path) || CONVERSATION_POSTS.has(path) || path === "/people/places" || CHANNEL_TICKET_POST.test(path) || path === "/tests");
       const personDelete = scope === "peer:person" && c.req.method === "DELETE" && (PERSON_PLACE.test(path) || TEST_ONE.test(path));
-      if (isPeerScope(scope) && !personDelete && !(post && (PEER_POST.test(path) || path === "/packages/subscriptions/sync" || personPost))) {
+      const personPatch = scope === "peer:person" && c.req.method === "PATCH" && INBOX_ONE.test(path);
+      if (isPeerScope(scope) && !personDelete && !personPatch && !(post && (PEER_POST.test(path) || path === "/packages/subscriptions/sync" || personPost))) {
         return c.json({ error: "forbidden: a peer may read, launch a run, control a run a peer launched, and ask this strut server to sync its subscriptions; a person's token may also call an app's step_run on /mcp, mint an app's channel ticket, start or join a voice call, decide the proposals it made, change or fork its conversations, link or remove its places, and push a package release (POST /packages/releases) where the box takes its members' pushes, and an admin's link starts and deletes a load test (/tests)" }, 403);
       }
     }
@@ -9909,13 +9925,145 @@ export async function createStrut<TServices = unknown>(
     const limit = Number(c.req.query("limit"));
     const before = Number(c.req.query("before"));
     const kind = c.req.query("kind")?.trim() || undefined;
-    return c.json(
-      await inbox.list(who.actor, {
-        limit: limit > 0 ? Math.min(Math.floor(limit), INBOX_READ_MAX) : INBOX_DEFAULT_LIMIT,
-        ...(Number.isInteger(before) && before > 0 ? { beforeSeq: before } : {}),
-        ...(kind ? { kind } : {}),
-      }),
-    );
+    const statusRaw = c.req.query("status")?.trim() || undefined;
+    const status =
+      statusRaw && (MESSAGE_STATUSES as readonly string[]).includes(statusRaw) ? (statusRaw as MessageStatus) : undefined;
+    const origin = c.req.query("origin")?.trim() || undefined;
+    const unreadOnly = c.req.query("unread") === "1" || c.req.query("unread") === "true";
+    const full = c.req.query("full") === "1" || c.req.query("full") === "true";
+    const listOpts = {
+      limit: limit > 0 ? Math.min(Math.floor(limit), INBOX_READ_MAX) : INBOX_DEFAULT_LIMIT,
+      ...(Number.isInteger(before) && before > 0 ? { beforeSeq: before } : {}),
+      ...(kind ? { kind } : {}),
+      ...(status ? { status } : {}),
+      ...(origin ? { origin } : {}),
+      ...(unreadOnly ? { unreadOnly: true } : {}),
+    };
+    return c.json(full ? await inbox.listRecords(who.actor, listOpts) : await inbox.list(who.actor, listOpts));
+  });
+
+  app.get("/inbox/:id", async (c) => {
+    const who = await inboxActorFor(c);
+    if ("error" in who) return c.json({ error: `forbidden: ${who.error}` }, 403);
+    const msg = await inbox.get(who.actor, c.req.param("id"));
+    if (!msg) return c.json({ error: "not_found: message not found" }, 404);
+    return c.json({ message: msg });
+  });
+
+  app.patch("/inbox/:id", async (c) => {
+    const who = await inboxActorFor(c);
+    if ("error" in who) return c.json({ error: `forbidden: ${who.error}` }, 403);
+    let body: Record<string, unknown>;
+    try {
+      const parsed = await c.req.json();
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return c.json({ error: "invalid_body: JSON object required" }, 400);
+      }
+      body = parsed as Record<string, unknown>;
+    } catch {
+      return c.json({ error: "invalid_body: malformed JSON" }, 400);
+    }
+
+    const patch: InboxUpdateInput = {};
+    if (body["status"] !== undefined) {
+      if (typeof body["status"] !== "string" || !(MESSAGE_STATUSES as readonly string[]).includes(body["status"])) {
+        return c.json({ error: `invalid_status: expected one of ${MESSAGE_STATUSES.join(", ")}` }, 400);
+      }
+      patch.status = body["status"] as MessageStatus;
+    }
+    if (body["urgency"] !== undefined) {
+      if (typeof body["urgency"] !== "string" || !(MESSAGE_URGENCIES as readonly string[]).includes(body["urgency"])) {
+        return c.json({ error: `invalid_urgency: expected one of ${MESSAGE_URGENCIES.join(", ")}` }, 400);
+      }
+      patch.urgency = body["urgency"] as MessageUrgency;
+    }
+    if (body["severity"] !== undefined) {
+      if (typeof body["severity"] !== "string" || !(INBOX_SEVERITIES as readonly string[]).includes(body["severity"])) {
+        return c.json({ error: `invalid_severity: expected one of ${INBOX_SEVERITIES.join(", ")}` }, 400);
+      }
+      patch.severity = body["severity"] as InboxSeverity;
+    }
+    if ("readAt" in body) {
+      if (body["readAt"] !== null && typeof body["readAt"] !== "string") {
+        return c.json({ error: "invalid_readAt: expected ISO string or null" }, 400);
+      }
+      patch.readAt = body["readAt"] as string | null;
+    }
+    if ("resolvedAt" in body) {
+      if (body["resolvedAt"] !== null && typeof body["resolvedAt"] !== "string") {
+        return c.json({ error: "invalid_resolvedAt: expected ISO string or null" }, 400);
+      }
+      patch.resolvedAt = body["resolvedAt"] as string | null;
+    }
+    if ("snoozeUntil" in body) {
+      if (body["snoozeUntil"] !== null && typeof body["snoozeUntil"] !== "string") {
+        return c.json({ error: "invalid_snoozeUntil: expected ISO string or null" }, 400);
+      }
+      patch.snoozeUntil = body["snoozeUntil"] as string | null;
+    }
+    if ("priorityScore" in body) {
+      if (body["priorityScore"] !== null && (typeof body["priorityScore"] !== "number" || !Number.isFinite(body["priorityScore"]))) {
+        return c.json({ error: "invalid_priorityScore: expected finite number or null" }, 400);
+      }
+      patch.priorityScore = body["priorityScore"] as number | null;
+    }
+    if ("tags" in body) {
+      if (body["tags"] !== null && (!Array.isArray(body["tags"]) || !body["tags"].every((t) => typeof t === "string"))) {
+        return c.json({ error: "invalid_tags: expected string[] or null" }, 400);
+      }
+      patch.tags = body["tags"] as string[] | null;
+    }
+    if ("meta" in body) {
+      if (!body["meta"] || typeof body["meta"] !== "object" || Array.isArray(body["meta"])) {
+        return c.json({ error: "invalid_meta: expected JSON object" }, 400);
+      }
+      patch.meta = body["meta"] as Record<string, unknown>;
+    }
+    if (body["metaReplace"] === true) patch.metaReplace = true;
+    if (body["title"] !== undefined) {
+      if (typeof body["title"] !== "string" || !body["title"].trim()) {
+        return c.json({ error: "invalid_title: expected non-empty string" }, 400);
+      }
+      patch.title = body["title"];
+    }
+    if ("summary" in body) {
+      if (body["summary"] !== null && typeof body["summary"] !== "string") {
+        return c.json({ error: "invalid_summary: expected string or null" }, 400);
+      }
+      patch.summary = body["summary"] as string | null;
+    }
+    if ("pointer" in body) {
+      if (body["pointer"] !== null && (typeof body["pointer"] !== "object" || Array.isArray(body["pointer"]))) {
+        return c.json({ error: "invalid_pointer: expected JSON object or null" }, 400);
+      }
+      patch.pointer = body["pointer"] as Record<string, unknown> | null;
+    }
+    if ("replyKind" in body) {
+      if (body["replyKind"] !== null && typeof body["replyKind"] !== "string") {
+        return c.json({ error: "invalid_replyKind: expected string or null" }, 400);
+      }
+      patch.replyKind = body["replyKind"] as string | null;
+    }
+    if ("replyTarget" in body) {
+      if (body["replyTarget"] !== null && typeof body["replyTarget"] !== "string") {
+        return c.json({ error: "invalid_replyTarget: expected string or null" }, 400);
+      }
+      patch.replyTarget = body["replyTarget"] as string | null;
+    }
+    if ("draftReply" in body) {
+      if (body["draftReply"] !== null && typeof body["draftReply"] !== "string") {
+        return c.json({ error: "invalid_draftReply: expected string or null" }, 400);
+      }
+      patch.draftReply = body["draftReply"] as string | null;
+    }
+
+    try {
+      const updated = await inbox.update(who.actor, c.req.param("id"), patch);
+      if (!updated) return c.json({ error: "not_found: message not found" }, 404);
+      return c.json({ message: updated });
+    } catch (err) {
+      return c.json({ error: `invalid_update: ${(err as Error).message}` }, 400);
+    }
   });
 
   // ── Channels (src/channels.ts; plans/app-channels.md) ───────────────────
