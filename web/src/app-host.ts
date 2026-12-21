@@ -45,7 +45,7 @@ import { storePurse } from "./store-purse";
 import { CHANNELS_CAPABILITY, relayChannels } from "@strut/kit/channels";
 import { PAGE_CONTEXT, UI_CONTEXT } from "../../kit/src/links";
 import { HOST_WALLET_CONTEXT } from "../../kit/src/host";
-import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto, type CameraScanResult } from "@strut/kit/camera";
+import { CAMERA_CAPABILITY, CAMERA_CAPTURE_METHOD, CAMERA_PASS_THROUGH, parseCaptureParams, type CameraActionResult, type CameraCapture, type CameraPhoto, type CameraScanResult, type CameraUndoLastResult } from "@strut/kit/camera";
 import { HAPTICS_CAPABILITY, HAPTICS_PASS_THROUGH, HAPTICS_PLAY_METHOD, createHapticsPlayer, hapticsDeviceOf, parsePlayParams, type HapticsPlayer } from "@strut/kit/haptics";
 import { LOCATION_CAPABILITY, LOCATION_PASS_THROUGH, LOCATION_READ_METHOD, geolocationOf, readPosition } from "@strut/kit/location";
 import { IMAGE_CAPABILITY, IMAGE_LOAD_METHOD, IMAGE_PASS_THROUGH, parseLoadParams } from "@strut/kit/image";
@@ -109,7 +109,7 @@ export interface AppHostHandlers {
   /** The page asked for a photo (`strut/camera/capture`, @strut/kit/camera):
    *  the host's camera sheet, the photo the person took or null. Offered only
    *  to a page whose app declares `camera` — the frame itself gets none. */
-  onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | CameraScanResult | null>;
+  onCapture?: (params: CameraCapture) => Promise<CameraPhoto | CameraActionResult | CameraScanResult | CameraUndoLastResult | null>;
   /** The page's live video publishing spots changed (`strut/live-video/*`,
    *  @strut/kit/live-video): the host captures the camera, publishes to
    *  LiveKit, and draws the local preview over the frame
@@ -455,7 +455,7 @@ export async function connectAppHost(opts: AppHostOptions): Promise<AppHostConne
         ...(channels ? { [CHANNELS_CAPABILITY]: { v: 1 } } : {}),
         ...(visitorCap ? { [VISITOR_CAPABILITY]: visitorCap } : {}),
         ...(accountOn ? { [ACCOUNT_CAPABILITY]: { v: 1 } } : {}),
-        ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true, feedback: true, autoShutter: true } } : {}),
+        ...(cameraOn ? { [CAMERA_CAPABILITY]: { v: 1, actions: true, scan: true, feedback: true, autoShutter: true, pileReview: true } } : {}),
         ...(haptics ? { [HAPTICS_CAPABILITY]: { v: 1 } } : {}),
         ...(geolocation ? { [LOCATION_CAPABILITY]: { v: 1 } } : {}),
         ...(loadImage ? { [IMAGE_CAPABILITY]: { v: 1, hosts: declaredHosts } } : {}),

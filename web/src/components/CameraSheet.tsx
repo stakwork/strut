@@ -1,10 +1,26 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { scannedCode, type CameraAction, type CameraActionResult, type CameraAutoShutterConfig, type CameraPhoto, type CameraScanFormat, type CameraScanResult } from "@strut/kit/camera";
+import { scannedCode, type CameraAction, type CameraActionResult, type CameraAutoShutterConfig, type CameraPhoto, type CameraScanFormat, type CameraScanResult, type CameraUndoLastResult } from "@strut/kit/camera";
 import { pageHaptics } from "../app-host";
 import { codeReader, coverPoint, scanTarget, type Point } from "../code-reader";
 import { useHostWords } from "../use-host-words";
 import { sharedCamera } from "../camera-stream";
-import { CAMERA_SHOTS_AHEAD, CARD_HEIGHT, CARD_WIDTH, PILE_MAX, cardCrop, flyFrom, handover, type Handover } from "../camera-pile";
+import {
+  CAMERA_SHOTS_AHEAD,
+  CARD_HEIGHT,
+  CARD_WIDTH,
+  PILE_MAX,
+  canOpenPilePreview,
+  cardCrop,
+  deletePilePreview,
+  flyFrom,
+  handover,
+  initialPilePreview,
+  keepPilePreview,
+  onPileShotAdded,
+  openPilePreview,
+  type Handover,
+  type PileCard,
+} from "../camera-pile";
 import {
   acquireScreenWakeLock,
   advanceAutoShutter,
@@ -84,8 +100,8 @@ const base64Of = (blob: Blob) =>
   });
 
 type Size = { width: number; height: number };
-/** What goes to the page's ask: a shot (its JPEG still being made), or an action's tap. */
-type Shot = ({ jpeg: Promise<Blob | null> } & Size) | { action: string };
+/** What goes to the page's ask: a shot (its JPEG still being made), an action's tap, or undo-last. */
+type Shot = ({ jpeg: Promise<Blob | null> } & Size) | { action: string } | { undoLast: true };
 
 /** The pause between two reads of the live picture, and how long a code read
  *  stays outlined before the sheet hands it over. */
@@ -110,17 +126,22 @@ export function CameraSheet(props: {
   haptics?: boolean;
   /** With `review: false`: optional hands-free auto-shutter timer (Off / 2s / 3s / 4s, plus pause). */
   autoShutter?: CameraAutoShutterConfig;
+  /** With `review: false` and `pile` enabled: make the pile tappable to preview and optionally delete the last shot. */
+  pileReview?: boolean;
   /** Which of the page's asks this is: a new one, the sheet still up, takes the next shot waiting.
    *  On the sheet as `data-ask`, where a journey's `shoot` sees the next ask take it over. */
   ask?: number;
-  onDone: (photo: CameraPhoto | CameraActionResult | CameraScanResult | null) => void;
+  onDone: (photo: CameraPhoto | CameraActionResult | CameraScanResult | CameraUndoLastResult | null) => void;
 }) {
   const words = useHostWords();
   const video = useRef<HTMLVideoElement>(null);
   /** The pile's place, where each card lands (one tap a photo). */
-  const pileSlot = useRef<HTMLDivElement>(null);
+  const pileSlot = useRef<HTMLElement | null>(null);
   /** The last few shots of this sitting, newest last; `fly` while one is landing. */
-  const [pile, setPile] = useState<{ id: number; src: string; fly: { x: number; y: number; s: number } | null }[]>([]);
+  const [pile, setPile] = useState<PileCard[]>([]);
+  const [pilePreview, setPilePreview] = useState(initialPilePreview);
+  const pilePreviewRef = useRef(pilePreview);
+  pilePreviewRef.current = pilePreview;
   const pileCount = useRef(0);
   const [error, setError] = useState<string | null>(null);
   /** The shot being looked at: its JPEG, made in the background. */
@@ -171,7 +192,7 @@ export function CameraSheet(props: {
       const v = video.current;
       if (stopped || !v) return;
       // Not while a shot is looked at or on its way: the code is for an ask nothing else answers.
-      if (v.videoWidth && !v.paused && shots.current!.idle) {
+      if (v.videoWidth && !v.paused && !pilePreviewRef.current.previewing && shots.current!.idle) {
         const found = await reader.detect(v).catch(() => []);
         if (stopped) return;
         for (const f of found) {
@@ -212,6 +233,7 @@ export function CameraSheet(props: {
     async (s) => {
       if (gone.current) return;
       if ("action" in s) return latest.current.onDone({ action: s.action });
+      if ("undoLast" in s) return latest.current.onDone({ undoLast: true });
       setBusy(true);
       // Let the loading state paint before the heavy part (waiting on the
       // JPEG, reading it to base64) can keep the main thread.
@@ -250,12 +272,13 @@ export function CameraSheet(props: {
     const fly = slot && view ? flyFrom(view, slot) : null;
     const id = ++pileCount.current;
     setPile((p) => [...p.slice(1 - PILE_MAX), { id, src: card.toDataURL("image/jpeg", 0.7), fly }]);
+    setPilePreview(onPileShotAdded);
   };
   const landed = (id: number) => setPile((p) => p.map((c) => (c.id === id ? { ...c, fly: null } : c)));
 
   const take = () => {
     const v = video.current;
-    if (!v?.videoWidth || shot || caught || finishing || shots.current!.waiting >= CAMERA_SHOTS_AHEAD) return;
+    if (!v?.videoWidth || shot || caught || finishing || pilePreviewRef.current.previewing || shots.current!.waiting >= CAMERA_SHOTS_AHEAD) return;
     setFlash((n) => n + 1);
     // Felt as well as seen, where the page can play one (Peel, a phone's browser).
     if (props.haptics !== false) pageHaptics()?.play("light");
@@ -318,14 +341,14 @@ export function CameraSheet(props: {
   }, [error, finishing]);
 
   // Keep the screen awake while auto-shutter is actively running (gracefully ignored where unsupported).
-  const autoRunning = autoEnabled && timer.paceSec > 0 && !timer.paused && !hidden && !error && !finishing;
+  const autoRunning = autoEnabled && timer.paceSec > 0 && !timer.paused && !hidden && !error && !finishing && !pilePreview.previewing;
   useEffect(() => {
     if (!autoRunning) return;
     return acquireScreenWakeLock();
   }, [autoRunning]);
 
-  // Freeze countdown on JPEG backpressure (`ahead >= CAMERA_SHOTS_AHEAD`), errors, or not ready.
-  const autoBlocked = !!error || !!shot || !!caught || finishing || ahead >= CAMERA_SHOTS_AHEAD;
+  // Freeze countdown on JPEG backpressure (`ahead >= CAMERA_SHOTS_AHEAD`), errors, previewing, or not ready.
+  const autoBlocked = !!error || !!shot || !!caught || finishing || !!pilePreview.previewing || ahead >= CAMERA_SHOTS_AHEAD;
   const shouldTick = canAutoTick(timer, { enabled: autoEnabled, ready, blocked: autoBlocked, hidden });
   useEffect(() => {
     if (!shouldTick) return;
@@ -350,6 +373,39 @@ export function CameraSheet(props: {
   useEffect(() => {
     if (!autoShown || finishing) setPickerOpen(false);
   }, [autoShown, finishing]);
+
+  // Opt-in tappable pile preview/delete for the single most recent shot (`pileReview: true`).
+  const pileReviewEnabled = !props.review && props.pile !== false && !!props.pileReview;
+  const pileInteractive = canOpenPilePreview(pileReviewEnabled, pile, pilePreview) && !finishing && !caught && !shot;
+  useEffect(() => {
+    if (!pileReviewEnabled || finishing || caught || shot) setPilePreview(keepPilePreview);
+  }, [pileReviewEnabled, finishing, caught, shot]);
+  useEffect(() => {
+    if (!pilePreview.previewing || typeof window === "undefined") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPilePreview(keepPilePreview);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pilePreview.previewing]);
+  const handleOpenPilePreview = () => {
+    if (!pileInteractive) return;
+    // Immediately pause auto-shutter (if running) so no shot fires while inspecting.
+    updateTimer(pauseAutoShutter);
+    setPickerOpen(false);
+    setPilePreview((s) => openPilePreview(pile, s));
+  };
+  const handleKeepPilePreview = () => {
+    // Keep auto-shutter paused when returning to the viewfinder.
+    setPilePreview(keepPilePreview);
+  };
+  const handleDeletePilePreview = () => {
+    const res = deletePilePreview(pile, pilePreview);
+    if (!res.deleted) return;
+    setPile(res.pile);
+    setPilePreview(res.state);
+    shots.current!.add({ undoLast: true });
+  };
   const { remainingRatio, remainingSec } = autoShutterProgress(timer);
   const ringRadius = 41;
   const ringCircumference = 2 * Math.PI * ringRadius;
@@ -533,24 +589,67 @@ export function CameraSheet(props: {
             {props.review || props.pile === false ? (
               <div class="camera-actions-balance" aria-hidden="true" />
             ) : (
-              <div class="camera-pile-side" aria-hidden="true">
-                <div class="camera-pile" ref={pileSlot} data-testid="camera-pile">
-                  {pile.map((c) => (
-                    <img
-                      key={c.id}
-                      src={c.src}
-                      alt=""
-                      class={`camera-pile-card${c.fly ? " is-flying" : ""}`}
-                      style={c.fly ? { "--fly-x": `${c.fly.x}px`, "--fly-y": `${c.fly.y}px`, "--fly-s": String(c.fly.s) } : undefined}
-                      onAnimationEnd={() => landed(c.id)}
-                    />
-                  ))}
-                </div>
+              <div class="camera-pile-side" aria-hidden={!pileInteractive || undefined}>
+                {pileInteractive ? (
+                  <button
+                    type="button"
+                    class="camera-pile is-tappable"
+                    ref={(el) => { pileSlot.current = el; }}
+                    data-testid="camera-pile"
+                    aria-label={words.previewLastPhoto}
+                    onClick={handleOpenPilePreview}
+                  >
+                    {pile.map((c) => (
+                      <img
+                        key={c.id}
+                        src={c.src}
+                        alt=""
+                        class={`camera-pile-card${c.fly ? " is-flying" : ""}`}
+                        style={c.fly ? { "--fly-x": `${c.fly.x}px`, "--fly-y": `${c.fly.y}px`, "--fly-s": String(c.fly.s) } : undefined}
+                        onAnimationEnd={() => landed(c.id)}
+                      />
+                    ))}
+                  </button>
+                ) : (
+                  <div class="camera-pile" ref={(el) => { pileSlot.current = el; }} data-testid="camera-pile">
+                    {pile.map((c) => (
+                      <img
+                        key={c.id}
+                        src={c.src}
+                        alt=""
+                        class={`camera-pile-card${c.fly ? " is-flying" : ""}`}
+                        style={c.fly ? { "--fly-x": `${c.fly.x}px`, "--fly-y": `${c.fly.y}px`, "--fly-s": String(c.fly.s) } : undefined}
+                        onAnimationEnd={() => landed(c.id)}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </>
         )}
       </div>
+      {pilePreview.previewing && (
+        <div
+          class="camera-pile-preview"
+          role="dialog"
+          aria-modal="true"
+          aria-label={words.lastPhotoPreview}
+          data-testid="camera-pile-preview"
+        >
+          <div class="camera-pile-preview-stage">
+            <img class="camera-pile-preview-img" src={pilePreview.previewing.src} alt={words.lastPhotoPreview} />
+          </div>
+          <div class="camera-pile-preview-bar">
+            <button type="button" class="camera-btn is-danger" data-testid="camera-pile-delete" onClick={handleDeletePilePreview}>
+              {words.deletePhoto}
+            </button>
+            <button type="button" class="camera-btn is-primary" data-testid="camera-pile-keep" onClick={handleKeepPilePreview}>
+              {words.keepPhoto}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

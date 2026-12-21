@@ -1,7 +1,7 @@
 /** The app's side of the host's camera (./protocol): `available` when the
  *  host offers `experimental["strut/camera"]`; `capture` asks it for a photo
  *  and answers it as a `File`, or null when the person cancelled. No React. */
-import { CAMERA_CAPTURE_METHOD, CAMERA_CAPTURE_TIMEOUT_MS, CAMERA_PASS_THROUGH, cameraActionsOf, cameraAutoShutterOf, cameraCapabilityOf, cameraFeedbackOf, cameraScanOf, cameraTitle, type CameraCaptureParams, type CameraScanResult } from "./protocol.js";
+import { CAMERA_CAPTURE_METHOD, CAMERA_CAPTURE_TIMEOUT_MS, CAMERA_PASS_THROUGH, cameraActionsOf, cameraAutoShutterOf, cameraCapabilityOf, cameraFeedbackOf, cameraPileReviewOf, cameraScanOf, cameraTitle, type CameraCaptureParams, type CameraScanResult, type CameraUndoLastResult } from "./protocol.js";
 
 /** What of the MCP Apps `App` the client uses. */
 export interface CameraBridgeApp {
@@ -10,9 +10,10 @@ export interface CameraBridgeApp {
 }
 
 /** What `captureOrAction` answers: the photo, the id of the action the
- *  person tapped, or the code it read (asked with `scan`); null when they
- *  cancelled. */
-export type CameraOutcome = { photo: File } | { action: string } | CameraScanResult | null;
+ *  person tapped, the code it read (asked with `scan`), or `{ undoLast: true }`
+ *  when the person deleted the last shot from the pile (`pileReview: true`);
+ *  null when they cancelled. */
+export type CameraOutcome = { photo: File } | { action: string } | CameraScanResult | CameraUndoLastResult | null;
 
 export interface CameraClient {
   available(): boolean;
@@ -46,10 +47,13 @@ export function createBridgeCamera(app: CameraBridgeApp): CameraClient {
     }
     // Auto-shutter likewise: an older host has no timer and would refuse the field.
     if (!rest.autoShutter || !cameraAutoShutterOf(app.getHostCapabilities())) delete sent["autoShutter"];
+    // Pile review likewise: an older host has no tappable pile preview and would refuse the field.
+    if (!rest.pileReview || !cameraPileReviewOf(app.getHostCapabilities())) delete sent["pileReview"];
     const r = (await app.request({ method: CAMERA_CAPTURE_METHOD, params: sent }, CAMERA_PASS_THROUGH, { timeout: CAMERA_CAPTURE_TIMEOUT_MS })) as {
-      cancelled?: unknown; action?: unknown; code?: { format?: unknown; value?: unknown }; name?: unknown; mediaType?: unknown; data?: unknown;
+      cancelled?: unknown; action?: unknown; undoLast?: unknown; code?: { format?: unknown; value?: unknown }; name?: unknown; mediaType?: unknown; data?: unknown;
     } | undefined;
     if (r && typeof r.action === "string") return { action: r.action };
+    if (r && r.undoLast === true) return { undoLast: true };
     if (r && r.code && typeof r.code.value === "string" && typeof r.code.format === "string") return { code: { format: r.code.format, value: r.code.value } } as CameraScanResult;
     if (!r || r.cancelled === true || typeof r.data !== "string") return null;
     const bin = atob(r.data);

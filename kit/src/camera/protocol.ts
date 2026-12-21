@@ -111,20 +111,34 @@ export interface CameraCaptureParams {
   /** With `review: false`: show a hands-free auto-shutter timer control
    *  (Off / 2s / 3s / 4s, plus pause). Ignored when `review !== false`. */
   autoShutter?: boolean | CameraAutoShutter;
+  /** With `review: false` and `pile` enabled: make the bottom-right pile
+   *  tappable so the person can preview the most recent shot and choose Keep
+   *  or Delete (`{ undoLast: true }`, keeping the camera open). Ignored when
+   *  `review !== false` or `pile === false`. */
+  pileReview?: boolean;
 }
 
 /** A page's capture params as the host acts on them (`parseCaptureParams`):
  *  `scan` is there only when on, with its formats filled in; `autoShutter`
- *  is there only when on and `review` is `false`. */
+ *  is there only when on and `review` is `false`; `pileReview` is there only
+ *  when `true` with `review: false` and `pile` enabled. */
 export type CameraCapture = Required<Pick<CameraCaptureParams, "facing" | "maxSide" | "review" | "pile" | "haptics">> &
   Pick<CameraCaptureParams, "title" | "actions"> & {
     scan?: { formats: CameraScanFormat[] };
     autoShutter?: CameraAutoShutterConfig;
+    pileReview?: boolean;
   };
 
 /** What the host answers when the person tapped one of the page's actions. */
 export interface CameraActionResult {
   action: string;
+}
+
+/** What the host answers when the person tapped the pile to inspect the last
+ *  shot and chose Delete (`pileReview: true`). The sheet stays open so the app
+ *  can drop that last photo and ask for the next shot. */
+export interface CameraUndoLastResult {
+  undoLast: true;
 }
 
 /** The photo the person took: a JPEG, base64. */
@@ -166,6 +180,12 @@ export function cameraAutoShutterOf(hostCapabilities: unknown): boolean {
   return cameraCapabilityOf(hostCapabilities) && (c as { autoShutter?: unknown }).autoShutter === true;
 }
 
+/** Whether the host also supports tapping the pile to preview/delete the last shot (`pileReview`). */
+export function cameraPileReviewOf(hostCapabilities: unknown): boolean {
+  const c = (hostCapabilities as { experimental?: Record<string, unknown> } | undefined)?.experimental?.[CAMERA_CAPABILITY];
+  return cameraCapabilityOf(hostCapabilities) && (c as { pileReview?: unknown }).pileReview === true;
+}
+
 /** A code as the host hands it over, or null when it is not one a page asked for. */
 export function scannedCode(format: unknown, value: unknown, formats: readonly CameraScanFormat[]): CameraScanResult | null {
   if (typeof format !== "string" || !(formats as readonly string[]).includes(format)) return null;
@@ -192,7 +212,7 @@ export function cameraTitle(title: string): string {
 
 const ACTION_ID = /^[a-z0-9_-]{1,32}$/;
 
-const FIELDS = ["facing", "maxSide", "title", "review", "actions", "scan", "pile", "haptics", "autoShutter"];
+const FIELDS = ["facing", "maxSide", "title", "review", "actions", "scan", "pile", "haptics", "autoShutter", "pileReview"];
 
 /** A page's `scan`, checked: off, or the formats to read. */
 function parseScan(v: unknown): { ok: true; scan?: { formats: CameraScanFormat[] } } | { ok: false; error: string } {
@@ -238,16 +258,16 @@ function parseAutoShutter(v: unknown): { ok: true; autoShutter?: CameraAutoShutt
   return { ok: true, autoShutter: { paces, defaultSec } };
 }
 
-/** A page's capture params, checked: `{ facing?, maxSide?, title?, review?, actions?, scan?, pile?, haptics?, autoShutter? }` and nothing else. */
+/** A page's capture params, checked: `{ facing?, maxSide?, title?, review?, actions?, scan?, pile?, haptics?, autoShutter?, pileReview? }` and nothing else. */
 export function parseCaptureParams(params: unknown): { ok: true; params: CameraCapture } | { ok: false; error: string } {
   const p = (params ?? {}) as Record<string, unknown>;
-  if (typeof p !== "object" || Array.isArray(p)) return { ok: false, error: "capture: params must be an object { facing?, maxSide?, title?, review?, actions?, scan?, pile?, haptics?, autoShutter? }" };
-  for (const k of Object.keys(p)) if (!FIELDS.includes(k)) return { ok: false, error: `capture: unknown field "${k}" (only facing, maxSide, title, review, actions, scan, pile, haptics and autoShutter)` };
+  if (typeof p !== "object" || Array.isArray(p)) return { ok: false, error: "capture: params must be an object { facing?, maxSide?, title?, review?, actions?, scan?, pile?, haptics?, autoShutter?, pileReview? }" };
+  for (const k of Object.keys(p)) if (!FIELDS.includes(k)) return { ok: false, error: `capture: unknown field "${k}" (only facing, maxSide, title, review, actions, scan, pile, haptics, autoShutter and pileReview)` };
   if (p["facing"] !== undefined && p["facing"] !== "environment" && p["facing"] !== "user") return { ok: false, error: 'capture: facing is "environment" or "user"' };
   const side = p["maxSide"];
   if (side !== undefined && (typeof side !== "number" || !Number.isInteger(side) || side < 64 || side > CAMERA_MAX_SIDE)) return { ok: false, error: `capture: maxSide is a whole number of pixels, 64 to ${CAMERA_MAX_SIDE}` };
   if (p["title"] !== undefined && typeof p["title"] !== "string") return { ok: false, error: "capture: title is text, one line (a longer one is cut)" };
-  for (const k of ["review", "pile", "haptics"]) if (p[k] !== undefined && typeof p[k] !== "boolean") return { ok: false, error: `capture: ${k} is true or false` };
+  for (const k of ["review", "pile", "haptics", "pileReview"]) if (p[k] !== undefined && typeof p[k] !== "boolean") return { ok: false, error: `capture: ${k} is true or false` };
   const actions: CameraAction[] = [];
   if (p["actions"] !== undefined) {
     const a = p["actions"];
@@ -265,16 +285,18 @@ export function parseCaptureParams(params: unknown): { ok: true; params: CameraC
   const autoShutter = parseAutoShutter(p["autoShutter"]);
   if (!autoShutter.ok) return autoShutter;
   const review = p["review"] !== false;
+  const pile = p["pile"] !== false;
   return {
     ok: true,
     params: {
       ...(actions.length ? { actions } : {}),
       ...(scan.scan ? { scan: scan.scan } : {}),
       ...(!review && autoShutter.autoShutter ? { autoShutter: autoShutter.autoShutter } : {}),
+      ...(!review && pile && p["pileReview"] === true ? { pileReview: true } : {}),
       facing: (p["facing"] as "environment" | "user" | undefined) ?? "environment",
       maxSide: (side as number | undefined) ?? CAMERA_DEFAULT_SIDE,
       review,
-      pile: p["pile"] !== false,
+      pile,
       haptics: p["haptics"] !== false,
       ...(typeof p["title"] === "string" && cameraTitle(p["title"]) ? { title: cameraTitle(p["title"]) } : {}),
     },

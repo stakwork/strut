@@ -172,4 +172,31 @@ describe("the host's camera contract", () => {
     await mk({ v: 1, actions: true, scan: true, feedback: true }).captureOrAction({ title: "Page 1", review: false, autoShutter: true });
     assert.deepEqual(asked[0]!.params, { title: "Page 1", review: false });
   });
+
+  it("checks pileReview: boolean, active only when review === false and pile !== false", () => {
+    assert.equal("pileReview" in (parseCaptureParams({ review: false }) as { params: object }).params, false);
+    assert.equal("pileReview" in (parseCaptureParams({ review: false, pileReview: false }) as { params: object }).params, false);
+    assert.equal((parseCaptureParams({ review: false, pileReview: true }) as { params: { pileReview?: boolean } }).params.pileReview, true);
+    // Dropped when review is true (default or explicit) or pile is false.
+    assert.equal("pileReview" in (parseCaptureParams({ pileReview: true }) as { params: object }).params, false);
+    assert.equal("pileReview" in (parseCaptureParams({ review: true, pileReview: true }) as { params: object }).params, false);
+    assert.equal("pileReview" in (parseCaptureParams({ review: false, pile: false, pileReview: true }) as { params: object }).params, false);
+    assert.match((parseCaptureParams({ review: false, pileReview: "yes" }) as { error: string }).error, /pileReview is true or false/);
+  });
+
+  it("sends pileReview only to a host advertising pileReview: true and resolves { undoLast: true }", async () => {
+    const asked: Array<{ params?: Record<string, unknown> }> = [];
+    let answer: unknown = { undoLast: true };
+    const mk = (cap: unknown) => createBridgeCamera({ getHostCapabilities: () => ({ experimental: { [CAMERA_CAPABILITY]: cap } }), request: async (r) => (asked.push(r), answer) });
+    const supported = mk({ v: 1, actions: true, scan: true, feedback: true, autoShutter: true, pileReview: true });
+    assert.deepEqual(await supported.captureOrAction({ title: "Page 2", review: false, pileReview: true }), { undoLast: true });
+    assert.deepEqual(asked[0]!.params, { title: "Page 2", review: false, pileReview: true });
+    // capture() keeps its File | null shape: undoLast is no photo.
+    assert.equal(await supported.capture({ review: false, pileReview: true }), null);
+    // Older host without pileReview capability never sees the field.
+    asked.length = 0;
+    answer = { cancelled: true };
+    await mk({ v: 1, actions: true, scan: true, feedback: true, autoShutter: true }).captureOrAction({ title: "Page 2", review: false, pileReview: true });
+    assert.deepEqual(asked[0]!.params, { title: "Page 2", review: false });
+  });
 });
