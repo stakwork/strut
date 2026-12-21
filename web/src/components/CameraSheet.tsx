@@ -1,10 +1,21 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { scannedCode, type CameraAction, type CameraActionResult, type CameraPhoto, type CameraScanFormat, type CameraScanResult } from "@strut/kit/camera";
+import { scannedCode, type CameraAction, type CameraActionResult, type CameraAutoShutterConfig, type CameraPhoto, type CameraScanFormat, type CameraScanResult } from "@strut/kit/camera";
 import { pageHaptics } from "../app-host";
 import { codeReader, coverPoint, scanTarget, type Point } from "../code-reader";
 import { useHostWords } from "../use-host-words";
 import { sharedCamera } from "../camera-stream";
 import { CAMERA_SHOTS_AHEAD, CARD_HEIGHT, CARD_WIDTH, PILE_MAX, cardCrop, flyFrom, handover, type Handover } from "../camera-pile";
+import {
+  acquireScreenWakeLock,
+  advanceAutoShutter,
+  autoShutterProgress,
+  canAutoTick,
+  initialAutoShutter,
+  pauseAutoShutter,
+  selectPace,
+  toggleAutoPause,
+  type AutoShutterState,
+} from "../camera-timer";
 
 // ── The host's camera (@strut/kit/camera) ──────────────────────────────────
 //
@@ -97,6 +108,8 @@ export function CameraSheet(props: {
   pile?: boolean;
   /** A light buzz at each shot, a firmer one when a code reads (the page's `haptics`, on unless false). */
   haptics?: boolean;
+  /** With `review: false`: optional hands-free auto-shutter timer (Off / 2s / 3s / 4s, plus pause). */
+  autoShutter?: CameraAutoShutterConfig;
   /** Which of the page's asks this is: a new one, the sheet still up, takes the next shot waiting.
    *  On the sheet as `data-ask`, where a journey's `shoot` sees the next ask take it over. */
   ask?: number;
@@ -266,6 +279,101 @@ export function CameraSheet(props: {
     void video.current?.play().catch(() => undefined);
   };
 
+  // Continuous auto-shutter timer (../camera-timer): lives in CameraSheet so
+  // pace and pause persist across `review: false` asks with no extra IPC.
+  const autoEnabled = !props.review && !!props.autoShutter;
+  const [timer, setTimer] = useState<AutoShutterState>(() => initialAutoShutter(autoEnabled ? props.autoShutter!.defaultSec : 0));
+  const timerRef = useRef(timer);
+  timerRef.current = timer;
+  const updateTimer = (fn: (s: AutoShutterState) => AutoShutterState) => {
+    const next = fn(timerRef.current);
+    if (next === timerRef.current) return;
+    timerRef.current = next;
+    setTimer(next);
+  };
+  const takeRef = useRef(take);
+  takeRef.current = take;
+  const [hidden, setHidden] = useState(() => (typeof document !== "undefined" ? document.visibilityState === "hidden" : false));
+
+  // If the page's next ask turns autoShutter off or switches to review mode, reset to Off.
+  useEffect(() => {
+    if (!autoEnabled) updateTimer(() => initialAutoShutter(0));
+  }, [autoEnabled]);
+
+  // Auto-pause when the app is backgrounded so shots never fire unseen.
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const onVisibility = () => {
+      const isHidden = document.visibilityState === "hidden";
+      setHidden(isHidden);
+      if (isHidden) updateTimer(pauseAutoShutter);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+
+  // Auto-pause on capture/camera errors or when finishing via an action button.
+  useEffect(() => {
+    if (error || finishing) updateTimer(pauseAutoShutter);
+  }, [error, finishing]);
+
+  // Keep the screen awake while auto-shutter is actively running (gracefully ignored where unsupported).
+  const autoRunning = autoEnabled && timer.paceSec > 0 && !timer.paused && !hidden && !error && !finishing;
+  useEffect(() => {
+    if (!autoRunning) return;
+    return acquireScreenWakeLock();
+  }, [autoRunning]);
+
+  // Freeze countdown on JPEG backpressure (`ahead >= CAMERA_SHOTS_AHEAD`), errors, or not ready.
+  const autoBlocked = !!error || !!shot || !!caught || finishing || ahead >= CAMERA_SHOTS_AHEAD;
+  const shouldTick = canAutoTick(timer, { enabled: autoEnabled, ready, blocked: autoBlocked, hidden });
+  useEffect(() => {
+    if (!shouldTick) return;
+    let raf = 0;
+    let last = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(250, Math.max(0, now - last));
+      last = now;
+      const res = advanceAutoShutter(timerRef.current, dt);
+      timerRef.current = res.state;
+      setTimer(res.state);
+      if (res.fire) takeRef.current();
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [shouldTick, timer.paceSec]);
+
+  const autoActive = autoEnabled && timer.paceSec > 0;
+  const autoShown = autoEnabled && !shot && !caught;
+  const [pickerOpen, setPickerOpen] = useState(false);
+  useEffect(() => {
+    if (!autoShown || finishing) setPickerOpen(false);
+  }, [autoShown, finishing]);
+  const { remainingRatio, remainingSec } = autoShutterProgress(timer);
+  const ringRadius = 41;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - remainingRatio);
+  const shutterClick = () => {
+    if (pickerOpen) setPickerOpen(false);
+    if (autoActive) return updateTimer(toggleAutoPause);
+    take();
+  };
+  const pickPace = (sec: number) => {
+    updateTimer((s) => selectPace(s, sec));
+    setPickerOpen(false);
+  };
+  const shutterLabel = autoActive ? (timer.paused ? words.resumeAutoShutter : words.pauseAutoShutter) : words.takePhoto;
+  const shutterDisabled = !!error || !ready || !!caught || finishing || (!autoActive && ahead >= CAMERA_SHOTS_AHEAD);
+  const timerTriggerLabel = !autoActive
+    ? `${words.autoShutter}: ${words.autoOff}`
+    : timer.paused
+      ? `${words.autoShutter}: ${timer.paceSec}s, ${words.autoPaused}`
+      : `${words.autoShutter}: ${timer.paceSec}s`;
+  const timerTriggerClass = `camera-timer-trigger${
+    !autoActive ? (pickerOpen ? " is-open" : " is-off") : timer.paused ? " is-paused" : " is-running"
+  }`;
+
   return (
     <div class="camera-sheet" role="dialog" aria-label={`${props.app} ${props.scan ? words.asksForCode : words.asksForPhoto}`} data-testid="camera-sheet" data-ask={props.ask}>
       <video ref={video} class="camera-media" autoPlay playsInline muted onLoadedData={() => setReady(true)} />
@@ -285,13 +393,87 @@ export function CameraSheet(props: {
         </div>
       )}
       {flash > 0 && <div key={flash} class="camera-flash" />}
-      <div class="camera-top">
-        <button type="button" class="camera-cancel" onClick={() => props.onDone(null)}>{words.cancel}</button>
-        <div class="camera-asks">
-          <strong>{props.app}</strong> {props.scan ? words.asksForCode : words.asksForPhoto}
-          {/* Keyed by its words, so a new title (the next page's) comes in, not just changes. */}
-          {props.title && !shot && <div key={props.title} class="camera-title">{props.title}</div>}
+      {autoShown && pickerOpen && (
+        <div class="camera-timer-backdrop" data-testid="camera-timer-backdrop" onClick={() => setPickerOpen(false)} />
+      )}
+      <div class="camera-head">
+        <div class={`camera-top${autoShown ? " has-timer" : ""}`}>
+          <div class="camera-top-left">
+            <button type="button" class="camera-cancel" onClick={() => props.onDone(null)}>{words.cancel}</button>
+          </div>
+          <div class="camera-asks">
+            {autoShown ? (
+              <span class="camera-app-name">{props.app}</span>
+            ) : (
+              <>
+                <strong>{props.app}</strong> {props.scan ? words.asksForCode : words.asksForPhoto}
+              </>
+            )}
+            {/* Keyed by its words, so a new title (the next page's) comes in, not just changes. */}
+            {props.title && !shot && <div key={props.title} class="camera-title">{props.title}</div>}
+          </div>
+          {autoShown && (
+            <div class="camera-top-right">
+              <button
+                type="button"
+                class={timerTriggerClass}
+                aria-label={timerTriggerLabel}
+                aria-expanded={pickerOpen}
+                data-testid="camera-timer-trigger"
+                disabled={finishing}
+                onClick={() => setPickerOpen((open) => !open)}
+              >
+                {autoActive && timer.paused ? (
+                  <>
+                    <span class="camera-timer-paused-dot" aria-hidden="true" />
+                    <span data-testid="camera-paused">{timer.paceSec}s · {words.autoPaused}</span>
+                  </>
+                ) : (
+                  <>
+                    <svg class="camera-timer-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <line x1="10" y1="2" x2="14" y2="2" />
+                      <line x1="12" y1="14" x2="15.5" y2="10.5" />
+                      <circle cx="12" cy="14" r="8" />
+                    </svg>
+                    {autoActive && <span>{timer.paceSec}s</span>}
+                  </>
+                )}
+              </button>
+            </div>
+          )}
         </div>
+        {autoShown && (
+          <div class={`camera-timer-drawer${pickerOpen ? " is-open" : ""}`} aria-hidden={!pickerOpen} data-testid="camera-pace">
+            <span class="camera-timer-drawer-label">{words.autoShutter}</span>
+            <div class="camera-timer-options" role="group" aria-label={words.autoShutter}>
+              <button
+                type="button"
+                class={`camera-pace-btn${timer.paceSec === 0 ? " is-active" : ""}`}
+                aria-pressed={timer.paceSec === 0}
+                data-testid="camera-pace-0"
+                disabled={finishing}
+                tabIndex={pickerOpen ? 0 : -1}
+                onClick={() => pickPace(0)}
+              >
+                {words.autoOff}
+              </button>
+              {props.autoShutter!.paces.map((sec) => (
+                <button
+                  type="button"
+                  key={sec}
+                  class={`camera-pace-btn${timer.paceSec === sec ? " is-active" : ""}`}
+                  aria-pressed={timer.paceSec === sec}
+                  data-testid={`camera-pace-${sec}`}
+                  disabled={finishing}
+                  tabIndex={pickerOpen ? 0 : -1}
+                  onClick={() => pickPace(sec)}
+                >
+                  {sec}s
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
       {error && <div class="camera-error">{words.camera}: {error}</div>}
       <div class="camera-bar">
@@ -310,7 +492,44 @@ export function CameraSheet(props: {
                 <button type="button" key={a.id} class="camera-action" data-testid={`camera-action-${a.id}`} disabled={finishing} onClick={() => act(a.id)}>{a.label}</button>
               ))}
             </div>
-            <button type="button" class="camera-shutter" aria-label={words.takePhoto} disabled={!!error || !ready || !!caught || finishing || ahead >= CAMERA_SHOTS_AHEAD} onClick={take} />
+            <div class="camera-shutter-wrap">
+              {autoActive && (
+                <svg class={`camera-countdown-ring${timer.paused ? " is-paused" : ""}`} viewBox="0 0 88 88" aria-hidden="true" data-testid="camera-countdown-ring">
+                  <circle class="camera-countdown-track" cx="44" cy="44" r={ringRadius} />
+                  <circle
+                    class="camera-countdown-progress"
+                    cx="44"
+                    cy="44"
+                    r={ringRadius}
+                    stroke-dasharray={ringCircumference}
+                    stroke-dashoffset={ringOffset}
+                  />
+                </svg>
+              )}
+              <button
+                type="button"
+                class={`camera-shutter${autoActive ? (timer.paused ? " is-auto is-paused" : " is-auto is-running") : ""}`}
+                aria-label={shutterLabel}
+                disabled={shutterDisabled}
+                onClick={shutterClick}
+              >
+                {autoActive && (
+                  timer.paused ? (
+                    <svg class="camera-shutter-icon" viewBox="0 0 24 24" aria-hidden="true">
+                      <polygon points="8,5 20,12 8,19" fill="currentColor" />
+                    </svg>
+                  ) : (
+                    <>
+                      <svg class="camera-shutter-icon camera-shutter-pause" viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="6" y="5" width="4.5" height="14" rx="1.5" fill="currentColor" />
+                        <rect x="13.5" y="5" width="4.5" height="14" rx="1.5" fill="currentColor" />
+                      </svg>
+                      <span class="camera-countdown-num" aria-hidden="true">{remainingSec}</span>
+                    </>
+                  )
+                )}
+              </button>
+            </div>
             {props.review || props.pile === false ? (
               <div class="camera-actions-balance" aria-hidden="true" />
             ) : (

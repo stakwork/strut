@@ -6971,14 +6971,60 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
 .camera-scan-outline polygon { fill: rgba(34, 197, 94, 0.25); stroke: var(--cam-caught); stroke-width: 3; stroke-linejoin: round; }
 .camera-scan-hint { position: relative; z-index: 2; max-width: 80vw; padding: 6px 14px; border-radius: 999px; background: var(--cam-scrim); color: #fff; font-size: 14px; font-weight: 600; text-align: center; overflow-wrap: anywhere; }
 .camera-scan.is-caught .camera-scan-hint { background: var(--cam-caught); color: #04210f; }
-.camera-top { position: relative; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); font-size: 13px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); }
+.camera-head { position: relative; z-index: 4; flex: none; }
+.camera-top { position: relative; z-index: 2; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); font-size: 13px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); }
+.camera-top.has-timer { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; }
+.camera-top-left { display: flex; align-items: center; justify-content: flex-start; }
+.camera-top-right { display: flex; align-items: center; justify-content: flex-end; }
 .camera-asks { flex: 1; min-width: 0; padding-top: 6px; text-align: right; color: rgba(255, 255, 255, 0.85); }
+.camera-top.has-timer .camera-asks { padding-top: 0; text-align: center; display: flex; flex-direction: column; align-items: center; }
+.camera-app-name { font-size: 11px; color: rgba(255, 255, 255, 0.72); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px; line-height: 1.2; }
 .camera-title { margin-top: 2px; color: #fff; font-size: 14px; font-weight: 600; }
 .camera-cancel { flex: none; padding: 6px 12px; border: 0; border-radius: 999px; background: var(--cam-scrim); color: #fff; font: inherit; cursor: pointer; }
-.camera-error { position: relative; align-self: center; margin: 0 var(--sp-4); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: rgba(120, 53, 15, 0.92); color: #fff; font-size: 13px; }
-.camera-bar { position: relative; display: flex; justify-content: center; align-items: center; gap: var(--sp-3); min-height: 120px; padding: var(--sp-3) var(--sp-4) var(--sp-5); }
+.camera-timer-trigger {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 32px; min-width: 32px; padding: 0 8px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24); background: var(--cam-scrim);
+  color: #fff; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+  white-space: nowrap; text-shadow: none;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.camera-timer-trigger.is-off { width: 34px; padding: 0; }
+.camera-timer-trigger.is-open { width: 34px; padding: 0; background: rgba(255, 255, 255, 0.24); border-color: rgba(255, 255, 255, 0.55); }
+.camera-timer-trigger.is-running { padding: 0 11px 0 9px; background: #0071e3; border-color: #0071e3; color: #fff; }
+.camera-timer-trigger.is-paused { padding: 0 10px 0 8px; background: rgba(20, 20, 22, 0.72); border-color: rgba(255, 255, 255, 0.36); color: rgba(255, 255, 255, 0.92); }
+.camera-timer-trigger:disabled { opacity: 0.4; cursor: default; }
+.camera-timer-icon { width: 15px; height: 15px; flex: none; }
+.camera-timer-paused-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(255, 255, 255, 0.65); flex: none; }
+.camera-timer-backdrop { position: absolute; inset: 0; z-index: 3; }
+.camera-timer-drawer {
+  position: absolute; top: 100%; left: 0; right: 0; z-index: 1;
+  padding: 8px var(--sp-4) 10px;
+  background: rgba(20, 20, 22, 0.88);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  opacity: 0; transform: translateY(-10px); pointer-events: none;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.camera-timer-drawer.is-open { opacity: 1; transform: translateY(0); pointer-events: auto; }
+.camera-timer-drawer-label { font-size: 12px; font-weight: 500; color: rgba(255, 255, 255, 0.74); white-space: nowrap; }
+.camera-timer-options { display: inline-flex; align-items: center; gap: 4px; padding: 3px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); }
+.camera-pace-btn { min-width: 44px; height: 28px; padding: 0 11px; border: 0; border-radius: 999px; background: transparent; color: rgba(255, 255, 255, 0.84); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background 140ms ease, color 140ms ease; }
+.camera-pace-btn.is-active { background: #0071e3; color: #fff; }
+.camera-pace-btn:disabled { opacity: 0.4; cursor: default; }
+.camera-error { position: relative; z-index: 2; align-self: center; margin: 0 var(--sp-4); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: rgba(120, 53, 15, 0.92); color: #fff; font-size: 13px; }
+.camera-bar { position: relative; z-index: 4; display: flex; justify-content: center; align-items: center; gap: var(--sp-3); min-height: 120px; padding: var(--sp-3) var(--sp-4) var(--sp-5); }
 /* A white ring round a white disc, the picture showing between them. */
-.camera-shutter { width: 74px; height: 74px; padding: 4px; border: 4px solid #fff; border-radius: 50%; background: #fff content-box; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); cursor: pointer; }
+.camera-shutter-wrap { position: relative; flex: none; width: 88px; height: 88px; display: flex; align-items: center; justify-content: center; }
+.camera-countdown-ring { position: absolute; inset: 0; width: 88px; height: 88px; pointer-events: none; }
+.camera-countdown-track { fill: none; stroke: rgba(255, 255, 255, 0.28); stroke-width: 4; }
+.camera-countdown-progress { fill: none; stroke: #0071e3; stroke-width: 4; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 44px 44px; }
+.camera-countdown-ring.is-paused .camera-countdown-progress { stroke: rgba(255, 255, 255, 0.55); }
+.camera-shutter { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 74px; height: 74px; padding: 4px; border: 4px solid #fff; border-radius: 50%; background: #fff content-box; color: #1d1d1f; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); cursor: pointer; }
+.camera-shutter.is-auto { border-color: transparent; background: #fff; }
+.camera-shutter-icon { width: 28px; height: 28px; display: block; }
+.camera-countdown-num { display: none; font-size: 24px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
 .camera-actions, .camera-actions-balance { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); min-width: 0; }
 .camera-action { max-width: 100%; padding: 8px 14px; border: 1px solid rgba(255, 255, 255, 0.7); border-radius: 999px; background: var(--cam-scrim); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .camera-shutter:active { transform: scale(0.94); }
@@ -7012,6 +7058,8 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
 @media (prefers-reduced-motion: reduce) {
   .camera-pile-card.is-flying { animation: camera-pile-appear 160ms ease-out both; }
   .camera-title { animation: none; }
+  .camera-shutter.is-running .camera-shutter-pause { display: none; }
+  .camera-shutter.is-running .camera-countdown-num { display: block; }
 }
 @keyframes camera-pile-appear { from { opacity: 0; } }
 /* No square over the round shutter: Android's web view draws its tap highlight

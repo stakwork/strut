@@ -138,4 +138,38 @@ describe("the host's camera contract", () => {
     assert.deepEqual(asked[0]!.params, { title: "t" });
     assert.equal(NO_CAMERA.scanAvailable(), false);
   });
+
+  it("checks autoShutter: defaults to [2, 3, 4] starting Off, validates bounds, and drops when review !== false", () => {
+    assert.equal("autoShutter" in (parseCaptureParams({ review: false }) as { params: object }).params, false);
+    assert.equal("autoShutter" in (parseCaptureParams({ review: false, autoShutter: false }) as { params: object }).params, false);
+    assert.deepEqual((parseCaptureParams({ review: false, autoShutter: true }) as { params: { autoShutter: unknown } }).params.autoShutter, { paces: [2, 3, 4], defaultSec: 0 });
+    assert.deepEqual((parseCaptureParams({ review: false, autoShutter: {} }) as { params: { autoShutter: unknown } }).params.autoShutter, { paces: [2, 3, 4], defaultSec: 0 });
+    assert.deepEqual((parseCaptureParams({ review: false, autoShutter: { paces: [2, 3, 3, 5], defaultSec: 3 } }) as { params: { autoShutter: unknown } }).params.autoShutter, { paces: [2, 3, 5], defaultSec: 3 });
+    // Ignored when review is true (default or explicit).
+    assert.equal("autoShutter" in (parseCaptureParams({ autoShutter: true }) as { params: object }).params, false);
+    assert.equal("autoShutter" in (parseCaptureParams({ review: true, autoShutter: { paces: [2, 4] } }) as { params: object }).params, false);
+    const bad = (autoShutter: unknown) => (parseCaptureParams({ review: false, autoShutter }) as { error?: string }).error;
+    assert.match(bad("3s")!, /autoShutter is/);
+    assert.match(bad({ paces: [] })!, /autoShutter is/);
+    assert.match(bad({ paces: [1, 2, 3, 4, 5] })!, /autoShutter is/);
+    assert.match(bad({ paces: [0, 2] })!, /autoShutter is/);
+    assert.match(bad({ paces: [2, 16] })!, /autoShutter is/);
+    assert.match(bad({ paces: [2.5] })!, /autoShutter is/);
+    assert.match(bad({ paces: [2, 3], defaultSec: 4 })!, /autoShutter is/);
+    assert.match(bad({ paces: [2, 3], unknown: 1 })!, /autoShutter is/);
+  });
+
+  it("sends autoShutter only to a host that advertises autoShutter: true", async () => {
+    const asked: Array<{ params?: Record<string, unknown> }> = [];
+    const mk = (cap: unknown) => createBridgeCamera({ getHostCapabilities: () => ({ experimental: { [CAMERA_CAPABILITY]: cap } }), request: async (r) => (asked.push(r), { cancelled: true }) });
+    await mk({ v: 1, actions: true, scan: true, feedback: true, autoShutter: true }).captureOrAction({ title: "Page 1", review: false, autoShutter: true });
+    assert.deepEqual(asked[0]!.params, { title: "Page 1", review: false, autoShutter: true });
+    asked.length = 0;
+    await mk({ v: 1, actions: true, scan: true, feedback: true, autoShutter: true }).captureOrAction({ title: "Page 1", review: false, autoShutter: { paces: [2, 4] } });
+    assert.deepEqual(asked[0]!.params, { title: "Page 1", review: false, autoShutter: { paces: [2, 4] } });
+    // Older host without autoShutter capability never sees the field.
+    asked.length = 0;
+    await mk({ v: 1, actions: true, scan: true, feedback: true }).captureOrAction({ title: "Page 1", review: false, autoShutter: true });
+    assert.deepEqual(asked[0]!.params, { title: "Page 1", review: false });
+  });
 });
