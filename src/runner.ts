@@ -127,6 +127,9 @@ export interface RunOptions<TServices = unknown> {
    *  §5.1). Its sessions open under `host/<host>/` (`bindHost`). Recorded on
    *  `run.start`. */
   host?: string;
+  /** Launched by a WORKFLOW key (src/workflow-keys.ts): the key's id.
+   *  Recorded on `run.start`, what lets that key read the run back. */
+  workflowKey?: string;
   /** The automation firing this run — recorded on `run.start` and on the
    *  summary (see `RunSummary.automation`), handed to every step as
    *  `ctx.automation`. The scheduler's launch is the one site that sets it. */
@@ -884,6 +887,7 @@ async function executeRun<TServices = unknown>(
       ...(opts?.origin ? { origin: opts.origin } : {}),
       ...(opts?.origin === "peer" && opts.peerPerson ? { peerPerson: true as const } : {}),
       ...(opts?.origin === "host" && opts.host ? { host: opts.host } : {}),
+      ...(opts?.workflowKey ? { workflowKey: opts.workflowKey } : {}),
       ...(opts?.continues ? { continues: opts.continues } : {}),
       ...(opts?.automation ? { automation: opts.automation } : {}),
       ...(opts?.onWrite ? { onWrite: opts.onWrite } : {}),

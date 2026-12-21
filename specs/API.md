@@ -98,6 +98,11 @@ admin's app is never one of them (a `400`). It is for a box that should
 reach one app of this one's, such as a customer's box and the door app of
 the box that does its work.
 
+**A workflow key.** `POST /workflows/:name/keys` mints a key that starts
+that one workflow and reads back the runs it started, and nothing else
+(§13.8). It is for a program that only ever calls one workflow here, such
+as a Sphinx mixer sending pushes, which then never holds the deployment key.
+
 ## 1. Publish
 
 | Method | Path                | Body                                                                 | Response |
@@ -462,7 +467,7 @@ One object per line of the run's append-only log. Common fields:
 
 | Type              | Meaning |
 | ----------------- | ------- |
-| `run.start`       | first line; carries `input`, `workflowHash`, `stepHashes` (custom step versions), `params` / `paramOverrides`, `actor` / `principal`, `origin` (`schedule` / `verify` / `peer`), `peerPerson` (a peer run a person's credential launched, §3), `continues` (the conversation a person's turn continues under an id not their own, §3), `automation`, `callback: { origin }`, `mcp: [{ name, origin }]`, `attachments: [{ name, mediaType, size, path }]`, `parentRunId` when nested, `startedBy` (a job a turn started), `conversation` (the launch's, §3), `wakeAsked: true` (the launch asked for the wake, §3), `wake: { job, runId, peer?, also? }` (a wake turn: the job run it woke on) |
+| `run.start`       | first line; carries `input`, `workflowHash`, `stepHashes` (custom step versions), `params` / `paramOverrides`, `actor` / `principal`, `origin` (`schedule` / `verify` / `peer`), `peerPerson` (a peer run a person's credential launched, §3), `workflowKey` (the id of the workflow key that launched it, §13.8), `continues` (the conversation a person's turn continues under an id not their own, §3), `automation`, `callback: { origin }`, `mcp: [{ name, origin }]`, `attachments: [{ name, mediaType, size, path }]`, `parentRunId` when nested, `startedBy` (a job a turn started), `conversation` (the launch's, §3), `wakeAsked: true` (the launch asked for the wake, §3), `wake: { job, runId, peer?, also? }` (a wake turn: the job run it woke on) |
 | `step.start` / `step.end` / `step.error` | one execution; `step.error` is final, after retries |
 | `step.retry`      | an attempt failed and another follows |
 | `step.skipped`    | not run: its `when` gate did not match, or every step it depends on was skipped |
@@ -2636,6 +2641,48 @@ curl -X POST $STRUT/devices/pair
 curl -X POST $STRUT/devices/pair/token -H 'content-type: application/json' -d '{"poll":"strut-pair.…"}'
 curl -X POST $STRUT/mcp -H "authorization: Bearer strut-paired.…" -H 'content-type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"step_run","arguments":{"app":"acme/robots","type":"acme/robots/hello","config":{}}}}'
+```
+
+### 13.8 A workflow key — one workflow's launch and its runs
+
+`src/workflow-keys.ts`; docs/security.md "Workflow keys". A key for a
+program that calls one workflow here and does nothing else: the Sphinx
+mixer, which sends phone pushes through `push-send`. It is sent as
+`Authorization: Bearer strut-workflow.<id>.<secret>`, never as `?key=`.
+
+| Method | Path | Who | Response |
+| ------ | ---- | --- | -------- |
+| POST | `/workflows/:name/keys` | the deployment key's equal | 201 `{ id, workflow, createdAt, key }`; 404 for no such workflow |
+| GET | `/workflows/:name/keys` | the deployment key's equal | 200 `[{ id, workflow, createdAt }]`, oldest first |
+| DELETE | `/workflows/:name/keys/:id` | the deployment key's equal | 204; 404 for no key of that workflow by that id |
+
+The answer to the mint is the only place the key appears; the box keeps a
+hash of it, in an encrypted file of its own (`workflow-keys.json`). A
+revoked key is `401` from the next request on. Anyone else asking these
+routes gets `403`, a peer's read included.
+
+**What the key may do.** Two routes, its own workflow's, and every other is
+`403` ("a workflow key starts "<name>" and reads the runs it started —
+nothing else"), reads included:
+
+- `POST /workflows/:name/run` with `input` and `params` alone (§3): the
+  workflow's active version, as published. Any other field is `403`
+  ("… with input and params alone — drop callback"). The answer is the
+  usual `202 { runId }`. The run has no actor, whatever `x-strut-actor`
+  says, so it runs as a deployment key's launch with no actor does: the
+  workflow's owner is its principal and it reads the same secrets.
+  `run.start` says `workflowKey: <id>`.
+- `GET /workflows/:name/runs/:runId` (§5): a run this key started. Any other
+  run is `404`, as a run that does not exist is.
+
+```bash
+curl -X POST $STRUT/workflows/push-send/keys -H "authorization: Bearer $STRUT_API_KEY"
+# → 201 { "id": "4e03…", "workflow": "push-send", "createdAt": "2026-12-21T…", "key": "strut-workflow.4e03….Xb9…" }
+curl -X POST $STRUT/workflows/push-send/run -H "authorization: Bearer strut-workflow.…" -H 'content-type: application/json' \
+  -d '{"input":{"devices":[{"token":"…","platform":"auto"}],"title":"Peel","body":"You have new messages"},"params":{"apnsSandbox":false}}'
+# → 202 { "runId": "1797…" }
+curl $STRUT/workflows/push-send/runs/1797… -H "authorization: Bearer strut-workflow.…"
+curl -X DELETE $STRUT/workflows/push-send/keys/4e03… -H "authorization: Bearer $STRUT_API_KEY"
 ```
 
 ## 14. Apps — a front-end project over workflows

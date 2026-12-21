@@ -123,6 +123,7 @@ import { PERSON, claimsRoutes } from "./claims-routes.js";
 import { automationsRoutes } from "./automations-routes.js";
 import { createAutomations, type Automations } from "./scheduler.js";
 import { AUTOMATION_CALLBACKS_FILE } from "./automations.js";
+import { WORKFLOW_KEYS_FILE, workflowKeys, type WorkflowKey } from "./workflow-keys.js";
 import { createVerifyWaker, type VerifyWaker } from "./ai/verify-waker.js";
 import type { RunEndInfo } from "./runner.js";
 import { FileWaitingIndex, MemoryWaitingIndex, createParking, type ParkSource, type ParkWaker, type ParkingCapability } from "./park.js";
@@ -1648,6 +1649,11 @@ export async function createStrut<TServices = unknown>(
   // `ctx.services.secrets` and `GET /secrets` lists.
   const automationCallbacks: SecretStore =
     secretStore instanceof FileSecretStore ? new FileSecretStore(dataDir, AUTOMATION_CALLBACKS_FILE) : new MemorySecretStore();
+  // Workflow keys (src/workflow-keys.ts): each key's workflow and a hash of
+  // its secret, in an encrypted file of their own beside the deployment's
+  // secrets. A request that carries one, as the gate read it.
+  const keys = workflowKeys(secretStore instanceof FileSecretStore ? new FileSecretStore(dataDir, WORKFLOW_KEYS_FILE) : new MemorySecretStore());
+  const keyedCalls = new WeakMap<Request, WorkflowKey>();
   // Agent sessions follow the chat store's kind: both are conversations a
   // host expects to find again after a restart.
   const sessionStore: SessionStore =
@@ -2488,6 +2494,8 @@ export async function createStrut<TServices = unknown>(
   const resolveActor = (c: Context) => {
     const own = inProcessOf(c);
     if (own) return own.actor;
+    // A workflow key's request is nobody's (src/workflow-keys.ts).
+    if (keyedCalls.has(c.req.raw)) return undefined;
     const call = hostCalls.get(c.req.raw);
     if (call) return call.person?.linked ? call.person.actor : undefined;
     return hostActor(c);
@@ -2509,6 +2517,8 @@ export async function createStrut<TServices = unknown>(
   const resolveScope = (c: Context) => {
     const own = inProcessOf(c);
     if (own) return own.scope ?? ("full" as const);
+    // And a WORKFLOW key (src/workflow-keys.ts), as the gate read it.
+    if (keyedCalls.has(c.req.raw)) return "workflow" as const;
     // A paired device's token is a host's call too (host `device`).
     return hostOf(c) || pairedOf(c)
       ? ("host" as const)
@@ -3564,6 +3574,24 @@ export async function createStrut<TServices = unknown>(
   const PERSON_PLACE = /^\/people\/places\/[^/]+\/[^/]+$/;
   const TEST_ONE = /^\/tests\/[^/]+$/;
   const hostMay = (method: string, path: string) => HOST_ROUTES.some(([m, re]) => m === method && re.test(path));
+  /** What a WORKFLOW key may call (src/workflow-keys.ts): a launch of its
+   *  own workflow, and a run of it read back (the route keeps that to the
+   *  runs the key started). The workflow is the path's segment, decoded as
+   *  `appNamedBy` decodes an app's. */
+  const KEYED_ROUTES: Array<[method: string, path: RegExp]> = [
+    ["POST", /^\/workflows\/([^/]+)\/run$/],
+    ["GET", /^\/workflows\/([^/]+)\/runs\/[^/]+$/],
+  ];
+  const keyedMay = (method: string, path: string, workflow: string) =>
+    KEYED_ROUTES.some(([m, re]) => {
+      const segment = m === method ? re.exec(path)?.[1] : undefined;
+      if (segment === undefined) return false;
+      try {
+        return decodeURIComponent(segment) === workflow;
+      } catch {
+        return false;
+      }
+    });
   /** The sign-in routes: open to anyone, since signing in is how a visitor
    *  gets a credential (src/visitors.ts). */
   const VISITOR_OPEN_READ = /^\/visitors(?:\/challenge|\/lnurl)?$/;
@@ -3650,6 +3678,18 @@ export async function createStrut<TServices = unknown>(
         return c.json({ error: "forbidden: a paired device calls the steps its app lets devices call (POST /mcp) and nothing else" }, 403);
       }
       hostCalls.set(c.req.raw, { host: DEVICE_HOST, account: deviceAccount(paired.device), person: { actor: link.actor, linked: true }, app: paired.app });
+      return next();
+    }
+    // A WORKFLOW key (src/workflow-keys.ts): its workflow's launch and the
+    // runs it started, read back, and nothing else, reads included. Bearer
+    // only: a key a server holds never rides in a URL.
+    const bearer = c.req.header("authorization")?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
+    const keyed = bearer ? await keys.check(bearer) : undefined;
+    if (keyed) {
+      if (!keyedMay(c.req.method, path, keyed.workflow)) {
+        return c.json({ error: `forbidden: a workflow key starts "${keyed.workflow}" and reads the runs it started — nothing else` }, 403);
+      }
+      keyedCalls.set(c.req.raw, keyed);
       return next();
     }
     // A HOST key (plans/jamie-in-tribes.md §5.1): `HOST_ROUTES` alone, as the
@@ -4150,6 +4190,12 @@ export async function createStrut<TServices = unknown>(
 
   app.get("/workflows/:name/runs/:runId", async (c) => {
     const { name, runId } = c.req.param();
+    // A workflow key reads the runs it started (src/workflow-keys.ts), and
+    // for any other run hears what it would hear for no run at all.
+    const keyed = keyedCalls.get(c.req.raw);
+    if (keyed && (await store.getRunStart(name, runId).catch(() => null))?.workflowKey !== keyed.id) {
+      return c.json({ error: `Run "${runId}" not found for workflow "${name}"` }, 404);
+    }
     const reader = await httpReader(c);
     const summary = await store.getRunSummary(name, runId);
     if (summary) return c.json(reader ? await asReadBy(name, runId, reader, summary) : summary);
@@ -5040,6 +5086,30 @@ export async function createStrut<TServices = unknown>(
       before: result.before,
       after: result.after,
     });
+  });
+
+  // WORKFLOW KEYS (src/workflow-keys.ts): a key that starts this one
+  // workflow and reads back the runs it started, for a program that does
+  // nothing else here (the Sphinx mixer, sending a push). The deployment
+  // key's equal mints, lists and revokes them. The key is in the mint's
+  // answer once; the box keeps a hash of it. Before `/workflows/:name/:version`.
+  const adminsKeys = async (c: Context) => ((await scopeOf(c)) === "full" ? undefined : c.json({ error: "forbidden: an admin mints, lists and revokes workflow keys" }, 403));
+  app.post("/workflows/:name/keys", async (c) => {
+    const refused = await adminsKeys(c);
+    if (refused) return refused;
+    const name = c.req.param("name");
+    if (!(await workspace.getWorkflowMetadata(name).catch(() => null))) return c.json({ error: `Workflow "${name}" not found` }, 404);
+    return c.json(await keys.mint(name), 201);
+  });
+  app.get("/workflows/:name/keys", async (c) => {
+    const refused = await adminsKeys(c);
+    return refused ?? c.json(await keys.list(c.req.param("name")));
+  });
+  app.delete("/workflows/:name/keys/:id", async (c) => {
+    const refused = await adminsKeys(c);
+    if (refused) return refused;
+    const { name, id } = c.req.param();
+    return (await keys.revoke(name, id)) ? c.body(null, 204) : c.json({ error: `Workflow "${name}" has no key "${id}"` }, 404);
   });
 
   // Every version, newest first, with how often each one ran — the Versions
@@ -10592,6 +10662,9 @@ export async function createStrut<TServices = unknown>(
       /** A peer's launch through a PERSON's credential (scope
        *  `peer:person`): the run may open its actor's own sessions. */
       peerPerson?: boolean;
+      /** A WORKFLOW key's launch (src/workflow-keys.ts): the key's id, on
+       *  `run.start`, what lets that key read the run back. */
+      workflowKey?: string;
       automation?: { id: string };
       /** A package's `on:` started it (src/packages/on.ts): recorded on
        *  `run.start`, its graph writes held to the chain. */
@@ -10812,6 +10885,7 @@ export async function createStrut<TServices = unknown>(
         ...(extra?.origin ? { origin: extra.origin } : {}),
         ...(extra?.origin === "peer" && extra.peerPerson ? { peerPerson: true } : {}),
         ...(extra?.origin === "host" && extra.host ? { host: extra.host } : {}),
+        ...(extra?.workflowKey ? { workflowKey: extra.workflowKey } : {}),
         ...(extra?.continues ? { continues: extra.continues } : {}),
         ...(extra?.automation ? { automation: extra.automation } : {}),
         ...(onWrite ? { onWrite } : {}),
@@ -11134,7 +11208,8 @@ export async function createStrut<TServices = unknown>(
    *  (plans/member-rights.md), as its records say? Its root's `run.start`:
    *  a page's turn says (`app.admin`, the app door's), a peer's launch is not
    *  one (a person token, or another strut), nor a host's (it vouches for
-   *  who spoke, never their role), a job's run asks the turn that
+   *  who spoke, never their role), nor a workflow key's (a program, nobody's),
+   *  a job's run asks the turn that
    *  started it (`startedBy`), a wake the job run it woke on. Undefined when
    *  nothing says — a host's launch with the key, an automation — and the
    *  decision decides (proposals.ts `acceptRefusal`). */
@@ -11147,6 +11222,8 @@ export async function createStrut<TServices = unknown>(
       // A host only vouches for who spoke (plans/jamie-in-tribes.md ruling 8).
       // Nor a public run's: a stranger, even one signed in with a key.
       if (start.origin === "peer" || start.origin === "host" || start.origin === "public") return false;
+      // Nor a workflow key's (src/workflow-keys.ts): a program, nobody's.
+      if (start.workflowKey) return false;
       if (start.origin === "app") return start.app?.admin === true;
       if (start.startedBy) at = { workflow: start.startedBy.workflow, runId: start.startedBy.runId };
       else if (start.wake && !start.wake.peer && start.wake.job) {
@@ -12327,6 +12404,15 @@ export async function createStrut<TServices = unknown>(
       if (refused) return c.json({ error: refused }, 403);
       hosted = as;
     }
+    // A WORKFLOW key's launch (src/workflow-keys.ts): the workflow as
+    // published, with `input` and `params` alone. Nobody's: its run reads the
+    // secrets a deployment key's launch with no actor reads. `run.start`
+    // names the key, so it reads this run back and no other.
+    const keyed = keyedCalls.get(c.req.raw);
+    if (keyed) {
+      const set = Object.keys(body ?? {}).filter((k) => k !== "input" && k !== "params" && (body as unknown as Record<string, unknown>)[k] != null);
+      if (set.length) return c.json({ error: `forbidden: a workflow key launches its workflow with input and params alone — drop ${set.join(", ")}` }, 403);
+    }
     let callback: { url: string } | undefined;
     let jobCallback: { url: string } | null | undefined;
     let mcp: McpServer[] | undefined;
@@ -12369,6 +12455,7 @@ export async function createStrut<TServices = unknown>(
       ...(peer ? { origin: "peer" as const } : {}),
       ...(hosted ? { origin: "host" as const, host: hosted.host } : {}),
       ...(scope === "peer:person" ? { peerPerson: true } : {}),
+      ...(keyed ? { workflowKey: keyed.id } : {}),
       ...(callback ? { callback } : {}),
       ...(jobCallback ? { jobCallback } : {}),
       ...(mcp?.length ? { mcp } : {}),
