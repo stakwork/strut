@@ -1,29 +1,33 @@
 import { z } from "zod";
+import type { AppsCapability } from "../../../apps/apps.js";
+import { hasStepGrant } from "../../../apps/grants.js";
 import { defineStep, isFirstParty, type StepContext } from "../../../core.js";
 import { pageSees, proposalsOf, proposalUrl } from "../../../proposals.js";
 import { pageCall } from "../../../run-step.js";
 
 /**
- * A PERSON's decision on a proposal, from strut's own app (plans/jamie-app.md
- * §3): what `POST /proposals/:id/decide` does for a person token, as the
- * page's viewer — accept applies the step in code with the recorded input
- * (the person's edits merged), reject records the reason. Only the viewer's
- * own proposals — and, for an ADMIN here, one made in no conversation (the
- * dream's: `pageSees`) and one only an admin accepts, whoever's ask made it
- * (`decides`). What only an admin accepts (`StepDef.approver`:
- * installing a package) the viewer accepts only when they are an admin here
- * (`AppRef.admin`): a member is refused it (`admin_required:`) and may reject.
+ * A PERSON's decision on a proposal, from strut's own app or an app explicitly
+ * granted `proposal/decide` (plans/jamie-app.md §3, src/apps/grants.ts): what
+ * `POST /proposals/:id/decide` does for a person token, as the page's viewer —
+ * accept applies the step in code with the recorded input (the person's edits
+ * merged), reject records the reason. Only the viewer's own proposals — and,
+ * for an ADMIN here, one made in no conversation (the dream's: `pageSees`) and
+ * one only an admin accepts, whoever's ask made it (`decides`). What only an
+ * admin accepts (`StepDef.approver`: installing a package) the viewer accepts
+ * only when they are an admin here (`AppRef.admin`): a member is refused it
+ * (`admin_required:`) and may reject.
  *
- * It runs only as a FIRST-PARTY page's own call (`step_run`, a one-step run):
- * never from a model-written page, and never as an agent's tool — a run the
- * page launched carries the page's app too, and a model never decides what
- * it proposed.
+ * It runs only as a FIRST-PARTY or explicitly granted page's own call
+ * (`step_run`, a one-step run, never a host's or a visitor's): never from an
+ * ungranted model-written page, and never as an agent's tool — a run the page
+ * launched carries the page's app too, and a model never decides what it
+ * proposed.
  */
 export default defineStep({
   type: "proposal/decide",
   effect: "write",
   description:
-    "A person's decision on a proposal, from strut's own app only: accept runs the proposed step with its input (and `input`, the person's edits, merged), reject records `reason`. " +
+    "A person's decision on a proposal, from strut's own app or an app explicitly granted `proposal/decide` (app/grant): accept runs the proposed step with its input (and `input`, the person's edits, merged), reject records `reason`. " +
     "Only the viewer's own proposals (and, for an admin, one no conversation made and any one only an admin accepts); one only an admin accepts (`approver: admin`) is accepted only by an admin of this strut server. Returns the record after the decision (status applied, rejected or failed). An agent never decides a proposal.",
   input: z.object({
     id: z.string().min(1).describe("The proposal id."),
@@ -34,9 +38,15 @@ export default defineStep({
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
-    if (!isFirstParty(ctx.app) || !ctx.actor || !pageCall(ctx)) {
+    if (!ctx.app || !ctx.actor || !pageCall(ctx) || ctx.host) {
       throw new Error(
-        "proposal/decide is a person's decision: it runs only as strut's own app's call, for its viewer (plans/jamie-app.md §3). A person decides at POST /proposals/:id/decide; an agent never does.",
+        "proposal/decide is a person's decision: it runs only as a first-party or explicitly granted app's call, for its viewer (plans/jamie-app.md §3). A person decides at POST /proposals/:id/decide; an agent never does.",
+      );
+    }
+    const apps = (ctx.services as { apps?: Pick<AppsCapability, "grantsOf"> } | undefined)?.apps;
+    if (!isFirstParty(ctx.app) && !(await hasStepGrant(apps, ctx.app.name, "proposal/decide"))) {
+      throw new Error(
+        `proposal/decide is a person's decision: ${ctx.app.name} is not granted it — an admin grants it with app/grant { name: "${ctx.app.name}", step: "proposal/decide" } (or POST /apps/${encodeURIComponent(ctx.app.name)}/grants).`,
       );
     }
     const cap = proposalsOf(ctx.services);

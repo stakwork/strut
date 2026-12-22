@@ -6093,12 +6093,14 @@ export async function createStrut<TServices = unknown>(
     }
   });
 
-  // A person's grants of SEALED workflows to an app (src/apps/grants.ts):
-  // the assistant (`orchestrator`) for an app with a chat of its own — and,
-  // `kind: automations`, the workflows whose schedules its pages manage. The
-  // builder's door is `app/grant`, run on an accepted proposal; this is a
-  // person's own, like `/pin`. By the app's name: it need not be published
-  // yet. `DELETE …?workflow=[&kind=automations]` takes one back.
+  // A person's grants to an app beyond its manifest (src/apps/grants.ts):
+  // a SEALED workflow (the assistant, `orchestrator`), `kind: automations`
+  // (workflows whose schedules its pages manage), or `kind: steps` / `step`
+  // (a protected step such as `proposal/decide`). The builder's door is
+  // `app/grant`, run on an accepted proposal; this is a person's own, like
+  // `/pin`. By the app's name: it need not be published yet.
+  // `DELETE …?workflow=[&kind=automations|steps]` or `DELETE …?step=<name>`
+  // takes one back.
   app.get("/apps/:name/grants", async (c) => {
     const at = appRoute(c);
     if (at instanceof Response) return at;
@@ -6107,13 +6109,26 @@ export async function createStrut<TServices = unknown>(
   app.post("/apps/:name/grants", async (c) => {
     const at = appRoute(c);
     if (at instanceof Response) return at;
-    const body = (await c.req.json().catch(() => ({}))) as { workflow?: unknown; kind?: unknown };
-    if (typeof body.workflow !== "string" || !body.workflow) return c.json({ error: "workflow is required: the sealed workflow the app's pages may run (with kind: automations, the workflow or glob whose schedules they may manage)" }, 400);
-    if (body.kind !== undefined && body.kind !== "workflows" && body.kind !== "automations") return c.json({ error: "kind is workflows (the default) or automations" }, 400);
+    const body = (await c.req.json().catch(() => ({}))) as { workflow?: unknown; step?: unknown; kind?: unknown };
+    if (body.kind !== undefined && body.kind !== "workflows" && body.kind !== "automations" && body.kind !== "steps") {
+      return c.json({ error: "kind is workflows (the default), automations, or steps" }, 400);
+    }
+    const isStep = body.kind === "steps" || (body.kind === undefined && typeof body.step === "string" && body.step.length > 0);
+    const target = isStep ? (typeof body.step === "string" && body.step ? body.step : body.workflow) : body.workflow;
+    if (typeof target !== "string" || !target) {
+      return c.json(
+        {
+          error: isStep
+            ? "step is required: the protected step the app's pages may call (such as proposal/decide)"
+            : "workflow is required: the sealed workflow the app's pages may run (with kind: automations, the workflow or glob whose schedules they may manage; or pass step for a protected step)",
+        },
+        400,
+      );
+    }
     try {
       const actor = await resolveActor(c);
-      const kind = body.kind === "automations" ? { kind: "automations" as const } : {};
-      return c.json({ ok: true, name: at.name, grant: await apps.grant(at.name, body.workflow, { ...(actor ? { by: actor } : {}), ...kind }) }, 201);
+      const kind = isStep ? { kind: "steps" as const } : body.kind === "automations" ? { kind: "automations" as const } : {};
+      return c.json({ ok: true, name: at.name, grant: await apps.grant(at.name, target, { ...(actor ? { by: actor } : {}), ...kind }) }, 201);
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       return c.json({ error: message }, /^no workflow/.test(message) ? 404 : 400);
@@ -6122,11 +6137,15 @@ export async function createStrut<TServices = unknown>(
   app.delete("/apps/:name/grants", async (c) => {
     const at = appRoute(c);
     if (at instanceof Response) return at;
-    const workflow = c.req.query("workflow") ?? "";
-    if (!workflow) return c.json({ error: "workflow=<name> is required" }, 400);
-    const kind = c.req.query("kind") === "automations" ? "automations" : undefined;
-    if (!(await apps.revoke(at.name, workflow, kind))) return c.json({ error: `${at.name} holds no ${kind ? "automations " : ""}grant of "${workflow}"` }, 404);
-    return c.json({ ok: true, name: at.name, workflow, ...(kind ? { kind } : {}) });
+    const rawStep = c.req.query("step") ?? "";
+    const rawKind = c.req.query("kind");
+    const kind = rawKind === "automations" ? "automations" : rawKind === "steps" || (!rawKind && rawStep) ? "steps" : undefined;
+    const target = kind === "steps" ? rawStep || c.req.query("workflow") || "" : c.req.query("workflow") ?? "";
+    if (!target) return c.json({ error: kind === "steps" ? "step=<name> is required" : "workflow=<name> is required" }, 400);
+    if (!(await apps.revoke(at.name, target, kind))) {
+      return c.json({ error: `${at.name} holds no ${kind ? `${kind} ` : ""}grant of "${target}"` }, 404);
+    }
+    return c.json({ ok: true, name: at.name, ...(kind === "steps" ? { step: target } : {}), workflow: target, ...(kind ? { kind } : {}) });
   });
 
   // A CHANNEL TICKET (plans/app-channels.md §2; auth.ts): what a browser

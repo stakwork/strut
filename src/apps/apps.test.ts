@@ -642,6 +642,53 @@ describe("a person's grant of a sealed workflow (src/apps/grants.ts)", () => {
     assert.deepEqual(out, { app: "ops", automations: ["acme/a", "acme/ops/*"], at: new Date(0).toISOString(), by: "gonza", proposal: "p7" });
     assert.deepEqual((await apps.grantsOf("ops")).map((g) => [g.workflow, g.kind, g.proposal]), [["acme/a", "automations", "p7"], ["acme/ops/*", "automations", "p7"]]);
   });
+
+  it("a protected step (proposal/decide): refused to a model's publish without an admin's grant, allowed once granted or already on the active version, and revocable", async () => {
+    const { ws, apps } = setup();
+    const withDecide = async (steps = "[proposal/list, proposal/get, proposal/decide]") =>
+      writeApp(fresh(), app(`title: Canvas\ngrants:\n  steps: ${steps}\n`));
+    const errs = (r: Awaited<ReturnType<AppsCapability["publish"]>>) => (r.ok ? "" : r.errors.join("\n"));
+
+    // Only grantable protected steps take a `steps` grant.
+    await assert.rejects(apps.grant("canvas", "exec", { kind: "steps", by: "ada" }), /not a protected step/);
+    await assert.rejects(apps.grant("canvas", "graph/find", { kind: "steps", by: "ada" }), /not a protected step/);
+
+    // A model's publish adding proposal/decide (directly or via glob) is refused until granted.
+    const refused = await apps.publish(await withDecide(), "canvas", { surface: "ai", actor: "bot" });
+    assert.equal(refused.ok, false);
+    assert.match(errs(refused), /grants\.steps: "proposal\/decide" is a protected step.*app\/grant \{ name: "canvas", step: "proposal\/decide" \}/);
+    const globRefused = await apps.publish(await withDecide("[proposal/*]"), "canvas", { surface: "ai", actor: "bot" });
+    assert.equal(globRefused.ok, false);
+    assert.match(errs(globRefused), /grants\.steps: "proposal\/decide" is a protected step/);
+
+    // Once granted by an admin, the model's publish goes through; revoking blocks it again.
+    await apps.grant("canvas", "proposal/decide", { kind: "steps", by: "ada", proposal: "p2" });
+    assert.deepEqual((await apps.grantsOf("canvas")).map((g) => [g.workflow, g.kind, g.proposal]), [["proposal/decide", "steps", "p2"]]);
+    assert.ok((await apps.publish(await withDecide(), "canvas", { surface: "ai", actor: "bot" })).ok);
+    assert.equal(await apps.revoke("canvas", "proposal/decide"), false, "wrong kind");
+    assert.equal(await apps.revoke("canvas", "proposal/decide", "steps"), true);
+    assert.deepEqual(await apps.grantsOf("canvas"), []);
+    // Already on the active version: a subsequent AI edit keeping it still publishes (runtime still enforces the grant).
+    assert.ok((await apps.publish(await withDecide(), "canvas", { surface: "ai", actor: "bot" })).ok);
+    // A person's publish naming proposal/decide does not implicitly grant it: an explicit step grant is required.
+    assert.ok((await apps.publish(await withDecide(), "canvas", { surface: "person", actor: "ada" })).ok);
+    assert.deepEqual(await apps.grantsOf("canvas"), []);
+    assert.ok(await ws.getApp("canvas"));
+  });
+
+  it("app/grant { step }: an admin's card, granting a protected step on the yes", async () => {
+    const { apps } = setup();
+    const ctx = (extra: Record<string, unknown> = {}) =>
+      ({ runId: "r", path: "p", emit: async () => {}, services: { apps }, actor: "ada", ...extra }) as unknown as StepContext<StrutCapabilities>;
+    const cfg = appGrant.input.parse({ name: "stadeum/canvas/canvas", step: "proposal/decide" });
+    assert.equal(appGrant.input.safeParse({ name: "x", workflow: "orchestrator", step: "proposal/decide" }).success, false, "one kind per card");
+    assert.equal(appGrant.input.safeParse({ name: "x", automations: ["a"], step: "proposal/decide" }).success, false, "one kind per card");
+    assert.equal(await appGrant.approver!(cfg, ctx()), "admin", "only an admin lets an app decide proposals");
+    await assert.rejects(appGrant.run(cfg, ctx()), /only as a proposal a person accepted/);
+    const out = await appGrant.run(cfg, ctx({ proposal: { id: "p8", by: { workflow: "orchestrator", runId: "1" } } }));
+    assert.deepEqual(out, { app: "stadeum/canvas/canvas", step: "proposal/decide", at: new Date(0).toISOString(), by: "ada", proposal: "p8" });
+    assert.deepEqual((await apps.grantsOf("stadeum/canvas/canvas")).map((g) => [g.workflow, g.kind, g.proposal]), [["proposal/decide", "steps", "p8"]]);
+  });
 });
 
 describe("the app/* steps", () => {

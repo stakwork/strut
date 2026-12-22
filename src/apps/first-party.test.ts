@@ -73,14 +73,22 @@ describe("first-party apps: the pure parts", () => {
     assert.equal(peerSessionId("hive-1", undefined, "hive-1"), "peer/hive-1", "never a plain peer's");
   });
 
-  it("proposal/decide refuses an agent's tool call, a model-written page and no person", async () => {
+  it("proposal/decide refuses an agent's tool call, a model-written page, a host call and no person, and allows an explicitly granted app", async () => {
     const services = { proposals: { get: async () => null, decide: async () => ({ status: 200, body: { id: "p" } }) } };
+    const grantedServices = {
+      ...services,
+      apps: { grantsOf: async (name: string) => (name === "canvas" ? [{ workflow: "proposal/decide", kind: "steps" as const, at: "2026-01-01T00:00:00Z" }] : []) },
+    };
     const fp = { name: "strut/jamie", version: "v1", firstParty: true as const };
+    const canvas = { name: "canvas", version: "v1" };
     const cfg = { id: "p", action: "accept" as const };
     await assert.rejects(() => decideStep.run(cfg, { app: fp, actor: "alice", workflow: ORCHESTRATOR_WORKFLOW, services } as never), /a person's decision/);
     await assert.rejects(() => decideStep.run(cfg, { app: { name: "plain", version: "v1" }, actor: "alice", workflow: "__run_step__", services } as never), /a person's decision/);
     await assert.rejects(() => decideStep.run(cfg, { app: fp, workflow: "__run_step__", services } as never), /a person's decision/);
+    await assert.rejects(() => decideStep.run(cfg, { app: canvas, actor: "alice", workflow: "__run_step__", host: { name: "hive", account: "a", unlinked: false }, services: grantedServices } as never), /a person's decision/);
+    await assert.rejects(() => decideStep.run(cfg, { app: canvas, actor: "alice", workflow: ORCHESTRATOR_WORKFLOW, services: grantedServices } as never), /a person's decision/);
     assert.equal(((await decideStep.run(cfg, { app: fp, actor: "alice", workflow: "__run_step__", services } as never)) as { id: string }).id, "p");
+    assert.equal(((await decideStep.run(cfg, { app: canvas, actor: "alice", workflow: "__run_step__", services: grantedServices } as never)) as { id: string }).id, "p");
   });
 });
 
@@ -447,5 +455,58 @@ describe("first-party apps through a whole strut", () => {
     // Its session is the app's, never the person's conversation.
     const ids = (await page("strut/jamie", "alice").ok("conversation/list")).conversations.map((c: any) => c.id);
     assert.ok(!ids.includes("alice/c9"), ids.join(", "));
+  });
+
+  it("an explicitly granted non-first-party app can propose and decide its viewer's proposals, respecting viewer and admin rights, until revoked", async () => {
+    // Grant `proposal/decide` to `plain` through the HTTP grants route.
+    const granted = await strut.app.request("/apps/plain/grants", {
+      method: "POST",
+      headers: headers("ada"),
+      body: JSON.stringify({ step: "proposal/decide" }),
+    });
+    assert.equal(granted.status, 201);
+    const body = (await granted.json()) as { ok: boolean; grant: { workflow: string; kind: string; by: string } };
+    assert.deepEqual([body.ok, body.grant.workflow, body.grant.kind, body.grant.by], [true, "proposal/decide", "steps", "ada"]);
+
+    // With the grant, a turn launched from `plain` keeps gated tools and creates a proposal for its viewer.
+    const alice = page("plain", "alice");
+    const bob = page("plain", "bob");
+    const beforeNotes = noted.length;
+    const { runId } = await alice.ok("run/launch", { workflow: ORCHESTRATOR_WORKFLOW, input: { prompt: "note it", session: "alice/plain-1" } });
+    await alice.ok("run/get", { workflow: ORCHESTRATOR_WORKFLOW, runId, wait: 20_000 });
+    await idle();
+    const { proposals } = await alice.ok("proposal/list", { status: "pending" });
+    assert.equal(proposals.length, 1);
+    const pid = proposals[0].id as string;
+
+    // Another viewer cannot decide alice's proposal; alice can accept her own.
+    assert.match((await bob.call("proposal/decide", { id: pid, action: "accept" })).error!, /not yours to decide/);
+    const decided = await alice.ok("proposal/decide", { id: pid, action: "accept" });
+    assert.equal(decided.status, "applied");
+    assert.equal(decided.decision.by, "alice");
+    assert.equal(noted.length, beforeNotes + 1);
+
+    // Admin-only proposal (`approver: "admin"`): a member viewer on `plain` is refused, an admin viewer accepts.
+    const adaAdmin = page("plain", "ada", true);
+    const adaMember = page("plain", "ada");
+    const beforeInstalls = installed.length;
+    const { runId: adminRun } = await adaAdmin.ok("run/launch", { workflow: ORCHESTRATOR_WORKFLOW, input: { prompt: "install it", session: "ada/plain-1" } });
+    await adaAdmin.ok("run/get", { workflow: ORCHESTRATOR_WORKFLOW, runId: adminRun, wait: 20_000 });
+    await idle();
+    const adminProps = (await adaAdmin.ok("proposal/list", { status: "pending" })).proposals;
+    const adminPid = adminProps.find((p: any) => p.step === "installer")?.id as string;
+    assert.ok(adminPid, "admin-only proposal created from granted app");
+    assert.match((await adaMember.call("proposal/decide", { id: adminPid, action: "accept" })).error!, /^admin_required: only an admin of this strut server accepts/);
+    const accepted = await adaAdmin.ok("proposal/decide", { id: adminPid, action: "accept" });
+    assert.equal(accepted.status, "applied");
+    assert.equal(installed.length, beforeInstalls + 1);
+
+    // Revoking the grant immediately blocks `proposal/decide` again.
+    const revoked = await strut.app.request("/apps/plain/grants?step=proposal%2Fdecide", {
+      method: "DELETE",
+      headers: headers("ada"),
+    });
+    assert.equal(revoked.status, 200);
+    assert.match((await alice.call("proposal/decide", { id: pid, action: "reject" })).error!, /not granted it/);
   });
 });

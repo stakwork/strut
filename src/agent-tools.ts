@@ -1,6 +1,8 @@
 import { z } from "zod";
 import type { ToolResultOutput } from "@ai-sdk/provider-utils";
 import type { SecretsCapability } from "./capabilities.js";
+import type { AppsCapability } from "./apps/apps.js";
+import { hasStepGrant } from "./apps/grants.js";
 import { applyToolWrappers } from "./extensions.js";
 import { accessedNodesOf, isFirstParty, mediaOf, messagesOf, stopOf, takeUsage, usageOf, type McpServer, type StepContext, type StepRegistry, withAccessedNodes, withMedia, withMessages, withUsage, workflowOf } from "./core.js";
 import { GATE_NOTE, gatedSchema, proposalsOf, proposeCall } from "./proposals.js";
@@ -510,9 +512,14 @@ export async function grantTools(
   // A run an APP launched holds no gated tool: nothing shows its proposals
   // to the person — the hosts draw the ones their own turns made — and a
   // page, code a model wrote, must not decide them. They are left out. A
-  // FIRST-PARTY page's run keeps them (plans/jamie-app.md §3): strut's own
-  // app shows the cards, and its viewer decides them (proposal/decide).
-  const appGated = !!ctx?.app && !isFirstParty(ctx.app) && approve.size > 0;
+  // FIRST-PARTY page's run keeps them (plans/jamie-app.md §3), and so does
+  // an app explicitly granted `proposal/decide` (src/apps/grants.ts): those
+  // apps show the cards, and their viewer decides them (`proposal/decide`).
+  const appCanDecide =
+    !!ctx?.app &&
+    (isFirstParty(ctx.app) ||
+      (await hasStepGrant((ctx.services as { apps?: Pick<AppsCapability, "grantsOf"> } | undefined)?.apps, ctx.app.name, "proposal/decide")));
+  const appGated = !!ctx?.app && !appCanDecide && approve.size > 0;
   // Every tool call's context says what this agent asks before running,
   // with what its parent agent asks (a sub-agent runs on its parent's tool
   // context): `meta/run-step` refuses those types, or a gated tool would
