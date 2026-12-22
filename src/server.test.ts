@@ -141,4 +141,76 @@ describe("server.ts as the process entry", { concurrency: true }, () => {
     assert.equal(res.exited, true, `host process kept alive:\n${res.stdout}\n${res.stderr}`);
     assert.equal(res.code, 0, res.stderr);
   });
+
+  it("prefixes startup and HTTP logs with ISO 8601 timestamps and adds timestamp to the JSON ready line", async () => {
+    const ws = path.join(scratch, "timestamps-ws");
+    const env: NodeJS.ProcessEnv = {
+      PATH: process.env["PATH"],
+      HOME: process.env["HOME"],
+      TMPDIR: process.env["TMPDIR"],
+      STRUT_PORT: "0",
+      STRUT_HOST: "127.0.0.1",
+      STRUT_WORKSPACE_BACKEND: "fs",
+      STRUT_WORKSPACE: ws,
+      STRUT_SCHEDULER: "0",
+      STRUT_AUTO_RESUME: "0",
+    };
+    const child = spawn(process.execPath, ["--import", "tsx", SERVER], { cwd: ROOT, env, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let readyLine: { timestamp?: string; event?: string; port?: number; host?: string } | null = null;
+    const settled = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error(`timed out waiting for server\nstdout:\n${stdout}\nstderr:\n${stderr}`));
+      }, 60_000);
+      child.stdout.on("data", (d) => {
+        stdout += String(d);
+        if (!readyLine) {
+          for (const line of stdout.split("\n")) {
+            try {
+              const parsed = JSON.parse(line);
+              if (parsed?.event === "ready") {
+                readyLine = parsed;
+                void fetch(`http://127.0.0.1:${parsed.port}/health`)
+                  .then((r) => r.text())
+                  .finally(() => child.kill("SIGTERM"));
+                break;
+              }
+            } catch {
+              // plain log line
+            }
+          }
+        }
+      });
+      child.stderr.on("data", (d) => { stderr += String(d); });
+      child.on("exit", () => {
+        clearTimeout(timer);
+        resolve();
+      });
+    });
+    await settled;
+
+    const ISO_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+    const ISO_PREFIX_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z /;
+    assert.ok(readyLine, `no JSON ready line found:\n${stdout}\n${stderr}`);
+    assert.match(readyLine!.timestamp ?? "", ISO_RE, `ready line missing ISO timestamp: ${JSON.stringify(readyLine)}`);
+    assert.ok(typeof readyLine!.port === "number" && readyLine!.port > 0);
+    assert.equal(readyLine!.host, "127.0.0.1");
+
+    const lines = stdout.split("\n").filter((l) => l.trim().length > 0);
+    assert.ok(lines.some((l) => ISO_PREFIX_RE.test(l) && l.includes("strut workspace:")), stdout);
+    assert.ok(lines.some((l) => ISO_PREFIX_RE.test(l) && l.includes("strut steps:")), stdout);
+    assert.ok(lines.some((l) => ISO_PREFIX_RE.test(l) && l.includes("strut server:")), stdout);
+    assert.ok(lines.some((l) => ISO_PREFIX_RE.test(l) && l.includes("<-- GET /health")), stdout);
+    assert.ok(lines.some((l) => ISO_PREFIX_RE.test(l) && l.includes("--> GET /health")), stdout);
+    for (const line of lines) {
+      if (line.startsWith("{")) {
+        const parsed = JSON.parse(line) as { timestamp?: string };
+        assert.match(parsed.timestamp ?? "", ISO_RE, `JSON line missing ISO timestamp: ${line}`);
+      } else {
+        assert.match(line, ISO_PREFIX_RE, `log line missing ISO timestamp prefix: ${line}`);
+      }
+    }
+  });
 });
