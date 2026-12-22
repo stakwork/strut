@@ -113,13 +113,7 @@ export function sharedCamera(): CameraHolder<MediaStream> | undefined {
   if (shared) return shared;
   const media = typeof navigator === "undefined" ? undefined : navigator.mediaDevices;
   if (!media?.getUserMedia) return undefined;
-  const holder = createCameraHolder({
-    getUserMedia: (c) =>
-      acquireCameraStream(c, {
-        getUserMedia: (next) => media.getUserMedia(next),
-        enumerateDevices: media.enumerateDevices ? () => media.enumerateDevices() : undefined,
-      }),
-  });
+  const holder = createCameraHolder({ getUserMedia: (c) => media.getUserMedia(c) });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) holder.stop();
   });
