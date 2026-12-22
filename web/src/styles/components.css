@@ -5161,7 +5161,8 @@ html.solo-light .app-solo {
 }
 /* The primary button's text is the accent's own (strut's reads its page
    color, `--bg`, which the frame leaves alone). */
-.app-solo .btn-primary { color: var(--color-text-inverse, var(--solo-bg)); }
+.app-solo .btn-primary,
+.app-solo .app-update-refresh { color: var(--color-text-inverse, var(--solo-bg)); }
 .app-solo .btn-primary:hover { background: var(--accent); filter: brightness(1.08); }
 .app-solo > .empty,
 .app-solo .app-host-overlay:not(.is-error),
