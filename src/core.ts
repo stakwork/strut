@@ -249,6 +249,12 @@ export interface RunTrial {
    *  when the solver never opened it or missed a newly added child Concept
    *  (routing miss). */
   root?: string;
+  /** A past job's case (`Case.cut`, src/job-case.ts): when that job was
+   *  asked, ISO. The run sees the server as it was then: its job lookups
+   *  (src/runner.ts `bindTrial`), its Recent Work (context/recent) and its
+   *  checkouts (git/checkout). Inherited by every run it starts, as the
+   *  trial is. */
+  cut?: string;
 }
 
 /**

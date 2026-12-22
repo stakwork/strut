@@ -7,7 +7,7 @@
 // carries direct Open full & New tab links alongside Share and Download.
 import { useEffect, useRef, useState, type ComponentType } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { AppWindow, Check, ChevronDown, ChevronRight, Download, ExternalLink, FileCode, FileText, Film, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Share2, Table2, TriangleAlert, Video } from "lucide-react";
+import { AppWindow, Check, ChevronDown, ChevronRight, Download, ExternalLink, FileCode, FileText, Film, FlaskConical, Folder, GitPullRequest, Globe, Image as ImageIcon, ListChecks, Music, Share2, Table2, TriangleAlert, Video } from "lucide-react";
 import { artifactKind, useHost, useStrutClient, useUiBase } from "@strut/kit";
 import { ArtifactView, ConceptNodeIcon, DocumentView, SheetView, WalkthroughPlayer, type ImageNavigation } from "strut/views";
 import { cn } from "@/lib/utils";
@@ -16,6 +16,7 @@ import type { ArtifactRef, JobView } from "../lib/types";
 import { CaptchaCard } from "./CaptchaCard";
 import { RequirementsCard } from "./RequirementsCard";
 import { AppClaims } from "./AppClaims";
+import { TestCard } from "./TestCard";
 import { PullRequestCard } from "./PullRequestCard";
 import { prOf } from "../lib/pr";
 import { copyText, Notice, reveal } from "./bits";
@@ -133,7 +134,8 @@ export function ArtifactCard({
                 : {}),
         }
       : basePlace;
-  const [open, setOpen] = useState(defaultOpen || preview || place.show === "captcha");
+  // A test is its numbers: open from the start, as a captcha is.
+  const [open, setOpen] = useState(defaultOpen || preview || place.show === "captcha" || place.show === "test");
   useEffect(() => {
     if (defaultOpen) setOpen(true);
   }, [artifact.id, artifact.url, defaultOpen]);
@@ -143,7 +145,7 @@ export function ArtifactCard({
   if (place.show === "captcha") return <CaptchaCard title={artifact.title} job={place.job} path={place.path} {...(place.run ? { run: place.run } : {})} {...(conversation ? { conversation } : {})} />;
   if (place.show === "prd") return <RequirementsCard artifact={artifact} job={place.job} path={place.path} {...(place.run ? { run: place.run } : {})} {...(conversation ? { conversation } : {})} />;
 
-  const inline = place.show === "file" || place.show === "content" || place.show === "sheet" || place.show === "claims";
+  const inline = place.show === "file" || place.show === "content" || place.show === "sheet" || place.show === "claims" || place.show === "test";
   const Icon = iconOf(artifact, place);
   const word = wordOf(artifact, basePlace);
   const downloadPath = downloadableFile(artifact);
@@ -178,6 +180,8 @@ export function ArtifactCard({
         navigation={gallery}
         compactWalkthrough={preview}
         bounded={preview && !isScrollableDoc}
+        {...(job ?? artifact.job ? { job: job ?? artifact.job } : {})}
+        {...(conversation ? { conversation } : {})}
       />
       {(beside || (bare && downloadPath)) && (
         <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -325,6 +329,7 @@ function wordOf(artifact: ArtifactRef, place: ArtifactPlace): string {
 function iconOf(artifact: ArtifactRef, place: ArtifactPlace): ArtifactIcon {
   if (place.show === "missing") return TriangleAlert;
   if (place.show === "claims" || place.show === "prd") return ListChecks;
+  if (place.show === "test") return FlaskConical;
   if (place.show === "link" && (artifact.kind === "app" || artifact.app)) {
     const key = appKey(artifact)?.split("@", 1)[0];
     if (key === "strut/knowledge" || key?.endsWith("/strut/knowledge")) return ConceptNodeIcon;
@@ -364,6 +369,8 @@ function Inline({
   navigation,
   compactWalkthrough = false,
   bounded = false,
+  job,
+  conversation,
 }: {
   place: ArtifactPlace;
   url?: string;
@@ -371,12 +378,15 @@ function Inline({
   navigation?: ImageNavigation;
   compactWalkthrough?: boolean;
   bounded?: boolean;
+  job?: string;
+  conversation?: string;
 }) {
   const needsRun = place.show === "file" && !place.run;
   const found = useJobRun(needsRun ? place.job : undefined, url);
   if (place.show === "content") return <DocumentView text={place.text} kind={place.kind} className={bounded ? "text-sm" : "max-h-[60vh] overflow-auto text-sm"} />;
   if (place.show === "sheet") return <SheetView spreadsheet={place.spreadsheet} maxHeight={bounded ? "44vh" : "60vh"} />;
   if (place.show === "claims") return "node" in place ? <AppClaims node={place.node} /> : <AppClaims app={place.app} />;
+  if (place.show === "test") return <TestCard test={place.test} concept={place.concept} {...(job ? { job } : {})} {...(conversation ? { conversation } : {})} />;
   if (place.show !== "file") return null;
   const run = place.run ?? found.data;
   if (!run) return found.isPending ? <p className="text-xs text-muted-foreground">Reading…</p> : <Notice>This file's job is not on file here.</Notice>;
