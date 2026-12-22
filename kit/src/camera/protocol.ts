@@ -38,11 +38,12 @@ export const CAMERA_SCAN_DEFAULT_FORMATS: CameraScanFormat[] = ["qr_code", "ean_
 export const CAMERA_SCAN_VALUE_MAX = 4096;
 
 /** Camera framing mode:
- *  - `"portrait"` (default): 3:4 portrait frame with matching viewfinder and
- *    subtle page guide, cropping the captured image to the visible viewfinder.
- *  - `"full"`: full native camera frame with `object-fit: contain` preview
- *    (for 2-page spreads and wide shots) and uncropped full-frame capture. */
-export const CAMERA_FRAMES = ["portrait", "full"] as const;
+ *  - `"full"` (default): full native camera frame with `object-fit: contain`
+ *    preview and uncropped full-frame capture — zero hidden margins, works for
+ *    both single pages and 2-page spreads without a mode toggle.
+ *  - `"portrait"`: 3:4 portrait frame with matching viewfinder and subtle page
+ *    guide, cropping the captured image to the visible viewfinder. */
+export const CAMERA_FRAMES = ["full", "portrait"] as const;
 export type CameraFrame = (typeof CAMERA_FRAMES)[number];
 
 /** Default auto-shutter intervals in seconds, and bounds for custom paces. */
@@ -119,9 +120,9 @@ export interface CameraCaptureParams {
   /** With `review: false`: show a hands-free auto-shutter timer control
    *  (Off / 2s / 3s / 4s, plus pause). Ignored when `review !== false`. */
   autoShutter?: boolean | CameraAutoShutter;
-  /** Viewfinder and capture framing: `"portrait"` (default, 3:4 single-page
-   *  frame matching the visible viewfinder) or `"full"` (full native camera
-   *  frame shown with `object-fit: contain`, for 2-page spreads / wide shots). */
+  /** Viewfinder and capture framing: `"full"` (default, full native camera
+   *  frame shown with `object-fit: contain` and zero hidden margins) or
+   *  `"portrait"` (3:4 frame matching the visible viewfinder). */
   frame?: CameraFrame;
 }
 
@@ -262,7 +263,7 @@ export function parseCaptureParams(params: unknown): { ok: true; params: CameraC
   if (typeof p !== "object" || Array.isArray(p)) return { ok: false, error: "capture: params must be an object { facing?, maxSide?, title?, review?, actions?, scan?, pile?, haptics?, autoShutter?, frame? }" };
   for (const k of Object.keys(p)) if (!FIELDS.includes(k)) return { ok: false, error: `capture: unknown field "${k}" (only facing, maxSide, title, review, actions, scan, pile, haptics, autoShutter and frame)` };
   if (p["facing"] !== undefined && p["facing"] !== "environment" && p["facing"] !== "user") return { ok: false, error: 'capture: facing is "environment" or "user"' };
-  if (p["frame"] !== undefined && !(CAMERA_FRAMES as readonly unknown[]).includes(p["frame"])) return { ok: false, error: 'capture: frame is "portrait" or "full"' };
+  if (p["frame"] !== undefined && !(CAMERA_FRAMES as readonly unknown[]).includes(p["frame"])) return { ok: false, error: 'capture: frame is "full" or "portrait"' };
   const side = p["maxSide"];
   if (side !== undefined && (typeof side !== "number" || !Number.isInteger(side) || side < 64 || side > CAMERA_MAX_SIDE)) return { ok: false, error: `capture: maxSide is a whole number of pixels, 64 to ${CAMERA_MAX_SIDE}` };
   if (p["title"] !== undefined && typeof p["title"] !== "string") return { ok: false, error: "capture: title is text, one line (a longer one is cut)" };
@@ -295,7 +296,7 @@ export function parseCaptureParams(params: unknown): { ok: true; params: CameraC
       review,
       pile: p["pile"] !== false,
       haptics: p["haptics"] !== false,
-      frame: (p["frame"] as CameraFrame | undefined) ?? "portrait",
+      frame: (p["frame"] as CameraFrame | undefined) ?? "full",
       ...(typeof p["title"] === "string" && cameraTitle(p["title"]) ? { title: cameraTitle(p["title"]) } : {}),
     },
   };

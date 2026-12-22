@@ -596,10 +596,11 @@ if (photo) await launch({}, undefined, undefined, [photo]);
 The person sees a full-screen viewfinder that says which app asks, takes the
 shot, and chooses Retake or Use photo; the page gets that one JPEG (its
 longest side `maxSide`, 1600 px by default, at most 4096) and never the
-stream. By default (`frame: "portrait"`), the viewfinder and captured photo
-match a 3:4 portrait frame with a subtle page-framing guide so what the person
-sees is exactly what gets saved; pass `frame: "full"` for a full/wide native
-frame (such as a 2-page book spread), shown with `object-fit: contain`.
+stream. By default (`frame: "full"`), the viewfinder shows the entire native
+camera frame with `object-fit: contain` and saves that exact frame with zero
+hidden margins (working for single pages and 2-page spreads alike); pass
+`frame: "portrait"` for a 3:4 portrait viewfinder and matching crop with a
+subtle page-framing guide.
 `facing: "user"` asks for the front camera. Cancel answers null.
 `available` is false where the host draws no camera (no `camera` in
 `permissions:`, or an app hosted from another server). To send the photo

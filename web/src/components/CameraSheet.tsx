@@ -95,14 +95,14 @@ export function CameraSheet(props: {
   haptics?: boolean;
   /** With `review: false`: optional hands-free auto-shutter timer (Off / 2s / 3s / 4s, plus pause). */
   autoShutter?: CameraAutoShutterConfig;
-  /** Viewfinder and capture framing: `"portrait"` (default, 3:4) or `"full"` (full native frame). */
+  /** Viewfinder and capture framing: `"full"` (default, full native frame with `object-fit: contain`) or `"portrait"` (3:4). */
   frame?: CameraFrame;
   /** Which of the page's asks this is: a new one, the sheet still up, takes the next shot waiting.
    *  On the sheet as `data-ask`, where a journey's `shoot` sees the next ask take it over. */
   ask?: number;
   onDone: (photo: CameraPhoto | CameraActionResult | CameraScanResult | null) => void;
 }) {
-  const frame: CameraFrame = props.frame ?? "portrait";
+  const frame: CameraFrame = props.frame ?? "full";
   const words = useHostWords();
   const video = useRef<HTMLVideoElement>(null);
   /** The pile's place, where each card lands (one tap a photo). */

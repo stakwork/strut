@@ -6965,9 +6965,10 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
   container-type: size;
 }
 /* Viewfinder framing box:
-   - portrait (default): exact 3:4 box fitting inside the stage; the video fills
-     it with `object-fit: cover`, and capture crops to the same visible slice.
-   - full: fills the stage and shows the entire native frame with `object-fit: contain`. */
+   - full (default): fills the stage and shows the entire native frame with
+     `object-fit: contain` so what the person sees is saved 1:1 with zero hidden margins.
+   - portrait: exact 3:4 box fitting inside the stage; the video fills it with
+     `object-fit: cover`, and capture crops to the same visible slice. */
 .camera-frame { position: relative; overflow: hidden; background: #000; }
 .camera-frame.is-portrait {
   width: min(100cqw, calc(100cqh * 3 / 4));

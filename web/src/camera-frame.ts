@@ -5,19 +5,18 @@
 // margins.
 //
 // Two framing modes (`CameraFrame`):
-// - `"portrait"` (default): 3:4 portrait frame (single pages, documents).
-//   Requests a 3:4 portrait stream, displays it with `object-fit: cover`
-//   inside an exact 3:4 viewfinder box, and crops the captured frame to the
-//   exact visible slice of that box.
-// - `"full"`: full native camera frame (2-page spreads, wide shots).
-//   Requests a 4:3 wide stream, displays the entire frame with
-//   `object-fit: contain`, and saves the full uncropped frame.
+// - `"full"` (default): full native camera frame (single pages, 2-page spreads,
+//   wide shots). Requests a 4:3 native sensor stream, displays the entire frame
+//   with `object-fit: contain`, and saves the full uncropped frame 1:1.
+// - `"portrait"`: 3:4 portrait frame. Requests a 3:4 portrait stream, displays
+//   it with `object-fit: cover` inside an exact 3:4 viewfinder box, and crops
+//   the captured frame to the exact visible slice of that box.
 //
 // Pure geometry helpers, tested without DOM/Preact in ./camera-frame.test.ts.
 
 import type { CameraFrame } from "@strut/kit/camera";
 
-/** Target aspect ratio (width / height) for default portrait single-page framing. */
+/** Target aspect ratio (width / height) for optional 3:4 portrait framing. */
 export const PORTRAIT_ASPECT = 3 / 4;
 
 /** Bounds for the requested viewfinder stream's longest side. */
@@ -45,24 +44,24 @@ export function photoSize(w: number, h: number, max: number): Dimensions {
 }
 
 /**
- * What the viewfinder asks the camera for: no more than a shot can use, in an
- * aspect ratio matching the requested framing mode.
+ * What the viewfinder asks the camera for: no more than a shot can use, in a
+ * normal non-square sensor aspect ratio matching the requested framing mode.
  *
- * - `"portrait"` (default): 3:4 portrait (`width = 0.75 * side`, `height = side`),
- *   matching mobile cameras' native 3:4 portrait sensor instead of 1:1 square.
- * - `"full"`: 4:3 wide (`width = side`, `height = 0.75 * side`) for full-frame /
- *   2-page spread capture.
+ * - `"full"` (default): 4:3 native camera aspect (`width = side`, `height = 0.75 * side`)
+ *   instead of 1:1 square, displayed with `object-fit: contain` for exact 1:1
+ *   preview-to-capture parity.
+ * - `"portrait"`: 3:4 portrait (`width = 0.75 * side`, `height = side`).
  */
-export function streamSize(maxSide: number, frame: CameraFrame = "portrait"): { width: { ideal: number }; height: { ideal: number } } {
+export function streamSize(maxSide: number, frame: CameraFrame = "full"): { width: { ideal: number }; height: { ideal: number } } {
   const side = Math.max(STREAM_MIN_SIDE, Math.min(STREAM_MAX_SIDE, Math.round(maxSide)));
   const short = Math.round(side * PORTRAIT_ASPECT);
-  return frame === "full"
-    ? { width: { ideal: side }, height: { ideal: short } }
-    : { width: { ideal: short }, height: { ideal: side } };
+  return frame === "portrait"
+    ? { width: { ideal: short }, height: { ideal: side } }
+    : { width: { ideal: side }, height: { ideal: short } };
 }
 
 /** Stream cache key for `sharedCamera().hold(...)` — distinct per facing, size, and framing mode. */
-export function streamKey(facing: "environment" | "user", maxSide: number, frame: CameraFrame = "portrait"): string {
+export function streamKey(facing: "environment" | "user", maxSide: number, frame: CameraFrame = "full"): string {
   const size = streamSize(maxSide, frame);
   return `${facing}:${size.width.ideal}x${size.height.ideal}`;
 }

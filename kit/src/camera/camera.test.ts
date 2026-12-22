@@ -26,10 +26,10 @@ describe("the host's camera contract", () => {
   });
 
   it("checks a page's params: facing, maxSide, title, review and nothing else", () => {
-    assert.deepEqual(parseCaptureParams(undefined), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: true, pile: true, haptics: true, frame: "portrait" } });
-    assert.deepEqual(parseCaptureParams({ facing: "user", maxSide: 800, title: "Smile" }), { ok: true, params: { facing: "user", maxSide: 800, review: true, pile: true, haptics: true, frame: "portrait", title: "Smile" } });
+    assert.deepEqual(parseCaptureParams(undefined), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: true, pile: true, haptics: true, frame: "full" } });
+    assert.deepEqual(parseCaptureParams({ facing: "user", maxSide: 800, title: "Smile" }), { ok: true, params: { facing: "user", maxSide: 800, review: true, pile: true, haptics: true, frame: "full", title: "Smile" } });
     // One tap a photo: the shutter hands it over, no Retake / Use photo.
-    assert.deepEqual(parseCaptureParams({ title: "Page 12", review: false }), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: false, pile: true, haptics: true, frame: "portrait", title: "Page 12" } });
+    assert.deepEqual(parseCaptureParams({ title: "Page 12", review: false }), { ok: true, params: { facing: "environment", maxSide: CAMERA_DEFAULT_SIDE, review: false, pile: true, haptics: true, frame: "full", title: "Page 12" } });
     assert.match((parseCaptureParams({ review: "no" }) as { error: string }).error, /review is true or false/);
     assert.match((parseCaptureParams({ zoom: 2 }) as { error: string }).error, /unknown field "zoom"/);
     assert.match((parseCaptureParams({ facing: "back" }) as { error: string }).error, /facing/);
@@ -173,12 +173,12 @@ describe("the host's camera contract", () => {
     assert.deepEqual(asked[0]!.params, { title: "Page 1", review: false });
   });
 
-  it("checks frame: defaults to portrait, accepts portrait or full, and rejects other values", () => {
-    assert.equal((parseCaptureParams({}) as { ok: true; params: { frame: string } }).params.frame, "portrait");
-    assert.equal((parseCaptureParams({ frame: "portrait" }) as { ok: true; params: { frame: string } }).params.frame, "portrait");
+  it("checks frame: defaults to full, accepts full or portrait, and rejects other values", () => {
+    assert.equal((parseCaptureParams({}) as { ok: true; params: { frame: string } }).params.frame, "full");
     assert.equal((parseCaptureParams({ frame: "full" }) as { ok: true; params: { frame: string } }).params.frame, "full");
-    assert.match((parseCaptureParams({ frame: "square" }) as { error: string }).error, /frame is "portrait" or "full"/);
-    assert.match((parseCaptureParams({ frame: 43 }) as { error: string }).error, /frame is "portrait" or "full"/);
+    assert.equal((parseCaptureParams({ frame: "portrait" }) as { ok: true; params: { frame: string } }).params.frame, "portrait");
+    assert.match((parseCaptureParams({ frame: "square" }) as { error: string }).error, /frame is "full" or "portrait"/);
+    assert.match((parseCaptureParams({ frame: 43 }) as { error: string }).error, /frame is "full" or "portrait"/);
   });
 
   it("sends frame only to a host that advertises frame: true", async () => {
