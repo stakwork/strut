@@ -563,7 +563,8 @@ index. A change in this area updates this file, not AGENTS.md.
   case; a trial of it carries `trial.cut`, and the run sees the server as
   it was then, with no code per kind of thing: its job lookups list and
   open only jobs made before the cut, and its own (`jobsAsOf`, applied by
-  `bindTrial`), so job/list, job/get, job/read and Recent Work's jobs never
+  `bindTrial`; the job list drops the rest before its `limit`, so a page of
+  it is full of jobs of then), so job/list, job/get, job/read and Recent Work's jobs never
   show the job being tested, another test's jobs or anything since; Recent
   Work keeps only items dated before the cut (`asOf`, context/recent, its
   cache keyed by the cut too), which covers its apps and workflows; and

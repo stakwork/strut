@@ -74,10 +74,9 @@ export function jobsAsOf<J extends Partial<JobIndex>>(jobs: J, cut: string, own?
     return !!view && !gone(view);
   };
   const view: Partial<JobIndex> = {
-    ...(jobs.list ? { list: async (opts) => {
-      const r = await jobs.list!(opts);
-      return { ...r, jobs: r.jobs.filter((j) => !gone(j)) };
-    } } : {}),
+    // The list itself leaves them out, before its `limit`: cut afterwards, a
+    // page of the newest would be all later jobs, and the older ones missed.
+    ...(jobs.list ? { list: (opts) => jobs.list!({ ...opts, asOf: { cut, ...(own ? { own } : {}) } }) } : {}),
     ...(jobs.get ? { get: async (job, opts) => {
       const v = await jobs.get!(job, opts);
       return gone(v) ? null : v;

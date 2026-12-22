@@ -29,6 +29,7 @@ import { idProblem, sessionInfo } from "./session-store.js";
 import { artifactEntriesOf, artifactIdOf, artifactKind, resolveArtifactRefs, type ArtifactRef } from "./artifact-refs.js";
 import { aboutNodes, liveLinks, type AboutLink } from "./about.js";
 import { jobBudgetOf, jobFileExists, jobFilePath, jobHolder, jobRoot, jobsAbout, jobsByUse, jobSpentUsd, listJobFiles, noteJobSessions, openJobFiles, readJobRecord, turnOf, type JobBudget, type JobHold, type JobRecord, type JobRun } from "./jobs.js";
+import { pastCut } from "./job-case.js";
 import { foldJobThreads, type JobThread, type ThreadRun } from "./job-threads.js";
 import { enrichRunConcepts, runConcepts, type RunConcept } from "./run-concepts.js";
 import type { ConceptSources } from "./concept-sources.js";
@@ -247,8 +248,10 @@ export interface JobIndex {
    *  deliverables (the fold `q` reads). A search stops reading after
    *  `searchBudgetMs` and says how far back it got (`searchedSince`); a
    *  job whose runs have all settled keeps its search text, so the next
-   *  search reads further. */
-  list(opts?: { q?: string; workflow?: string; actor?: string; prefix?: string; about?: string; limit?: number; artifacts?: boolean }): Promise<JobList>;
+   *  search reads further. `asOf` keeps the jobs made before `cut`, and
+   *  `own` (a past job's case, src/job-case.ts `jobsAsOf`), decided before
+   *  a job counts toward `limit`. */
+  list(opts?: { q?: string; workflow?: string; actor?: string; prefix?: string; about?: string; limit?: number; artifacts?: boolean; asOf?: { cut: string; own?: string } }): Promise<JobList>;
   /** One job; `null` when there is neither a record nor a directory. */
   get(job: string, opts?: GetJobOptions): Promise<JobView | null>;
   /** The job's runs as its record lists them, newest first — no status,
@@ -575,6 +578,7 @@ export function createJobIndex(deps: JobIndexDeps): JobIndex {
           break;
         }
         oldest = rec.usedAt;
+        if (opts.asOf && rec.name !== opts.asOf.own && pastCut(opts.asOf.cut, rec.createdAt)) continue;
         if (opts.workflow && !rec.runs?.some((r) => r.workflow === opts.workflow)) continue;
         if (opts.actor && !actorsOf(rec).includes(opts.actor)) continue;
         const entry = { name: rec.title ?? rec.name, row: listing(rec) };

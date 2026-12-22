@@ -14,10 +14,11 @@ import { join } from "node:path";
 import { z } from "zod";
 import { defineStep, flow, step, type RunEvent, type StepContext, type StepRegistry } from "./core.js";
 import { standardServices } from "./capabilities.js";
-import type { JobIndex, JobListing, JobView } from "./job-index.js";
+import { createJobIndex, type JobIndex, type JobListing, type JobView } from "./job-index.js";
 import { caseFromJob, jobsAsOf, pastCut } from "./job-case.js";
 import { jobRoot, type JobRecord } from "./jobs.js";
 import { runWorkflow } from "./runner.js";
+import { MemoryRunStore } from "./store.js";
 import checkout from "./steps/lib/git/checkout.js";
 import { asOf } from "./steps/lib/context/recent.js";
 
@@ -27,7 +28,9 @@ const CUT = "2026-02-01T00:00:00.000Z";
 function fakeJobs(listed: Array<Pick<JobListing, "job" | "createdAt">>) {
   const byId = new Map(listed.map((j) => [j.job, j]));
   return {
-    list: async () => ({ jobs: listed.map((j) => ({ ...j }) as JobListing) }),
+    list: async (opts) => ({
+      jobs: listed.filter((j) => !opts?.asOf || j.job === opts.asOf.own || !pastCut(opts.asOf.cut, j.createdAt)).map((j) => ({ ...j }) as JobListing),
+    }),
     get: async (job: string) => (byId.has(job) ? ({ ...byId.get(job)! } as unknown as JobView) : null),
     runs: async (job: string) => (byId.has(job) ? [] : null),
     read: async (job: string, path: string) => (byId.has(job) ? ({ path, text: `${job}/${path}` } as never) : null),
@@ -63,6 +66,24 @@ describe("a run with a cut sees the jobs of then", () => {
     assert.deepEqual(await jobs.read("earlier", "plan.md"), { path: "plan.md", text: "earlier/plan.md" });
     assert.deepEqual(await jobs.runs("earlier"), []);
     assert.deepEqual(await jobs.launch(), { runId: "r" }, "what else the jobs offer stays");
+  });
+
+  it("fills a limited list with jobs of then, however many were made since", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "strut-job-cut-"));
+    try {
+      const make = async (name: string, at: string) => {
+        await mkdir(join(dataDir, "jobs"), { recursive: true });
+        await writeFile(`${jobRoot(dataDir, name)}.json`, JSON.stringify({ name, createdAt: at, usedAt: at, ttlDays: 14, repos: {} }));
+      };
+      for (let i = 0; i < 3; i++) await make(`old-${i}`, `2026-01-1${i}T00:00:00.000Z`);
+      for (let i = 0; i < 12; i++) await make(`new-${i}`, `2026-03-${10 + i}T00:00:00.000Z`);
+      const index = createJobIndex({ dataDir, store: new MemoryRunStore() });
+      assert.equal((await index.list({ limit: 2 })).jobs[0]!.job, "new-11", "with no cut, the newest");
+      const jobs = jobsAsOf(index, CUT, "new-5");
+      assert.deepEqual((await jobs.list({ limit: 3 })).jobs.map((j) => j.job), ["new-5", "old-2", "old-1"]);
+    } finally {
+      await rm(dataDir, { recursive: true, force: true });
+    }
   });
 
   it("is applied by the runner to a trial with a cut, and to no other run", async () => {
