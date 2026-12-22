@@ -153,7 +153,16 @@ container in the compose (strut and any service that registers steps).
   says so, an app's own calls included (`/mcp`, web/src/api.ts
   `watchedFetch`); only for a session that was live when the page loaded
   (web/src/main.tsx), since one whose cookie the browser never kept
-  would be refused again and asking would loop. **Same site only:** `SameSite=Lax` (kept)
+  would be refused again and asking would loop. **Opened directly**
+  (web/src/host-signin.ts): a host names its sign-in page in
+  `STRUT_SIGN_IN_URL`, which the page carries as `<meta
+  name="strut-sign-in">`. The shell, opened top-level with no session (or a
+  kept key that no longer works), goes there at its first 401 with its own
+  address as `?next=`, and the host sends the person back with a ticket.
+  Never from a frame, from a page whose session ran out while it was open
+  (it may hold unsaved work: it says to refresh, and the refresh goes), or
+  from one that just traded a ticket (a loop). Unset: the key prompt.
+  **Same site only:** `SameSite=Lax` (kept)
   sends the cookie to a framed page only when strut and its framer are
   same-site — `strut.acme.com` in `acme.com`; framed by another site, no
   cookie is stored and the next request is a 401.

@@ -848,6 +848,21 @@ export function bareOrigin(value: unknown): string | undefined {
   }
 }
 
+/** Where a person with no session signs in to this strut: a page of the
+ *  host's (`STRUT_SIGN_IN_URL`), which signs them in by its own means and
+ *  sends them back with a ticket, to the `next` it was given. Undefined
+ *  when unset or not an http(s) URL: the page asks for the key. */
+export function signInUrl(): string | undefined {
+  const value = bootEnv()["STRUT_SIGN_IN_URL"]?.trim();
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** The host origin strut trusts to frame this request's page: the
  *  `embed_origin` beside a live sign-in ticket on its address (the ticket
  *  is about to make the session, so it wins), else the one this browser's

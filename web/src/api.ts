@@ -1,5 +1,6 @@
 import type { ConnectionRequest } from "@strut/kit/wallet";
 import { fileScopeOf, isPeerPath, type AccessedNode, type RunApp, type TokenUsage, type WorkersView } from "@strut/kit/folds";
+import { hostSignIn } from "./host-signin";
 import { takeTicket } from "./ticket";
 import { vouchedEmbedOrigin } from "./embed";
 import { claimAnswerOf, type ClaimAnswer } from "./visitor-pay";
@@ -287,6 +288,8 @@ export function apiHeaders(): Record<string, string> {
 // The server refused the key (or the lack of one). The app is told once per
 // key — every poll would say it again — and opens Settings → Connection.
 let refused = false;
+/** No session answered for this page when it loaded, and it came with no ticket. */
+let openedSignedOut = false;
 let onRefused: (() => void) | null = null;
 export function onUnauthorized(fn: (() => void) | null): void {
   onRefused = fn;
@@ -307,6 +310,15 @@ function noteRefusal(res: Response): Response {
   if (res.status === 401 && !refused) {
     refused = true;
     setSession(null); // a session the server refused has run out
+    // The shell, opened with no session (or a key that no longer works): the
+    // host signs the person in and sends them back (./host-signin). Not a
+    // page whose session ran out while it was open, which may hold unsaved
+    // work, nor one that just came back with a ticket: asking would loop.
+    const away = openedSignedOut && onRefused ? hostSignIn() : null;
+    if (away) {
+      location.replace(away);
+      return res;
+    }
     // A person a host signed in has no key to paste: their host signs them in again.
     if (signedInByHost()) onHostSignInEnded?.();
     else onRefused?.();
@@ -480,6 +492,12 @@ function servedVisit(): boolean {
  * with no session; the marker follows the answer.
  */
 export const pageSession: Promise<SessionInfo | null> = ticketSignIn.then(async (signedIn) => {
+  const session = await askSession(signedIn);
+  openedSignedOut = !session && signedIn === "none";
+  return session;
+});
+
+async function askSession(signedIn: TicketSignIn): Promise<SessionInfo | null> {
   if (signedIn === "refused" || servedVisit()) return null;
   if (!getSession() && getApiKey()) return null;
   try {
@@ -493,7 +511,7 @@ export const pageSession: Promise<SessionInfo | null> = ticketSignIn.then(async 
   } catch {
     return null;
   }
-});
+}
 
 // ── Speech-to-text (src/audio) ─────────────────────────────────────────────
 
