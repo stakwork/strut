@@ -25,7 +25,7 @@ import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, composerEnterKeyHint, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, enterSends, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
 import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, galleryPosition, inlineKind, openable, placeArtifact, placementOf, servedFile, servedPathOf, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
 import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
@@ -2343,6 +2343,22 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(prFixState(conflictsPr, { pending: true }), { disabled: true, label: "Asking…", title: "Asking the job to fix it" });
     assert.deepEqual(prFixState(conflictsPr, { sent: true }), { disabled: true, label: "Asked the job to fix it", title: "The job has been asked to fix it" });
     assert.deepEqual(prFixState(conflictsPr, { sent: true, jobRunning: true }), { disabled: true, label: "Fixing…", title: "The job is already working on this" });
+  });
+
+  it("composer Enter key sends on desktop, inserts a newline on touch screens and Shift+Enter", () => {
+    // Desktop: Enter sends; Shift+Enter, IME composition, and other keys do not
+    assert.equal(enterSends({ key: "Enter", shiftKey: false, isComposing: false }, false), true);
+    assert.equal(enterSends({ key: "Enter", shiftKey: true, isComposing: false }, false), false);
+    assert.equal(enterSends({ key: "Enter", shiftKey: false, isComposing: true }, false), false);
+    assert.equal(enterSends({ key: "a", shiftKey: false, isComposing: false }, false), false);
+
+    // Touch / mobile: Return never sends (inserts newline; user taps Send)
+    assert.equal(enterSends({ key: "Enter", shiftKey: false, isComposing: false }, true), false);
+    assert.equal(enterSends({ key: "Enter", shiftKey: true, isComposing: false }, true), false);
+
+    // Keyboard hint matches the Return key's behavior
+    assert.equal(composerEnterKeyHint(true), "enter");
+    assert.equal(composerEnterKeyHint(false), "send");
   });
 });
 

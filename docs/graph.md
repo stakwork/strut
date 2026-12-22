@@ -306,6 +306,17 @@ after every lookup.
   hidden until something removes it. strut's own types (a closed registry)
   do not take it. A graph where no type says it deletes exactly as before.
 
+## Which packages declare a type
+
+A package's install stamps each type its release declares: `package_stamps`
+on the type's Schema (a list property on Neo4j, a `package_stamps
+STRING[]` column on a LadybugDB file, added at open), one stamp per package,
+the JSON of its release (packages/graph-types.ts `stampPackageTypes`). The
+installed list reads them, so a package of graph types alone is listed
+(docs/packages.md). In `SCHEMA_CORE_PROPERTIES`, never an attribute, and
+left out of the ontology a reader lists (`splitSchema`): it is strut's
+bookkeeping, not something a model needs.
+
 ## Types looked up by a field
 
 A type may say `find_by: [field, …]` (`graph/create-schema`, a package's

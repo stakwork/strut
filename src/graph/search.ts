@@ -37,7 +37,7 @@ import { worldTime } from "./world-time.js";
 import type { SchemaResolver } from "./schema-resolver.js";
 import { GLOBAL_VECTOR_INDEX, SEARCH_TEXT_INDEX, domainSearchTextIndex } from "./schema-seed.js";
 import { HIDDEN_TYPES } from "./ladybug/registry.js";
-import { OWN_CREATED_AT, SCHEMA_CORE_PROPERTIES, THING_TYPE, getStrutSchema, vectorIndexedPairs, vectorStem } from "./strut-schemas.js";
+import { OWN_CREATED_AT, PACKAGE_STAMPS, SCHEMA_CORE_PROPERTIES, THING_TYPE, getStrutSchema, vectorIndexedPairs, vectorStem } from "./strut-schemas.js";
 
 // ── Constants (jarvis) ──────────────────────────────────────────────────────
 
@@ -1600,7 +1600,7 @@ export class Neo4jReader implements GraphReader {
 export function splitSchema(merged: Record<string, unknown>): SchemaEnvelope {
   const core: Record<string, unknown> = {};
   const attributes: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(merged)) (SCHEMA_CORE_PROPERTIES.has(k) ? core : attributes)[k] = v;
+  for (const [k, v] of Object.entries(merged)) if (k !== PACKAGE_STAMPS) (SCHEMA_CORE_PROPERTIES.has(k) ? core : attributes)[k] = v;
   return { ...core, type: String(merged["type"]), attributes, inherited_attributes: {} };
 }
 

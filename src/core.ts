@@ -824,6 +824,9 @@ export interface RunEvent {
   /** On a host run's `run.start` (`origin: "host"`): the host's name, as in
    *  `STRUT_HOST_KEYS`. Read back by a resume. */
   host?: string;
+  /** On `run.start` of a run a WORKFLOW key launched (src/workflow-keys.ts):
+   *  the key's id, what lets that key read the run back, and nothing else. */
+  workflowKey?: string;
   /** On a peer run's `run.start`: launched by a PERSON's credential (scope
    *  `peer:person`), so `actor` is the credential's own and the run may
    *  open that actor's sessions (plans/chained-orchestrators.md §2). Read
