@@ -2094,6 +2094,14 @@ accepts: installing a package (`package/install`, `approver: "admin"`, §12)
 is an admin's decision whichever door it comes through, so a member's
 Jamie neither proposes one nor accepts one, and tells them to ask an admin.
 
+**Opened directly.** With `STRUT_SIGN_IN_URL` set (a page of the host's),
+strut's own UI opened top-level with no session goes to
+`<STRUT_SIGN_IN_URL>?next=<path, query and hash>` instead of asking for the
+key. The host signs the person in, mints a ticket and redirects to
+`<strut><next>` with `ticket` (and its own `embed_origin`, so the session it
+replaces is still framed by the host). `next` comes from the address bar:
+the host resolves it against strut's origin and refuses any other.
+
 **Same site only.** The cookie is `SameSite=Lax`, so a framed page gets it
 only when strut and the page framing it are SAME-SITE — `strut.acme.com`
 framed by `acme.com` (or `app.acme.com`). Framed by another site, the

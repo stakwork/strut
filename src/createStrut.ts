@@ -44,7 +44,7 @@ import { bindPrincipal, runWorkflow, settleUnfinishedRun, summaryFromLog } from 
 import { RunController, runLineage } from "./run-control.js";
 import { buildJournal, changedSteps, invalidateFrom, invalidateSteps, readRunStart } from "./journal.js";
 import { principalRequired } from "./auth.js";
-import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, DEVICE_HOST, pairedOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
+import { appIdentity, publicAppIdentity, publicAppOfIdentity, carriesApiKey, carriesPeerKey, carriesFileToken, carriesBadFileToken, catalogToken, catalogTokenOf, CATALOG_TOKEN_DAYS, publicPackageRead, fileToken, warnIfUnconfigured, channelTicket, channelTicketOf, deviceTokenOf, DEVICE_SOCKET_PATH, DEVICE_HOST, pairedOf, actorFromHeader, inProcessOf, inProcessRequest, scopeFromKey, hostKeys, hostOf, isPeerScope, isRole, memberOf, namedAppsOf, personOf, personToken, PERSON_TOKEN_DAYS, unauthorized, issueSession, redeemSignInTicket, trustedEmbedOrigin, frameAncestors, foreignUpgrade, signInTicket, signInUrl, sessionCookie, sessionOf, isSecureRequest, visitorOf, startVisitorSession, visitorSessionCookie, visitorChallenge, readVisitorChallenge, redeemVisitorChallenge, linkChallenge, readLinkChallenge, linkChallengeFault, redeemLinkChallenge, LINKED_TOKEN_DAYS, RENEW_CHALLENGE_MS, type LinkChallenge, type Scope, type VisitorKeyMode } from "./auth.js";
 import { createTests, testsPath, TEST_HEADER, TEST_MINUTES_MAX } from "./tests.js";
 import { appStateOf, clearTestPeople, graphOf, runsOf, sessionOfPeople, type CleanupDeps } from "./test-cleanup.js";
 import { VISITOR_SESSION_DAYS } from "./auth.js";
@@ -14205,7 +14205,10 @@ export async function createStrut<TServices = unknown>(
           const visitorPage = c.req.query("public") === "1" && c.req.query("solo") === "1" && !!c.req.query("app");
           if (!visitorPage) c.header("content-security-policy", frameAncestors(origin));
           c.header("cache-control", "no-store");
-          return c.html(html.replace(/<head>/i, `<head>\n    <meta name="strut-embed-origin" content="${origin ?? ""}" />`));
+          // Where a person with no session signs in, for the page opened directly.
+          const signIn = signInUrl()?.replace(/&/g, "&amp;").replace(/"/g, "&quot;");
+          const metas = `<meta name="strut-embed-origin" content="${origin ?? ""}" />${signIn ? `\n    <meta name="strut-sign-in" content="${signIn}" />` : ""}`;
+          return c.html(html.replace(/<head>/i, () => `<head>\n    ${metas}`));
         }
         return c.html(html);
       } catch {

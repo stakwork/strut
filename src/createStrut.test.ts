@@ -2326,6 +2326,18 @@ describe("the API key gate", () => {
     assert.deepEqual(await page("?app=x&solo=1&public=1"), { frame: null, meta: "", cache: "no-store" });
     assert.equal((await page("?app=x&public=1")).frame, "frame-ancestors 'self'", "not alone: it may be the shell");
 
+    // The host's sign-in page, for a person with no session: named only when set, and only an http(s) URL.
+    const signIn = async () => (await (await strut.app.request("/")).text()).match(/<meta name="strut-sign-in" content="([^"]*)" \/>/)?.[1] ?? null;
+    try {
+      assert.equal(await signIn(), null);
+      process.env["STRUT_SIGN_IN_URL"] = `${BOX}/strut?a=1&b=2`;
+      assert.equal(await signIn(), `${BOX}/strut?a=1&amp;b=2`);
+      process.env["STRUT_SIGN_IN_URL"] = "javascript:alert(1)";
+      assert.equal(await signIn(), null);
+    } finally {
+      delete process.env["STRUT_SIGN_IN_URL"];
+    }
+
     // No key: no session to ride, no ticket to trust — the page as it was.
     delete process.env["STRUT_API_KEY"];
     const open = await strut.app.request(`/${framed}`);
