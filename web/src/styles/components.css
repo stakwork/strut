@@ -5161,7 +5161,8 @@ html.solo-light .app-solo {
 }
 /* The primary button's text is the accent's own (strut's reads its page
    color, `--bg`, which the frame leaves alone). */
-.app-solo .btn-primary { color: var(--color-text-inverse, var(--solo-bg)); }
+.app-solo .btn-primary,
+.app-solo .app-update-refresh { color: var(--color-text-inverse, var(--solo-bg)); }
 .app-solo .btn-primary:hover { background: var(--accent); filter: brightness(1.08); }
 .app-solo > .empty,
 .app-solo .app-host-overlay:not(.is-error),
@@ -6952,7 +6953,49 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
   height: 100vh;
   height: 100dvh;
 }
+.camera-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  container-type: size;
+}
+/* Viewfinder framing box:
+   - full (default): fills the stage and shows the entire native frame with
+     `object-fit: contain` so what the person sees is saved 1:1 with zero hidden margins.
+   - portrait: exact 3:4 box fitting inside the stage; the video fills it with
+     `object-fit: cover`, and capture crops to the same visible slice. */
+.camera-frame { position: relative; overflow: hidden; background: #000; }
+.camera-frame.is-portrait {
+  width: min(100cqw, calc(100cqh * 3 / 4));
+  height: min(100cqh, calc(100cqw * 4 / 3));
+}
+.camera-frame.is-full { width: 100%; height: 100%; }
 .camera-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+.camera-frame.is-full .camera-media { object-fit: contain; }
+/* Subtle rectangular page-framing guide in default portrait mode: crisp corner
+   brackets plus a faint hairline so workers see the exact captured boundary. */
+.camera-guide {
+  position: absolute;
+  inset: 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  pointer-events: none;
+  background:
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) top left / 22px 2px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) top left / 2px 22px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) top right / 22px 2px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) top right / 2px 22px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) bottom left / 22px 2px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) bottom left / 2px 22px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) bottom right / 22px 2px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) bottom right / 2px 22px no-repeat;
+}
 /* Scan mode: a reticle says a code is expected; the code caught is outlined where it is. */
 .camera-scan { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); pointer-events: none; --cam-caught: #22c55e; }
 .camera-reticle { position: relative; width: min(78vw, 360px); aspect-ratio: 16 / 10; border-radius: 14px; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.35); overflow: hidden;
@@ -7013,7 +7056,7 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
 .camera-pace-btn { min-width: 44px; height: 28px; padding: 0 11px; border: 0; border-radius: 999px; background: transparent; color: rgba(255, 255, 255, 0.84); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background 140ms ease, color 140ms ease; }
 .camera-pace-btn.is-active { background: #0071e3; color: #fff; }
 .camera-pace-btn:disabled { opacity: 0.4; cursor: default; }
-.camera-error { position: relative; z-index: 2; align-self: center; margin: 0 var(--sp-4); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: rgba(120, 53, 15, 0.92); color: #fff; font-size: 13px; }
+.camera-error { position: absolute; z-index: 2; max-width: calc(100% - 2 * var(--sp-4)); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: rgba(120, 53, 15, 0.92); color: #fff; font-size: 13px; }
 .camera-bar { position: relative; z-index: 4; display: flex; justify-content: center; align-items: center; gap: var(--sp-3); min-height: 120px; padding: var(--sp-3) var(--sp-4) var(--sp-5); }
 /* A white ring round a white disc, the picture showing between them. */
 .camera-shutter-wrap { position: relative; flex: none; width: 88px; height: 88px; display: flex; align-items: center; justify-content: center; }

@@ -9,11 +9,11 @@
 
 /** What a host puts in `ui/initialize`'s `hostCapabilities.experimental`
  *  when it draws the camera: `{ v: 1 }`, plus `actions: true` when it draws
- *  a page's `actions`, `scan: true` when it reads codes (`scan`) and
- *  `feedback: true` when it takes `pile` and `haptics`. A host without one
- *  refuses that field, so a client sends `actions` only when
- *  `cameraActionsOf` says so, `scan` only when `cameraScanOf` does, and
- *  `pile` and `haptics` only when `cameraFeedbackOf` does. */
+ *  a page's `actions`, `scan: true` when it reads codes (`scan`),
+ *  `feedback: true` when it takes `pile` and `haptics`, `autoShutter: true`
+ *  when it offers the hands-free timer, and `frame: true` when it takes
+ *  `frame` (`"portrait"` | `"full"`). A host without one refuses that field,
+ *  so a client sends each only when the corresponding `*Of` helper says so. */
 export const CAMERA_CAPABILITY = "strut/camera";
 /** Page → host: take a photo. `{ facing?, maxSide?, title?, review? }` → a
  *  `CameraPhoto`, or `{ cancelled: true }` when the person closed the sheet. */
@@ -36,6 +36,15 @@ export type CameraScanFormat = (typeof CAMERA_SCAN_FORMATS)[number];
 export const CAMERA_SCAN_DEFAULT_FORMATS: CameraScanFormat[] = ["qr_code", "ean_13", "ean_8", "upc_a", "upc_e"];
 /** The longest code value a host hands over. */
 export const CAMERA_SCAN_VALUE_MAX = 4096;
+
+/** Camera framing mode:
+ *  - `"full"` (default): full native camera frame with `object-fit: contain`
+ *    preview and uncropped full-frame capture — zero hidden margins, works for
+ *    both single pages and 2-page spreads without a mode toggle.
+ *  - `"portrait"`: 3:4 portrait frame with matching viewfinder and subtle page
+ *    guide, cropping the captured image to the visible viewfinder. */
+export const CAMERA_FRAMES = ["full", "portrait"] as const;
+export type CameraFrame = (typeof CAMERA_FRAMES)[number];
 
 /** Default auto-shutter intervals in seconds, and bounds for custom paces. */
 export const CAMERA_AUTO_SHUTTER_DEFAULT_PACES = [2, 3, 4] as const;
@@ -116,13 +125,17 @@ export interface CameraCaptureParams {
    *  or Delete (`{ undoLast: true }`, keeping the camera open). Ignored when
    *  `review !== false` or `pile === false`. */
   pileReview?: boolean;
+  /** Viewfinder and capture framing: `"full"` (default, full native camera
+   *  frame shown with `object-fit: contain` and zero hidden margins) or
+   *  `"portrait"` (3:4 frame matching the visible viewfinder). */
+  frame?: CameraFrame;
 }
 
 /** A page's capture params as the host acts on them (`parseCaptureParams`):
  *  `scan` is there only when on, with its formats filled in; `autoShutter`
  *  is there only when on and `review` is `false`; `pileReview` is there only
  *  when `true` with `review: false` and `pile` enabled. */
-export type CameraCapture = Required<Pick<CameraCaptureParams, "facing" | "maxSide" | "review" | "pile" | "haptics">> &
+export type CameraCapture = Required<Pick<CameraCaptureParams, "facing" | "maxSide" | "review" | "pile" | "haptics" | "frame">> &
   Pick<CameraCaptureParams, "title" | "actions"> & {
     scan?: { formats: CameraScanFormat[] };
     autoShutter?: CameraAutoShutterConfig;
@@ -186,6 +199,12 @@ export function cameraPileReviewOf(hostCapabilities: unknown): boolean {
   return cameraCapabilityOf(hostCapabilities) && (c as { pileReview?: unknown }).pileReview === true;
 }
 
+/** Whether the host also accepts `frame` (`"portrait"` | `"full"`). */
+export function cameraFrameOf(hostCapabilities: unknown): boolean {
+  const c = (hostCapabilities as { experimental?: Record<string, unknown> } | undefined)?.experimental?.[CAMERA_CAPABILITY];
+  return cameraCapabilityOf(hostCapabilities) && (c as { frame?: unknown }).frame === true;
+}
+
 /** A code as the host hands it over, or null when it is not one a page asked for. */
 export function scannedCode(format: unknown, value: unknown, formats: readonly CameraScanFormat[]): CameraScanResult | null {
   if (typeof format !== "string" || !(formats as readonly string[]).includes(format)) return null;
@@ -212,7 +231,7 @@ export function cameraTitle(title: string): string {
 
 const ACTION_ID = /^[a-z0-9_-]{1,32}$/;
 
-const FIELDS = ["facing", "maxSide", "title", "review", "actions", "scan", "pile", "haptics", "autoShutter", "pileReview"];
+const FIELDS = ["facing", "maxSide", "title", "review", "actions", "scan", "pile", "haptics", "autoShutter", "frame", "pileReview"];
 
 /** A page's `scan`, checked: off, or the formats to read. */
 function parseScan(v: unknown): { ok: true; scan?: { formats: CameraScanFormat[] } } | { ok: false; error: string } {
@@ -258,12 +277,13 @@ function parseAutoShutter(v: unknown): { ok: true; autoShutter?: CameraAutoShutt
   return { ok: true, autoShutter: { paces, defaultSec } };
 }
 
-/** A page's capture params, checked: `{ facing?, maxSide?, title?, review?, actions?, scan?, pile?, haptics?, autoShutter?, pileReview? }` and nothing else. */
+/** A page's capture params, checked: `{ facing?, maxSide?, title?, review?, actions?, scan?, pile?, haptics?, autoShutter?, frame?, pileReview? }` and nothing else. */
 export function parseCaptureParams(params: unknown): { ok: true; params: CameraCapture } | { ok: false; error: string } {
   const p = (params ?? {}) as Record<string, unknown>;
-  if (typeof p !== "object" || Array.isArray(p)) return { ok: false, error: "capture: params must be an object { facing?, maxSide?, title?, review?, actions?, scan?, pile?, haptics?, autoShutter?, pileReview? }" };
-  for (const k of Object.keys(p)) if (!FIELDS.includes(k)) return { ok: false, error: `capture: unknown field "${k}" (only facing, maxSide, title, review, actions, scan, pile, haptics, autoShutter and pileReview)` };
+  if (typeof p !== "object" || Array.isArray(p)) return { ok: false, error: "capture: params must be an object { facing?, maxSide?, title?, review?, actions?, scan?, pile?, haptics?, autoShutter?, frame?, pileReview? }" };
+  for (const k of Object.keys(p)) if (!FIELDS.includes(k)) return { ok: false, error: `capture: unknown field "${k}" (only facing, maxSide, title, review, actions, scan, pile, haptics, autoShutter, frame and pileReview)` };
   if (p["facing"] !== undefined && p["facing"] !== "environment" && p["facing"] !== "user") return { ok: false, error: 'capture: facing is "environment" or "user"' };
+  if (p["frame"] !== undefined && !(CAMERA_FRAMES as readonly unknown[]).includes(p["frame"])) return { ok: false, error: 'capture: frame is "full" or "portrait"' };
   const side = p["maxSide"];
   if (side !== undefined && (typeof side !== "number" || !Number.isInteger(side) || side < 64 || side > CAMERA_MAX_SIDE)) return { ok: false, error: `capture: maxSide is a whole number of pixels, 64 to ${CAMERA_MAX_SIDE}` };
   if (p["title"] !== undefined && typeof p["title"] !== "string") return { ok: false, error: "capture: title is text, one line (a longer one is cut)" };
@@ -298,6 +318,7 @@ export function parseCaptureParams(params: unknown): { ok: true; params: CameraC
       review,
       pile,
       haptics: p["haptics"] !== false,
+      frame: (p["frame"] as CameraFrame | undefined) ?? "full",
       ...(typeof p["title"] === "string" && cameraTitle(p["title"]) ? { title: cameraTitle(p["title"]) } : {}),
     },
   };

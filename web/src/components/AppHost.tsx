@@ -668,6 +668,7 @@ export function AppHost(props: {
           review={camera.review}
           pile={camera.pile}
           haptics={camera.haptics}
+          frame={camera.frame}
           ask={camera.ask}
           {...(camera.actions ? { actions: camera.actions } : {})}
           {...(camera.scan ? { scan: camera.scan } : {})}

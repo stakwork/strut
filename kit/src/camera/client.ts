@@ -1,7 +1,7 @@
 /** The app's side of the host's camera (./protocol): `available` when the
  *  host offers `experimental["strut/camera"]`; `capture` asks it for a photo
  *  and answers it as a `File`, or null when the person cancelled. No React. */
-import { CAMERA_CAPTURE_METHOD, CAMERA_CAPTURE_TIMEOUT_MS, CAMERA_PASS_THROUGH, cameraActionsOf, cameraAutoShutterOf, cameraCapabilityOf, cameraFeedbackOf, cameraPileReviewOf, cameraScanOf, cameraTitle, type CameraCaptureParams, type CameraScanResult, type CameraUndoLastResult } from "./protocol.js";
+import { CAMERA_CAPTURE_METHOD, CAMERA_CAPTURE_TIMEOUT_MS, CAMERA_PASS_THROUGH, cameraActionsOf, cameraAutoShutterOf, cameraCapabilityOf, cameraFeedbackOf, cameraFrameOf, cameraPileReviewOf, cameraScanOf, cameraTitle, type CameraCaptureParams, type CameraScanResult, type CameraUndoLastResult } from "./protocol.js";
 
 /** What of the MCP Apps `App` the client uses. */
 export interface CameraBridgeApp {
@@ -49,6 +49,8 @@ export function createBridgeCamera(app: CameraBridgeApp): CameraClient {
     if (!rest.autoShutter || !cameraAutoShutterOf(app.getHostCapabilities())) delete sent["autoShutter"];
     // Pile review likewise: an older host has no tappable pile preview and would refuse the field.
     if (!rest.pileReview || !cameraPileReviewOf(app.getHostCapabilities())) delete sent["pileReview"];
+    // Frame mode likewise: an older host has no frame option and would refuse the field.
+    if (!rest.frame || !cameraFrameOf(app.getHostCapabilities())) delete sent["frame"];
     const r = (await app.request({ method: CAMERA_CAPTURE_METHOD, params: sent }, CAMERA_PASS_THROUGH, { timeout: CAMERA_CAPTURE_TIMEOUT_MS })) as {
       cancelled?: unknown; action?: unknown; undoLast?: unknown; code?: { format?: unknown; value?: unknown }; name?: unknown; mediaType?: unknown; data?: unknown;
     } | undefined;

@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { scannedCode, type CameraAction, type CameraActionResult, type CameraAutoShutterConfig, type CameraPhoto, type CameraScanFormat, type CameraScanResult, type CameraUndoLastResult } from "@strut/kit/camera";
+import { scannedCode, type CameraAction, type CameraActionResult, type CameraAutoShutterConfig, type CameraFrame, type CameraPhoto, type CameraScanFormat, type CameraScanResult, type CameraUndoLastResult } from "@strut/kit/camera";
 import { pageHaptics } from "../app-host";
-import { codeReader, coverPoint, scanTarget, type Point } from "../code-reader";
+import { codeReader, containPoint, coverPoint, scanTarget, type Point } from "../code-reader";
 import { useHostWords } from "../use-host-words";
 import { sharedCamera } from "../camera-stream";
+import { captureCrop, streamKey, streamSize } from "../camera-frame";
 import {
   CAMERA_SHOTS_AHEAD,
   CARD_HEIGHT,
@@ -73,23 +74,7 @@ import {
 // Safari, and never a sound), and answered as { code } — no shutter.
 // The shutter stays, for a photo when nothing reads.
 
-/** The size a frame of `w` × `h` is drawn at so its longest side is at most `max`. */
-export function photoSize(w: number, h: number, max: number): { width: number; height: number } {
-  const scale = Math.min(1, max / Math.max(w, h));
-  return { width: Math.max(1, Math.round(w * scale)), height: Math.max(1, Math.round(h * scale)) };
-}
-
-/**
- * What the viewfinder asks the camera for: no more than a shot can use. The
- * shot is drawn at most `maxSide` on its longest side, so a stream bigger than
- * that is decoded, composited and scaled for nothing — and on Android, where
- * the web view is far slower at it than iOS, it is what makes the live picture
- * stutter. Capped at 1920, the most a viewfinder needs; 30 fps likewise.
- */
-export function streamSize(maxSide: number): { width: { ideal: number }; height: { ideal: number } } {
-  const side = Math.max(640, Math.min(1920, Math.round(maxSide)));
-  return { width: { ideal: side }, height: { ideal: side } };
-}
+export { photoSize, streamSize } from "../camera-frame";
 
 const base64Of = (blob: Blob) =>
   new Promise<string>((resolve, reject) => {
@@ -128,11 +113,14 @@ export function CameraSheet(props: {
   autoShutter?: CameraAutoShutterConfig;
   /** With `review: false` and `pile` enabled: make the pile tappable to preview and optionally delete the last shot. */
   pileReview?: boolean;
+  /** Viewfinder and capture framing: `"full"` (default, full native frame with `object-fit: contain`) or `"portrait"` (3:4). */
+  frame?: CameraFrame;
   /** Which of the page's asks this is: a new one, the sheet still up, takes the next shot waiting.
    *  On the sheet as `data-ask`, where a journey's `shoot` sees the next ask take it over. */
   ask?: number;
   onDone: (photo: CameraPhoto | CameraActionResult | CameraScanResult | CameraUndoLastResult | null) => void;
 }) {
+  const frame: CameraFrame = props.frame ?? "full";
   const words = useHostWords();
   const video = useRef<HTMLVideoElement>(null);
   /** The pile's place, where each card lands (one tap a photo). */
@@ -160,10 +148,10 @@ export function CameraSheet(props: {
     setReady(false);
     const camera = sharedCamera();
     if (!camera) return void setError(words.noCamera);
-    const size = streamSize(props.maxSide);
+    const size = streamSize(props.maxSide, frame);
     const el = video.current;
     let gone = false;
-    const hold = camera.hold(`${props.facing}:${size.width.ideal}`, {
+    const hold = camera.hold(streamKey(props.facing, props.maxSide, frame), {
       video: { facingMode: props.facing, ...size, frameRate: { ideal: 30, max: 30 } },
       audio: false,
     });
@@ -179,7 +167,7 @@ export function CameraSheet(props: {
       if (el) el.srcObject = null;
       hold.release();
     };
-  }, [props.facing]);
+  }, [props.facing, props.maxSide, frame]);
 
   // Scan mode: read the live picture until a code of a format asked for reads.
   const formats = props.scan?.formats.join(",");
@@ -202,8 +190,9 @@ export function CameraSheet(props: {
           if (!shots.current!.claim()) break;
           stopped = true;
           const box = v.getBoundingClientRect();
+          const mapPoint = frame === "full" ? containPoint : coverPoint;
           if (props.haptics !== false) pageHaptics()?.play("heavy");
-          setCaught({ value: code.code.value, outline: f.corners.map((p) => coverPoint(p, { width: v.videoWidth, height: v.videoHeight }, box)) });
+          setCaught({ value: code.code.value, outline: f.corners.map((p) => mapPoint(p, { width: v.videoWidth, height: v.videoHeight }, box)) });
           timer = setTimeout(() => props.onDone(code), SCAN_HOLD_MS);
           return;
         }
@@ -282,11 +271,12 @@ export function CameraSheet(props: {
     setFlash((n) => n + 1);
     // Felt as well as seen, where the page can play one (Peel, a phone's browser).
     if (props.haptics !== false) pageHaptics()?.play("light");
-    const size = photoSize(v.videoWidth, v.videoHeight, props.maxSide);
+    const crop = captureCrop({ width: v.videoWidth, height: v.videoHeight }, v.getBoundingClientRect(), frame, props.maxSide);
+    const size = { width: crop.width, height: crop.height };
     const c = document.createElement("canvas");
-    c.width = size.width;
-    c.height = size.height;
-    c.getContext("2d", { alpha: false })!.drawImage(v, 0, 0, size.width, size.height);
+    c.width = crop.width;
+    c.height = crop.height;
+    c.getContext("2d", { alpha: false })!.drawImage(v, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, crop.width, crop.height);
     const jpeg = new Promise<Blob | null>((resolve) => c.toBlob(resolve, "image/jpeg", 0.88));
     if (!props.review) {
       if (props.pile !== false) toPile(c);
@@ -431,24 +421,7 @@ export function CameraSheet(props: {
   }`;
 
   return (
-    <div class="camera-sheet" role="dialog" aria-label={`${props.app} ${props.scan ? words.asksForCode : words.asksForPhoto}`} data-testid="camera-sheet" data-ask={props.ask}>
-      <video ref={video} class="camera-media" autoPlay playsInline muted onLoadedData={() => setReady(true)} />
-      {props.scan && !shot && (
-        <div class={`camera-scan${caught ? " is-caught" : ""}`} data-testid="camera-scan">
-          {caught && caught.outline.length > 2 && (
-            <svg class="camera-scan-outline" aria-hidden="true">
-              <polygon points={caught.outline.map((p) => `${p.x},${p.y}`).join(" ")} />
-            </svg>
-          )}
-          <div class={`camera-reticle${scanTarget(props.scan.formats) === "qr" ? " is-square" : ""}`} aria-hidden="true">
-            {!caught && <div class="camera-reticle-line" />}
-          </div>
-          <div class="camera-scan-hint" role="status">
-            {caught ? `${words.scanFound}: ${caught.value}` : words.scanHint(scanTarget(props.scan.formats))}
-          </div>
-        </div>
-      )}
-      {flash > 0 && <div key={flash} class="camera-flash" />}
+    <div class="camera-sheet" role="dialog" aria-label={`${props.app} ${props.scan ? words.asksForCode : words.asksForPhoto}`} data-testid="camera-sheet" data-ask={props.ask} data-frame={frame}>
       {autoShown && pickerOpen && (
         <div class="camera-timer-backdrop" data-testid="camera-timer-backdrop" onClick={() => setPickerOpen(false)} />
       )}
@@ -531,7 +504,31 @@ export function CameraSheet(props: {
           </div>
         )}
       </div>
-      {error && <div class="camera-error">{words.camera}: {error}</div>}
+      <div class="camera-stage">
+        <div class={`camera-frame is-${frame}`} data-testid="camera-frame" data-frame={frame}>
+          <video ref={video} class="camera-media" autoPlay playsInline muted onLoadedData={() => setReady(true)} />
+          {frame === "portrait" && !props.scan && !shot && !error && (
+            <div class="camera-guide" aria-hidden="true" data-testid="camera-guide" />
+          )}
+          {props.scan && !shot && (
+            <div class={`camera-scan${caught ? " is-caught" : ""}`} data-testid="camera-scan">
+              {caught && caught.outline.length > 2 && (
+                <svg class="camera-scan-outline" aria-hidden="true">
+                  <polygon points={caught.outline.map((p) => `${p.x},${p.y}`).join(" ")} />
+                </svg>
+              )}
+              <div class={`camera-reticle${scanTarget(props.scan.formats) === "qr" ? " is-square" : ""}`} aria-hidden="true">
+                {!caught && <div class="camera-reticle-line" />}
+              </div>
+              <div class="camera-scan-hint" role="status">
+                {caught ? `${words.scanFound}: ${caught.value}` : words.scanHint(scanTarget(props.scan.formats))}
+              </div>
+            </div>
+          )}
+          {flash > 0 && <div key={flash} class="camera-flash" />}
+        </div>
+        {error && <div class="camera-error">{words.camera}: {error}</div>}
+      </div>
       <div class="camera-bar">
         {shot ? (
           <>
