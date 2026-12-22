@@ -616,7 +616,11 @@ Asked again within a second, the camera stays open between photos, and
 each one flies as a small card to a pile beside the shutter, so the person
 sees every page taken; the phone gives a light buzz at each where it can.
 `pile: false` leaves out the pile and `haptics: false` the buzz (both on
-by default). Pass `pileReview: true` (with `review: false` and `pile`
+by default). Pass `autoShutter: true` (or `{ paces?: number[], defaultSec?: number }`)
+with `review: false` to add a top-bar hands-free timer (`Off / 2s / 3s / 4s`):
+picking a pace arms the timer paused/ready so the person taps the shutter (`▶`)
+to start the continuous countdown loop, and taps again to pause or resume.
+Pass `pileReview: true` (with `review: false` and `pile`
 enabled) to make the bottom-right pile tappable once a shot is taken: tapping
 it pauses any running auto-shutter and opens a full-screen preview of the most
 recent shot with **Keep** (returns to the viewfinder, leaving auto-shutter
