@@ -816,6 +816,13 @@ Two doors write and verify a node's claims:
   verifying run. Both `node/add-claim` and `node/verify` are fenced per package
   (`src/packages/fence.ts`, `upstream.graphTypes`) to graph types declared in
   the calling package's `graph/*.yaml`.
+- **A package keeping its nodes' claims** (the same fence; steps only, a
+  person has the `/claims` routes): `node/claims { node }` → `{ node, claims:
+  ClaimListing[] }`; `node/attach-claim { node, claim }` → `{ ok, id,
+  attached }` shares an existing claim with the node too; `node/remove-claim
+  { node, claim }` → `{ ok, id, retired }` takes one off the node, detaching
+  a claim that is about another subject too and retiring one that is about
+  nothing else. Each changes only which claims are about the node it names.
 
 `GET /claims?kind=node&name=<Type>/<name>` reads them (`ClaimListing`; sealed
 claims require admin auth + `?includeSealed=true`, same on `GET /claims`,
