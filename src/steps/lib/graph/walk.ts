@@ -2,7 +2,8 @@ import { z } from "zod";
 import { defineStep, type StepContext, withAccessedNodes, type AccessedNode } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import type { NodeEnvelope, EdgeEnvelope, NeighborsParams, SearchParams, SearchResult } from "../../../graph/search.js";
-import { modelEvaluate, type Evaluate, type EvalQuestion, type EvalAnswer } from "../../../evaluate.js";
+import { decisionParts, modelEvaluate, type Evaluate, type EvalQuestion, type EvalAnswer } from "../../../evaluate.js";
+import { attachedFiles, listedFileSchema } from "../../../ai/attachments.js";
 import { addUsage, emptyUsage, type TokenUsage } from "../../../pricing.js";
 import { resolveEvaluationModel, stepAuth } from "../../../llm.js";
 import { graphCtx, errText, deriveNodeName, isoDates, timeInputs, deletedOut, seededMapFor, EXCLUDED_NODE_TYPES } from "./_shared.js";
@@ -157,6 +158,8 @@ export interface WalkOutput {
   hops: HopRecord[];
   stopped: "sufficient" | "plateau" | "hops" | "nodes" | "exhausted";
   usage: TokenUsage;
+  /** Files the decision model was given but could not take (`decisionParts`). */
+  unseen?: Array<{ name: string; mediaType: string }>;
 }
 
 function snippetOf(p: Record<string, unknown>): string {
@@ -555,6 +558,12 @@ export const walkInput = z.object({
   maxHops: z.number().int().positive().default(12).describe("decision rounds; each round judges one node's neighbors and expands at most one"),
   maxNodes: z.number().int().positive().default(25).describe("stop once this many nodes are kept"),
   threshold: z.number().min(0).max(1).default(0.7).describe("minimum relevance probability for a node to be kept in the bundle"),
+  attachments: z
+    .union([z.boolean(), z.array(listedFileSchema)])
+    .default(true)
+    .describe(
+      "files the decision model SEES beside the goal at every hop, as the agent step's `attachments`: `true` the files the run was launched with (a screenshot a person attached), `false` none, a LIST exactly those files of the run. Images as images, text and Word documents as their text; one the model cannot take is left out and named in the output's `unseen`",
+    ),
   provider: z
     .string()
     .optional()
@@ -564,8 +573,9 @@ export const walkInput = z.object({
     .optional()
     .meta({
       description:
-        "the decision model. 'jev' is TypeSafe's evaluation model (TYPESAFE_AI_API_KEY; fast, calibrated probabilities) and the default " +
-        "when that key is set; otherwise any language model as in the llm step — a small fast one is ideal (e.g. 'haiku')",
+        "the decision model. 'google/gemini-decision-2' (Gemini Decision) is the default where Google can answer (its key, or the deployment's LLM gateway); " +
+        "'jev' is TypeSafe's (TYPESAFE_AI_API_KEY), the default otherwise when that key is set — both fast, with calibrated probabilities; " +
+        "otherwise any language model as in the llm step — a small fast one is ideal (e.g. 'haiku')",
       suggest: "llm-models",
     }),
 });
@@ -577,7 +587,7 @@ const EXAMPLE = `- id: gather
     query: "nightly deliver"
     maxHops: 8
     maxNodes: 15
-    model: jev            # or haiku etc.; omitted = jev when TYPESAFE_AI_API_KEY is set
+    # model: omitted = google/gemini-decision-2 where Google can answer; or jev, haiku, …
 - id: answer
   type: llm
   config:
@@ -590,8 +600,9 @@ export default defineStep({
     "expands one node's neighbors while a small decision model judges each neighbor's relevance (kept or not), which node to expand next, " +
     "and whether enough has been gathered. Traversal is code and the model only answers typed choice/boolean questions, so it is cheap and " +
     "bounded (maxHops decision rounds, maxNodes kept). Output: { goal, nodes: [{ref_id, node_type, name, relevance, hop, via, properties}] " +
-    "ordered by relevance, hops (the trace), stopped: sufficient|plateau|hops|nodes|exhausted, usage } — hand nodes to an llm or agent step to " +
-    "synthesize an answer. Each hop emits a nested run event. Needs the graph backend (NEO4J_*) and the decision model's provider key.\n\n" +
+    "ordered by relevance, hops (the trace), stopped: sufficient|plateau|hops|nodes|exhausted, usage, unseen? } — hand nodes to an llm or agent step to " +
+    "synthesize an answer. The model also sees the files the run was launched with (`attachments`), so a screenshot steers the walk. " +
+    "Each hop emits a nested run event. Needs the graph backend (NEO4J_*) and the decision model's provider key.\n\n" +
     EXAMPLE,
   graphNotes: { ladybugInputs: ["include_deleted"] },
   input: walkInput,
@@ -600,7 +611,8 @@ export default defineStep({
     try {
       if (!cfg.start?.length && !cfg.query?.trim()) return stepFailed("graph/walk failed: needs `start` (ref_ids) or `query`");
       const b = await graphCtx(ctx, { ...(cfg.exclude_domains ? { exclude_domains: cfg.exclude_domains } : {}), ...(cfg.namespace ? { namespace: cfg.namespace } : {}) });
-      // No model named: jev when its key is configured, else the deployment's
+      // No model named: Gemini Decision where Google can answer, else jev
+      // when its key is configured, else the deployment's
       // default language model (STRUT_LLM_*), as the llm step would use.
       const em = await resolveEvaluationModel({
         model: cfg.model,
@@ -609,7 +621,12 @@ export default defineStep({
         fallback: { model: bootEnv()["STRUT_LLM_MODEL"], provider: bootEnv()["STRUT_LLM_PROVIDER"] },
         ...stepAuth(ctx),
       });
-      return await runWalk(cfg, { reader: b.reader, evaluate: modelEvaluate(em.model), ctx });
+      // The files go with every hop's question: each judgment is against the
+      // goal and what the person showed.
+      const files = await attachedFiles(ctx?.services?.artifacts, ctx?.runId ?? "", cfg.attachments ?? true, ctx?.agentTool ? [] : ctx?.attachments);
+      const { parts, unseen } = await decisionParts(files, em.media);
+      const out = await runWalk(cfg, { reader: b.reader, evaluate: modelEvaluate(em.model, { parts }), ctx });
+      return unseen.length ? Object.assign(out, { unseen }) : out;
     } catch (e) {
       return errText("graph/walk", e);
     }
