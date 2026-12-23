@@ -20,8 +20,9 @@ import { ClaimsWriter } from "./claims-writer.js";
 import { projectionsSettled } from "./projector.js";
 import { testBackends } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
+import type { AuthoringCapability } from "../authoring.js";
 import { createStrut, type Strut } from "../createStrut.js";
-import { defineStep, withUsage, type AnyStepDef, type StepContext } from "../core.js";
+import { defineStep, flow, step, withUsage, type AnyStepDef, type StepContext } from "../core.js";
 import { jobRoot, readJobRecord, type JobsCapability } from "../jobs.js";
 import { ORCHESTRATOR_PAGE, ORCHESTRATOR_WORKFLOW, orchestratorRules } from "../orchestrator-seed.js";
 import { createRegistry } from "../steps/registry.js";
@@ -120,11 +121,12 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  const boot = async (steps: AnyStepDef[] = []): Promise<Strut> => {
+  /** `steps` null: strut's own registry, which a step may be published into. */
+  const boot = async (steps: AnyStepDef[] | null = []): Promise<Strut> => {
     const strut = await createStrut({
       workspace: new GraphWorkspaceStore(backend, { materializeDir: join(dir, "steps") }),
       store,
-      registry: await createRegistry(steps),
+      ...(steps ? { registry: await createRegistry(steps) } : {}),
       dataDir: dir,
       serveUi: false, enableChat: false, scheduler: false, stt: false, autoResume: false, wakeDelayMs: 0,
       job: false, builder: false, orchestrator: {},
@@ -600,6 +602,237 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.equal(seen?.cut, made!.cut);
     assert.equal(seen?.original, false, "the job being tested is not there");
     assert.deepEqual(seen?.listed.sort(), ["earlier", summary.job!].sort(), "the job from before, and its own");
+  });
+
+  it("a run of a past job's case writes and publishes nothing, by whichever door, and is told why; an ordinary run does, and so does a test of anything else", async () => {
+    const strut = await boot(null);
+    const { jobs, authoring } = strut.services as unknown as { jobs: JobsCapability; authoring: AuthoringCapability };
+    /** What a run on `job` is answered by one step, launched as a trial is. */
+    const ask = async (type: string, config: object, job: string, trial: object | undefined): Promise<any> => {
+      const r = await strut.run(flow("ask", { input: z.any(), steps: [step("s", type, config)] }), {}, { job, ...(trial ? { trial: trial as never } : {}) });
+      return r.status === "success" ? r.output : r.error?.message;
+    };
+    const yaml = (name: string, text: string) => `name: ${name}\nsteps:\n  - id: result\n    type: pack\n    config: { text: "${text}" }\n`;
+    // A workflow that writes a page: what a test may be OF, and a job may run.
+    await strut.workspace.publishWorkflowByContent("noter", `name: noter\ninput:\n  name: { type: string }\nsteps:\n  - id: note\n    type: graph/create-node\n    config:\n      node_type: Concept\n      node_data: { name: "{{ input.name }}", description: noted, docs: Noted. }\n`);
+    const code = (type: string) => `import { z, defineStep } from "strut";\nexport default defineStep({ type: "${type}", input: z.object({}), output: z.any(), async run() { return 1; } });\n`;
+    const REFUSED = /this run is a test of a past job, so nothing is written or published\..* Say in your reply what you would have written or published/;
+    const page = (name: string) => backend.reader.getNodeByKey("Concept", `concept-${name.toLowerCase()}`);
+    const active = async (name: string) => (await strut.workspace.getWorkflowMetadata(name))?.active;
+
+    const started = new Date().toISOString();
+    const kinds = { Replay: { case: "c1", claims: [], cut: started }, Trial: { case: "c2", claims: [] }, Live: undefined };
+    for (const [kind, trial] of Object.entries(kinds)) {
+      const low = kind.toLowerCase();
+      const job = `job-${low}`;
+      await jobs.recordRun!(job, { workflow: "job", runId: `r-${low}` });
+      await strut.workspace.publishWorkflowByContent(`greet-${low}`, yaml(`greet-${low}`, "One."));
+      await strut.workspace.publishWorkflowByContent(`greet-${low}`, yaml(`greet-${low}`, "Two."));
+      const call = (type: string, config: object) => ask(type, config, job, trial);
+      const doors: Array<[string, () => Promise<unknown>, () => Promise<unknown>]> = [
+        ["a write by meta/run-step", () => call("meta/run-step", { type: "graph/create-node", config: { node_type: "Concept", node_data: { name: `${kind}Step`, description: "noted", docs: "Noted." } } }), () => page(`${kind}Step`)],
+        ["a write by meta/run-workflow", () => call("meta/run-workflow", { name: "noter", input: { name: `${kind}Flow` } }), () => page(`${kind}Flow`)],
+        ["a write by the step itself", () => call("graph/create-node", { node_type: "Concept", node_data: { name: `${kind}Node`, description: "noted", docs: "Noted." } }), () => page(`${kind}Node`)],
+        ["meta/publish-workflow", () => call("meta/publish-workflow", { name: `made-${low}`, yaml: yaml(`made-${low}`, "Hi.") }), async () => (await active(`made-${low}`)) === "v1"],
+        ["meta/edit-workflow", () => call("meta/edit-workflow", { name: `greet-${low}`, edits: [{ old: "Two.", new: "Three." }] }), async () => (await active(`greet-${low}`)) === "v3"],
+        ["meta/set-active-version", () => call("meta/set-active-version", { kind: "workflow", name: `greet-${low}`, version: "v1" }), async () => (await active(`greet-${low}`)) === "v1"],
+        ["meta/create-step", () => call("meta/create-step", { name: `made/${low}`, code: code(`made/${low}`) }), async () => (await strut.workspace.getStepMetadata(`made/${low}`))?.active === "v1"],
+        ["meta/edit-step", () => call("meta/edit-step", { type: `made/${low}`, code: code(`made/${low}`).replace("return 1", "return 2") }), async () => (await strut.workspace.getStepMetadata(`made/${low}`))?.active === "v2"],
+        ["a claim on a live workflow", () => call("meta/add-claim", { subjects: [{ kind: "workflow", name: `made-${low}` }], text: `It is ${low}.`, checks: [{ type: "pack", config: { supports: true, content: "yes" } }] }), async () => JSON.stringify(await authoring.listClaims({ kind: "workflow", name: `made-${low}` })).includes(`It is ${low}.`)],
+      ];
+      for (const [what, door, there] of doors) {
+        const said = JSON.stringify(await door()) ?? "";
+        if (kind === "Replay") {
+          assert.match(said, REFUSED, `${kind}: ${what}`);
+          assert.ok(!(await there()), `${kind}: ${what}: nothing is there`);
+        } else {
+          assert.doesNotMatch(said, /past job/, `${kind}: ${what}`);
+          assert.ok(await there(), `${kind}: ${what}: ${said}`);
+        }
+      }
+      // Its own job's contract is the run's to write, in a replay too.
+      const check = { type: "pack", config: { supports: true, content: "yes" } };
+      const mine = await call("meta/add-claim", { subjects: [{ kind: "job", name: job }], text: "The page shows.", checks: [check] });
+      assert.ok(mine.ok, JSON.stringify(mine));
+      assert.ok((await call("meta/add-check", { claim: mine.id, check })).ok);
+    }
+    // A claim about something live is not its own by being asked by id, nor put on its job (an app that lands: src/job-case.test.ts).
+    const { claims } = (await authoring.listClaims({ kind: "workflow", name: "made-live" })) as { claims: Array<{ id: string }> };
+    const appDir = join(jobRoot(dir, "job-replay"), "app");
+    await mkdir(appDir, { recursive: true });
+    for (const [type, config] of [
+      ["meta/edit-claim", { id: claims[0]!.id, text: "Never." }],
+      ["meta/retire-claim", { id: claims[0]!.id }],
+      ["meta/attach-claim", { id: claims[0]!.id, subject: { kind: "job", name: "job-replay" } }],
+      ["meta/verify-job", { job: "job-live" }],
+      ["app/publish", { path: appDir, name: "never" }],
+    ] as const) {
+      assert.match(JSON.stringify(await ask(type, config, "job-replay", kinds.Replay)), REFUSED, type);
+    }
+  });
+
+  it("a sealed check with a root is judged though its runs never open the page, which their logs do not name", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "Rubric", description: "what the graders look for", docs: "Be polite." } }]);
+    await strut.workspace.publishWorkflowByContent("shrug", ["name: shrug", "steps:", "  - id: result", "    type: pack", '    config: { text: "Hi." }', ""].join("\n"));
+    const graded = ok(await trials.addCheck({ concept: "Rubric", text: POLITE, sealed: true }, asAdmin("ada")));
+    ok(await trials.setCases({ claim: graded.id, cases: [{ workflow: "shrug", input: {} }] }));
+    ok(await trials.trial({ claim: graded.id, n: 2, root: "Rubric" }));
+    await settled(strut, "Rubric");
+    const view = (await trials.checks("Rubric", { includeSealed: true }))!;
+    assert.deepEqual([view.problem, view.unopened], [undefined, undefined]);
+    const runs = await store.listRuns("shrug");
+    assert.deepEqual(of(view, graded.id).samples.map((s) => s.run).sort(), runs.sort(), "both samples judged");
+    assert.equal(runs.length, 2);
+    for (const r of runs) assert.doesNotMatch(JSON.stringify(await store.getRunEvents("shrug", r)), new RegExp(`Rubric|${graded.id}`));
+  });
+
+  it("a past job's case reads the graph as it was then, but for the pages its test is about", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    const jobs = (strut.services as unknown as { jobs: JobsCapability }).jobs;
+    const page = async (name: string) => (await backend.nodes.write({ type: "Concept", data: { name, description: `${name}, described`, docs: "Be polite." } })).ref_id;
+    const get = (id: string, name: string) => [`  - id: ${id}`, "    type: graph/graph-get", `    config: { node_type: Concept, name: ${name}, children: PARENT_OF }`];
+    await strut.workspace.publishWorkflowByContent(
+      "job",
+      ["name: job", "steps:", ...get("root", "Tone"), ...get("since", "Since"), ...get("added", "Added"), "  - id: page", "    type: context/concept", "    config: { name: Tone, frame: false }", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}" }', ""].join("\n"),
+    );
+    const tone = await page("Tone");
+    await new Promise((r) => setTimeout(r, 5));
+    await jobs.recordRun!("original", { workflow: "job", runId: "r-original" });
+    await store.append("job", "r-original", { type: "run.start", runId: "r-original", workflow: "job", ts: new Date().toISOString(), input: { prompt: "Plan a cake order form." } } as never);
+    await new Promise((r) => setTimeout(r, 5));
+    // Made since, under the page from before.
+    await backend.edges.write({ edge: "PARENT_OF", source_ref_id: tone, target_ref_id: await page("Since") });
+    const names = (v: unknown) => (typeof v === "string" ? v : ((v as { children?: Array<{ name: string }> }).children ?? []).map((c) => c.name).sort());
+    /** What a run's reads answered: the pages under the root, and each of the two others, there or not. */
+    const reads = async (run: string) => {
+      const ends = (await store.getRunEvents("job", run)).filter((e) => e.type === "step.end") as Array<{ path?: string; output?: unknown }>;
+      const at = (id: string) => ends.find((e) => e.path === `job/${id}`)!.output;
+      return { under: names(at("root")), since: typeof at("since") !== "string", added: typeof at("added") !== "string" };
+    };
+
+    const polite = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    ok(await trials.setCases({ claim: polite.id, fromJobs: ["original"] }));
+    ok(await trials.trial({ claim: polite.id, n: 1 }));
+    const [sample] = of(await settled(strut, "Tone"), polite.id).samples;
+    assert.deepEqual(await reads(sample!.run), { under: [], since: false, added: false }, "neither the page made since nor the link to it");
+
+    // A test that adds a page: the side with it reads it, and not the other one made since.
+    const made = ok(await trials.test({ root: "Tone", changes: [{ concept: "Added", docs: "Be polite and brief.", description: "how long replies are", parent: "Tone" }], n: 1 }));
+    await settled(strut, "Tone");
+    const t = (await trials.checks("Tone"))!.tests.find((x) => x.id === made.test)!;
+    const on = async (side: typeof t.page) => reads(side.samples[polite.id]![0]!.run);
+    assert.deepEqual([await on(t.page), await on(t.change)], [{ under: [], since: false, added: false }, { under: ["Added"], since: false, added: true }]);
+
+    // A check on the page made since, the job its case: the page is what it tests.
+    const later = ok(await trials.addCheck({ concept: "Since", text: POLITE }, asAdmin("ada")));
+    ok(await trials.setCases({ claim: later.id, fromJobs: ["original"] }));
+    ok(await trials.trial({ claim: later.id, n: 1 }));
+    await settled(strut, "Since");
+    const runs = await Promise.all((await store.listRuns("job")).map((r) => store.getRunSummary("job", r)));
+    const about = runs.find((r) => r?.trial?.pages?.includes("Since"))!;
+    assert.deepEqual([...about.trial!.pages!].sort(), ["Since", "Tone"], "the pages the checks of this case are on");
+    assert.deepEqual(await reads(about.runId), { under: ["Since"], since: true, added: false });
+  });
+
+  it("a past job's case reads the pages that job read as they are now, no other made since, and only the runs of then and its own", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    const jobs = (strut.services as unknown as { jobs: JobsCapability }).jobs;
+    const page = async (name: string, docs: string) => (await backend.nodes.write({ type: "Concept", data: { name, docs } })).ref_id;
+    const step = (id: string, type: string, config: Record<string, unknown>) => ({ id, type, config });
+    const [before, original] = [String(Date.parse("2026-01-01T00:00:00.000Z")), String(Date.now())];
+    // Begun a minute before the job, and waiting still when the job was asked.
+    const waiting = String(Date.parse("2026-01-01T23:59:00.000Z"));
+    await strut.workspace.publishWorkflowByContent(
+      "job",
+      JSON.stringify({
+        name: "job",
+        steps: [
+          step("tone", "context/concept", { name: "Tone", frame: false }),
+          step("rules", "context/concept", { name: "Rules", frame: false }),
+          step("shipped", "graph/graph-get", { node_type: "Concept", name: ORCHESTRATOR_PAGE }),
+          step("shippedText", "context/concept", { name: ORCHESTRATOR_PAGE, frame: false }),
+          step("list", "meta/list-runs", { name: "job" }),
+          step("then", "meta/get-run", { name: "job", runId: before }),
+          step("answer", "meta/get-run", { name: "job", runId: original }),
+          step("scan", "meta/search-runs", { name: "job", pattern: "cake order" }),
+          step("named", "meta/search-runs", { name: "job", pattern: "cake order", runIds: [original, before] }),
+          step("mine", "run/list", { workflow: "job" }),
+          step("late", "meta/search-runs", { name: "job", pattern: "said afterwards", runIds: [waiting] }),
+          step("log", "run/events", { workflow: "job", runId: waiting }),
+          step("state", "run/get", { workflow: "job", runId: waiting }),
+          step("result", "pack", { text: "{{ tone.text }} {{ rules.text }}" }),
+        ],
+      }),
+    );
+    // A run from before, and the job: on a graph since rebuilt, so every page here is dated after it.
+    const ask = (runId: string, ts: string, prompt: string) => store.append("job", runId, { type: "run.start", runId, workflow: "job", path: "job", ts, input: { prompt } } as never);
+    await ask(before, "2026-01-01T00:00:00.000Z", "Say hello.");
+    await ask(waiting, "2026-01-01T23:59:00.000Z", "Wait for the baker.");
+    await store.append("job", waiting, { type: "step.end", path: "job/result", stepType: "pack", ts: "2026-01-02T00:00:02.000Z", output: { text: "said afterwards" } } as never);
+    await store.finalize("job", waiting, { runId: waiting, workflow: "job", status: "success", startedAt: "2026-01-01T23:59:00.000Z", finishedAt: "2026-01-02T00:00:03.000Z", durationMs: 63_000, output: { text: "said afterwards" } } as never);
+    await ask(original, "2026-01-02T00:00:00.000Z", "Plan a cake order form.");
+    await store.append("job", original, { type: "step.end", path: "job/rules", stepType: "context/concept", ts: "2026-01-02T00:00:01.000Z", nodes: [{ ref_id: "of-the-old-graph", node_type: "Concept", name: "Rules" }], output: { text: "the cake order form, planned" } } as never);
+    await jobs.recordRun!("original", { workflow: "job", runId: original });
+    await page("Tone", "Be polite.");
+    await page("Rubric", "What the graders look for.");
+    const rules = await page("Rules", "Reply in one line.");
+
+    const polite = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    const graded = ok(await trials.addCheck({ concept: "Rubric", text: `${POLITE}, says the grader`, sealed: true }, asAdmin("ada")));
+    const [made] = ok(await trials.setCases({ claim: polite.id, fromJobs: ["original"] })).cases;
+    ok(await trials.setCases({ claim: graded.id, fromJobs: ["original"] }));
+    assert.deepEqual([made!.cut, made!.read], ["2026-01-02T00:00:00.000Z", ["Rules"]]);
+
+    const reads = async (run: string) => {
+      const events = await store.getRunEvents("job", run);
+      const at = (id: string) => (events.find((e) => e.type === "step.end" && e.path === `job/${id}`) as { output?: any } | undefined)?.output;
+      return { rules: at("rules").text, shipped: at("shipped"), shippedText: at("shippedText").text, list: at("list").runs.map((r: any) => r.runId).sort(), then: !at("then").error, answer: at("answer").error, scan: at("scan").matches.map((m: any) => m.runId), named: at("named").matches.map((m: any) => m.runId), mine: at("mine").map((r: any) => r.runId).sort(), late: at("late").matches, log: at("log").map((e: any) => e.type), state: at("state"), row: at("mine").find((r: any) => r.runId === waiting), start: JSON.stringify(events.find((e) => e.type === "run.start")) };
+    };
+    const held = async (run: string, pages: string[]) => {
+      const r = await reads(run);
+      assert.equal(r.rules, "Reply in one line.", "today's words of a page the job read");
+      assert.match(r.shipped, /not found/, "a page strut ships, here since");
+      assert.equal(r.shippedText, "");
+      assert.deepEqual([r.list, r.mine, r.then], [[before, waiting, run].sort(), [before, waiting, run].sort(), true], "the runs from before, and its own");
+      assert.deepEqual([r.late, r.log], [[], ["run.start"]], "a run still going then, as it was then");
+      assert.deepEqual([r.state.status, r.row.status], ["running", "running"]);
+      assert.doesNotMatch(JSON.stringify([r.state, r.row]), /afterwards|finishedAt/);
+      assert.match(r.answer, /not found/, "the job's own run, and its answer");
+      // Its own log holds the request too: the case's input.
+      assert.deepEqual([[...new Set(r.scan)], [...new Set(r.named)]], [[run], []]);
+      assert.deepEqual(((await store.getRunSummary("job", run))!.trial!.pages ?? []).sort(), pages);
+      assert.doesNotMatch(r.start, /Rubric/, "nothing names the sealed check's page");
+    };
+    ok(await trials.trial({ claim: polite.id, n: 1 }));
+    const view = await settled(strut, "Tone");
+    const [sample] = of(view, polite.id).samples;
+    assert.ok(sample, JSON.stringify(view.problem));
+    await held(sample.run, ["Rules", "Tone"]);
+    // A sealed check's own trial, with the page it is on as its root.
+    const ranBefore = await store.listRuns("job");
+    ok(await trials.trial({ claim: graded.id, n: 1, root: "Rubric" }));
+    await settled(strut, "Rubric");
+    const [own] = (await store.listRuns("job")).filter((r) => !ranBefore.includes(r));
+    assert.doesNotMatch((await reads(own!)).start, /Rubric/);
+
+    // Gone, on either side of a test: no sample runs, and the page it was for says why.
+    await backend.nodes.deleteNode(rules);
+    const ran = (await store.listRuns("job")).length;
+    ok(await trials.trial({ claim: polite.id, n: 2 }));
+    assert.match((await settled(strut, "Tone")).problem ?? "", /2 of 2 samples have no verdict: the job read the page "Rules", which is no longer here/);
+    ok(await trials.test({ concept: "Tone", docs: "Be polite and brief.", n: 1 }));
+    assert.match((await settled(strut, "Tone")).problem ?? "", /the job read the page "Rules"/);
+    assert.equal((await store.listRuns("job")).length, ran, "none was started");
+
+    // A case from before `read` was kept: a page of its that may be the job's own work is not shown as it is now, nor left out unsaid.
+    ok(await trials.setCases({ claim: polite.id, cases: [{ workflow: "job", input: { prompt: "Plan it." }, cut: made!.cut!, pages: ["Tone", "Rubric"] }] }));
+    ok(await trials.trial({ claim: polite.id, n: 1 }));
+    assert.match((await settled(strut, "Tone")).problem ?? "", /does not say which pages the job read, and "Rubric" may be one that was made since: keep the job as a test again/);
+    assert.equal((await store.listRuns("job")).length, ran);
   });
 
   it("a job kept as a test is a case on every check of the pages it used, once, and what it should have done a check of its own", async () => {

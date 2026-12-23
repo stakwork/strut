@@ -204,7 +204,7 @@ export async function assertEdge(e: EngineLike, resolver: SchemaResolver, input:
   // Read on the caller's transaction when there is one: an end it created
   // is not committed yet. Otherwise unscoped (a reader's list refuses a raw
   // query): the titles go into the hidden search row alone.
-  const unscoped = boundsOf(e)?.query ?? ((c: string, p?: Record<string, unknown>) => engine.query(c, p));
+  const unscoped = boundsOf(e)?.whole ?? ((c: string, p?: Record<string, unknown>) => engine.query(c, p));
   const titles = await titlesOf((c, p) => (opts.tx ? opts.tx.run(c, p) : unscoped(c, p)), [input.source_ref_id, input.target_ref_id]);
   const composed = composeFact(titles.get(input.source_ref_id), edge, titles.get(input.target_ref_id), text);
   let vector: number[] | undefined;

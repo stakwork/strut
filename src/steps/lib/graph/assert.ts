@@ -69,7 +69,7 @@ async function ensureTemporal(b: GraphBackend, f: FactT, edge: string, types: [s
   const { boundsOf } = await import("../../../graph/scope.js");
   const { edgeRuleOf } = await import("../../../graph/schema-resolver.js");
   // Schema rows are the file's: read unscoped, as a reader's list refuses a raw query.
-  const query = boundsOf(b)?.query ?? b.query.bind(b);
+  const query = boundsOf(b)?.whole ?? b.query.bind(b);
   const held = await edgeRule((c, p) => query(c, p), edge);
   if (held && held["temporal"] !== true) throw new Error(`${edge} is a plain edge type; a fact needs a temporal one: pick another edge type`);
   const rule = held ? edgeRuleOf(held) : undefined;

@@ -20,7 +20,7 @@ import type { AppRef, McpServer, PeerOpen, RunEvent, RunSummary, RunTrial } from
 import type { ArtifactRef } from "./artifact-refs.js";
 import type { AttachmentInput } from "./ai/attachments.js";
 import { slimEvent } from "./run-step.js";
-import type { PartialRunSummary } from "./store.js";
+import { localRuns, type PartialRunSummary, type RunStore } from "./store.js";
 import type { Provenance, ProvenanceSubject } from "./provenance.js";
 
 /** `run/list`'s filter: one workflow's runs, or — `job` alone — a job's
@@ -101,6 +101,12 @@ export interface RunCaller {
    *  `cancel` alone: a run a paired device launched is cancelled by that
    *  device, an admin, or a caller with no actor (the key, an automation). */
   admin?: boolean;
+  /** The asking run is a trial (`ctx.trial`, set by the runner's
+   *  `bindTrial`): so is the run it launches, and with a `cut` it reads only
+   *  the runs of then and its own (`runSeen`). */
+  trial?: RunTrial;
+  /** With `trial`: the asking run's job, each sample's own. */
+  trialJob?: string;
 }
 
 export interface RunLaunchBy extends RunCaller {
@@ -110,8 +116,6 @@ export interface RunLaunchBy extends RunCaller {
   /** The launching run's Concept branch (`ctx.branch`): the run it
    *  launches is on it too (src/branches.ts). */
   branch?: string;
-  /** The launching run is a trial (`ctx.trial`): so is the run it launches. */
-  trial?: RunTrial;
 }
 
 export interface RunLaunchResult {
@@ -279,6 +283,63 @@ export function launchedAt(run: { runId: string; startedAt?: string | undefined 
   const t = /^\d+$/.test(run.runId) ? Number(run.runId) : run.startedAt ? Date.parse(run.startedAt) : NaN;
   return Number.isFinite(t) ? t : undefined;
 }
+
+/** The run that asks for others, when it is a trial's. */
+export type TrialCaller = Pick<RunCaller, "trial" | "trialJob">;
+
+/** Whether a run is of the asking trial's own sample: the same case, under the
+ *  same job. One that says no job is taken for its own, so a run another
+ *  sample of the case launched under none (a custom workflow's `run/launch`)
+ *  is too. */
+export const ofSample = (run: { trial?: RunTrial | undefined; job?: string | undefined } | null | undefined, by: TrialCaller): boolean =>
+  !!by.trial && run?.trial?.case === by.trial.case && (run.job ?? by.trialJob) === by.trialJob;
+
+/** What a trial may read of a run. With a `cut`: of one launched before it,
+ *  what it had logged by `then`; of its own sample's, `all`, whatever its
+ *  time; of any other, nothing. The run of the past job being tested, and its
+ *  answer, are not there. With no cut, all of every run. */
+export async function runSeen(store: Pick<RunStore, "getRunStart">, by: TrialCaller | undefined, workflow: string, runId: string): Promise<"all" | "then" | false> {
+  const cut = by?.trial?.cut;
+  if (!by || !cut) return "all";
+  const before = (at: number | undefined) => at === undefined || at < Date.parse(cut);
+  const at = launchedAt({ runId });
+  if (at !== undefined && before(at)) return "then";
+  // A run launched since is on this disk if it is the sample's own: no archived log is restored to ask.
+  const start = await localRuns(store).getRunStart(workflow, runId).catch(() => null);
+  if (ofSample(start, by)) return "all";
+  return at === undefined && before(start?.ts ? Date.parse(start.ts) : undefined) ? "then" : false;
+}
+
+/** The runs of a store as a trial reads them (`runSeen`): one it may not is
+ *  not there, and one still going at the cut has its events up to then and no
+ *  summary, as it had. The store itself with no cut. */
+export function runsAsOf(store: RunReads, by: TrialCaller | undefined): RunReads {
+  if (!by?.trial?.cut) return store;
+  const cut = Date.parse(by.trial.cut);
+  const since = (at: string | undefined) => !!at && Date.parse(at) >= cut;
+  const seen = (workflow: string, runId: string) => runSeen(store, by, workflow, runId);
+  const view: RunReads & { local(): RunReads } = {
+    async listRuns(workflow) {
+      const out: string[] = [];
+      for (const id of await store.listRuns(workflow)) if (await seen(workflow, id)) out.push(id);
+      return out;
+    },
+    getRunStart: async (workflow, runId) => ((await seen(workflow, runId)) ? store.getRunStart(workflow, runId) : null),
+    async getRunSummary(workflow, runId) {
+      const what = await seen(workflow, runId);
+      const summary = what ? await store.getRunSummary(workflow, runId) : null;
+      return what === "then" && since(summary?.finishedAt) ? null : summary;
+    },
+    async getRunEvents(workflow, runId) {
+      const what = await seen(workflow, runId);
+      const events = what ? await store.getRunEvents(workflow, runId) : [];
+      return what === "then" ? events.filter((e) => !since(e.ts)) : events;
+    },
+    local: () => runsAsOf(localRuns(store), by),
+  };
+  return view;
+}
+type RunReads = Pick<RunStore, "listRuns" | "getRunStart" | "getRunSummary" | "getRunEvents">;
 
 /** A summary as a list row: its payloads dropped. */
 export function listEntryOf(summary: RunSummary): RunListEntry {
