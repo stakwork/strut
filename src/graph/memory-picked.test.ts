@@ -26,6 +26,7 @@ import { orchestratorWorkflowYaml } from "../orchestrator-seed.js";
 import { runWorkflow } from "../runner.js";
 import { createRegistry } from "../steps/registry.js";
 import { flowFromYaml } from "../workspace.js";
+import { MemoryRunStore } from "../store.js";
 
 const store: PickedItem = { ref_id: "r-app", node_type: "StrutApp", title: "Store front", name: "store", text: "Where people buy", use: "Used by 4 people on 6 of the last 7 days", whose: "Ada Park's", at: Date.UTC(2026, 11, 20) };
 const rule: PickedItem = { ref_id: "r-rule", node_type: "Concept", title: "Refunds", text: "How refunds work.", docs: "Refund within a day." };
@@ -600,13 +601,13 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
 
     for (const [name, yaml] of [["orchestrator", orchestratorWorkflowYaml], ["job", jobWorkflowYaml]] as const) {
       /** What the two steps put at the head of a turn's prompt, and its tags. */
-      const opening = async (memoryConcept: string | undefined, params: Record<string, unknown>, prompt: string) => {
+      const opening = async (memoryConcept: string | undefined, params: Record<string, unknown>, prompt: string, launch: Record<string, unknown> = {}) => {
         const flow = flowFromYaml("opening", "v1", await yaml(memoryConcept ? { memoryConcept } : {}));
         const agent = flow.steps.find((s) => s.type === "agent")!.config as { prompt: string; tags: unknown };
         assert.ok(agent.prompt.includes("{{ memory.text }}{{ recent.text }}"));
         const steps = [...flow.steps.filter((s) => s.id === "recent" || s.id === "memory"), { id: "prompt", type: "pack", depends: ["recent", "memory"], config: { text: "{{ memory.text }}{{ recent.text }}", tags: agent.tags } }];
         const ctx = await listing();
-        const res = await runWorkflow({ ...flow, steps: steps as never }, { prompt }, ctx.registry as never, { services: ctx.services as never, actor: "ada-c1", params } as never);
+        const res = await runWorkflow({ ...flow, steps: steps as never }, { prompt }, ctx.registry as never, { services: ctx.services as never, actor: "ada-c1", params, ...launch } as never);
         assert.equal(res.status, "success", JSON.stringify(res.error));
         return res.output as { text: string; tags: Record<string, string> };
       };
@@ -621,6 +622,33 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
         assert.deepEqual([tags["memory"], tags["picked"], tags["recent"], !!tags["lists"]], ["", "", "", true]);
         assert.equal(played.asked.length, 0, "no decision model is asked");
         assert.deepEqual(warned.mock.calls.map((c) => String(c.arguments[0])).filter((m) => m.includes("[context/memory]")), [], "a server with no root is no fault");
+      });
+
+      // As the runner hands a past job's services to its replay: their reads
+      // alone, each one not listed as a read refused. The memory never fails
+      // a turn, so a read of its own refused there would only be missing.
+      it(`a replay of a past job by ${name} has the root, the lists and the pick, as they were`, async (t) => {
+        const warned = t.mock.method(console, "warn", () => {});
+        const store = new MemoryRunStore();
+        const turn = async (launch: Record<string, unknown>) => {
+          played?.restore();
+          played = decisions({ relevant: ALL, next: ["Goals"] });
+          const out = await opening("Organization", {}, "how do refunds work at the checkout?", launch);
+          return { ...out, asked: played.asked.length };
+        };
+        const cut = await cutNow();
+        refs["Tills"] = (await b.nodes.write({ type: "Concept", data: { name: "Refunds at the till", description: "How refunds work at the checkout", docs: "TILL DOCS." } })).ref_id;
+        await b.edges.write({ edge: "PARENT_OF", source_ref_id: refs["Goals"]!, target_ref_id: refs["Tills"]! });
+        const now = await turn({});
+        const then = await turn({ trial: { case: "c", claims: [], cut, pages: ["Organization"] }, store, runId: "replay" });
+        for (const both of ['Under "Organization"', "\nRecent Apps", "\nRecent Jobs", '- app "Checkout desk"', "Picked for this message", "REFUND DOCS"]) assert.ok(now.text.includes(both) && then.text.includes(both), `${both}\n\n${now.text}\n\n${then.text}`);
+        for (const since of ["Refunds at the till", "Recent Apps (all 2)"]) assert.ok(now.text.includes(since) && !then.text.includes(since), `${since}\n\n${now.text}\n\n${then.text}`);
+        assert.ok(then.asked > 0 && then.tags["memory"] && then.tags["lists"] && then.tags["picked"], JSON.stringify(then.tags));
+        assert.deepEqual(warned.mock.calls.map((c) => String(c.arguments[0])).filter((m) => /\[context\/memory\]|refused/.test(m)), [], "nothing it reads is refused there");
+        // What a job kept as a test goes by (`isPicked`, src/job-case.ts).
+        const read = (await store.getRunEvents(name, "replay")).find((e) => e.type === "step.end" && e["stepType"] === "context/memory")!["nodes"] as Array<{ name: string }>;
+        assert.equal(read[0]!.name, "Organization", "the root is the first Concept the step says it read");
+        assert.ok(read.length > 1);
       });
 
       // The switch both workflows have: which of the two steps renders them.

@@ -15,6 +15,7 @@
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { REPLAY_REFUSED } from "../../../graph/cut.js";
 
 export interface DreamState {
   /** Conversation id → the last turn number read. */
@@ -144,7 +145,15 @@ export async function branchOfDream(ctx: { branch?: string; services?: unknown }
   return { name, ...(made?.createdAt ? { createdAt: made.createdAt } : {}) };
 }
 
-export function dataDirOf(ctx: { services?: unknown } | undefined, step: string): string {
+/** No step of the dream runs in a run that replays a past job: it reads what
+ *  everyone's work left, and its marks are a file, which the cut that holds
+ *  the graph's writes (src/graph/cut.ts) knows nothing of. */
+export function notInReplay(ctx: { trial?: { cut?: string } } | undefined, step: string): void {
+  if (ctx?.trial?.cut) throw new Error(`${step}: ${REPLAY_REFUSED}`);
+}
+
+export function dataDirOf(ctx: { services?: unknown; trial?: { cut?: string } } | undefined, step: string): string {
+  notInReplay(ctx, step);
   const dir = (ctx?.services as { dataDir?: string } | undefined)?.dataDir;
   if (!dir) throw new Error(`${step} needs a strut server with a data directory (ctx.services.dataDir)`);
   return dir;

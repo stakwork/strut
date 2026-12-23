@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { ConceptFiles } from "../../../concept-seed.js";
 import type { ConceptSources } from "../../../concept-sources.js";
 import { defineStep, type StepContext } from "../../../core.js";
+import { notInReplay } from "./_state.js";
 
 /**
  * Which tree a dream tends: the one it was given, else the root this server
@@ -19,6 +20,7 @@ export default defineStep({
   input: z.object({ root: z.string().optional().describe("The root Concept's name, when the dream was given one.") }),
   output: z.object({ name: z.string() }),
   async run(cfg, ctx: StepContext) {
+    notInReplay(ctx, "dream/root");
     const given = cfg.root?.trim();
     if (given) return { name: given };
     const { MEMORY_ROOTS } = await import("../../../concept-seed.js");

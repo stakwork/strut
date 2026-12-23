@@ -276,6 +276,8 @@ export default defineStep({
       ...(await costOf(spent)),
     };
     const { usage, cost } = out as { usage?: PickSpent["usage"]; cost?: number };
+    // The root first: a job kept as a test takes the first as read by that turn,
+    // and any after it as only picked for its message (`isPicked`, src/job-case.ts).
     return withUsage(withAccessedNodes(out, [...root.opened, ...(picked?.opened ?? [])]), usage && cost !== undefined ? { modelCalls: spent.calls, usage, cost } : undefined);
   },
 });
