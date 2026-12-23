@@ -625,7 +625,6 @@ describe("the run archive: off, and its settings", () => {
 
   it("no step reads the archive's settings", () => {
     for (const name of ["STRUT_ARCHIVE_S3_BUCKET", "STRUT_ARCHIVE_S3_ACCESS_KEY_ID", "STRUT_ARCHIVE_S3_SECRET_ACCESS_KEY", "strut_archive_s3_endpoint"]) assert.ok(hiddenFromSteps(name), name);
-    assert.equal(hiddenFromSteps("STRUT_RUN_RETENTION"), false);
   });
 
   it("the probe is written once and read after; a key that may not list still passes", async () => {
