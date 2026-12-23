@@ -19,6 +19,9 @@ import { caseFromJob, jobsAsOf, pastCut } from "./job-case.js";
 import { jobRoot, type JobRecord } from "./jobs.js";
 import { runWorkflow } from "./runner.js";
 import { MemoryRunStore } from "./store.js";
+import { runsAsOf } from "./runs.js";
+import graphGet from "./steps/lib/graph/graph-get.js";
+import getRun from "./steps/lib/meta/get-run.js";
 import checkout from "./steps/lib/git/checkout.js";
 import { asOf } from "./steps/lib/context/recent.js";
 
@@ -109,7 +112,7 @@ describe("a run with a cut sees the jobs of then", () => {
   it("hands the run a graph, a Knowledge door and conversations held to it, and refuses what reads past them", async () => {
     const asked: unknown[] = [];
     const services = {
-      graph: { kind: "neo4j", namespace: "default", query: async () => [{ n: 1 }], reader: { withScope: () => ({}) } },
+      graph: { kind: "neo4j", namespace: "default", nodes: {}, query: async () => [{ n: 1 }], reader: { withScope: () => ({}) } },
       graphChanges: { read: async () => "every write", push: () => {} },
       history: { settle: async () => {}, sync: async () => {}, git: async () => "a log" },
       knowledge: { asOf: (cut: unknown) => ({ held: cut }) },
@@ -157,6 +160,67 @@ describe("a run with a cut sees the jobs of then", () => {
   });
 });
 
+describe("a run with a cut reads the runs of then and its own, and no other strut", () => {
+  const at = (t: string) => String(Date.parse(t));
+  const [old, original, mine, sibling] = [at("2026-01-10T00:00:00.000Z"), at(CUT), at("2026-12-18T00:00:00.000Z"), at("2026-12-18T00:00:01.000Z")];
+  const trial = { case: "c1", claims: [], cut: CUT };
+  const by = { trial, trialJob: "trial-b1-aa" };
+  const filled = async () => {
+    const store = new MemoryRunStore();
+    const start = (runId: string, more: object = {}, ts = new Date(Number(runId)).toISOString()) => store.append("job", runId, { type: "run.start", runId, workflow: "job", ts, ...more } as never);
+    await start(old);
+    await start(original);
+    // Told by the trial's case and the job: another sample's run, and this job's in another case, are not its own.
+    await start(mine, { trial, job: "trial-b1-aa" });
+    await start(sibling, { trial, job: "trial-b1-bb" });
+    await start("another", { trial: { ...trial, case: "c2" }, job: "trial-b1-aa" }, CUT);
+    await start("undated", {}, CUT);
+    return store;
+  };
+
+  it("by the store the reads are built on: one it may not see answers as one that is not there", async () => {
+    const store = await filled();
+    const held = runsAsOf(store, by);
+    assert.deepEqual((await held.listRuns("job")).sort(), [mine, old].sort());
+    for (const id of [original, sibling, "another", "undated"]) assert.deepEqual([await held.getRunSummary("job", id), await held.getRunEvents("job", id), await held.getRunStart("job", id)], [null, [], null]);
+    assert.equal((await held.getRunEvents("job", mine)).length, 1);
+    assert.equal(runsAsOf(store, { trial: { case: "c1", claims: [] } }), store, "a trial with no cut reads them all");
+  });
+
+  it("is what the runner hands a trial with a cut: the run reads asked as it, another strut's refused with the reason", async () => {
+    const asked: unknown[] = [];
+    const note = (name: string) => async (...args: unknown[]) => void asked.push([name, ...args]);
+    const services = {
+      authoring: { listRuns: note("listRuns"), getRun: note("getRun"), searchRuns: note("searchRuns"), runStep: note("runStep"), runWorkflow: note("runWorkflow") },
+      runs: { get: note("get") },
+      peers: { list: async () => [{ id: "acme" }], fetch: async () => new Response("{}") },
+    };
+    const look = defineStep({
+      type: "look",
+      input: z.object({}),
+      output: z.any(),
+      async run(_cfg, ctx: StepContext) {
+        const s = ctx.services as unknown as typeof services;
+        await s.authoring.listRuns("job", 5);
+        await s.authoring.getRun("job", "r1", {});
+        await s.authoring.searchRuns("job", "cake", {});
+        await s.runs.get({ workflow: "job", runId: "r1" }, { actor: "ann" });
+        const tried = (step: { run(cfg: never, ctx: never): Promise<unknown> }, cfg: object) => step.run({ peer: "acme", ...cfg } as never, ctx as never).then((v) => JSON.stringify(v), (e: Error) => e.message);
+        return { peers: await s.peers.list(), node: await tried(graphGet, { node_type: "Concept", name: "Tone" }), run: await tried(getRun, { name: "job", runId: "r1" }) };
+      },
+    });
+    const f = flow("look", { input: z.any(), steps: [step("look", "look", {})] });
+    const run = async (t?: object) => (await runWorkflow(f, {}, { look } as StepRegistry, { services: services as never, ...(t ? { trial: t as never, job: "trial-b1-aa" } : {}) })).output as Record<string, string>;
+    const out = await run(trial);
+    assert.deepEqual(asked, [["listRuns", "job", 5, by], ["getRun", "job", "r1", {}, by], ["searchRuns", "job", "cake", {}, by], ["get", { workflow: "job", runId: "r1" }, { actor: "ann", ...by }]]);
+    for (const said of [out["node"], out["run"]]) assert.match(said!, /reading another strut \(`peer`\) is off in a test on a past job: .*without `peer`/);
+    assert.deepEqual(out["peers"], [{ id: "acme" }]);
+    asked.length = 0;
+    assert.doesNotMatch(JSON.stringify(await run()), /past job/);
+    assert.deepEqual(asked[0], ["listRuns", "job", 5]);
+  });
+});
+
 describe("a past job as a case", () => {
   let dataDir = "";
   before(async () => {
@@ -188,6 +252,12 @@ describe("a past job as a case", () => {
         ["tool:graph_graph_get", "Plan", {}],
         ["tool:graph_graph_get", "Plan", {}],
         ["tool:graph_graph_get", "Pricing", { peer: "acme" }],
+        // Listed beside one it opened; and one it wrote, then read back: neither is what it was told.
+        ["tool:graph_graph_neighbors", "Brief", {}],
+        ["graph/create-node", "Order Form", {}],
+        ["tool:graph_graph_get", "Order Form", {}],
+        // One with no name to read it by.
+        ["tool:graph_graph_get", "", {}],
       ].map(([stepType, name, more], i) =>
         ({ type: "step.end", path: `job/${i}`, stepType, ts: "2026-02-01T10:00:06.000Z", nodes: [{ ref_id: `c-${name}`, node_type: "Concept", name, ...(more as object) }] }) as unknown as RunEvent,
       ),
@@ -196,7 +266,8 @@ describe("a past job as a case", () => {
       workflow: "job",
       input: { prompt: "Plan a cake order form.", kind: "Plan", repos: ["https://github.com/acme/shop"] },
       cut: "2026-02-01T10:00:04.000Z",
-      pages: ["Job", "Plan"],
+      pages: ["Job", "Plan", "Brief", "Order Form", "c-"],
+      read: ["Job", "Plan"],
     });
   });
 

@@ -22,7 +22,7 @@
  * `ALTER TABLE ADD IF NOT EXISTS`, so a new attribute in the seed lands on
  * the next open), the two indexes, the append-only `MIGRATIONS` and the
  * one-time ones (`renameCoreColumns`, `addSchemaRuleColumns`,
- * `moveToNamespaces`, `writeEdgeRows`), then the
+ * `moveToNamespaces`, `addDeletedSpan`, `writeEdgeRows`), then the
  * ontology seed (`registry.ts`), add-only, once per version of the seed
  * (its `Migration` stamp).
  *
@@ -313,6 +313,19 @@ async function moveToNamespaces(read: Query, write: Query): Promise<void> {
     throw err;
   }
   await write("MERGE (m:Migration {migration_id: $id}) ON CREATE SET m.executed_at = $now", { id: NAMESPACES_MIGRATION, now: Date.now() });
+}
+
+/** When an edge that is back was gone (`deleted_from`, `deleted_until`), on
+ *  every rel table an older build made, once per file (its `Migration`
+ *  stamp): a new table has them from the DDL, the Node table's come from it
+ *  like any generic column. */
+export const DELETED_SPAN_MIGRATION = "deleted_span_v1";
+
+async function addDeletedSpan(read: Query, write: Query): Promise<void> {
+  if (Number((await read("MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c", { id: DELETED_SPAN_MIGRATION }))[0]?.["c"]) > 0) return;
+  const { edges } = await readCatalog(read);
+  for (const e of edges) for (const k of ["deleted_from", "deleted_until"]) await write(`ALTER TABLE ${q(e)} ADD IF NOT EXISTS ${q(k)} INT64`);
+  await write("MERGE (m:Migration {migration_id: $id}) ON CREATE SET m.executed_at = $now", { id: DELETED_SPAN_MIGRATION, now: Date.now() });
 }
 
 /** The temporal edges' search rows (plans/graph-edge-search.md), once per
@@ -732,6 +745,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
     await renameCoreColumns(read, write);
     await addSchemaRuleColumns(read, write);
     await moveToNamespaces(read, write);
+    await addDeletedSpan(read, write);
     await writeEdgeRows(read, write);
     await searchTextOneLine(read, write);
     const have = new Set((await read(`CALL SHOW_INDEXES() RETURN index_name`)).map((r) => String(r["index_name"]))); // `_PK` rows included; harmless

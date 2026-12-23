@@ -82,12 +82,13 @@ export const RESPONSE_STRIPPED_NODE_PROPERTIES = new Set([
   "relevancy_score", "date_added_to_graph", "updated_at", "text_embeddings", "input_embeddings",
   "output_embeddings", "embeddings", "algo_page_rank", "algo_score", "algo_community_id",
   "algo_embedding", "workflow_author", "weight", "labels", "system_id", "_search_fields_used",
-  "unique_source_id",
+  "unique_source_id", "deleted_from", "deleted_until",
 ]);
 
 /** jarvis `GENERIC_EDGE_PROPERTIES`. */
 export const RESPONSE_STRIPPED_EDGE_PROPERTIES = new Set([
   "ref_id", "edge_text_embeddings", "edge_text", "edge_key", "weight", "unique_source_id", "algo_similarity",
+  "deleted_from", "deleted_until",
 ]);
 
 export { SCHEMA_CORE_PROPERTIES };
@@ -972,7 +973,7 @@ export class Neo4jReader implements GraphReader {
     const open = ` AND ${NOT_SEALED_NEO4J(alias)}`;
     if (!this.scope) return open;
     const domains = this.scope.exclude_domains?.length ? ` AND NONE(lbl IN labels(${alias}) WHERE lbl IN $scope_domain_labels)` : "";
-    const concepts = this.scope.concepts ? ` AND ${this.cut.within(`(${alias}:Concept) = (coalesce(${alias}.namespace, $default_ns) = $scope_concepts)`, alias)}` : "";
+    const concepts = this.scope.concepts ? ` AND (${alias}:Concept) = (coalesce(${alias}.namespace, $default_ns) = $scope_concepts)` : "";
     return `${open}${this.scope.namespaces ? ` AND coalesce(${alias}.namespace, $default_ns) IN $scope_ns` : ""}${domains}${concepts}${this.cut.node(alias)}`;
   }
 
@@ -1072,7 +1073,7 @@ export class Neo4jReader implements GraphReader {
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(type)) return null;
     const rows = await this.bolt.run(
       `MATCH (n:\`${type}\` {node_key: $node_key})
-       WHERE ${this.cut.within("coalesce(n.namespace, $default_ns) = $ns", "n")} AND ${visibility("n")}${this.sc("n")}
+       WHERE coalesce(n.namespace, $default_ns) = $ns AND ${visibility("n")}${this.sc("n")}
        RETURN n LIMIT 1`,
       { node_key: key, type, ns: branchedNamespace(this.scope, type, namespace, this.bolt.namespace) ?? this.bolt.namespace, blocked_statuses: BLOCKED_NODE_STATUSES, ...this.scParams, default_ns: DEFAULT_NAMESPACE },
     );
@@ -1095,7 +1096,7 @@ export class Neo4jReader implements GraphReader {
     const rows = await this.bolt.run(
       `MATCH (n:Data_Bank)
        WHERE $type IN labels(n) AND n.name IS NOT NULL AND toLower(toString(n.name)) CONTAINS $frag
-         AND ${this.cut.within("coalesce(n.namespace, $default_ns) = $ns", "n")} AND ${visibility("n")}${this.sc("n")}
+         AND coalesce(n.namespace, $default_ns) = $ns AND ${visibility("n")}${this.sc("n")}
        RETURN n.ref_id AS ref_id, toString(n.name) AS name, n.description AS description
        ORDER BY CASE WHEN toLower(toString(n.name)) STARTS WITH $frag THEN 0 ELSE 1 END, toLower(toString(n.name))
        LIMIT ${cap}`,
@@ -1124,8 +1125,8 @@ export class Neo4jReader implements GraphReader {
     const visible = await this.domainLabels();
     const rows = await this.bolt.run(
       `MATCH (n:Data_Bank {ref_id: $ref_id})-[r]-(m)
-       WHERE ${this.cut.within("coalesce(n.namespace, $default_ns) = $namespace", "n")} AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}
-         AND ${this.cut.within("coalesce(m.namespace, $default_ns) = $namespace", "n", "m")}${this.sc("n")}${this.sc("m")}${this.cut.edge("r")}
+       WHERE coalesce(n.namespace, $default_ns) = $namespace AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}
+         AND coalesce(m.namespace, $default_ns) = $namespace${this.sc("n")}${this.sc("m")}${this.cut.edge("r")}
          ${visible.length ? "AND ANY(lbl IN labels(m) WHERE lbl IN $visible_labels)" : ""}
        RETURN type(r) AS edge_type, labels(m) AS m_labels, startNode(r) = n AS out, count(*) AS cnt`,
       { ref_id, namespace: ns, visible_labels: visible, ...this.scParams, default_ns: DEFAULT_NAMESPACE },
@@ -1150,13 +1151,9 @@ export class Neo4jReader implements GraphReader {
     if (ref_ids.length === 0) return {};
     if (isSealedNamespace(namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     const visible = await this.domainLabels(tx);
-    const nsCond = this.cut.within(
-      pinNamespace
-        ? "coalesce(n.namespace, $default_ns) = $namespace AND coalesce(m.namespace, $default_ns) = $namespace"
-        : "coalesce(m.namespace, $default_ns) = coalesce(n.namespace, $default_ns)",
-      "n",
-      "m",
-    );
+    const nsCond = pinNamespace
+      ? "coalesce(n.namespace, $default_ns) = $namespace AND coalesce(m.namespace, $default_ns) = $namespace"
+      : "coalesce(m.namespace, $default_ns) = coalesce(n.namespace, $default_ns)";
     const rows = await this.rows(
       tx,
       `MATCH (n:Data_Bank)-[r]-(m)
@@ -1299,7 +1296,7 @@ export class Neo4jReader implements GraphReader {
       // Filter: namespace + visibility + optional type list.
       // On a branch its Concepts are in the branch's namespace (`sc` keeps
       // only those, and only Concepts there).
-      const clauses = [this.cut.within(this.scope?.concepts ? `n.namespace IN [$namespace, $scope_concepts]` : `n.namespace = $namespace`, "n"), visibility("n") + this.sc("n")];
+      const clauses = [this.scope?.concepts ? `n.namespace IN [$namespace, $scope_concepts]` : `n.namespace = $namespace`, visibility("n") + this.sc("n")];
       const base: Record<string, unknown> = { namespace, blocked_statuses: BLOCKED_NODE_STATUSES, ...this.scParams };
       if (types?.length) {
         clauses.push(`ANY(t IN $node_types WHERE t IN labels(n))`);

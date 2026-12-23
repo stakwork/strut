@@ -77,12 +77,15 @@ export class GraphValidationError extends Error {
   readonly code: GraphValidationCode;
   readonly type: string;
   readonly attribute?: string;
-  constructor(code: GraphValidationCode, type: string, message: string, attribute?: string) {
+  /** On a `DUPLICATE_KEY`: the ref_id of the node that has it. */
+  readonly holder?: string;
+  constructor(code: GraphValidationCode, type: string, message: string, attribute?: string, holder?: string) {
     super(`${type}${attribute ? `.${attribute}` : ""}: ${message}`);
     this.name = "GraphValidationError";
     this.code = code;
     this.type = type;
     this.attribute = attribute;
+    this.holder = holder;
   }
 }
 
@@ -671,7 +674,7 @@ export class NodeWriter {
       await this.refuseSharedIdentifiers(tx, [{ p: p!, key, self: ref_id }], String(props["namespace"]));
       if (rekeyed) {
         const clash = await this.engine.nodeEngine.refByKey(tx, schema.type, key, String(props["namespace"]));
-        if (clash && clash !== ref_id) throw new GraphValidationError("DUPLICATE_KEY", type, `Node already exists in the graph with key: ${key}`);
+        if (clash && clash !== ref_id) throw new GraphValidationError("DUPLICATE_KEY", type, `Node already exists in the graph with key: ${key}`, undefined, clash);
       }
 
       // Everything the fresh payload would carry, minus identity stamps.
@@ -776,8 +779,8 @@ export class NodeWriter {
         slots.set(slot, at);
       }
     }
-    const clash = (type: string, id: string, value: unknown, other: string) =>
-      new GraphValidationError("DUPLICATE_KEY", type, `${other} already has ${id} ${JSON.stringify(value)}: an identifier names one node`, id);
+    const clash = (type: string, id: string, value: unknown, other: string, holder?: string) =>
+      new GraphValidationError("DUPLICATE_KEY", type, `${other} already has ${id} ${JSON.stringify(value)}: an identifier names one node`, id, holder);
     for (const { type, id, rows } of slots.values()) {
       const byValue = new Map<string, string>();
       for (const r of rows) {
@@ -788,7 +791,7 @@ export class NodeWriter {
       const holders = await this.engine.nodeEngine.holdersOf(tx, type, id, rows.map((r) => r.value), namespace);
       for (const r of rows) {
         const other = holders.find((h) => String(h.value) === String(r.value) && h.ref_id !== r.self && h.key !== r.key);
-        if (other) throw clash(type, id, r.value, other.ref_id);
+        if (other) throw clash(type, id, r.value, other.ref_id, other.ref_id);
       }
     }
   }

@@ -1,24 +1,34 @@
 /**
  * A PAST JOB AS A TEST CASE: the job's first turn (the `job` or `builder`
  * workflow, and the input that turn was launched with) and `cut`, when it
- * was asked. A trial of the case runs that turn again on today's pages (or
- * a test's changed ones) and sees the server as it was at the cut
- * (`RunTrial.cut`): its job lookups, its Recent Work, its checkouts, the
- * graph (src/graph/cut.ts) and the conversations. Like
- * any trial it is one turn and starts nothing, so a Plan job ends where it
- * asks the person for their go, with its plan and Requirements card written.
+ * was asked. A trial of the case puts today's pages to that job's situation.
+ * It sees the server as it was at the cut (`RunTrial.cut`): its job lookups
+ * and run reads, its Recent Work, its checkouts, the graph (src/graph/cut.ts)
+ * and the conversations. The pages it is told to follow it reads as they are
+ * now (`RunTrial.pages`): those the test is about, and those the job's own
+ * turn read (`read`). Any other page made since is not there, one strut
+ * ships included (`conceptFilesAsOf`), and a run that could not read one of
+ * `read` is not started (src/trials.ts `sampleRun`). Like any trial it is
+ * one turn and starts nothing, so a Plan job ends where it asks the person
+ * for their go, with its plan and Requirements card written.
  *
- * `pages`: the pages that turn read, so a test of a page change runs it only
- * when it read a changed page.
+ * `pages`: the pages that turn touched and those the case's runs read since,
+ * so a test of a page change runs it only when it read a changed page.
  *
  * Not carried: the files the person sent with the request.
  */
 import type { Case } from "./claims-schemas.js";
+import type { ConceptFiles } from "./concept-seed.js";
 import type { ConversationsCapability } from "./conversations.js";
 import type { RunEvent } from "./core.js";
+import type { GraphBackend } from "./graph/backend.js";
+import type { GraphCut } from "./graph/cut.js";
+import { composeNodeKey } from "./graph/node-writer.js";
+import { withCut } from "./graph/scope.js";
+import { CONCEPT_TYPE } from "./graph/seed-types.js";
 import type { JobIndex } from "./job-index.js";
 import { JOB_WORKFLOWS, jobRoot, readJobRecord } from "./jobs.js";
-import { runConcepts } from "./run-concepts.js";
+import { conceptUse, runConcepts } from "./run-concepts.js";
 
 /** What a turn's launch carries that ties it to that job, not to the
  *  request: its thread (the job's own, with the job's whole history) and a
@@ -44,13 +54,35 @@ export async function caseFromJob(
   const times = [rec.createdAt, start?.ts, first.at].map((t) => (t ? Date.parse(t) : NaN)).filter(Number.isFinite);
   if (!times.length) return { error: `job "${job}" does not say when it was asked` };
   // The pages that turn read: a change to another page cannot change it.
-  const pages = [...new Set(runConcepts(events).filter((c) => !c.peer).map((c) => c.name))];
+  const used = runConcepts(events).filter((c) => !c.peer);
+  const pages = [...new Set(used.map((c) => c.name))];
+  // Those it was given or opened, by a name it can be read by: never one the
+  // job wrote before it read it, which was not there when it began.
+  const wrote = writtenFirst(events);
+  const read = [...new Set(used.filter((c) => c.uses.some((u) => u === "opened" || u === "injected") && !wrote.has(c.ref_id) && c.name !== c.ref_id.slice(0, 8)).map((c) => c.name))];
   return {
     workflow: first.workflow,
     input: Object.fromEntries(Object.entries(launched).filter(([k]) => !NOT_THE_REQUEST.has(k))),
     cut: new Date(Math.min(...times)).toISOString(),
     ...(pages.length ? { pages } : {}),
+    read,
   };
+}
+
+/** The nodes a run's log first shows as something it wrote, by `ref_id`. */
+function writtenFirst(events: readonly RunEvent[]): Set<string> {
+  const seen = new Set<string>();
+  const wrote = new Set<string>();
+  for (const e of events) {
+    if (e.type !== "step.end" || !Array.isArray(e["nodes"])) continue;
+    const write = conceptUse(String(e["stepType"] ?? "")) === "proposed";
+    for (const n of e["nodes"] as Array<{ ref_id?: unknown }>) {
+      if (typeof n?.ref_id !== "string" || seen.has(n.ref_id)) continue;
+      seen.add(n.ref_id);
+      if (write) wrote.add(n.ref_id);
+    }
+  }
+  return wrote;
 }
 
 /** Whether something made at `createdAt` is past a run's cut: made then or
@@ -95,6 +127,39 @@ export function jobsAsOf<J extends Partial<JobIndex>>(jobs: J, cut: string, own?
 /** Why a read is off in a run with a cut, for one that cannot be held to it. */
 export const pastTestRefusal = (what: string, instead = "") =>
   `${what} is off in a test on a past job: the run sees this server as it was when that job began, and this would show what came after${instead ? ` — ${instead}` : ""}`;
+
+/**
+ * The pages strut ships, read from their files, in a run with a cut: a page
+ * the graph holds and the cut hides has no file to stand in for it, on its
+ * own or in another's list. One no graph holds, and one the run reads as it
+ * is now (`GraphCut.pages`), is its file, as in any run. When the graph
+ * cannot say, there is none.
+ */
+export function conceptFilesAsOf(files: ConceptFiles, graph: GraphBackend, cut: GraphCut): ConceptFiles {
+  const then = withCut(graph, cut);
+  const seen = async (name: string): Promise<boolean> => {
+    if (cut.pages?.includes(name)) return true;
+    try {
+      const schema = await graph.schemas.schema(CONCEPT_TYPE);
+      if (!schema) return true;
+      const key = composeNodeKey(schema, { name });
+      return !(await graph.reader.getNodeByKey(CONCEPT_TYPE, key)) || !!(await then.reader.getNodeByKey(CONCEPT_TYPE, key));
+    } catch {
+      return false;
+    }
+  };
+  const those = async <T>(all: T[], name: (x: T) => string): Promise<T[]> => {
+    const keep = await Promise.all(all.map((x) => seen(name(x))));
+    return all.filter((_, i) => keep[i]);
+  };
+  return {
+    async get(nameOrRef) {
+      const page = await files.get(nameOrRef);
+      if (!page || !(await seen(page.name))) return undefined;
+      return { ...page, children: await those(page.children, (c) => c.name), parents: await those(page.parents, (p) => p) };
+    },
+  };
+}
 
 /**
  * The conversations of a run with a cut: one begun at the cut or later is not

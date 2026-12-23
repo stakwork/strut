@@ -683,15 +683,13 @@ for any other scope, and a 404 on a strut with no graph workspace.
 | POST   | `/branches/:name/merge` | `{ dryRun?: boolean }` | 200 `MergeResult` |
 
 `ConceptBranch` is `{ name, namespace, createdAt, createdBy?, from, pages,
-links, apart? }`: `from: "main"` (the default) copies every live Concept of the
+links }`: `from: "main"` (the default) copies every live Concept of the
 graph's own namespace and the `PARENT_OF` edges among them — `pages` and
 `links` count them — and `"empty"` copies nothing. A copy carries the
 page's attributes and docs, never its source stamp (`unique_source_id`):
 nothing reads it as a seeded or a package's page. `name` is lowercase
 letters, digits, `-` and `_`, a letter first, at most 56, and never `main`,
-the history's own branch, nor one that starts `trial-` (400 otherwise): those,
-`apart: true` in the list, hold what a test on a past job writes while it runs
-(`src/graph/apart.ts`). A name in use is a 409. `DELETE`
+the history's own branch (400 otherwise); a name in use is a 409. `DELETE`
 removes the branch's pages and its record (`pages`: how many); 409 while a
 run on it is in flight here, 404 for no such branch. A parked run on a
 dropped branch ends `no_branch:` when it is woken. `kept` is `{ ref, commit
@@ -3559,7 +3557,8 @@ grants: `knowledge/claims`, `knowledge/checks`, `knowledge/add-check`,
 `proposal/decide`. A Concept's panel lists its CHECKS (`knowledge/checks {
 concept }`, shown only when the page it answers is that node;
 plans/claim-trials.md): each claim, the cases that test it (`{ id,
-workflow, input }`, `id` the TestCase node several claims may share) and a
+workflow, input, params?, cut?, pages?, read? }`, `id` the TestCase node several claims may share; a past job's
+case has `cut`, when it was asked, and `read`, the pages its own turn read) and a
 dot per verdict on the page's wording now (`byTree`: the page has pages
 under it, so the verdicts and each claim's `status` are on the whole tree
 as it is now, by `treeVersion`, and an edit to any page under it starts a
@@ -3580,7 +3579,7 @@ calls `knowledge/trial { claim, n }` (each case `n` times, as trials, each
 judged by every claim its case tests: the jobs, proposals and runs on
 other servers a trial would start are held, and a case whose workflow is
 a job's runs as a job of its own, closed once judged; a trial's
-`run.start` and summary carry `trial: { case, claims, cut? }`, and no launch
+`run.start` and summary carry `trial: { case, claims, root?, cut?, pages? }`, and no launch
 body takes the field),
 `knowledge/cases { claim, cases?, fromJobs? }`, `knowledge/add-check { concept, text }`,
 `knowledge/test-result { concept, test }` (per check, how often it held before and after the change, and `settled`),

@@ -672,6 +672,24 @@ for (const tb of testBackends()) {
       assert.deepEqual(await children(root), [child, foreign].sort());
     });
 
+    it("a page whose file names another parent is moved: its new link is dated as the one it leaves", async () => {
+      await page("Root", "r");
+      await page("Other", "o");
+      await page("Child", "c", { parent: "Root" });
+      const out = byName(await seedConcepts(b, [set()]));
+      const made = async (ref_id: string) => {
+        const at = (await b.tx((tx) => b.edgeEngine.liveEdgesOf(tx, ref_id, "PARENT_OF", true)))!.edges.map((e) => e.props["date_added_to_graph"] ?? e.props["created_at"]);
+        return at.map((x) => typeof x === "number" && x);
+      };
+      const [root, other] = [out["Root"]!.ref_id!, out["Other"]!.ref_id!];
+      const was = await made(root);
+      assert.equal(was.length, 1);
+      await new Promise((r) => setTimeout(r, 5));
+      await page("Child", "c", { parent: "Other" });
+      await seedConcepts(b, [set()]);
+      assert.deepEqual([await made(root), await made(other)], [[], was]);
+    });
+
     it("retires a file's page only while it still carries that file's stamp", async () => {
       await page("Old", "o");
       await page("Taken", "t");

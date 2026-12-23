@@ -14,7 +14,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { LADYBUG_EDGE_TYPES, nodeColumns, ontologySeed } from "./registry.js";
-import { CORE_RENAME_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, backupPath, ddlStatements, indexCalls, openLadybug, type LadybugHandle } from "./db.js";
+import { CORE_RENAME_MIGRATION, DELETED_SPAN_MIGRATION, MIGRATIONS, NAMESPACES_MIGRATION, ONE_WAY_MIGRATIONS, SCHEMA_RULES_MIGRATION, SEARCH_TEXT_ONE_LINE_MIGRATION, backupPath, ddlStatements, indexCalls, openLadybug, type LadybugHandle } from "./db.js";
 import { openGraphBackend } from "../backend.js";
 import { testBackends } from "../test-util.js";
 
@@ -323,7 +323,8 @@ describe("a file written with the old core column names (plans/graph-memory-plan
       assert.equal((await h.query("MATCH (n:Node) WHERE n.namespace IS NOT NULL AND n.node_type = 'Schema' RETURN count(n) AS c"))[0]!["c"], 0, "seeded rows too");
       assert.equal((await h.query("MATCH (n:Node) WHERE n.node_type <> 'Schema' AND (n.namespace IS NULL OR n.namespace = 'default') RETURN count(n) AS c"))[0]!["c"], 0);
       assert.ok(!String(checkSchema["a"]).includes("created_by") && (await columnsOf(h, "Node")).has("created_by"), "created_by is a core column");
-      for (const c of ["namespace", "created_by", "updated_at", "deleted_at"]) assert.ok(versionOf.has(c), `VERSION_OF.${c}`);
+      for (const c of ["namespace", "created_by", "updated_at", "deleted_at", "deleted_from", "deleted_until"]) assert.ok(versionOf.has(c), `VERSION_OF.${c}`);
+      assert.equal((await h.query("MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c", { id: DELETED_SPAN_MIGRATION }))[0]!["c"], 1);
       const moved = (await h.query("MATCH ()-[r:VERSION_OF {ref_id: $id}]->() RETURN r.namespace AS ns, r.updated_at AS at", { id: ref["edge"] }))[0]!;
       assert.deepEqual([moved["ns"], moved["at"]], ["private", 1_790_000_000_000], "an edge takes its source's namespace");
       assert.equal((await h.query("MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c", { id: NAMESPACES_MIGRATION }))[0]!["c"], 1);

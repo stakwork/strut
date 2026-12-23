@@ -30,8 +30,7 @@
  * No runtime imports: the steps and the runner load this beside `graphCtx`.
  */
 import type { GraphBackend } from "./backend.js";
-import type { Params, Row } from "./engine.js";
-import { writesApart } from "./apart.js";
+import type { GraphTx, Params, Row } from "./engine.js";
 import { CUT_PARAM, cutSql, graphCutOf, type CutSql, type GraphCut } from "./cut.js";
 import { branchedNamespace, isBranchNamespace, type GraphReader, type ReadScope } from "./search.js";
 
@@ -216,7 +215,6 @@ function readScope(list: ReaderList | undefined, own: string, branch?: string, c
   if (all && !hide.length && !branch && !cut) return undefined;
   const namespaces = all ? undefined : [...new Set(list.namespaces.map((n) => (n === "default" ? own : n)).filter((n) => !isSealedNamespace(n)))];
   if (branch && namespaces?.includes(own)) namespaces.push(branch);
-  if (cut?.own) namespaces?.push(cut.own);
   return {
     ...(namespaces ? { namespaces } : {}),
     ...(hide.length ? { exclude_domains: hide } : {}),
@@ -575,18 +573,70 @@ export function withEval<B extends GraphBackend>(b: B, evalRun: () => boolean): 
   return scopedBackend(base as B, info?.list);
 }
 
+/**
+ * The node writer of a run with a cut. What it writes is live and dated now,
+ * as any test's is, so the run does not read it back. A name, or an
+ * identifier, that a node the cut hides holds cannot be given: that node is
+ * neither changed nor named, and the answer says why.
+ */
+function writesPast<B extends GraphBackend>(b: B, cut: CutSql, query: GraphBackend["query"]): GraphBackend["nodes"] {
+  const { nodes } = b;
+  const label = b.kind === "neo4j" ? "Data_Bank" : "Node";
+  const hides = async (run: GraphBackend["query"], refs: string[]): Promise<boolean> => {
+    const ids = [...new Set(refs)];
+    if (!ids.length) return false;
+    const [seen] = await run(`MATCH (n:${label}) WHERE n.ref_id IN $ids${cut.node("n")} RETURN count(n) AS c`, { ids, ...cut.params });
+    return Number(seen!["c"]) < ids.length;
+  };
+  const taken = () =>
+    new ScopeRefused(
+      "this cannot be made in a test on a past job: something made since that job began has this name or identifier, and the run sees the graph as it was then, without it. If this run made it, go on with the ref_id that write answered",
+    );
+  /** A write's own refusal, said without the node it names when that one is hidden. */
+  const said = async (err: unknown, run: GraphBackend["query"]): Promise<unknown> => {
+    const { holder } = err as { holder?: string };
+    return holder && (await hides(run, [holder])) ? taken() : err;
+  };
+  const on = (tx: GraphTx): GraphBackend["query"] => (cypher, params) => tx.run(cypher, params);
+  // In a transaction of its own: refused, it is undone.
+  const writeMany: GraphBackend["nodes"]["writeMany"] = (inputs, mode, opts = {}) => {
+    const go = async (tx: GraphTx) => {
+      const out = await nodes.writeMany(inputs, mode, { ...opts, tx }).catch(async (err: unknown) => {
+        throw await said(err, on(tx));
+      });
+      if (await hides(on(tx), out.filter((r) => r.outcome === "existing" || r.outcome === "updated").map((r) => r.ref_id))) throw taken();
+      return out;
+    };
+    return opts.tx ? go(opts.tx) : b.tx(go);
+  };
+  const mine: Partial<GraphBackend["nodes"]> = {
+    writeMany,
+    write: async (input, mode, opts) => (await writeMany([input], mode, opts))[0]!,
+    update: (ref_id, patch, opts = {}) =>
+      nodes.update(ref_id, patch, opts).catch(async (err: unknown) => {
+        throw await said(err, opts.tx ? on(opts.tx) : query);
+      }),
+  };
+  return new Proxy(nodes, {
+    get(target, prop) {
+      if (prop in mine) return mine[prop as keyof typeof mine];
+      const v = Reflect.get(target, prop, target) as unknown;
+      return typeof v === "function" ? v.bind(target) : v;
+    },
+  });
+}
+
 /** The backend as a run that replays a past job reads it (./cut.ts): its
  *  reader without what was made after the cut, on top of whatever list and
  *  branch it is held to, raw queries off, the cut carried so every
  *  `graph/*` step's view (`graphFor`) keeps it. A view that has a cut keeps
- *  its own; with no `cut`, the backend as it is. What the run writes is
- *  kept apart (`GraphCut.own`, ./apart.ts): a branch's guards go on top
- *  (`onBranch`, ./branch.ts), so the cut is put on first. */
+ *  its own; with no `cut`, the backend as it is. Its writes are live, but
+ *  for a name the cut hides (`writesPast`). */
 export function withCut<B extends GraphBackend>(b: B, cut: GraphCut | undefined): B {
   const info = infoOf(b);
   if (!cut || info?.cut) return b;
-  const { own } = cut;
-  const base = { ...(own ? writesApart(b, { ...cut, own }, info?.query ?? b.query.bind(b)) : b), [SCOPE]: { ...(info ?? { readers: undefined, reader: b.reader, query: b.query.bind(b) }), cut } };
+  const query = info?.query ?? b.query.bind(b);
+  const base = { ...b, nodes: writesPast(b, cutSql(b.kind, cut), query), [SCOPE]: { ...(info ?? { readers: undefined, reader: b.reader, query }), cut } };
   return scopedBackend(base as B, info?.list);
 }
 

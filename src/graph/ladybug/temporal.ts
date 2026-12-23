@@ -9,7 +9,6 @@
  * is the Cypher.
  */
 import { randomUUID } from "node:crypto";
-import { NO_CUT, type CutSql } from "../cut.js";
 import type { GraphTx, Params, Row } from "../engine.js";
 import { SCHEMA_EDGE } from "./ontology.js";
 import { EDGE_TEXT_TYPE } from "./registry.js";
@@ -30,7 +29,6 @@ export interface TemporalEdge {
   expired_at: number | null;
   /** The latest evidence for it: when it was last observed. */
   last_confirmed_at: number | null;
-  namespace?: string;
 }
 
 const num = (v: unknown): number | null => (v === null || v === undefined ? null : Number(v));
@@ -45,33 +43,32 @@ function temporalEdge(r: Row): TemporalEdge {
     invalid_at: num(r["invalid_at"]),
     expired_at: num(r["expired_at"]),
     last_confirmed_at: num(r["last_confirmed_at"]),
-    ...(typeof r["namespace"] === "string" ? { namespace: r["namespace"] } : {}),
   };
 }
 
 /** `source`'s `edge` edges: the current ones (not expired), or with
  *  `ended`, the ones that are. A deleted edge is neither: it never holds a
- *  slot; nor is one a run's `cut` hides. */
-export async function slotEdges(tx: GraphTx, edge: string, source: string, ended = false, cut: CutSql = NO_CUT): Promise<TemporalEdge[]> {
+ *  slot. */
+export async function slotEdges(tx: GraphTx, edge: string, source: string, ended = false): Promise<TemporalEdge[]> {
   const rows = await tx.run(
-    `MATCH (s:Node {ref_id: $s})-[r:${q(edge)}]->(t:Node) WHERE r.deleted_at IS NULL AND r.expired_at IS ${ended ? "NOT NULL" : "NULL"}${cut.edge("r")}
+    `MATCH (s:Node {ref_id: $s})-[r:${q(edge)}]->(t:Node) WHERE r.deleted_at IS NULL AND r.expired_at IS ${ended ? "NOT NULL" : "NULL"}
      RETURN r.ref_id AS ref_id, t.ref_id AS target, r.text AS text, r.sources AS sources, r.valid_at AS valid_at, r.invalid_at AS invalid_at, r.expired_at AS expired_at,
-            r.last_confirmed_at AS last_confirmed_at, r.namespace AS namespace
+            r.last_confirmed_at AS last_confirmed_at
      ORDER BY r.created_at`,
-    { s: source, ...cut.params },
+    { s: source },
   );
   return rows.map(temporalEdge);
 }
 
 /** The temporal edge `ref_id`, of any temporal type, with its type and
  *  subject; null when there is none (or it is deleted). */
-export async function temporalEdgeById(tx: GraphTx, ref_id: string, cut: CutSql = NO_CUT): Promise<(TemporalEdge & { edge: string; source: string; superseded_by: string | null }) | null> {
+export async function temporalEdgeById(tx: GraphTx, ref_id: string): Promise<(TemporalEdge & { edge: string; source: string; superseded_by: string | null }) | null> {
   for (const edge of await temporalEdgeTypes((c, p) => tx.run(c, p))) {
     const [r] = await tx.run(
-      `MATCH (s:Node)-[r:${q(edge)} {ref_id: $id}]->(t:Node) WHERE r.deleted_at IS NULL${cut.edge("r")}
+      `MATCH (s:Node)-[r:${q(edge)} {ref_id: $id}]->(t:Node) WHERE r.deleted_at IS NULL
        RETURN r.ref_id AS ref_id, s.ref_id AS source, t.ref_id AS target, r.text AS text, r.sources AS sources, r.valid_at AS valid_at, r.invalid_at AS invalid_at,
-              r.expired_at AS expired_at, r.last_confirmed_at AS last_confirmed_at, r.superseded_by AS superseded_by, r.namespace AS namespace LIMIT 1`,
-      { id: ref_id, ...cut.params },
+              r.expired_at AS expired_at, r.last_confirmed_at AS last_confirmed_at, r.superseded_by AS superseded_by LIMIT 1`,
+      { id: ref_id },
     );
     if (r) return { ...temporalEdge(r), edge, source: String(r["source"]), superseded_by: typeof r["superseded_by"] === "string" ? r["superseded_by"] : null };
   }
@@ -79,10 +76,10 @@ export async function temporalEdgeById(tx: GraphTx, ref_id: string, cut: CutSql 
 }
 
 /** The current temporal edges from `source` to `target`, of every temporal type. */
-export async function pairEdges(tx: GraphTx, source: string, target: string, cut: CutSql = NO_CUT): Promise<Array<TemporalEdge & { edge: string }>> {
+export async function pairEdges(tx: GraphTx, source: string, target: string): Promise<Array<TemporalEdge & { edge: string }>> {
   const out: Array<TemporalEdge & { edge: string }> = [];
   for (const edge of await temporalEdgeTypes((c, p) => tx.run(c, p))) {
-    for (const e of await slotEdges(tx, edge, source, false, cut)) if (e.target === target) out.push({ ...e, edge });
+    for (const e of await slotEdges(tx, edge, source)) if (e.target === target) out.push({ ...e, edge });
   }
   return out;
 }

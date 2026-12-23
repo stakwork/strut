@@ -179,9 +179,9 @@ describe("search helpers (pure)", () => {
       assert.throws(() => parseLinks([bad]), (e: unknown) => e instanceof GraphReadError && e.code === "INVALID_INPUT", bad);
     }
   });
-  it("linked: one EXISTS per entry, ORed, live edges to live nodes, none a test keeps apart, names backquoted; none → null", () => {
+  it("linked: one EXISTS per entry, ORed, live edges to live nodes, names backquoted; none → null", () => {
     assert.equal(linkedClause([]), null);
-    const live = "WHERE ((e.is_muted IS NULL OR e.is_muted <> true) AND (e.is_deleted IS NULL OR e.is_deleted <> true)) AND (x.deleted_at IS NULL AND (x.is_deleted IS NULL OR x.is_deleted <> true)) AND NOT coalesce(e.namespace, '') STARTS WITH 'branch-trial-'";
+    const live = "WHERE ((e.is_muted IS NULL OR e.is_muted <> true) AND (e.is_deleted IS NULL OR e.is_deleted <> true)) AND (x.deleted_at IS NULL AND (x.is_deleted IS NULL OR x.is_deleted <> true))";
     assert.equal(linkedClause(parseLinks(["MODIFIES>File"])), `(EXISTS { MATCH (n)-[e:\`MODIFIES\`]->(x:\`File\`) ${live} })`);
     assert.equal(
       linkedClause(parseLinks(["MODIFIES>File", "TOUCHES<PullRequest"])),

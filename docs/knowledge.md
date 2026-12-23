@@ -471,8 +471,8 @@ index. A change in this area updates this file, not AGENTS.md.
   graph workspace with claims on, `ctx.services.trials`). A CASE is one
   input to a workflow, `{ workflow, input }`: a `TestCase` node (a seed
   type beside `Claim`, src/graph/seed-types.ts: `id`, `name`,
-  `case_workflow`, `case_input` as JSON, `case_cut` and `case_pages` for
-  a past job's case; Epistemic, never embedded) that
+  `case_workflow`, `case_input` as JSON, `case_cut`, `case_pages` and
+  `case_read` for a past job's case; Epistemic, never embedded) that
   `TESTS` the claims it was written for (`TestCase —TESTS→ Claim`, the
   edge a `Check` uses). Its id is a hash of the workflow and its input,
   keys in any order (`testCaseId`, src/graph/claims.ts), so the same
@@ -497,7 +497,8 @@ index. A change in this area updates this file, not AGENTS.md.
   ITS RUNS: each trial run's pages (`runConcepts` off its log) are added to
   its case's (`learnPages`, an upsert one case at a time), so one written
   by hand says what it reads once it has run, and a past job's grows by
-  what its replays read. It rests on steps saying what they read (a
+  what its replays read (what that job's OWN turn read is kept apart,
+  `Case.read`, below). It rests on steps saying what they read (a
   step's `withAccessedNodes`): a `treeVersion` there is not a read of the
   whole tree, since a trial's graph/get and its root carry one on every
   page. A case that has never said (written by hand,
@@ -570,8 +571,14 @@ index. A change in this area updates this file, not AGENTS.md.
   Work keeps only items dated before the cut (`asOf`, context/recent, its
   cache keyed by the cut too), which covers its apps and workflows;
   git/checkout gives the default branch's last first-parent commit before
-  the cut, in a clone with no other refs and no remote; THE GRAPH shows no
-  node and no edge made at the cut or later, through every read
+  the cut, in a clone with no other refs and no remote; its RUN READS
+  (meta/list-runs, meta/get-run, meta/search-runs and the run/* steps) find
+  only runs launched before the cut, and its own sample's, told by the
+  trial's case and the job (`runSeen` and `runsAsOf`, src/runs.ts:
+  `bindTrial` asks both capabilities as the trial), so the job's own run,
+  with its answer, is not there; THE GRAPH shows no
+  node and no edge made at the cut or later, nor one that was deleted then
+  and has been written again since, through every read
   (`withCut`, src/graph/cut.ts, docs/graph.md "A run with a cut"), the
   Concept pages among them: context/concept opens none made since and lists
   none under a page, and knowledge/page (`knowledge.asOf`) reads a page's
@@ -582,42 +589,61 @@ index. A change in this area updates this file, not AGENTS.md.
   turns (`asOf` on `list`, `get` and `changed`, src/conversations.ts). What
   is not there answers as what never was. What cannot be held to the cut is
   refused, saying why: a raw graph/query (and any raw statement of a step
-  strut does not ship), graph/changes, history/read, knowledge/claims, and
-  conversation/update and /fork, which would change someone's conversation or
-  copy its later turns. THE PAGES A TEST IS ABOUT are seen whenever they
-  were made, in their places in the tree (`RunTrial.pages`, set by
-  `pagesTested`: the page the batch is on, those its checks are on, those the
-  test changes): a page written because of a job, tried on that job, is what
-  is being tested. That is the page's own text and the link that puts it
-  under its parent; what was put UNDER it since is not listed, unless it is
-  another of the test's pages. THE PAGES STRUT SHIPS are today's: one
-  shipped since the cut is not listed under a page, but read by its NAME
-  (graph/graph-get, context/concept) it answers from its file
-  (`services.conceptFiles`), as on a server whose graph never held it. A
-  shipped page is a rule, as the steps and the workflows are, and a job is
-  replayed under today's rules: a workflow of today names today's pages, and
-  would stop on one that is missing. A package's pages have no such file:
-  one that came since is not there. A test's branch keeps the dates of the pages and links it
-  copied (`copy`, src/branches.ts), so on it too the rest is of then.
-  WHAT THE RUN WRITES to the graph it reads back, and so does every run it
-  starts: each SAMPLE has a graph namespace of its own (`RunTrial.own`,
-  made by `sampleRun`; src/graph/apart.ts, docs/graph.md), on a test's
-  branch or off one. Another sample of the same test does not see it (two
-  answers to one request never read each other), nor does anyone else, and
-  it goes once the sample is judged and its job closed (`sweep` at boot, for
-  one a restart cut off). A name taken since the cut is free, as it was
-  then. The sample's checks read the graph as everyone does: they find what
-  it wrote by its ref_id, not by its name. A page a run made is not learned
-  as one the case reads (`learnPages`). Like any trial it
+  strut does not ship), graph/changes, history/read, knowledge/claims, any
+  read of another strut (`peer`), and conversation/update and /fork, which
+  would change someone's conversation or copy its later turns.
+  A REPLAY PUTS TODAY'S PAGES TO A PAST JOB'S SITUATION: the pages its turn
+  is told to follow are read as they are NOW, whenever they were made
+  (`RunTrial.pages`), and every other page is held to the cut. They are the
+  pages the test is ABOUT (`pagesTested`: a test's own page and those it
+  changes, and those the open claims judging the sample are on; a page
+  written because of a job, tried on that job, is what is being tested) and
+  the pages the job's OWN TURN READ (`Case.read`, `case_read`: given or
+  opened, off that turn's log; not one only searched or listed, nor one the
+  job wrote itself). So a kind's page written again since, or a graph rebuilt
+  or imported since, does not leave the replay without its rules. Each is the
+  page's own text and the link that puts it under its parent; what was put
+  UNDER it since is not listed, unless it is another of them. A page MOVED
+  since is where it is now. A page strut SHIPS is held to the cut like any
+  other: one the graph holds and the cut hides is not answered from its file
+  (`conceptFilesAsOf`, src/job-case.ts); one no graph holds still is. When a
+  page the job's turn read can be read nowhere now, not in the graph (on a
+  test's side, its branch) nor as a shipped file, THE SAMPLE IS NOT RUN and
+  has no verdict: the page the check is on says which page is gone
+  (`ChecksView.problem`); it never runs without its rules unsaid. A case kept
+  before `case_read` goes by `case_pages`; the job kept as a test again fills
+  it in. A SEALED claim's page is never among them, nor its root, since both
+  are in the run's log: a sealed check on a page made since the job, which
+  nothing else names, finds its runs did not open it. A test's branch keeps
+  the dates of the pages and links it copied (`copy`, src/branches.ts), so on
+  it too the rest is of then.
+  WHAT THE RUN WRITES is live and dated now, as any trial's writes are, so
+  the run itself does not read it back, nor does a run it starts. Like any trial it
   is one turn, so a Plan job's case ends at its question to the person,
-  its plan and Requirements card written. NOT CUT: a thing made before and
+  its plan and Requirements card written. NOT CUT: the run's writes, its
+  edits, deletes and merges among them, are made in the live graph (its
+  Concepts on a test's side, on that side's branch); it does not read back
+  what it writes; a node cannot be made under a name that
+  something made since the cut holds, the run's own earlier one included (the
+  write is refused, saying why and not which node: `writesPast`,
+  src/graph/scope.ts), and an edge someone made since is answered as already
+  there; a thing made before and
   changed, ended, merged or deleted after is seen as it is now (a page's
   words, a node's fields, a job's later turns, a conversation's title), and
-  a turn begun before the cut is whole; app/list, the workflow and run reads
-  (meta/*), proposals, the ontology and the namespaces' names, the files on
-  a node (node/files, by the node's id), GitHub and the web, and the files
-  the person sent. A graph rebuilt or imported since the job carries the
-  import's dates, so its nodes are not there.
+  a turn begun before the cut is whole; a node or an edge with no date is
+  shown whenever it was made, and a raw `CREATE` in a package's step may
+  write one; of a thing deleted and written again more than once, only the
+  last time it was gone is known; a page taken out of one place and put in
+  another by two separate writes (not a move, a merge or a seed) is in
+  neither, and one moved under a page made since is reached only by its name;
+  a page the job's turn read from a FILE, on a server with no graph then, is
+  not in `case_read`; app/list, the workflow reads and the controls of a run
+  by its id (meta/resume-run, meta/verify-run), proposals, the ontology and
+  the namespaces' names, the files on a node (node/files, by the node's id),
+  GitHub and the web, and the files the person sent. A graph rebuilt or
+  imported since the job carries the import's dates, so its nodes are not
+  there, but for the pages above. A run launched under no job, by a sample
+  that has one, is taken for its own by any sample of the same case.
   A CHAT'S PAGE CHANGES are tested together (`test({ conversation })`,
   knowledge/test `conversation`; Jamie's "Test these changes" above a chat's
   reply box, which asks Jamie in the chat, or in the viewer's own copy of
@@ -642,7 +668,7 @@ index. A change in this area updates this file, not AGENTS.md.
   the larger of a tenth of the budget and what the runs under way can still
   spend, at what a sample has cost so far (`batchSpend`).
   `trial` is a LAUNCH-LEVEL FIELD shaped like `branch` (`RunTrial { case,
-  claims, root?, cut?, pages?, own? }`, src/core.ts: the TestCase's id and the claims it tested at
+  claims, root?, cut?, pages? }`, src/core.ts: the TestCase's id and the claims it tested at
   launch): on `run.start` and the summary, `ctx.trial`, kept
   by a resume, inherited by every run the run starts (`trackRun`), never in
   `input` and never taken from a request — the trials capability alone
@@ -981,7 +1007,7 @@ the KNOWLEDGE door: what a workflow that tends the Concept tree works through (t
 
 ### `src/branches.ts`
 
-CONCEPT BRANCHES (plans/concept-evals.md items b, c): `createBranches({ dataDir, graph, inFlight, history? })` → `ctx.services.branches` (`list`, `get`, `create`, `apart`, `drop`), set by createStrut on a graph workspace; a branch's namespace is `branch-<name>` (`BRANCH_NAME`: lowercase letters, digits, `-`, `_`, a letter first, at most 56; a new one never `main`, the history's branch). With the history on, a create calls `history.branched` once the pages are copied and before it writes the record (its git branch from main's commit now, before any run can be on it) and a drop calls `history.dropBranch` after the record goes and before the pages do (its last writes committed, its git branch kept under `refs/dropped/`, the answer's `kept`); a history failure is logged and fails neither. `load()` (createStrut, at boot) sets the backend's `branches.held` from the records, what a Ladybug read on main leaves `branch-*` out by; it is kept by name (`mark`), in from before a create writes until its drop is done, as a test makes and drops several at once. `apart({ name })` makes an empty one for what a sample of a test on a past job writes (src/graph/apart.ts): a name that starts with `trial-` (`APART_NAME`, refused to `create`), `apart: true` on the record, nothing told to the history; its drop clears the sample's edges between live nodes too (`clearApart`). Create registers the namespace (Neo4j searches registered ones only), clears what a cut-off create left there, copies the live tree in batches of 200 (`writeMany` upsert, `embed: "later"`; every declared attribute but `unique_source_id`) and its `PARENT_OF` edges, then writes the record; a copy that fails is cleared. Drop removes the record first (a run that starts from then on finds no branch), then every node in the namespace (`DETACH DELETE`), and on Neo4j unregisters the namespace. `bindBranch(services, branch)`: the run's view of the bag (the runner, beside `bindPrincipal` / `bindGraph`; an accepted proposal made on a branch too) — `graph` held to the branch (`onBranch`, src/graph/branch.ts), `knowledge` reading the branch's pages and each claim's status there (`KnowledgeCapability.onBranch`; item d), the automation steps' `create`/`update`/`fire` refused; on EVERY run, `sessions` refusing a conversation whose first turn ran on another branch and stamping each committed turn with the run's. `branchOfServices`: the branch a bag is already on — a run launched with a step's `ctx.services` is on it (runner.ts). `merge(name, { actor?, run?, by?, dryRun? })` (item e): inside the branch's lock, refused while a run on it is in flight (a dry run is not), `mergeBranch` (src/branch-merge.ts), then the drop (`dropLocked`, the drop's own body) — its answer `dropped`; deps `sources` (src/concept-sources.ts) and a history that `settle`s, `sync`s, `git`s and `touch`es. Tested on both engines in graph/branches.test.ts and graph/branch-merge.test.ts
+CONCEPT BRANCHES (plans/concept-evals.md items b, c): `createBranches({ dataDir, graph, inFlight, history? })` → `ctx.services.branches` (`list`, `get`, `create`, `drop`), set by createStrut on a graph workspace; a branch's namespace is `branch-<name>` (`BRANCH_NAME`: lowercase letters, digits, `-`, `_`, a letter first, at most 56; a new one never `main`, the history's branch). With the history on, a create calls `history.branched` once the pages are copied and before it writes the record (its git branch from main's commit now, before any run can be on it) and a drop calls `history.dropBranch` after the record goes and before the pages do (its last writes committed, its git branch kept under `refs/dropped/`, the answer's `kept`); a history failure is logged and fails neither. `load()` (createStrut, at boot) sets the backend's `branches.held` from the records, what a Ladybug read on main leaves `branch-*` out by; a create sets it before it writes, a drop or a failed create reads it again. Create registers the namespace (Neo4j searches registered ones only), clears what a cut-off create left there, copies the live tree in batches of 200 (`writeMany` upsert, `embed: "later"`; every declared attribute but `unique_source_id`) and its `PARENT_OF` edges, then writes the record; a copy that fails is cleared. Drop removes the record first (a run that starts from then on finds no branch), then every node in the namespace (`DETACH DELETE`), and on Neo4j unregisters the namespace. `bindBranch(services, branch)`: the run's view of the bag (the runner, beside `bindPrincipal` / `bindGraph`; an accepted proposal made on a branch too) — `graph` held to the branch (`onBranch`, src/graph/branch.ts), `knowledge` reading the branch's pages and each claim's status there (`KnowledgeCapability.onBranch`; item d), the automation steps' `create`/`update`/`fire` refused; on EVERY run, `sessions` refusing a conversation whose first turn ran on another branch and stamping each committed turn with the run's. `branchOfServices`: the branch a bag is already on — a run launched with a step's `ctx.services` is on it (runner.ts). `merge(name, { actor?, run?, by?, dryRun? })` (item e): inside the branch's lock, refused while a run on it is in flight (a dry run is not), `mergeBranch` (src/branch-merge.ts), then the drop (`dropLocked`, the drop's own body) — its answer `dropped`; deps `sources` (src/concept-sources.ts) and a history that `settle`s, `sync`s, `git`s and `touch`es. Tested on both engines in graph/branches.test.ts and graph/branch-merge.test.ts
 
 ### `src/branch-merge.ts`
 

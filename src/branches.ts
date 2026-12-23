@@ -22,10 +22,6 @@
  *     it is in flight. A run that waits on a dropped branch fails when woken.
  *     Its git branch is kept, out of the name's way (`kept`).
  *
- * A test on a past job keeps what each of its samples writes in one too
- * (`apart`, src/graph/apart.ts): made empty, told to no history, on which no
- * run is; its nodes, and its edges between the live graph's, go with it.
- *
  * The record of which branches exist is a file per branch,
  * `<dataDir>/branches/<name>.json`: name, namespace, when, who, from what.
  * Claims are shared (ruling 4) and follow a page onto a branch by name
@@ -40,9 +36,7 @@ import type { ConceptSources } from "./concept-sources.js";
 import type { GraphBackend } from "./graph/backend.js";
 import type { History } from "./history.js";
 import type { Proposal } from "./proposals.js";
-import { clearApart, openApart } from "./graph/apart.js";
 import { onBranch } from "./graph/branch.js";
-import { APART_PREFIX, notApart } from "./graph/cut.js";
 import { branchOf } from "./graph/scope.js";
 import { BRANCH_NAMESPACE_PREFIX } from "./graph/search.js";
 import { withLock } from "./jobs.js";
@@ -55,8 +49,6 @@ import type { SessionsCapability } from "./session-store.js";
 export const BRANCH_NAME = /^[a-z][a-z0-9_-]{0,55}$/;
 /** The history's branch (`HISTORY_BRANCH`, src/history.ts): no Concept branch's name. */
 const RESERVED = "main";
-/** What the names of `apart`'s start with, so no one's branch is taken for one (`APART_PREFIX`, src/graph/cut.ts). */
-export const APART_NAME = APART_PREFIX.slice(BRANCH_NAMESPACE_PREFIX.length);
 
 export interface ConceptBranch {
   name: string;
@@ -70,8 +62,6 @@ export interface ConceptBranch {
   /** What the copy wrote: pages and `PARENT_OF` links. */
   pages: number;
   links: number;
-  /** Where a test on a past job keeps what one sample writes. */
-  apart?: true;
 }
 
 /** `ctx.services.branches`, which `createStrut` sets on a graph workspace. */
@@ -82,9 +72,6 @@ export interface BranchesCapability {
   list(): Promise<ConceptBranch[]>;
   get(name: string): Promise<ConceptBranch | null>;
   create(input: { name: string; from?: "main" | "empty"; by?: string }): Promise<ConceptBranch>;
-  /** An empty one that keeps what a sample of a test on a past job writes
-   *  (a name that starts with `APART_NAME`); dropped as any other. */
-  apart(input: { name: string; by?: string }): Promise<ConceptBranch>;
   /** The pages it removed, and where its git branch is kept (`refs/dropped/<name>/<time>`) when the history keeps one. */
   drop(name: string): Promise<BranchDrop>;
   /** What the branch changed since its fork, onto main (item e,
@@ -159,15 +146,19 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
     return count;
   };
 
-  /** When a node or an edge was made, as this graph stores the writers'
-   *  stamp (src/graph/cut.ts). */
-  const stamp = graph.kind === "neo4j" ? "date_added_to_graph" : "created_at";
+  /** When a node or an edge was made, and when it was gone, as this graph
+   *  stores the writers' stamps (src/graph/cut.ts). */
+  const stamps = [graph.kind === "neo4j" ? "date_added_to_graph" : "created_at", "deleted_from", "deleted_until"];
+  const stampsOf = (x: string) => `[${stamps.map((s) => `${x}.${s}`).join(", ")}] AS at`;
   /** Each copy dated as what it copies, not now: a run that replays a past
    *  job reads a branch's pages as main's were then (src/graph/cut.ts). */
-  const dated = async (match: string, x: string, rows: Array<Record<string, unknown>>) => {
-    const at = graph.kind === "neo4j" ? "toInteger(row.at)" : "CAST(row.at AS INT64)";
-    const known = rows.filter((r) => typeof r["at"] === "number");
-    if (known.length) await graph.tx((tx) => tx.run(`UNWIND $rows AS row MATCH ${match} SET ${x}.${stamp} = ${at}`, { rows: known }));
+  const dated = async (match: string, x: string, rows: Array<Record<string, unknown> & { at: unknown }>) => {
+    const at = (i: number) => (graph.kind === "neo4j" ? `toInteger(row.at${i})` : `CAST(row.at${i} AS INT64)`);
+    // One statement per stamp: most have only the first.
+    for (const [i, stamp] of stamps.entries()) {
+      const known = rows.flatMap(({ at: was, ...row }) => (Array.isArray(was) && typeof was[i] === "number" ? [{ ...row, [`at${i}`]: was[i] as number }] : []));
+      if (known.length) await graph.tx((tx) => tx.run(`UNWIND $rows AS row MATCH ${match} SET ${x}.${stamp} = ${at(i)}`, { rows: known }));
+    }
   };
 
   /** The live tree, copied into `ns`. */
@@ -177,7 +168,7 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
     const d = graph.dialect;
     // Every attribute of the page but its source stamp: a copy is nobody's seed or package.
     const fields = [...new Set(["ref_id", "name", ...Object.keys(schema.attributes)])].filter((f) => f !== "unique_source_id");
-    const rows = await graph.query(`MATCH ${d.node("c", CONCEPT, { namespace: "$ns" })} WHERE ${d.live("c")} RETURN ${d.project("c", fields)} AS p, c.${stamp} AS at`, { ns: graph.namespace });
+    const rows = await graph.query(`MATCH ${d.node("c", CONCEPT, { namespace: "$ns" })} WHERE ${d.live("c")} RETURN ${d.project("c", fields)} AS p, ${stampsOf("c")}`, { ns: graph.namespace });
     const pages = rows
       .map((r) => ({ p: r["p"] as Record<string, unknown>, at: r["at"] }))
       .filter(({ p }) => typeof p["name"] === "string" && p["name"])
@@ -195,7 +186,7 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
     }
     const ups = await graph.query(
       `MATCH ${d.node("p", CONCEPT, { namespace: "$ns" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { namespace: "$ns" })}
-       WHERE ${d.edgeLive("r")} AND ${notApart("r")} AND ${d.live("p")} AND ${d.live("c")} RETURN p.ref_id AS p, c.ref_id AS c, r.${stamp} AS at`,
+       WHERE ${d.edgeLive("r")} AND ${d.live("p")} AND ${d.live("c")} RETURN p.ref_id AS p, c.ref_id AS c, ${stampsOf("r")}`,
       { ns: graph.namespace },
     );
     const links = ups
@@ -209,15 +200,10 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
     return { pages: pages.length, links: links.length };
   };
 
-  /** The branches the graph holds: one is in from before its create writes a
-   *  page until its drop, or a create that failed, is done. By name, as
-   *  several are made and dropped at once (a test's samples). */
-  const held = new Set<string>();
-  const tell = () => void (graph.branches && (graph.branches.held = held.size > 0));
-  const mark = (name: string, on: boolean) => {
-    if (on) held.add(name);
-    else held.delete(name);
-    tell();
+  /** Whether the graph holds a branch: set before a create writes a page,
+   *  read again from the records once a drop or a failed create is done. */
+  const mark = async (held?: boolean) => {
+    if (graph.branches) graph.branches.held = held ?? (await cap.list()).length > 0;
   };
 
   /** Drop, inside the branch's lock. */
@@ -225,77 +211,23 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
     const branch = await read(name);
     if (!branch) throw new BranchError(404, `no branch "${name}"`);
     if (deps.inFlight(name)) throw new BranchError(409, `branch "${name}" has a run in flight — drop it once the run ends (or cancel it)`);
-    // The record first: a run that starts from here on finds no branch. No
-    // run is on a test's (`apart`): its record goes last, so a drop that
-    // failed is done again at boot (src/trials.ts `sweep`).
-    if (!branch.apart) await unlink(fileOf(name));
+    // The record first: a run that starts from here on finds no branch.
+    await unlink(fileOf(name));
     // Its git branch, what it last wrote committed, kept aside while the pages are still there to read.
-    const kept = branch.apart
-      ? undefined
-      : await deps.history?.dropBranch(name).catch((err: unknown) => {
-          console.warn(`[branches] ${name}: the history did not keep it: ${err instanceof Error ? err.message : String(err)}`);
-          return undefined;
-        });
-    if (branch.apart) await clearApart(graph, branch.namespace);
+    const kept = await deps.history?.dropBranch(name).catch((err: unknown) => {
+      console.warn(`[branches] ${name}: the history did not keep it: ${err instanceof Error ? err.message : String(err)}`);
+      return undefined;
+    });
     const pages = await purge(branch.namespace);
     if (graph.kind === "neo4j") {
       await graph.tx((tx) => tx.run(`MATCH (s:NameSpace) SET s.data = [x IN coalesce(s.data, []) WHERE x <> $ns]`, { ns: branch.namespace }));
     }
-    if (branch.apart) await unlink(fileOf(name));
-    mark(name, false);
+    await mark();
     return { name, pages, ...(kept ? { kept } : {}) };
   };
 
-  const make = async ({ name, from = "main", by, apart }: { name: string; from?: "main" | "empty"; by?: string; apart?: true }): Promise<ConceptBranch> => {
-    const problem = name === RESERVED ? `"${RESERVED}" is the history's own branch: name the Concept branch otherwise` : branchNameProblem(name);
-    if (problem) throw new BranchError(400, problem);
-    if (name.startsWith(APART_NAME) !== !!apart) throw new BranchError(400, `a name that starts with "${APART_NAME}" is a test's on a past job: name the Concept branch otherwise`);
-    if (from !== "main" && from !== "empty") throw new BranchError(400, `from is "main" (a copy of the live tree) or "empty"`);
-    return withLock(`branch:${name}`, async () => {
-      if (await read(name)) throw new BranchError(409, `branch "${name}" exists — drop it first, or pick another name`);
-      const namespace = branchNamespace(name);
-      // A Neo4j graph searches a registered namespace only.
-      await graph.reader.registerNamespace(namespace);
-      // What a create cut off before its record left behind.
-      await purge(namespace);
-      mark(name, true);
-      let made: { pages: number; links: number };
-      try {
-        made = from === "main" ? await copy(namespace) : { pages: 0, links: 0 };
-      } catch (err) {
-        await purge(namespace).catch(() => {});
-        mark(name, false);
-        throw err;
-      }
-      const branch: ConceptBranch = {
-        name,
-        namespace,
-        createdAt: (deps.now?.() ?? new Date()).toISOString(),
-        ...(by ? { createdBy: by } : {}),
-        from,
-        ...made,
-        ...(apart ? { apart } : {}),
-      };
-      // Its git branch, from main's commit now (item c): before the record,
-      // so no run is on the branch until its git branch is there.
-      if (!apart) {
-        await deps.history?.branched(name, { cause: `branch ${name} from ${from}`, ...(by ? { actor: by } : {}) }).catch((err: unknown) => {
-          console.warn(`[branches] ${name}: the history did not record it: ${err instanceof Error ? err.message : String(err)}`);
-        });
-      }
-      await mkdir(dir, { recursive: true });
-      await writeFile(`${fileOf(name)}.tmp`, JSON.stringify(branch, null, 2) + "\n", "utf-8");
-      await rename(`${fileOf(name)}.tmp`, fileOf(name));
-      if (apart) openApart(namespace);
-      return branch;
-    });
-  };
-
   const cap: BranchesCapability = {
-    async load() {
-      for (const b of await cap.list()) held.add(b.name);
-      tell();
-    },
+    load: () => mark(),
 
     async list() {
       let names: string[];
@@ -310,9 +242,45 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
 
     get: read,
 
-    create: ({ name, from, by }) => make({ name, ...(from ? { from } : {}), ...(by ? { by } : {}) }),
-
-    apart: ({ name, by }) => make({ name, from: "empty", ...(by ? { by } : {}), apart: true }),
+    async create({ name, from = "main", by }) {
+      const problem = name === RESERVED ? `"${RESERVED}" is the history's own branch: name the Concept branch otherwise` : branchNameProblem(name);
+      if (problem) throw new BranchError(400, problem);
+      if (from !== "main" && from !== "empty") throw new BranchError(400, `from is "main" (a copy of the live tree) or "empty"`);
+      return withLock(`branch:${name}`, async () => {
+        if (await read(name)) throw new BranchError(409, `branch "${name}" exists — drop it first, or pick another name`);
+        const namespace = branchNamespace(name);
+        // A Neo4j graph searches a registered namespace only.
+        await graph.reader.registerNamespace(namespace);
+        // What a create cut off before its record left behind.
+        await purge(namespace);
+        await mark(true);
+        let made: { pages: number; links: number };
+        try {
+          made = from === "main" ? await copy(namespace) : { pages: 0, links: 0 };
+        } catch (err) {
+          await purge(namespace).catch(() => {});
+          await mark().catch(() => {});
+          throw err;
+        }
+        const branch: ConceptBranch = {
+          name,
+          namespace,
+          createdAt: (deps.now?.() ?? new Date()).toISOString(),
+          ...(by ? { createdBy: by } : {}),
+          from,
+          ...made,
+        };
+        // Its git branch, from main's commit now (item c): before the record,
+        // so no run is on the branch until its git branch is there.
+        await deps.history?.branched(name, { cause: `branch ${name} from ${from}`, ...(by ? { actor: by } : {}) }).catch((err: unknown) => {
+          console.warn(`[branches] ${name}: the history did not record it: ${err instanceof Error ? err.message : String(err)}`);
+        });
+        await mkdir(dir, { recursive: true });
+        await writeFile(`${fileOf(name)}.tmp`, JSON.stringify(branch, null, 2) + "\n", "utf-8");
+        await rename(`${fileOf(name)}.tmp`, fileOf(name));
+        return branch;
+      });
+    },
 
     drop: (name) => withLock(`branch:${name}`, () => dropLocked(name)),
 

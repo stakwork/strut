@@ -109,7 +109,7 @@ import { runStep, runSingleStep, cassettePath, RUN_STEP_FLOW } from "./run-step.
 import { applyScreenshots, screenshotsProblem, type ScreenshotEntry } from "./apps/screenshots.js";
 import { shotProblem } from "./steps/lib/app/look.js";
 import { buildProvenance } from "./provenance.js";
-import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, listEntryOf, matchesRunFilter, runsPage, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
+import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, listEntryOf, matchesRunFilter, ofSample, runSeen, runsPage, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
 import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
 import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
@@ -131,7 +131,7 @@ import { ACTOR_SECRETS_FILE, actorSecretStore, connectRefresher, isValidProvider
 import { packageJobGrants, seedJobWorkflow, strutGrantProblem, withJobGrants, type JobSeedOptions } from "./job-seed.js";
 import { installedSchedules } from "./packages/schedules.js";
 import { eventMatches, installedTriggers, jobEndedInput, matches, ON_CHAIN_MAX, payoutMatches, payoutPaidInput, type EventBy, type InstalledTrigger, type PaidPayout } from "./packages/on.js";
-import { conceptFiles, findConcept, PERSONAL_CONCEPTS, PERSONAL_ROOT, STRUT_CONCEPTS, seedConcepts } from "./concept-seed.js";
+import { conceptFiles, findConcept, PERSONAL_CONCEPTS, PERSONAL_ROOT, STRUT_CONCEPTS, seedConcepts, type ConceptFiles } from "./concept-seed.js";
 import { builderSystem } from "./ai/builder-system.js";
 import { ORCHESTRATOR_WORKFLOW, seedOrchestratorWorkflow, type OrchestratorSeedOptions } from "./orchestrator-seed.js";
 import { seedBuilderWorkflow, type BuilderSeedOptions } from "./builder-seed.js";
@@ -3251,6 +3251,7 @@ export async function createStrut<TServices = unknown>(
       store,
       ...(branchesCap ? { branches: branchesCap } : {}),
       ...(conceptSources ? { sources: conceptSources } : {}),
+      conceptFiles: (services as { conceptFiles?: ConceptFiles }).conceptFiles,
       ...(history ? { history } : {}),
       hasWorkflow: async (name) => !!(await workspace.getWorkflow(name).catch(() => null)),
       validateParams: async (workflow, params) => {
@@ -11636,11 +11637,19 @@ export async function createStrut<TServices = unknown>(
     if (by?.actor === launcher || by?.admin === true || (!by?.actor && !by?.app && !by?.host)) return null;
     return `run "${runId}" is a robot's: only that robot, an admin or this server's key cancels it`;
   };
-  /** `openFlow` for one run: a scoped caller's own runs only — any other is
-   *  not there, as a run that does not exist is not. */
+  /** Whether the trial asking may read the run (`runSeen`): one of its own
+   *  it has just launched has no `run.start` yet. */
+  const trialSees = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<boolean> => {
+    if (!by?.trial?.cut) return true;
+    const live = controllers.get(`${workflow}/${runId}`);
+    return ofSample(live && { trial: live.trial, job: live.job?.id }, by) || runSeen(store, by, workflow, runId);
+  };
+  /** `openFlow` for one run: a scoped caller's own runs only, and in a test
+   *  on a past job those of then — any other is not there, as a run that
+   *  does not exist is not. */
   const openRun = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<{ flow: Flow; visible: boolean }> => {
     const { flow, scoped } = await openFlow(workflow, by);
-    return { flow, visible: !scoped || (await ownRun(workflow, runId, by)) };
+    return { flow, visible: (!scoped || (await ownRun(workflow, runId, by))) && (await trialSees(workflow, runId, by)) };
   };
   /** A job's runs, newest first, off its record — every workflow it ran;
    *  a sealed workflow's runs left out (a model's door). */
@@ -11662,9 +11671,12 @@ export async function createStrut<TServices = unknown>(
       const scoped = q.workflow ? (await openFlow(q.workflow, by)).scoped : false;
       const limit = Math.min(RUN_LIST_MAX_LIMIT, Math.max(1, q.limit ?? RUN_LIST_DEFAULT_LIMIT));
       // One workflow's runs, or a job's across its workflows (its record).
-      const rows = q.workflow
+      const all = q.workflow
         ? (await store.listRuns(q.workflow)).map((runId) => ({ workflow: q.workflow!, runId }))
         : await jobRunLines(q.job!);
+      // Left out before the scan's cap: the runs since a past job may be more than it reads.
+      const rows: typeof all = by?.trial?.cut ? [] : all;
+      if (rows !== all) for (const line of all) if (await trialSees(line.workflow, line.runId, by)) rows.push(line);
       const from = sinceMs(q.since);
       const out: RunListEntry[] = [];
       for (const [read, { workflow, runId }] of rows.entries()) {

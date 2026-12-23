@@ -20,7 +20,6 @@ import { ClaimsWriter } from "./claims-writer.js";
 import { projectionsSettled } from "./projector.js";
 import { testBackends } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
-import { APART_NAME, type BranchesCapability } from "../branches.js";
 import { createStrut, type Strut } from "../createStrut.js";
 import { defineStep, withUsage, type AnyStepDef, type StepContext } from "../core.js";
 import { jobRoot, readJobRecord, type JobsCapability } from "../jobs.js";
@@ -652,81 +651,85 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.deepEqual(await reads(about.runId), { under: ["Since"], since: true, added: false });
   });
 
-  it("a past job's case reads back what it writes, and writes a name taken since as it would have then, on a branch and off one", async () => {
+  it("a past job's case reads the pages that job read as they are now, no other made since, and only the runs of then and its own", async () => {
     const strut = await boot();
     const trials = trialsOf(strut);
     const jobs = (strut.services as unknown as { jobs: JobsCapability }).jobs;
-    const page = async (name: string, docs = "Be polite.") => (await backend.nodes.write({ type: "Concept", data: { name, docs } })).ref_id;
+    const page = async (name: string, docs: string) => (await backend.nodes.write({ type: "Concept", data: { name, docs } })).ref_id;
     const step = (id: string, type: string, config: Record<string, unknown>) => ({ id, type, config });
-    // What a job does: notes a Concept, reads it by its ref_id and by its name, puts it under a page and reads the page.
-    const flow = {
-      name: "job",
-      steps: [
-        step("tone", "graph/graph-get", { node_type: "Concept", name: "Tone" }),
-        step("fresh", "graph/create-node", { node_type: "Concept", node_data: { name: "Fresh", docs: "the replay's" } }),
-        step("freshRead", "graph/graph-get", { ref_id: "{{ fresh.ref_id }}" }),
-        step("late", "graph/create-node", { node_type: "Concept", node_data: { name: "Late", docs: "the replay's" } }),
-        step("lateRead", "graph/graph-get", { ref_id: "{{ late.ref_id }}" }),
-        step("lateNamed", "graph/graph-get", { node_type: "Concept", name: "Late" }),
-        step("again", "graph/create-node", { node_type: "Concept", node_data: { name: "Late", docs: "the replay's" } }),
-        step("link", "graph/create-triplet", { source_ref_id: "{{ tone.ref_id }}", edge_type: "PARENT_OF", target_ref_id: "{{ late.ref_id }}" }),
-        step("under", "graph/graph-get", { node_type: "Concept", name: "Tone", children: "PARENT_OF" }),
-        step("page", "context/concept", { name: "Tone", frame: false }),
-        step("result", "pack", { text: "{{ page.text }}" }),
-      ],
-    };
-    await strut.workspace.publishWorkflowByContent("job", JSON.stringify(flow));
-    const tone = await page("Tone");
-    await new Promise((r) => setTimeout(r, 5));
-    await jobs.recordRun!("original", { workflow: "job", runId: "r-original" });
-    await store.append("job", "r-original", { type: "run.start", runId: "r-original", workflow: "job", ts: new Date().toISOString(), input: { prompt: "Plan a cake order form." } } as never);
-    await new Promise((r) => setTimeout(r, 5));
-    const late = await page("Late", "written since");
-    await backend.edges.write({ edge: "PARENT_OF", source_ref_id: tone, target_ref_id: late });
-
-    /** What each step of a run answered. */
-    const reads = async (run: string) => {
-      const ends = (await store.getRunEvents("job", run)).filter((e) => e.type === "step.end") as Array<{ path?: string; output?: any }>;
-      const at = (id: string) => ends.find((e) => e.path === `job/${id}`)?.output;
-      const read = (id: string) => (typeof at(id) === "string" ? "not found" : at(id)?.properties?.docs);
-      return {
-        fresh: [at("fresh")?.status, read("freshRead")],
-        late: [at("late")?.status, at("late")?.ref_id !== late, read("lateRead"), read("lateNamed")],
-        again: [at("again")?.status, at("again")?.ref_id === at("late")?.ref_id],
-        under: (at("under")?.children ?? []).map((c: any) => [c.name, c.ref_id === at("late")?.ref_id]),
-      };
-    };
-    const asThen = {
-      fresh: ["Success", "the replay's"],
-      late: ["Success", true, "the replay's", "the replay's"],
-      again: ["Warning", true],
-      under: [["Late", true]],
-    };
+    const [before, original] = [String(Date.parse("2026-01-01T00:00:00.000Z")), String(Date.now())];
+    await strut.workspace.publishWorkflowByContent(
+      "job",
+      JSON.stringify({
+        name: "job",
+        steps: [
+          step("tone", "context/concept", { name: "Tone", frame: false }),
+          step("rules", "context/concept", { name: "Rules", frame: false }),
+          step("shipped", "graph/graph-get", { node_type: "Concept", name: ORCHESTRATOR_PAGE }),
+          step("shippedText", "context/concept", { name: ORCHESTRATOR_PAGE, frame: false }),
+          step("list", "meta/list-runs", { name: "job" }),
+          step("then", "meta/get-run", { name: "job", runId: before }),
+          step("answer", "meta/get-run", { name: "job", runId: original }),
+          step("scan", "meta/search-runs", { name: "job", pattern: "cake order" }),
+          step("named", "meta/search-runs", { name: "job", pattern: "cake order", runIds: [original, before] }),
+          step("mine", "run/list", { workflow: "job" }),
+          step("result", "pack", { text: "{{ tone.text }} {{ rules.text }}" }),
+        ],
+      }),
+    );
+    // A run from before, and the job: on a graph since rebuilt, so every page here is dated after it.
+    const ask = (runId: string, ts: string, prompt: string) => store.append("job", runId, { type: "run.start", runId, workflow: "job", path: "job", ts, input: { prompt } } as never);
+    await ask(before, "2026-01-01T00:00:00.000Z", "Say hello.");
+    await ask(original, "2026-01-02T00:00:00.000Z", "Plan a cake order form.");
+    await store.append("job", original, { type: "step.end", path: "job/rules", stepType: "context/concept", ts: "2026-01-02T00:00:01.000Z", nodes: [{ ref_id: "of-the-old-graph", node_type: "Concept", name: "Rules" }], output: { text: "the cake order form, planned" } } as never);
+    await jobs.recordRun!("original", { workflow: "job", runId: original });
+    await page("Tone", "Be polite.");
+    await page("Rubric", "What the graders look for.");
+    const rules = await page("Rules", "Reply in one line.");
 
     const polite = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
-    ok(await trials.setCases({ claim: polite.id, fromJobs: ["original"] }));
+    const graded = ok(await trials.addCheck({ concept: "Rubric", text: `${POLITE}, says the grader`, sealed: true }, asAdmin("ada")));
+    const [made] = ok(await trials.setCases({ claim: polite.id, fromJobs: ["original"] })).cases;
+    ok(await trials.setCases({ claim: graded.id, fromJobs: ["original"] }));
+    assert.deepEqual([made!.cut, made!.read], ["2026-01-02T00:00:00.000Z", ["Rules"]]);
+
+    const reads = async (run: string) => {
+      const events = await store.getRunEvents("job", run);
+      const at = (id: string) => (events.find((e) => e.type === "step.end" && e.path === `job/${id}`) as { output?: any } | undefined)?.output;
+      return { rules: at("rules").text, shipped: at("shipped"), shippedText: at("shippedText").text, list: at("list").runs.map((r: any) => r.runId).sort(), then: !at("then").error, answer: at("answer").error, scan: at("scan").matches.map((m: any) => m.runId), named: at("named").matches.map((m: any) => m.runId), mine: at("mine").map((r: any) => r.runId).sort(), start: JSON.stringify(events.find((e) => e.type === "run.start")) };
+    };
+    const held = async (run: string, pages: string[]) => {
+      const r = await reads(run);
+      assert.equal(r.rules, "Reply in one line.", "today's words of a page the job read");
+      assert.match(r.shipped, /not found/, "a page strut ships, here since");
+      assert.equal(r.shippedText, "");
+      assert.deepEqual([r.list, r.mine, r.then], [[before, run].sort(), [before, run].sort(), true], "the run from before, and its own");
+      assert.match(r.answer, /not found/, "the job's own run, and its answer");
+      // Its own log holds the request too: the case's input.
+      assert.deepEqual([[...new Set(r.scan)], [...new Set(r.named)]], [[run], []]);
+      assert.deepEqual(((await store.getRunSummary("job", run))!.trial!.pages ?? []).sort(), pages);
+      assert.doesNotMatch(r.start, /Rubric/, "nothing names the sealed check's page");
+    };
     ok(await trials.trial({ claim: polite.id, n: 1 }));
-    const [sample] = of(await settled(strut, "Tone"), polite.id).samples;
-    assert.deepEqual(await reads(sample!.run), asThen, "off a branch");
+    const view = await settled(strut, "Tone");
+    const [sample] = of(view, polite.id).samples;
+    assert.ok(sample, JSON.stringify(view.problem));
+    await held(sample.run, ["Rules", "Tone"]);
+    // A sealed check's own trial, with the page it is on as its root.
+    const ranBefore = await store.listRuns("job");
+    ok(await trials.trial({ claim: graded.id, n: 1, root: "Rubric" }));
+    await settled(strut, "Rubric");
+    const [own] = (await store.listRuns("job")).filter((r) => !ranBefore.includes(r));
+    assert.doesNotMatch((await reads(own!)).start, /Rubric/);
 
-    // On a branch, two samples of a side: neither sees what the other wrote.
-    const made = ok(await trials.test({ concept: "Tone", docs: "Be polite and brief.", n: 2 }));
-    await settled(strut, "Tone");
-    const t = (await trials.checks("Tone"))!.tests.find((x) => x.id === made.test)!;
-    const ran = t.change.samples[polite.id]!;
-    assert.equal(ran.length, 2);
-    for (const x of ran) assert.deepEqual(await reads(x.run), asThen, "on the test's branch");
-
-    // Nothing of it stays: the live page has its one child, the case knows no page the runs made, and what a restart left goes at boot.
-    const { branches } = strut.services as unknown as { branches: BranchesCapability };
-    const kept = async () => (await branches.list()).filter((x) => x.apart).map((x) => x.name);
-    const { nodes } = await backend.reader.neighbors(tone, { edge_types: ["PARENT_OF"], direction: "forward" });
-    assert.deepEqual([nodes.map((n) => n.ref_id).filter((r) => r !== tone), await kept()], [[late], []]);
-    assert.deepEqual(of((await trials.checks("Tone"))!, polite.id).cases.map((c) => c.pages), [["Tone"]]);
-    await branches.apart({ name: `${APART_NAME}left` });
-    assert.deepEqual(await kept(), [`${APART_NAME}left`]);
-    await trials.sweep();
-    assert.deepEqual(await kept(), []);
+    // Gone, on either side of a test: no sample runs, and the page it was for says why.
+    await backend.nodes.deleteNode(rules);
+    const ran = (await store.listRuns("job")).length;
+    ok(await trials.trial({ claim: polite.id, n: 2 }));
+    assert.match((await settled(strut, "Tone")).problem ?? "", /2 of 2 samples have no verdict: the job read the page "Rules", which is no longer here/);
+    ok(await trials.test({ concept: "Tone", docs: "Be polite and brief.", n: 1 }));
+    assert.match((await settled(strut, "Tone")).problem ?? "", /the job read the page "Rules"/);
+    assert.equal((await store.listRuns("job")).length, ran, "none was started");
   });
 
   it("a job kept as a test is a case on every check of the pages it used, once, and what it should have done a check of its own", async () => {

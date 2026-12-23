@@ -68,7 +68,6 @@ import { hasTemplates } from "../expr.js";
 import type { GraphBackend } from "../graph/backend.js";
 import type { CheckRow } from "../graph/claims.js";
 import { composeNodeKey } from "../graph/node-writer.js";
-import { notApart } from "../graph/cut.js";
 import { isBranchNamespace } from "../graph/search.js";
 import type { NodeSchema } from "../graph/schema-resolver.js";
 import { secretNamesIn } from "../reach.js";
@@ -1205,7 +1204,7 @@ async function allConceptFiles(graph: GraphBackend, warnings: string[], only?: s
   const params = only !== undefined ? { ns: only } : undefined;
   const nodes = await graph.query(`MATCH (n) WHERE ${d.isType("n", ["Concept"])} AND ${d.live("n")}${inNs("n")} RETURN ${d.project("n", fields)} AS p`, params);
   const ups = await graph.query(
-    `MATCH (p)-[r:PARENT_OF]->(c) WHERE ${d.isType("c", ["Concept"])} AND ${d.live("c")} AND ${d.live("p")} AND ${d.edgeLive("r")} AND ${notApart("r")}${inNs("c")}
+    `MATCH (p)-[r:PARENT_OF]->(c) WHERE ${d.isType("c", ["Concept"])} AND ${d.live("c")} AND ${d.live("p")} AND ${d.edgeLive("r")}${inNs("c")}
      RETURN c.ref_id AS child, p.name AS parent`,
     params,
   );

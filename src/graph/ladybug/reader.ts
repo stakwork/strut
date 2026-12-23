@@ -153,11 +153,14 @@ export function timeClause(alias: string, p: { include_ended?: boolean; as_of?: 
 
 const msOf = (v: unknown): number | undefined => (v === null || v === undefined ? undefined : Number(v));
 
-/** A node as a struct of every column but the vector: 384 floats on every
- *  row of an over-fetch are weight the response strips anyway. */
+/** What no answer carries: the vector (384 floats on every row of an
+ *  over-fetch), and when a row was last gone, which only a cut's condition reads. */
+const UNREAD_COLUMNS: ReadonlySet<string> = new Set(["text_embeddings", "deleted_from", "deleted_until"]);
+
+/** A node as a struct of every column but those. */
 function projection(alias: string, columns: Record<string, string>): string {
   return `{${Object.keys(columns)
-    .filter((c) => c !== "text_embeddings")
+    .filter((c) => !UNREAD_COLUMNS.has(c))
     .map((c) => `${q(c)}: ${alias}.${q(c)}`)
     .join(", ")}}`;
 }
@@ -196,7 +199,7 @@ interface ScopeSql {
 }
 /** The default read scope: every namespace but `sealed`, an eval's claims
  *  (src/graph/claims.ts), which no typed read shows. */
-const UNSCOPED: ScopeSql = { node: (a) => ` AND ${NOT_SEALED(a)}`, edge: (a) => ` AND ${NOT_SEALED(a)}${NO_CUT.edge(a)}`, params: {} };
+const UNSCOPED: ScopeSql = { node: (a) => ` AND ${NOT_SEALED(a)}`, edge: (a) => ` AND ${NOT_SEALED(a)}`, params: {} };
 
 /** A fact search's filter over the search rows, and its full-text read. */
 interface FactQuery {
@@ -228,11 +231,7 @@ export class LadybugReader implements GraphReader {
     private readonly engine: Engine,
     private readonly opts: LadybugReaderOptions = {},
     private readonly scope?: ReadScope,
-  ) {
-    this.cut = cutSql("ladybug", scope?.cut);
-  }
-  /** The run's cut, as query text. */
-  private readonly cut: CutSql;
+  ) {}
 
   withScope(scope: ReadScope): LadybugReader {
     return new LadybugReader(this.engine, this.opts, scope);
@@ -248,13 +247,13 @@ export class LadybugReader implements GraphReader {
       : [];
     const ns = this.scope.namespaces;
     const concepts = this.scope.concepts;
-    const { cut } = this;
+    const cut = cutSql("ladybug", this.scope.cut);
     // On a branch: a node is a Concept exactly when it is in the branch's namespace.
     const branch = (a: string) =>
-      concepts ? ` AND ${cut.within(`((${a}.node_type = '${CONCEPT}' AND ${a}.namespace = $scope_concepts) OR (${a}.node_type <> '${CONCEPT}' AND NOT ${a}.namespace STARTS WITH '${BRANCH_NAMESPACE_PREFIX}'))`, a)}` : "";
+      concepts ? ` AND ((${a}.node_type = '${CONCEPT}' AND ${a}.namespace = $scope_concepts) OR (${a}.node_type <> '${CONCEPT}' AND ${a}.namespace <> $scope_concepts))` : "";
     return {
       node: (a) => `${UNSCOPED.node(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${hidden.length ? ` AND NOT ${a}.node_type IN $scope_hidden` : ""}${branch(a)}${cut.node(a)}`,
-      edge: (a) => ` AND ${NOT_SEALED(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${cut.edge(a)}`,
+      edge: (a) => `${UNSCOPED.edge(a)}${ns ? ` AND ${a}.namespace IN $scope_ns` : ""}${cut.edge(a)}`,
       params: { ...(ns ? { scope_ns: ns } : {}), ...(hidden.length ? { scope_hidden: hidden } : {}), ...(concepts ? { scope_concepts: concepts } : {}), ...cut.params },
     };
   }
@@ -330,7 +329,7 @@ export class LadybugReader implements GraphReader {
     const canonical = await this.canonical(type);
     const sc = await this.sql();
     const rows = await this.engine.query(
-      `MATCH (n:Node {node_type: $type, key: $key}) WHERE ${this.cut.within("n.namespace = $ns", "n")} AND ${LIVE("n")}${sc.node("n")} RETURN ${await this.project("n")} AS n LIMIT 1`,
+      `MATCH (n:Node {node_type: $type, namespace: $ns, key: $key}) WHERE ${LIVE("n")}${sc.node("n")} RETURN ${await this.project("n")} AS n LIMIT 1`,
       { type: canonical, key, ns: await this.resolveNamespace(branchedNamespace(this.scope, canonical, namespace, this.engine.namespace)), ...sc.params },
     );
     return rows.length === 0 ? null : envelope(hitNode(rows[0]!["n"]));
@@ -344,8 +343,8 @@ export class LadybugReader implements GraphReader {
     const cap = Math.min(50, Math.max(1, Math.floor(Number(limit) || 8)));
     const sc = await this.sql();
     const rows = await this.engine.query(
-      `MATCH (n:Node {node_type: $type})
-       WHERE ${this.cut.within("n.namespace = $ns", "n")} AND n.name IS NOT NULL AND lower(n.name) CONTAINS $frag AND ${LIVE("n")}${sc.node("n")}
+      `MATCH (n:Node {node_type: $type, namespace: $ns})
+       WHERE n.name IS NOT NULL AND lower(n.name) CONTAINS $frag AND ${LIVE("n")}${sc.node("n")}
        RETURN n.ref_id AS ref_id, n.name AS name, n.description AS description
        ORDER BY CASE WHEN lower(n.name) STARTS WITH $frag THEN 0 ELSE 1 END, lower(n.name)
        LIMIT ${cap}`,
@@ -525,11 +524,11 @@ export class LadybugReader implements GraphReader {
   private branchClause(alias: string, asked: string | undefined, base: Params): string | null {
     if (asked !== undefined) {
       base["namespace"] = namespaceName(asked, this.engine.namespace) ?? asked;
-      return this.cut.within(this.scope?.concepts ? `(${alias}.namespace = $namespace OR ${alias}.namespace = $scope_concepts)` : `${alias}.namespace = $namespace`, alias);
+      return this.scope?.concepts ? `(${alias}.namespace = $namespace OR ${alias}.namespace = $scope_concepts)` : `${alias}.namespace = $namespace`;
     }
     if (this.scope?.concepts || !this.opts.branches?.held) return null;
     base["branch_prefix"] = BRANCH_NAMESPACE_PREFIX;
-    return this.cut.within(`NOT ${alias}.namespace STARTS WITH $branch_prefix`, alias);
+    return `NOT ${alias}.namespace STARTS WITH $branch_prefix`;
   }
 
   async search(p: SearchParams): Promise<SearchResult> {
@@ -578,7 +577,7 @@ export class LadybugReader implements GraphReader {
       clauses.push(excluding);
       base["exclude_re"] = excludeRe;
     }
-    const linked = ladybugLinkedClause(links, (await this.engine.catalog.get()).edges, this.cut);
+    const linked = ladybugLinkedClause(links, (await this.engine.catalog.get()).edges, cutSql("ladybug", this.scope?.cut));
     if (linked) clauses.push(linked);
     // An untyped search leaves out the types that say `untyped_search:
     // false` (`untypedOut`): the vector half never reads them (a projected
@@ -1027,7 +1026,7 @@ export class LadybugReader implements GraphReader {
     // Each edge's claim evidence (plans/memory-truth-layer.md); an edge written
     // before claims has none, and is read from its sources.
     const claimOf = (type: string, subject: string, e: SlotEdge) => factClaimId(subject, type, e.target);
-    const evidence = await factEvidence(run, [...new Set(held.flatMap((h) => h.edges.map((e) => claimOf(h.type, h.subject, e))))], this.cut);
+    const evidence = await factEvidence(run, [...new Set(held.flatMap((h) => h.edges.map((e) => claimOf(h.type, h.subject, e))))], cutSql("ladybug", this.scope?.cut));
     for (const h of held) {
       for (const e of h.edges) {
         const ev = evidence.get(claimOf(h.type, h.subject, e));

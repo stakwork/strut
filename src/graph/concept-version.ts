@@ -14,12 +14,10 @@
  *     (`AccessedNode.version`), so the run's log says which version it read;
  *   - the claims reader: `activeVersion` computes it now.
  *
- * A page elsewhere in the tree does not move it, nor does what a test on a
- * past job puts under it (./apart.ts): that is the test's alone.
+ * A page elsewhere in the tree does not move it.
  */
 import { contentHash } from "../version.js";
 import type { GraphBackend } from "./backend.js";
-import { notApart } from "./cut.js";
 
 /** `seed-types.ts` `CONCEPT_TYPE` (not imported: that module imports claims.ts, which imports this). */
 const CONCEPT = "Concept";
@@ -80,7 +78,7 @@ export async function readConceptVersion(g: Pick<GraphBackend, "query" | "dialec
   if (!page.length) return null;
   const children = await g.query(
     `MATCH ${d.node("p", CONCEPT, { ref_id: "$ref" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT)}
-     WHERE ${d.edgeLive("r")} AND ${notApart("r")} AND ${d.live("c")} RETURN c.name AS name, c.description AS description`,
+     WHERE ${d.edgeLive("r")} AND ${d.live("c")} RETURN c.name AS name, c.description AS description`,
     { ref: ref_id },
   );
   return conceptVersionOf({
@@ -119,7 +117,7 @@ export async function readConceptTreeVersion(g: Pick<GraphBackend, "query" | "di
     const childMatch = ns ? d.node("c", CONCEPT, { namespace: "$ns" }) : d.node("c", CONCEPT);
     const edges = await g.query(
       `MATCH ${d.node("p", CONCEPT)}-[r:\`${PARENT_OF}\`]->${childMatch}
-       WHERE p.ref_id IN $refs AND ${d.edgeLive("r")} AND ${notApart("r")} AND ${d.live("c")}
+       WHERE p.ref_id IN $refs AND ${d.edgeLive("r")} AND ${d.live("c")}
        RETURN p.name AS parent_name, c.ref_id AS ref_id, c.name AS name, c.description AS description, c.docs AS docs`,
       { refs: level, ...(ns ? { ns } : {}) },
     );

@@ -155,7 +155,7 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
     return `$${key}`;
   };
 
-  const clauses = [d.live("n"), `${cut.within("coalesce(n.namespace, $default_ns) = $ns", "n")}${cut.node("n")}`];
+  const clauses = [d.live("n"), `coalesce(n.namespace, $default_ns) = $ns${cut.node("n")}`];
   // jarvis's hide flag, which every Neo4j read honors (the file keeps none).
   // Not its blocked statuses: a `status: failed` is an app's data here.
   if (b.kind === "neo4j") clauses.push(`(n.is_muted IS NULL OR n.is_muted <> true)`);

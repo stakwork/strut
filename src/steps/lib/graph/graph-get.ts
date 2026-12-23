@@ -170,7 +170,9 @@ const cutDescription = (d: string) => (d.length > CHILD_DESCRIPTION_MAX ? `${d.s
  * the page. So a server with no graph still has the pages its agents'
  * instructions are (`context/concept` reads through here), and the pages
  * under them open with the same call. `ref_id` is the file's (`file:…`),
- * which only this lookup takes.
+ * which only this lookup takes. In a test on a past job, a page the graph
+ * holds and the job had not is not answered from its file either
+ * (`conceptFilesAsOf`, src/job-case.ts).
  */
 async function shipped(cfg: Lookup, ctx: StepContext<StrutCapabilities> | undefined): Promise<unknown | undefined> {
   const files = ctx?.services?.conceptFiles;
