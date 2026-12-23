@@ -20,6 +20,7 @@ import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore, FileRunStore } from "./store.js";
 import { FileSecretStore, MemorySecretStore } from "./secret-store.js";
 import type { StrutCapabilities } from "./capabilities.js";
+import { isAdmin } from "./proposals.js";
 
 // ── createRegistry ─────────────────────────────────────────────────────────
 
@@ -1561,8 +1562,10 @@ describe("the API key gate", () => {
     // voice service joins group calls (src/voice.ts): a call is a person's.
     // And a person's linked accounts
     // (plans/people-and-hosts.md §2.1): a host's call with the key, for its
-    // signed-in person, or an admin's own.
-    const fullOnlyReads = ["GET /people/accounts", "GET /people/accounts/lookup", "GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/payouts", "GET /branches", "GET /branches/x/compare", "GET /tests"];
+    // signed-in person, or an admin's own. And a person's inbox (`src/inbox.ts`):
+    // scoped to the actor (`full` with actor or `peer:person`, never a plain peer key).
+    // And a workflow's keys (src/workflow-keys.ts): an admin's.
+    const fullOnlyReads = ["GET /workflows/x/keys", "GET /people/accounts", "GET /people/accounts/lookup", "GET /voice/calls", "GET /people", "GET /apps/x/data", "GET /hosts/places", "GET /people/places", "GET /earnings/wallet", "GET /earnings", "GET /earnings/entries", "GET /remote/credit", "GET /serve", "GET /tasks/payouts", "GET /branches", "GET /branches/x/compare", "GET /tests", "GET /inbox", "GET /inbox/changes"];
     for (const r of fullOnlyReads) assert.ok(routes.includes(r), r);
     // So are anyone's launch, its cancel and a tool's call (plans/paid-runs.md §3).
     const publicPost = /^POST \/public\/(?:mcp|credit|credit\/claim|workflows\/x\/(?:run|runs\/x\/cancel)|steps\/x\/run)$/;
@@ -1867,6 +1870,36 @@ describe("the API key gate", () => {
       if (saved === undefined) delete process.env["STRUT_HOST_KEYS"];
       else process.env["STRUT_HOST_KEYS"] = saved;
     }
+  });
+
+  it("a workflow key passes its own workflow's launch and run read, and every other route is 403 — reads included, dev mode too", async () => {
+    const strut = await boot();
+    process.env["STRUT_API_KEY"] = KEY;
+    await strut.workspace.publishWorkflow("x", "v1", { steps: [{ id: "g", type: "log", config: { message: "hi" } }] });
+    const minted = await strut.app.request("/workflows/x/keys", { method: "POST", headers: auth.headers });
+    assert.equal(minted.status, 201);
+    const { key } = (await minted.json()) as { key: string };
+    const routes = everyRoute(strut).filter((r) => !openToAnyone(r));
+    const allowed = ["POST /workflows/x/run", "GET /workflows/x/runs/x"];
+    for (const r of allowed) assert.ok(routes.includes(r), r);
+    const keyed = { authorization: `Bearer ${key}`, "content-type": "application/json" };
+    for (const route of routes) {
+      const [method, path] = route.split(" ") as [string, string];
+      const write = method !== "GET" && method !== "HEAD";
+      const res = await strut.app.request(path, { method, headers: keyed, ...(write ? { body: "{}" } : {}) });
+      const text = res.status === 403 ? await res.text() : (await res.body?.cancel(), "");
+      if (allowed.includes(route)) assert.ok(res.status !== 401 && !text.includes("forbidden: a workflow key"), `${route} → ${res.status} ${text}`);
+      else assert.equal(res.status, 403, route);
+    }
+    // Another workflow's launch and run, and its own by another version: 403.
+    for (const [method, path] of [["POST", "/workflows/y/run"], ["GET", "/workflows/y/runs/r1"], ["POST", "/workflows/x/v1/run"], ["GET", "/workflows/x%2Fy/runs/r1"]] as const) {
+      assert.equal((await strut.app.request(path, { method, headers: keyed, ...(method === "POST" ? { body: "{}" } : {}) })).status, 403, `${method} ${path}`);
+    }
+    // As `?key=` it is no key at all; and with no deployment key it is still narrow.
+    assert.equal((await strut.app.request(`/workflows/x/runs/r1?key=${encodeURIComponent(key)}`)).status, 401);
+    delete process.env["STRUT_API_KEY"];
+    assert.equal((await strut.app.request("/workflows", { headers: keyed })).status, 403, "dev mode: still the key's two routes");
+    assert.equal((await strut.app.request("/workflows", {})).status, 200, "dev mode: open to the rest");
   });
 
   it("a member's session (a ticket with no role) passes the routes strut's page calls to show an app, and every other route is 403 — reads included", async () => {
@@ -2293,6 +2326,18 @@ describe("the API key gate", () => {
     assert.deepEqual(await page("?app=x&solo=1&public=1"), { frame: null, meta: "", cache: "no-store" });
     assert.equal((await page("?app=x&public=1")).frame, "frame-ancestors 'self'", "not alone: it may be the shell");
 
+    // The host's sign-in page, for a person with no session: named only when set, and only an http(s) URL.
+    const signIn = async () => (await (await strut.app.request("/")).text()).match(/<meta name="strut-sign-in" content="([^"]*)" \/>/)?.[1] ?? null;
+    try {
+      assert.equal(await signIn(), null);
+      process.env["STRUT_SIGN_IN_URL"] = `${BOX}/strut?a=1&b=2`;
+      assert.equal(await signIn(), `${BOX}/strut?a=1&amp;b=2`);
+      process.env["STRUT_SIGN_IN_URL"] = "javascript:alert(1)";
+      assert.equal(await signIn(), null);
+    } finally {
+      delete process.env["STRUT_SIGN_IN_URL"];
+    }
+
     // No key: no session to ride, no ticket to trust — the page as it was.
     delete process.env["STRUT_API_KEY"];
     const open = await strut.app.request(`/${framed}`);
@@ -2345,6 +2390,175 @@ describe("the API key gate", () => {
 });
 
 // ── Actors and the principal rule (plans/mothership-cost-control.md §2) ────
+
+describe("a workflow key (src/workflow-keys.ts)", () => {
+  const KEY = "wk-deploy-key";
+  const PEER = "wk-peer-key";
+  const admin = { authorization: `Bearer ${KEY}`, "content-type": "application/json" };
+  let tempDir: string;
+  const saved: Record<string, string | undefined> = {};
+  beforeEach(async () => {
+    for (const name of ["STRUT_API_KEY", "STRUT_PEER_KEY"]) saved[name] = process.env[name];
+    process.env["STRUT_API_KEY"] = KEY;
+    process.env["STRUT_PEER_KEY"] = PEER;
+    tempDir = join(tmpdir(), `strut-workflow-key-${randomUUID()}`);
+    await mkdir(tempDir, { recursive: true });
+  });
+  afterEach(async () => {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  /** A push the way the box's `push-send` does one: the secrets it reads,
+   *  who it ran as, and a result per device. */
+  const push = defineStep({
+    type: "test/push",
+    input: z.object({ devices: z.array(z.object({ token: z.string() }).passthrough()), sandbox: z.any() }),
+    output: z.any(),
+    async run(cfg, ctx: StepContext<StrutCapabilities>) {
+      return {
+        actor: ctx.actor ?? null,
+        principal: ctx.principal ?? null,
+        admin: (await isAdmin(ctx)) ?? null,
+        sandbox: cfg.sandbox,
+        apns: (await ctx.services?.secrets?.get("APNS_KEY")) ?? null,
+        owners: (await ctx.services?.secrets?.get("OWNERS_TOKEN")) ?? null,
+        results: cfg.devices.map((d) => ({ token: d.token, status: d.token === "dead" ? "invalid_token" : "sent" })),
+      };
+    },
+  });
+  const PUSH_SEND = [
+    "params:",
+    "  apnsSandbox: false",
+    "steps:",
+    "  - id: send",
+    "    type: test/push",
+    "    config:",
+    '      devices: "{{ input.devices }}"',
+    '      sandbox: "{{ params.apnsSandbox }}"',
+  ].join("\n");
+
+  const boot = async () => {
+    const store = new MemoryRunStore();
+    const strut = await createStrut({
+      workspace: new WorkspaceManager(tempDir),
+      registry: await createRegistry([push]),
+      store,
+      serveUi: false,
+      enableChat: false,
+      scheduler: false,
+      job: false,
+      orchestrator: false, builder: false,
+      systemWorkflows: false,
+      browserWorkflows: false, journeyWorkflows: false, privacyWorkflows: false, mediaWorkflows: false,
+    });
+    await strut.workspace.publishWorkflow("push-send", "v1", PUSH_SEND);
+    await strut.workspace.publishWorkflow("other", "v1", PUSH_SEND);
+    const call = async (method: string, path: string, headers: Record<string, string>, body?: unknown) => {
+      const res = await strut.app.request(path, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+      return { status: res.status, json: (await res.json().catch(() => null)) as any };
+    };
+    return { strut, store, call };
+  };
+  /** The mixer's request (stakwork/sphinx mixer/src/push_workflow.rs): the
+   *  key as both headers, one device, `params.apnsSandbox`. */
+  const mixerBody = (token: string) => ({
+    input: { devices: [{ token, platform: "auto" }], topic: "", title: "Peel", body: "You have new messages", data: { child: "02ab" }, badge: 1, mutableContent: true, dataPlacement: "custom_data", dryRun: false, removeInvalid: false, fcmMode: "data" },
+    params: { apnsSandbox: true },
+  });
+  const mixer = (key: string) => ({ authorization: `Bearer ${key}`, "x-api-token": key, "content-type": "application/json" });
+  /** Poll as the mixer does, until the run is done. */
+  const poll = async (call: Awaited<ReturnType<typeof boot>>["call"], key: string, runId: string) => {
+    for (let i = 0; i < 300; i++) {
+      const res = await call("GET", `/workflows/push-send/runs/${runId}`, mixer(key));
+      if (res.status === 200 && ["success", "error", "cancelled"].includes(res.json.status)) return res.json;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error(`run ${runId} never finished`);
+  };
+
+  it("starts its workflow the way the mixer calls it, reads the run back, and the run gets what a deployment key's launch gets", async () => {
+    const { call, store } = await boot();
+    assert.equal((await call("PUT", "/workflows/push-send/owner", admin, { owner: "evan-1" })).status, 200);
+    assert.equal((await call("PUT", "/secrets/APNS_KEY", admin, { value: "apns-p8" })).status, 200);
+    assert.equal((await call("PUT", "/actors/evan-1/secrets/OWNERS_TOKEN", admin, { value: "owner-only" })).status, 200);
+
+    // The deployment key's launch, with no actor, as the mixer made it before.
+    const before = await call("POST", "/workflows/push-send/run", mixer(KEY), mixerBody("dead"));
+    assert.equal(before.status, 202);
+    const full = await poll(call, KEY, before.json.runId);
+
+    // Minted by the deployment key: shown once.
+    const minted = await call("POST", "/workflows/push-send/keys", admin);
+    assert.equal(minted.status, 201);
+    const { key, id } = minted.json as { key: string; id: string };
+    assert.deepEqual(Object.keys(minted.json).sort(), ["createdAt", "id", "key", "workflow"]);
+
+    // The mixer's call, unchanged; an `x-strut-actor` beside the key names nobody.
+    const launched = await call("POST", "/workflows/push-send/run", { ...mixer(key), "x-strut-actor": "mallory-9" }, mixerBody("dead"));
+    assert.equal(launched.status, 202);
+    assert.equal(typeof launched.json.runId, "string");
+    const run = await poll(call, key, launched.json.runId);
+    assert.equal(run.status, "success");
+    // The same secrets, as nobody; and where the key's launch says nothing
+    // of who is an admin, the workflow key's says: not one.
+    assert.equal(full.output.admin, null);
+    assert.deepEqual(run.output, { ...full.output, admin: false, sandbox: true });
+    assert.deepEqual(run.output, { actor: null, principal: "evan-1", admin: false, sandbox: true, apns: "apns-p8", owners: "owner-only", results: [{ token: "dead", status: "invalid_token" }] });
+    const start = (await store.getRunEvents("push-send", launched.json.runId)).find((e) => e.type === "run.start")!;
+    assert.equal(start.workflowKey, id);
+    assert.equal(start.actor, undefined);
+    assert.equal(start.origin, undefined);
+
+    // It reads the runs it started, and no other: not the deployment key's, not another key's.
+    assert.equal((await call("GET", `/workflows/push-send/runs/${before.json.runId}`, mixer(key))).status, 404);
+    assert.equal((await call("GET", "/workflows/push-send/runs/nope", mixer(key))).status, 404);
+    const second = ((await call("POST", "/workflows/push-send/keys", admin)).json as { key: string }).key;
+    assert.equal((await call("GET", `/workflows/push-send/runs/${launched.json.runId}`, mixer(second))).status, 404);
+    assert.equal((await call("GET", `/workflows/push-send/runs/${launched.json.runId}`, mixer(KEY))).status, 200, "the deployment key reads every run");
+
+    // The workflow as published: `input` and `params` alone.
+    for (const extra of [{ callback: { url: "https://example.com/hook" } }, { runId: "mine" }, { settings: {} }, { paramOverrides: {} }, { job: "j1" }, { mcp: [] }, { wake: true }]) {
+      const refused = await call("POST", "/workflows/push-send/run", mixer(key), { ...mixerBody("t1"), ...extra });
+      assert.equal(refused.status, 403, JSON.stringify(extra));
+      assert.match(refused.json.error, /input and params alone — drop /);
+    }
+    // And only its own workflow, and only those two routes.
+    assert.equal((await call("POST", "/workflows/other/run", mixer(key), mixerBody("t1"))).status, 403);
+    assert.equal((await call("GET", "/workflows/push-send/runs", mixer(key))).status, 403);
+    assert.equal((await call("GET", `/workflows/push-send/runs/${launched.json.runId}/events`, mixer(key))).status, 403);
+    assert.equal((await call("GET", "/workflows/push-send/keys", mixer(key))).status, 403);
+  });
+
+  it("only the deployment key's equal mints, lists and revokes, and a revoked key opens nothing", async () => {
+    const { call } = await boot();
+    const minted = (await call("POST", "/workflows/push-send/keys", admin)).json as { key: string; id: string; createdAt: string };
+    const other = (await call("POST", "/workflows/other/keys", admin)).json as { id: string };
+    assert.equal((await call("POST", "/workflows/missing/keys", admin)).status, 404);
+
+    // Listed by workflow, never with the key.
+    const listed = await call("GET", "/workflows/push-send/keys", admin);
+    assert.deepEqual(listed.json, [{ id: minted.id, workflow: "push-send", createdAt: minted.createdAt }]);
+
+    // A peer reads every route, but not these; it posts none of them.
+    const peer = { authorization: `Bearer ${PEER}`, "content-type": "application/json" };
+    assert.equal((await call("GET", "/workflows/push-send/keys", peer)).status, 403);
+    assert.equal((await call("POST", "/workflows/push-send/keys", peer)).status, 403);
+    assert.equal((await call("DELETE", `/workflows/push-send/keys/${minted.id}`, peer)).status, 403);
+    assert.equal((await call("POST", "/workflows/push-send/keys", mixer(minted.key))).status, 403);
+    assert.equal((await call("POST", "/workflows/push-send/keys", {})).status, 401);
+
+    // Revoked: at once, under its own workflow alone.
+    assert.equal((await call("DELETE", `/workflows/push-send/keys/${other.id}`, admin)).status, 404);
+    assert.equal((await call("DELETE", `/workflows/push-send/keys/${minted.id}`, admin)).status, 204);
+    assert.equal((await call("POST", "/workflows/push-send/run", mixer(minted.key), mixerBody("t1"))).status, 401);
+    assert.equal((await call("DELETE", `/workflows/push-send/keys/${minted.id}`, admin)).status, 404);
+    assert.deepEqual((await call("GET", "/workflows/push-send/keys", admin)).json, []);
+  });
+});
 
 describe("actors and the principal rule", () => {
   let tempDir: string;

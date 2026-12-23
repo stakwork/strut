@@ -25,15 +25,18 @@ import modelsStep from "../steps/lib/llm/models.js";
 import verifyStep from "../steps/lib/job/verify.js";
 import type { JobsCapability } from "../jobs.js";
 import type { Conversations } from "../conversations.js";
-import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
-import { appKey, artifactDownloadLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, inlineKind, openable, placeArtifact, placementOf, servedFile, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
+import { BUSY_NOTICE, DEFAULT_EFFORT, DRAFT_TTL_MS, EFFORTS, NEW_CHAT, NOT_SHARED_NOTICE, composerEnterKeyHint, draftKey, draftOf, draftText, effortLockedTooltip, effortUnlockedTooltip, enterSends, modelCachePolicy, resolveEffortState, selectedModelName, turnEffort, validEffort, cacheCountdown, cacheExpired, staleDrafts, NOT_YOURS_NOTICE, readRefusal, detectSlash, groupByDay, hostPlace, insertSlash, isOwn, mayContinue, modelChoices, modelParams, newConversationId, offersConnect, agentPick, pickLabel, pickedAgent, pickedAgentModel, turnPick, ownerLabel, readsAsAdmin, sendRefusal, sentModel, signInOf, silentReply, timeLine, turnContext, wakeCarded, wakeOwnedByCard, withoutAsk, newestJobCards } from "./jamie/src/lib/chat.js";
+import { appKey, artifactDownloadLink, artifactLink, artifactShareUrl, cardWord, carded, downloadableFile, evidenceOf, galleryPosition, inlineKind, openable, placeArtifact, placementOf, servedFile, servedPathOf, threadCards, turnDeliverables } from "./jamie/src/lib/artifacts.js";
 import { answeredSince, artifactAnswered, askedSecret, askMarkdown, canStopJob, captchaPrompt, cardTurn, conceptLink, formatTokenCount, holdRows, isJobRunning, jobLook, jobRunWorkflow, jobTag, jobUsage, livePicture, liveStrip, liveUsage, nextTurn, parseCaptcha, parseUsage, pastedLines, runPeer, secretAlreadySet, secretPrompt, settledChecklist, sinceWords, sortClaims, tapAt, toggleCell, tokenBreakdown } from "./jamie/src/lib/jobs.js";
+import { CLEAR_P, SHIFT_WORDS, fisherP, headlineOf, shareText, shiftOf, testTotals } from "./jamie/src/lib/test-result.js";
+import { keepPages, keptLine, rulePage } from "./jamie/src/lib/keep.js";
+import { amountOf, isPageCard, testChangesPrompt } from "./jamie/src/lib/test-changes.js";
 import { makeSentPrdRecord, newerSentPrdRecord, parseSentPrdRecord, prdHasNewAsk, prdSentStateKey, PRD_SENT_TTL_MS, readSentPrd, sentPrdCovers, staleSentPrds, writeSentPrd, type MinimalStorage } from "./jamie/src/lib/prd-sent.js";
 import type { Prd } from "../../kit/src/folds/prd.js";
 import type { AgentList, LedgerClaim, ModelCatalog } from "./jamie/src/lib/types.js";
 import { canFix, canMerge, checksLine, fixLabel, fixPrompt, isPermanentPrError, prExternalLabel, prFixState, prHoverItems, prIconColor, prKey, prLive, prOf, prPill, prRefetchInterval, prSummaryState } from "./jamie/src/lib/pr.js";
 import { pullRequestAt } from "../git-hosts.js";
-import { acceptLook, conceptGraphConfig, conceptProposalTarget, isUnifiedDiffText, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
+import { acceptLook, applyDraftToEditable, conceptGraphConfig, conceptProposalTarget, inlineDocsField, isUnifiedDiffText, mergeInlineEdits, otherEdges, PROPOSED_CONCEPT_ID, stepLabel, waitingFor } from "./jamie/src/lib/proposals.js";
 import { attachmentShow, isImageMediaType } from "./jamie/src/lib/attachments.js";
 import { nodeLabel, nodesOnce } from "./jamie/src/lib/about.js";
 import { ancestorsOfRun, collectReplayRuns, conceptsReadBy, conversationDeliverables, conversationLive, conversationRuns, conversationTraceSummary, conversationTraceTree, foldEarlier, groupDeliverables, matchesTraceNode, pickDefaultReplayRun, planConcepts, runErrors } from "./jamie/src/lib/trace.js";
@@ -1036,6 +1039,13 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(cardWord({ kind: "claims" }), "tests");
     assert.deepEqual(place({ id: "w", kind: "claims", title: "stadeum tests", node: "Workspace/stadeum" }), { show: "claims", node: "Workspace/stadeum" }, "a workspace's claims too: no link, drawn in place");
     assert.equal(openable({ id: "w", kind: "claims", title: "stadeum tests", node: "Workspace/stadeum" }), true);
+    // A test of a page change: drawn in place from what was judged, never a link, a download or a share.
+    const testRef = { id: "t", kind: "test", title: "Plan test", test: "t5774f7acc2", concept: "Plan" };
+    assert.deepEqual(place(testRef), { show: "test", test: "t5774f7acc2", concept: "Plan" });
+    assert.equal(openable(testRef), true);
+    assert.equal(downloadableFile(testRef), null);
+    assert.equal(artifactShareUrl(testRef, "https://strut.example/"), null);
+    assert.equal(cardWord(testRef), "test");
     assert.deepEqual(place({ id: "f", kind: "markdown", title: "Report", peer: "acme-web", via: "lab", job: "j7", path: "report.md" }), { show: "link", href: "?artifact=%2Fpeers%2Facme-web%2Fpeers%2Flab%2Fjobs%2Fj7%2Ffiles%2Freport.md&title=Report", external: false, what: "@acme-web" });
     assert.deepEqual(place({ id: "g", kind: "sheet", title: "Matrix", url: "https://docs.google.com/spreadsheets/d/abc_123/edit" }), { show: "sheet", spreadsheet: "abc_123" });
     assert.deepEqual(place({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }), { show: "link", href: "https://github.com/a/b/pull/1", external: true, what: "github.com" });
@@ -1132,6 +1142,48 @@ describe("strut/jamie — the pure parts", () => {
     assert.equal(artifactShareUrl({ id: "c", kind: "markdown", title: "Inline", content: "# Hi" }, ui), null);
     assert.equal(artifactShareUrl({ id: "pr", kind: "pull_request", title: "PR", url: "https://github.com/a/b/pull/1" }, ui), null);
     assert.equal(artifactShareUrl({ id: "k", kind: "claims", title: "Claims", app: { name: "x" } }, ui), null);
+  });
+
+  it("galleryPosition tracks prev/next boundaries and artifactLink carries multi-image galleries for the side panel", () => {
+    assert.equal(servedPathOf("/jobs/j1/files/shots/001.png?t=tok"), "/jobs/j1/files/shots/001.png");
+    assert.equal(servedPathOf("https://example.com/a.png"), null);
+    assert.equal(servedPathOf(undefined), null);
+
+    const entries = [
+      { key: "j1:s1", path: "/jobs/j1/files/shots/001.png", title: "First shot" },
+      { key: "j1:s2", path: "/jobs/j1/files/shots/002.png", title: "Second shot" },
+      { key: "j1:s3", path: "/jobs/j1/files/shots/003.png", title: "Third shot" },
+    ];
+    assert.equal(galleryPosition([entries[0]!], "j1:s1"), null, "single screenshot needs no gallery nav");
+    assert.equal(galleryPosition(entries, "j1:missing"), null);
+
+    const first = galleryPosition(entries, "j1:s1")!;
+    assert.equal(first.index, 0);
+    assert.equal(first.count, 3);
+    assert.equal(first.prevKey, undefined);
+    assert.equal(first.nextKey, "j1:s2");
+    assert.equal(first.links.length, 3);
+
+    const mid = galleryPosition(entries, "j1:s2")!;
+    assert.equal(mid.index, 1);
+    assert.equal(mid.prevKey, "j1:s1");
+    assert.equal(mid.nextKey, "j1:s3");
+
+    const last = galleryPosition(entries, "j1:s3")!;
+    assert.equal(last.index, 2);
+    assert.equal(last.prevKey, "j1:s2");
+    assert.equal(last.nextKey, undefined);
+
+    const link = artifactLink("/jobs/j1/files/shots/001.png", "First shot", first.links);
+    const params = new URLSearchParams(link.slice(1));
+    assert.equal(params.get("artifact"), "/jobs/j1/files/shots/001.png");
+    assert.equal(params.get("title"), "First shot");
+    assert.deepEqual(JSON.parse(params.get("gallery")!), [
+      { p: "/jobs/j1/files/shots/001.png", t: "First shot" },
+      { p: "/jobs/j1/files/shots/002.png", t: "Second shot" },
+      { p: "/jobs/j1/files/shots/003.png", t: "Third shot" },
+    ]);
+    assert.equal(new URLSearchParams(artifactLink("/jobs/j1/files/shots/001.png", "Only", [first.links[0]!]).slice(1)).get("gallery"), null, "single-item gallery omitted");
   });
 
   it("an app named only by its document's link is still an app; an entry that opens nothing is no card", () => {
@@ -1784,6 +1836,41 @@ describe("strut/jamie — the pure parts", () => {
     ]);
   });
 
+  it("inlineDocsField, mergeInlineEdits, and applyDraftToEditable: inline docs editing for Add Concept proposals", () => {
+    const editable = [
+      { key: "name", label: "Name", value: "Company and Product Research", required: true },
+      { key: "description", label: "Description", value: "Open when asked to research a company." },
+      { key: "docs", label: "Text", value: "Initial concept docs.", kind: "multiline" as const },
+    ];
+    const addTarget = { kind: "add" as const, parentRefId: "root", name: "Company and Product Research", edgeType: "PARENT_OF" };
+    const editTarget = { kind: "edit" as const, refId: "existing" };
+
+    // Only Add Concept proposals expose the inline docs field.
+    assert.equal(inlineDocsField(addTarget, editable)?.key, "docs");
+    assert.equal(inlineDocsField(editTarget, editable), undefined);
+    assert.equal(inlineDocsField(null, editable), undefined);
+    assert.equal(inlineDocsField(addTarget, undefined), undefined);
+
+    // Unmodified draft returns undefined so Accept does not mark the proposal as Edited.
+    assert.equal(mergeInlineEdits(editable, "docs", null), undefined);
+    assert.equal(mergeInlineEdits(editable, "docs", "Initial concept docs."), undefined);
+
+    // Modified draft returns all editable fields with the updated docs value.
+    assert.deepEqual(mergeInlineEdits(editable, "docs", "Updated concept docs."), {
+      name: "Company and Product Research",
+      description: "Open when asked to research a company.",
+      docs: "Updated concept docs.",
+    });
+
+    // Opening Edit carries the inline docs draft into the full edit form.
+    assert.equal(applyDraftToEditable(editable, "docs", null), editable);
+    assert.deepEqual(applyDraftToEditable(editable, "docs", "Draft in progress"), [
+      editable[0],
+      editable[1],
+      { ...editable[2], value: "Draft in progress" },
+    ]);
+  });
+
   it("parseUnifiedDiff: parses hunk headers, section anchors, line numbers, gaps, and counts", async () => {
     const { parseUnifiedDiff } = await import("./jamie/src/lib/proposals.js");
     const parsed = parseUnifiedDiff(
@@ -2257,6 +2344,22 @@ describe("strut/jamie — the pure parts", () => {
     assert.deepEqual(prFixState(conflictsPr, { sent: true }), { disabled: true, label: "Asked the job to fix it", title: "The job has been asked to fix it" });
     assert.deepEqual(prFixState(conflictsPr, { sent: true, jobRunning: true }), { disabled: true, label: "Fixing…", title: "The job is already working on this" });
   });
+
+  it("composer Enter key sends on desktop, inserts a newline on touch screens and Shift+Enter", () => {
+    // Desktop: Enter sends; Shift+Enter, IME composition, and other keys do not
+    assert.equal(enterSends({ key: "Enter", shiftKey: false, isComposing: false }, false), true);
+    assert.equal(enterSends({ key: "Enter", shiftKey: true, isComposing: false }, false), false);
+    assert.equal(enterSends({ key: "Enter", shiftKey: false, isComposing: true }, false), false);
+    assert.equal(enterSends({ key: "a", shiftKey: false, isComposing: false }, false), false);
+
+    // Touch / mobile: Return never sends (inserts newline; user taps Send)
+    assert.equal(enterSends({ key: "Enter", shiftKey: false, isComposing: false }, true), false);
+    assert.equal(enterSends({ key: "Enter", shiftKey: true, isComposing: false }, true), false);
+
+    // Keyboard hint matches the Return key's behavior
+    assert.equal(composerEnterKeyHint(true), "enter");
+    assert.equal(composerEnterKeyHint(false), "send");
+  });
 });
 
 describe("strut/jamie — seeded at boot beside strut/views", () => {
@@ -2283,7 +2386,7 @@ describe("strut/jamie — seeded at boot beside strut/views", () => {
     assert.deepEqual([app.version, app.publisher, app.versions[app.version]?.source, app.stale], ["v1", "strut", "seed", false]);
     assert.equal(app.hash, await treeHash(JAMIE_DIR));
     assert.equal(app.manifest.title, "Jamie");
-    assert.deepEqual(app.manifest.grants.workflows, ["orchestrator", "job", "builder"]);
+    assert.deepEqual(app.manifest.grants.workflows, ["orchestrator", "job", "builder", "prd-choice-points"]);
     const info = JSON.parse(await readFile(join(app.dir, "dist", "build.json"), "utf8"));
     const views = (await first.apps.get(VIEWS_APP))!;
     assert.deepEqual(info.imports, [{ name: VIEWS_APP, version: views.version, hash: views.hash }], "strut/views compiled in");
@@ -2513,11 +2616,17 @@ describe("strut/jamie — its steps, as its viewer", () => {
         body: JSON.stringify({ value }),
       });
     const drop = (name: string) => strut.app.request(`/secrets/${name}`, { method: "DELETE", headers: { authorization: `Bearer ${KEY}` } });
-    assert.equal((await put("STRUT_MODELS", JSON.stringify(["numes/z-ai/glm-5.3-flash", "anthropic/claude-opus-5-5"]))).status, 200);
+    assert.equal((await put("STRUT_MODELS", JSON.stringify(["numes/z-ai/glm-5.3-flash", "google/gemini-helium", "google/gemini-4-neon", "anthropic/claude-opus-5-5"]))).status, 200);
     assert.equal((await put("STRUT_DEFAULT_MODEL", "anthropic/claude-opus-5-5")).status, 200);
     try {
       const listed = await alice.ok("llm/models");
-      assert.deepEqual(modelChoices(listed).flatMap((g) => g.items.map((c) => c.value)), ["", "anthropic/claude-opus-5-5", "numes/z-ai/glm-5.3-flash"]);
+      assert.deepEqual(modelChoices(listed).flatMap((g) => g.items.map((c) => c.value)), [
+        "",
+        "anthropic/claude-opus-5-5",
+        "google/gemini-4-neon",
+        "google/gemini-helium",
+        "numes/z-ai/glm-5.3-flash",
+      ]);
       assert.equal(listed.default, "anthropic/claude-opus-5-5");
       assert.equal(sentModel("anthropic/claude-sonnet-5-5", listed), "", "a pick the host took off the list is Default");
     } finally {
@@ -2753,5 +2862,89 @@ describe("strut/jamie — its steps, as its viewer", () => {
 
     const pending = await alice.ok("proposal/list", { status: "pending", limit: 10 });
     assert.ok(Array.isArray(pending.proposals));
+  });
+});
+
+describe("a test's card: how often each check held, and whether that is more than chance", () => {
+  const side = (held: number, of: number) => ({ held, of, costUsd: 0 });
+  it("is a two-sided Fisher exact test, honest at a handful of runs", () => {
+    // The end-to-end run's new check: 0 of 12 without the change, 7 of 12 with it.
+    assert.ok(Math.abs(fisherP(0, 12, 7, 12) - 0.00458) < 0.0001, String(fisherP(0, 12, 7, 12)));
+    assert.equal(fisherP(5, 10, 5, 10), 1, "the same on both sides");
+    assert.equal(fisherP(3, 4, 0, 0), 1, "a side with no runs says nothing");
+    assert.equal(fisherP(2, 9, 7, 9), fisherP(7, 9, 2, 9), "either way round");
+  });
+
+  it("calls a check better or worse only past chance, and says so otherwise", () => {
+    assert.equal(shiftOf({ before: side(0, 12), after: side(7, 12) }), "better");
+    assert.equal(shiftOf({ before: side(7, 12), after: side(0, 12) }), "worse");
+    assert.equal(shiftOf({ before: side(24, 25), after: side(23, 24) }), "unclear", "one run apart is noise");
+    assert.equal(shiftOf({ before: side(1, 3), after: side(3, 3) }), "unclear", "too few runs to call");
+    assert.equal(shiftOf({ before: side(4, 4), after: side(0, 0) }), "unjudged");
+    assert.equal(SHIFT_WORDS.unclear, "No clear difference");
+    assert.equal(CLEAR_P, 0.05);
+  });
+
+  it("heads the card with what moved, in words, and how often the rules held on each side", () => {
+    // The end-to-end run's three checks.
+    const run = [
+      { before: side(24, 25), after: side(23, 24) },
+      { before: side(22, 22), after: side(26, 26) },
+      { before: side(0, 12), after: side(7, 12) },
+    ];
+    const h = headlineOf(run);
+    assert.deepEqual([h.words, h.tone, shareText(h.before), shareText(h.after)], ["Better on 1 of 3 rules, none worse", "better", "78%", "90%"]);
+    assert.deepEqual(h.before, { held: 46, of: 59 });
+    assert.equal(headlineOf([{ before: side(7, 12), after: side(0, 12) }]).words, "Worse on 1 rule");
+    assert.equal(headlineOf([{ before: side(0, 12), after: side(7, 12) }]).words, "Better on 1 of 1 rule");
+    assert.equal(headlineOf([run[2]!, { before: side(7, 12), after: side(0, 12) }]).tone, "worse", "a loss outweighs a gain in the headline's colour");
+    assert.equal(headlineOf([run[0]!]).words, "No clear difference");
+    assert.equal(headlineOf([{ before: side(0, 0), after: side(0, 0) }]).words, "Not judged yet");
+    assert.equal(shareText({ held: 0, of: 0 }), "–");
+  });
+
+  it("counts a run judged by two checks once, with its cost", () => {
+    const run = (id: string, costUsd: number) => ({ run: id, held: true, costUsd });
+    const checks = [
+      { claim: "c1", text: "a", before: { ...side(1, 1), runs: [run("r1", 0.1)] }, after: { ...side(1, 1), runs: [run("r2", 0.2)] } },
+      { claim: "c2", text: "b", before: { ...side(1, 1), runs: [run("r1", 0.1)] }, after: { ...side(2, 2), runs: [run("r2", 0.2), run("r3", 0.3)] } },
+    ];
+    assert.deepEqual(testTotals({ checks }), { runs: 3, costUsd: 0.6 });
+    assert.deepEqual(testTotals({}), { runs: 0, costUsd: 0 });
+  });
+});
+
+describe("keep as a test: the pages a job used, and the line once kept", () => {
+  const concept = (name: string, peer?: string) => ({ ref_id: `r-${name}`, name, uses: [], at: "", ...(peer ? { peer } : {}) });
+  it("lists the pages a job's runs used, oldest run first, once each, never another server's", () => {
+    const runs = [
+      { workflow: "job", runId: "2", status: "success", at: "2026-12-18T10:05:00Z", concepts: [concept("Plan"), concept("Requirements First")] },
+      { workflow: "job", runId: "1", status: "success", at: "2026-12-18T10:00:00Z", concepts: [concept("Job"), concept("Plan"), concept("Theirs", "acme")] },
+    ];
+    assert.deepEqual(keepPages({ runs } as never), ["Job", "Plan", "Requirements First"]);
+    assert.deepEqual(keepPages(undefined), []);
+    assert.equal(rulePage(["Job", "Plan"]), "Plan", "the page read last: the root comes first");
+    assert.equal(rulePage([]), undefined);
+  });
+
+  it("says where it is a test now, or that nothing can judge it yet", () => {
+    assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 3 }, { concept: "Job", checks: 0 }, { concept: "Tone", checks: 1 }] }), "Kept as a test · Plan (3 rules), Tone (1 rule)");
+    assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 0 }] }), "Kept as a test, but the pages it used have no rules to judge it by yet");
+    assert.equal(keptLine({ pages: [{ concept: "Plan", checks: 4 }], rule: "c9" }), "Kept as a test · Plan (4 rules) · with your rule");
+  });
+});
+
+describe("test these changes: a chat's page cards, and what Jamie is asked", () => {
+  it("counts the page cards still in play: waiting or applied, never replaced, rejected or another kind", () => {
+    assert.equal(isPageCard({ step: "knowledge/edit-page", status: "pending" }), true);
+    assert.equal(isPageCard({ step: "knowledge/add-page", status: "applied" }), true);
+    assert.equal(isPageCard({ step: "knowledge/edit-page", status: "rejected" }), false);
+    assert.equal(isPageCard({ step: "knowledge/edit-page", status: "pending", replacedBy: "p2" }), false);
+    assert.equal(isPageCard({ step: "package/install", status: "pending" }), false);
+  });
+
+  it("names the chat and the amount the person gave", () => {
+    assert.equal(testChangesPrompt("ann/chat-1", 5), "Test the page changes from the chat ann/chat-1 on past work: the pages without them against the pages with them. Spend up to $5.");
+    assert.deepEqual(["5", "$7.5", " 12 ", "0", "-3", "abc", ""].map(amountOf), [5, 7.5, 12, null, null, null, null]);
   });
 });

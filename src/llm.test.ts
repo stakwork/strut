@@ -228,6 +228,46 @@ describe("llm: model resolution through the secrets boundary", () => {
     assert.deepEqual(acme, { provider: "acme", modelId: "llama-4", name: "acme/llama-4", default: false, available: true, cache: { mode: "none", effortInvalidates: false } });
   });
 
+  it("listModelOptions groups extra STRUT_MODELS entries with their provider", async () => {
+    const secrets = await withStore({
+      STRUT_MODELS: JSON.stringify([
+        "numes/z-ai/glm-5.3-flash",
+        "google/gemini-helium",
+        "openrouter/meta-llama/llama-4-scout",
+        "acme/llama-4",
+        "beta/model-1",
+        "acme/llama-5",
+        "anthropic/claude-opus-5-5",
+      ]),
+    });
+    const cat = await listModelOptions({ secrets });
+    // Every provider occupies one contiguous slice.
+    const seen = new Set<string>();
+    let prev: string | undefined;
+    for (const m of cat.models) {
+      if (m.provider !== prev) {
+        assert.ok(!seen.has(m.provider), `provider ${m.provider} appeared in multiple groups`);
+        seen.add(m.provider);
+        prev = m.provider;
+      }
+    }
+    const providers = [...seen];
+    assert.deepEqual(providers.slice(-2), ["acme", "beta"]);
+    assert.ok(providers.indexOf("google") < providers.indexOf("numes"));
+    assert.deepEqual(
+      cat.models.filter((m) => m.available).map((m) => m.name),
+      [
+        "anthropic/claude-opus-5-5",
+        "google/gemini-helium",
+        "openrouter/meta-llama/llama-4-scout",
+        "numes/z-ai/glm-5.3-flash",
+        "acme/llama-4",
+        "acme/llama-5",
+        "beta/model-1",
+      ],
+    );
+  });
+
   it("listModelOptions exposes provider- and model-aware prompt cache policies", async () => {
     const secrets = await withStore({
       STRUT_MODELS: JSON.stringify([

@@ -57,6 +57,7 @@ export default defineConfig({
       "/secrets": "http://localhost:3000",
       "/sessions": "http://localhost:3000",
       "/jobs": "http://localhost:3000",
+      "/inbox": "http://localhost:3000",
       "/apps": "http://localhost:3000",
       // The app host's MCP client (src/app-host.ts): a page's tools/call,
       // relayed to strut's MCP door as it is. JSON-RPC over POST, answered

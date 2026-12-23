@@ -15,6 +15,7 @@ import { ArrowUpRight, Bot, ChevronRight, ExternalLink, Loader2, Monitor, Square
 import { useHost, useJobUpdates, useRun, useRunFile, useRunFileUrl, useStrutClient } from "@strut/kit";
 import { friendlyError } from "@strut/kit/folds";
 import { PlanChart, WalkthroughStep } from "strut/views";
+import { KeepAsTest } from "./KeepAsTest";
 import type { PlanChartItem } from "@strut/kit";
 import { Markdown } from "./Markdown";
 import { cn } from "@/lib/utils";
@@ -286,9 +287,10 @@ function JobRunCard({ job, runId: cardRunId, workflow: cardWorkflow, conversatio
           <Deliverables
             items={artifacts.map((artifact) => ({ artifact, job }))}
             runs={runs}
-            card={({ artifact }, opened) => <ArtifactCard key={artifact.id} artifact={artifact} runs={runs} job={job} defaultOpen={!!opened} {...(conversation ? { conversation } : {})} />}
+            card={({ artifact }, opened, gallery) => <ArtifactCard artifact={artifact} runs={runs} job={job} defaultOpen={!!opened} {...(gallery ? { gallery } : {})} {...(conversation ? { conversation } : {})} />}
           />
           {view.data?.claims && view.data.claims.length > 0 && <ClaimsPanel job={job} claims={view.data.claims} run={claimsRun(view.data.runs, runId, workflow)} />}
+          <KeepAsTest job={job} view={view.data} running={running} />
         </div>
       )}
       {tokens && (

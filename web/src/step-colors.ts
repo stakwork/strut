@@ -24,6 +24,7 @@ export const PALETTE = {
   /** A person answers: the run waits for them (plans/human-steps.md §3). */
   human:    { fill: "rgba(113, 63, 18, 0.4)", stroke: "#fde047" },
   exec:     { fill: "rgba(63, 63, 70, 0.5)",  stroke: "#a1a1aa" },
+  deliver:  { fill: "rgba(17, 94, 89, 0.45)", stroke: "#2dd4bf" },
   slack:    { fill: "rgba(74, 21, 75, 0.4)",  stroke: "#e879f9" },
   x:        { fill: "rgba(12, 74, 110, 0.4)", stroke: "#38bdf8" },
   google:   { fill: "rgba(20, 83, 45, 0.4)",  stroke: "#4ade80" },

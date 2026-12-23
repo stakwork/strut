@@ -36,8 +36,7 @@
  * its source (`SourceContext.version`).
  *
  * None of the three is a Strut type: their schemas live in the database
- * (jarvis migrations 119/120/124/125, or the bundled ontology fixture) and
- * writes go through the ordinary `NodeWriter` / `EdgeWriter`, which resolve
+ * (seeded from `seed-types.ts` on both engines) and writes go through the ordinary `NodeWriter` / `EdgeWriter`, which resolve
  * them with `SchemaResolver`. This module owns what is strut's: the ids,
  * the shapes a check reads and returns, the status rule, and the reads.
  *
@@ -194,9 +193,11 @@ export function canonicalParams(params?: Record<string, unknown>): string | unde
  *  the hash matches `testCaseId(workflow, input)` identically.
  *  The same case is ONE node however many claims it tests, and writing it
  *  again writes nothing. Lowercase hex, as a node key needs. */
-export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>): string {
+export function testCaseId(workflow: string, input: unknown, params?: Record<string, unknown>, cut?: string): string {
   const p = canonicalParams(params);
-  const payload = p !== undefined ? `${workflow}\n${canonical(input)}\n${p}` : `${workflow}\n${canonical(input)}`;
+  // A past job's case (`cut`) is its own: the same message asked at another
+  // time is another case.
+  const payload = `${workflow}\n${canonical(input)}${p !== undefined ? `\n${p}` : ""}${cut ? `\ncut ${cut}` : ""}`;
   return createHash("sha256").update(payload, "utf8").digest("hex").slice(0, 24);
 }
 
@@ -494,6 +495,10 @@ export interface TestCaseRow {
   workflow: string;
   input: Record<string, unknown>;
   params?: Record<string, unknown>;
+  /** A past job's case: when that job was asked (`Case.cut`). */
+  cut?: string;
+  /** The pages the case read (`Case.pages`): its past job's and its runs'. */
+  pages?: string[];
   created_at: number;
 }
 
@@ -787,7 +792,7 @@ const CHECK_FIELDS = [
   "ref_id", "id", "name", "description", "step_type", "step_config", "run_when", "policy", "freshness_days",
   "sample_rate", "publisher", "created_at", "retired_at", "namespace",
 ] as const;
-const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "created_at"] as const;
+const TESTCASE_FIELDS = ["ref_id", "id", "name", "case_workflow", "case_input", "case_params", "case_cut", "case_pages", "created_at"] as const;
 const EVIDENCE_FIELDS = [
   "ref_id", "id", "name", "description", "content", "evidence_mode", "evidence_status", "observed_at", "created_at",
 ] as const;
@@ -1578,6 +1583,16 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
     }
   }
   const name = typeof t["name"] === "string" && t["name"].trim() ? (t["name"] as string) : undefined;
+  const cut = typeof t["case_cut"] === "string" && t["case_cut"] ? t["case_cut"] : undefined;
+  let pages: string[] | undefined;
+  if (typeof t["case_pages"] === "string" && t["case_pages"]) {
+    try {
+      const parsed: unknown = JSON.parse(t["case_pages"]);
+      if (Array.isArray(parsed)) pages = parsed.filter((p): p is string => typeof p === "string" && !!p);
+    } catch {
+      // A list that does not read is no list: the case always runs.
+    }
+  }
   return {
     ref_id: String(t["ref_id"]),
     id: String(t["id"]),
@@ -1585,6 +1600,8 @@ function parseTestCaseFields(t: Record<string, unknown>): Omit<TestCaseRow, "edg
     workflow: t["case_workflow"],
     input: input as Record<string, unknown>,
     ...(params ? { params } : {}),
+    ...(cut ? { cut } : {}),
+    ...(pages ? { pages } : {}),
     created_at: typeof t["created_at"] === "number" ? (t["created_at"] as number) : 0,
   };
 }

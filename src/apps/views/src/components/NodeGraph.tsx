@@ -25,13 +25,16 @@ import { edgeColor, nodeColor } from "../lib/colors";
 import { errorText } from "../lib/format";
 import { readableLabel } from "../lib/readable";
 import { getNeighbors, getNodes } from "../lib/graph";
+import { SeededConceptIcon } from "./SeededConceptIcon";
 import {
   clearNodeEdgeTypes,
   edgeTypesForNode,
+  hiddenEdgeCountsForNode,
   isLinkHiddenByNode,
   reachableFrom,
   toggleNodeEdgeType,
   type GraphLink,
+  type HiddenEdgeCount,
 } from "../lib/node-graph-filter";
 import {
   computeCardToggleState,
@@ -42,6 +45,7 @@ import {
   edgeArrowBadgeOnCubicBezier,
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
+  HIDDEN_EDGE_ROW_HEIGHT,
   LANE_HEADER_HEIGHT,
   layoutHoverPreview,
   layoutSwimlanes,
@@ -138,6 +142,8 @@ export interface NodeGraphProps {
   selected?: string | null;
   /** Node types not drawn (the centre always is); toggling one refits, it reads nothing again. */
   hiddenTypes?: ReadonlySet<string>;
+  /** Edge types whose connected nodes are hidden by default; each connected node shows a toggleable count indicator when present. */
+  defaultHiddenEdgeTypes?: readonly string[];
   /** Maximum nodes loaded automatically across layers (default 50). */
   maxNodes?: number;
   /** The canvas's height in px. */
@@ -157,6 +163,8 @@ interface CardNodeData extends Record<string, unknown> {
   refId: string;
   name: string;
   nodeType: string;
+  seeded?: boolean;
+  seededRepo?: string;
   width: number;
   height: number;
   isCenter: boolean;
@@ -173,7 +181,10 @@ interface CardNodeData extends Record<string, unknown> {
   more: number;
   showToggle: boolean;
   filterSummary: { shown: number; total: number } | null;
+  hiddenEdgeCounts?: HiddenEdgeCount[];
+  loadingHiddenEdgeType?: string | null;
   onToggleExpand: (refId: string, canFold: boolean) => void;
+  onToggleHiddenEdge?: (refId: string, edgeType: string) => void;
   onOpenFilter: (refId: string, clientX: number, clientY: number) => void;
   onSelectNode?: (node: { ref_id: string; node_type: string; name: string }) => void;
   onHoverStart?: (refId: string) => void;
@@ -250,7 +261,7 @@ const NodeCardContent = memo(function NodeCardContent({ data, inLane }: { data: 
           : undefined
       }
       className={cn(
-        "relative flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-1.5 shadow-xs transition-[opacity,box-shadow] duration-150 hover:shadow-sm",
+        "relative flex shrink-0 flex-col justify-center rounded-lg px-3 py-1.5 shadow-xs transition-[opacity,box-shadow] duration-150 hover:shadow-sm",
         inLane && !data.isProposed && !data.isPreview && "cursor-pointer",
         data.isPreview && "pointer-events-none",
       )}
@@ -277,27 +288,104 @@ const NodeCardContent = memo(function NodeCardContent({ data, inLane }: { data: 
           {data.filterSummary.shown}/{data.filterSummary.total}
         </button>
       )}
-      <div className="flex min-w-0 flex-1 flex-col justify-center">
-        <span className={cn("truncate text-xs", data.isCenter || data.isProposed ? "font-semibold" : "font-medium")} title={label}>
-          {label}
-        </span>
-        <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
-          <span className="size-1.5 shrink-0 rounded-full" style={{ background: color }} />
-          <span className="truncate">{data.nodeType}</span>
-        </span>
+      <div className="flex w-full min-w-0 items-center justify-between gap-2">
+        <div className="flex min-w-0 flex-1 flex-col justify-center">
+          <span className={cn("truncate text-xs", data.isCenter || data.isProposed ? "font-semibold" : "font-medium")} title={label}>
+            {label}
+          </span>
+          <span className="mt-0.5 flex items-center gap-1.5 text-[10px] text-muted-foreground">
+            <span className="size-1.5 shrink-0 rounded-full" style={{ background: color }} />
+            <span className="truncate">{data.nodeType}</span>
+            {data.nodeType === "Concept" && <SeededConceptIcon seeded={data.seeded} repository={data.seededRepo} size={10} />}
+          </span>
+        </div>
+        {data.badge && (
+          <span
+            className={cn(
+              "shrink-0 rounded-full px-1.5 text-[10px] font-medium leading-4",
+              data.isProposed
+                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                : "bg-primary/15 text-primary",
+            )}
+            data-testid="node-card-badge"
+          >
+            {data.badge}
+          </span>
+        )}
+        {data.showToggle && (
+          <button
+            type="button"
+            className="nodrag flex h-5 shrink-0 items-center justify-center gap-0.5 rounded-full border bg-background/80 px-1.5 text-[10px] tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            aria-label={data.canFold ? `Fold ${label}` : `Open ${label}'s ${data.more} more`}
+            title={data.canFold ? "Fold" : `Open ${data.more} more`}
+            data-testid="node-toggle"
+            disabled={data.isLoading}
+            onClick={(e) => {
+              e.stopPropagation();
+              data.onToggleExpand(data.refId, data.canFold);
+            }}
+          >
+            {data.canFold ? (
+              <ChevronsDownUp className="size-3" />
+            ) : (
+              <>
+                <ChevronsUpDown className="size-3" />
+                {data.more}
+              </>
+            )}
+          </button>
+        )}
       </div>
-      {data.badge && (
-        <span
-          className={cn(
-            "shrink-0 rounded-full px-1.5 text-[10px] font-medium leading-4",
-            data.isProposed
-              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-              : "bg-primary/15 text-primary",
-          )}
-          data-testid="node-card-badge"
+      {data.hiddenEdgeCounts && data.hiddenEdgeCounts.length > 0 && (
+        <div
+          className="mt-1 flex w-full flex-wrap items-center gap-1"
+          data-testid="node-hidden-edge-counts"
         >
-          {data.badge}
-        </span>
+          {data.hiddenEdgeCounts.map((item) => {
+            const eColor = edgeColor(item.type);
+            const busy = data.loadingHiddenEdgeType === item.type;
+            return (
+              <button
+                key={item.type}
+                type="button"
+                aria-pressed={item.revealed}
+                aria-label={`${item.revealed ? "Hide" : "Show"} ${item.count} ${item.label} ${item.count === 1 ? "node" : "nodes"} on ${label}`}
+                title={item.revealed ? `Hide ${item.label} (${item.count})` : `Show ${item.label} (${item.count})`}
+                data-testid={`hidden-edge-toggle-${item.type}`}
+                disabled={busy}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  data.onToggleHiddenEdge?.(data.refId, item.type);
+                }}
+                style={
+                  item.revealed
+                    ? {
+                        borderColor: `color-mix(in oklab, ${eColor} 55%, var(--border))`,
+                        background: `color-mix(in oklab, ${eColor} 14%, var(--card))`,
+                      }
+                    : undefined
+                }
+                className={cn(
+                  "nodrag nopan inline-flex h-[18px] items-center gap-1 rounded-full border px-1.5 text-[10px] leading-none transition-colors",
+                  item.revealed
+                    ? "font-medium text-foreground"
+                    : "border-border/80 bg-background/80 text-muted-foreground hover:bg-muted hover:text-foreground",
+                )}
+              >
+                {busy ? (
+                  <Loader2 className="size-2.5 shrink-0 animate-spin" />
+                ) : (
+                  <span
+                    className="size-1.5 shrink-0 rounded-full"
+                    style={{ background: eColor, opacity: item.revealed ? 1 : 0.7 }}
+                  />
+                )}
+                <span className="truncate">{item.label}</span>
+                <span className="tabular-nums font-medium">{item.count.toLocaleString()}</span>
+              </button>
+            );
+          })}
+        </div>
       )}
       {data.isPreviewLoading && (
         <span
@@ -307,29 +395,6 @@ const NodeCardContent = memo(function NodeCardContent({ data, inLane }: { data: 
         >
           <Loader2 className="size-2.5 animate-spin" />
         </span>
-      )}
-      {data.showToggle && (
-        <button
-          type="button"
-          className="nodrag flex h-5 shrink-0 items-center justify-center gap-0.5 rounded-full border bg-background/80 px-1.5 text-[10px] tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-          aria-label={data.canFold ? `Fold ${label}` : `Open ${label}'s ${data.more} more`}
-          title={data.canFold ? "Fold" : `Open ${data.more} more`}
-          data-testid="node-toggle"
-          disabled={data.isLoading}
-          onClick={(e) => {
-            e.stopPropagation();
-            data.onToggleExpand(data.refId, data.canFold);
-          }}
-        >
-          {data.canFold ? (
-            <ChevronsDownUp className="size-3" />
-          ) : (
-            <>
-              <ChevronsUpDown className="size-3" />
-              {data.more}
-            </>
-          )}
-        </button>
       )}
     </div>
   );
@@ -420,11 +485,17 @@ const NODE_TYPES: NodeTypes = {
   card: CardNode,
 };
 
-const degreeOf = (edges: Record<string, number> | undefined, only?: string[]) =>
-  Object.entries(edges ?? {}).reduce(
-    (n, [t, c]) => (!only?.length || only.includes(t.replace(/^<-/, "")) ? n + c : n),
-    0,
-  );
+const degreeOf = (
+  edges: Record<string, number> | undefined,
+  only?: string[],
+  exclude?: ReadonlySet<string>,
+) =>
+  Object.entries(edges ?? {}).reduce((n, [t, c]) => {
+    const edgeType = t.replace(/^<-/, "");
+    if (only?.length && !only.includes(edgeType)) return n;
+    if (exclude?.has(edgeType)) return n;
+    return n + c;
+  }, 0);
 
 /** `id` and every node its openings placed, down the `from` chain. */
 function placedUnder(placed: Map<string, Placed>, id: string): Set<string> {
@@ -493,6 +564,7 @@ export function NodeGraph({
   compact = false,
   defaultMultiLayer = true,
   hiddenTypes,
+  defaultHiddenEdgeTypes,
   maxNodes = DEFAULT_MAX_NODES,
   onSelect,
   onDeselect,
@@ -506,6 +578,8 @@ export function NodeGraph({
   const [links, setLinks] = useState<Map<string, Link>>(new Map());
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [hiddenEdgeTypes, setHiddenEdgeTypes] = useState<Map<string, Set<string>>>(new Map());
+  const [revealedDefaultHidden, setRevealedDefaultHidden] = useState<Map<string, Set<string>>>(new Map());
+  const [loadingHiddenEdge, setLoadingHiddenEdge] = useState<string | null>(null);
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(new Set());
   const [manualPositions, setManualPositions] = useState<Map<string, { x: number; y: number }>>(new Map());
   const [multiLayer, setMultiLayer] = useState(defaultMultiLayer);
@@ -517,6 +591,12 @@ export function NodeGraph({
   const [previewLoading, setPreviewLoading] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const edgeKey = useMemo(() => (edgeTypes ?? []).join(","), [edgeTypes]);
+  const defaultHiddenKey = useMemo(() => (defaultHiddenEdgeTypes ?? []).join(","), [defaultHiddenEdgeTypes]);
+  const defaultHiddenSet = useMemo(
+    () => new Set(defaultHiddenEdgeTypes ?? []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [defaultHiddenKey],
+  );
   const proposedId = proposed ? (proposed.id ?? "__proposed__") : undefined;
   const proposedKey = proposed ? `${proposedId}|${proposed.name}|${proposed.nodeType ?? "Concept"}|${proposed.edgeType ?? "PARENT_OF"}|${proposed.badge ?? "New"}` : "";
   const flow = useRef<ReactFlowInstance | null>(null);
@@ -528,11 +608,15 @@ export function NodeGraph({
   linksRef.current = links;
   const expandedRef = useRef(expanded);
   expandedRef.current = expanded;
+  const revealedDefaultHiddenRef = useRef(revealedDefaultHidden);
+  revealedDefaultHiddenRef.current = revealedDefaultHidden;
+  const fetchedDefaultHiddenRef = useRef<Set<string>>(new Set());
   const hoverPreviewRef = useRef(hoverPreview);
   hoverPreviewRef.current = hoverPreview;
   const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const hoverControllerRef = useRef<HoverController | null>(null);
   const neighborCacheRef = useRef<Map<string, NeighborRecord[]>>(new Map());
+  const seededByRef = useRef<Map<string, { seeded: true; seededRepo?: string }>>(new Map());
   const inFlightRef = useRef<Map<string, Promise<NeighborRecord[]>>>(new Map());
   /** Opening places nodes: fit them in once React Flow has measured them (`onNodesChange`). */
   const fitPending = useRef(false);
@@ -574,7 +658,14 @@ export function NodeGraph({
       const promise = fetchAllEdgeTypeNeighbors({
         edges,
         onlyEdgeTypes: edgeTypes,
-        fetch: (filter) => getNeighbors(client, id, filter),
+        excludeEdgeTypes: defaultHiddenSet.size ? defaultHiddenSet : undefined,
+        fetch: async (filter) => {
+          const rows = await getNeighbors(client, id, filter);
+          for (const r of rows) {
+            if (r.seeded) seededByRef.current.set(r.ref_id, { seeded: true, ...(r.seededRepo ? { seededRepo: r.seededRepo } : {}) });
+          }
+          return rows;
+        },
       }).then(
         (rows) => {
           neighborCacheRef.current.set(id, rows);
@@ -590,7 +681,7 @@ export function NodeGraph({
       return promise;
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [client, edgeKey],
+    [client, edgeKey, defaultHiddenKey],
   );
 
   /** Permanently commit `id`'s neighbours into `placed`/`links`/`expanded` (e.g. on tap/click or expand). */
@@ -602,7 +693,7 @@ export function NodeGraph({
         around,
         placed: placedRef.current,
         links: linksRef.current,
-        degreeOf: (e) => degreeOf(e, edgeTypes),
+        degreeOf: (e) => degreeOf(e, edgeTypes, defaultHiddenSet),
       });
       placedRef.current = merged.placed;
       linksRef.current = merged.links;
@@ -618,7 +709,81 @@ export function NodeGraph({
       else if (opts.refitIfEmpty) fit();
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [edgeKey, fit],
+    [edgeKey, defaultHiddenKey, fit],
+  );
+
+  /** Toggle a default-hidden edge type (e.g. ACCESSED / IN_RUN) on a single node, fetching on first reveal. */
+  const handleToggleHiddenEdge = useCallback(
+    async (nodeId: string, edgeType: string) => {
+      const currentlyRevealed = revealedDefaultHiddenRef.current.get(nodeId)?.has(edgeType) ?? false;
+      if (currentlyRevealed) {
+        setRevealedDefaultHidden((prev) => {
+          const next = toggleNodeEdgeType(prev, nodeId, edgeType);
+          revealedDefaultHiddenRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      // Clear any explicit hide for this edge type on this node so revealing always shows it.
+      setHiddenEdgeTypes((prev) => {
+        if (!prev.get(nodeId)?.has(edgeType)) return prev;
+        return toggleNodeEdgeType(prev, nodeId, edgeType);
+      });
+      setRevealedDefaultHidden((prev) => {
+        const next = toggleNodeEdgeType(prev, nodeId, edgeType);
+        revealedDefaultHiddenRef.current = next;
+        return next;
+      });
+
+      const fetchKey = `${nodeId}|${edgeType}`;
+      if (fetchedDefaultHiddenRef.current.has(fetchKey)) {
+        fitPending.current = true;
+        return;
+      }
+
+      setLoadingHiddenEdge(fetchKey);
+      try {
+        const around = await fetchAllEdgeTypeNeighbors({
+          edges: placedRef.current.get(nodeId)?.edges,
+          onlyEdgeTypes: [edgeType],
+          fetch: async (filter) => {
+            const rows = await getNeighbors(client, nodeId, filter);
+            for (const r of rows) {
+              if (r.seeded) seededByRef.current.set(r.ref_id, { seeded: true, ...(r.seededRepo ? { seededRepo: r.seededRepo } : {}) });
+            }
+            return rows;
+          },
+        });
+        fetchedDefaultHiddenRef.current.add(fetchKey);
+        if (!placedRef.current.has(nodeId)) return;
+        const merged = mergeNeighborExpansion({
+          nodeId,
+          around,
+          placed: placedRef.current,
+          links: linksRef.current,
+          degreeOf: (e) => degreeOf(e, edgeTypes, defaultHiddenSet),
+        });
+        placedRef.current = merged.placed;
+        linksRef.current = merged.links;
+        setPlaced(merged.placed);
+        setLinks(merged.links);
+        setError(null);
+        if (merged.addedNodeIds.size > 0) fitPending.current = true;
+        else fit();
+      } catch (e) {
+        setRevealedDefaultHidden((prev) => {
+          const next = toggleNodeEdgeType(prev, nodeId, edgeType);
+          revealedDefaultHiddenRef.current = next;
+          return next;
+        });
+        setError(errorText(e));
+      } finally {
+        setLoadingHiddenEdge((cur) => (cur === fetchKey ? null : cur));
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [client, edgeKey, defaultHiddenKey, fit],
   );
 
   /** Read `id`'s neighbours and place new ones in the appropriate left/right column. */
@@ -659,6 +824,15 @@ export function NodeGraph({
         }
         return next;
       });
+      setRevealedDefaultHidden((prev) => {
+        if (!prev.size) return prev;
+        const next = new Map<string, Set<string>>();
+        for (const [k, v] of prev) {
+          if (!gone.has(k)) next.set(k, v);
+        }
+        revealedDefaultHiddenRef.current = next;
+        return next;
+      });
       setContextMenu((prev) => (prev && gone.has(prev.nodeId) ? null : prev));
       fit();
     },
@@ -670,15 +844,19 @@ export function NodeGraph({
     hoverControllerRef.current?.reset();
     neighborCacheRef.current = new Map();
     inFlightRef.current = new Map();
+    fetchedDefaultHiddenRef.current = new Set();
     const emptyPlaced = new Map<string, Placed>();
     const emptyLinks = new Map<string, Link>();
     placedRef.current = emptyPlaced;
     linksRef.current = emptyLinks;
     expandedRef.current = new Set();
+    revealedDefaultHiddenRef.current = new Map();
     setPlaced(emptyPlaced);
     setLinks(emptyLinks);
     setExpanded(new Set());
     setHiddenEdgeTypes(new Map());
+    setRevealedDefaultHidden(new Map());
+    setLoadingHiddenEdge(null);
     setCollapsedGroups(new Set());
     setManualPositions(new Map());
     setLimitReached(false);
@@ -692,11 +870,12 @@ export function NodeGraph({
         const n = (await getNodes(client, [refId])).get(refId);
         if (!alive) return;
         if (!n || "error" in n) throw new Error(n && "error" in n ? n.error : `no node ${refId}`);
+        if (n.seeded) seededByRef.current.set(refId, { seeded: true, ...(n.seededRepo ? { seededRepo: n.seededRepo } : {}) });
         const root: Placed = {
           ref_id: refId,
           node_type: n.node_type,
           name: n.name,
-          degree: degreeOf(n.edges, edgeTypes),
+          degree: degreeOf(n.edges, edgeTypes, defaultHiddenSet),
           edges: n.edges,
           col: 0,
         };
@@ -706,7 +885,7 @@ export function NodeGraph({
         const result = await expandNeighborhood({
           root,
           fetchNeighbors: (id, edges) => fetchNodeNeighbors(id, edges),
-          degreeOf: (e) => degreeOf(e, edgeTypes),
+          degreeOf: (e) => degreeOf(e, edgeTypes, defaultHiddenSet),
           maxNodes,
           maxLayers: multiLayer ? Infinity : 1,
           isAlive: () => alive,
@@ -714,6 +893,13 @@ export function NodeGraph({
         if (!alive) return;
         const nextPlaced = new Map(result.placed);
         const nextLinks = new Map(result.links);
+        // Preserve any nodes/links revealed by the user (e.g. tapping a count indicator) while BFS was in flight.
+        for (const [k, v] of placedRef.current) {
+          if (!nextPlaced.has(k)) nextPlaced.set(k, v);
+        }
+        for (const [k, v] of linksRef.current) {
+          if (!nextLinks.has(k)) nextLinks.set(k, v);
+        }
         if (proposed && proposedId && !nextPlaced.has(proposedId)) {
           const edgeType = proposed.edgeType ?? "PARENT_OF";
           nextPlaced.set(proposedId, {
@@ -747,7 +933,7 @@ export function NodeGraph({
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, refId, edgeKey, proposedKey, maxNodes, multiLayer, fit, fetchNodeNeighbors]);
+  }, [client, refId, edgeKey, defaultHiddenKey, proposedKey, maxNodes, multiLayer, fit, fetchNodeNeighbors]);
 
   /** Merge any active hover preview over the committed `(placed, links)` state. */
   const effective = useMemo(() => {
@@ -759,10 +945,25 @@ export function NodeGraph({
       around: hoverPreview.around,
       placed,
       links,
-      degreeOf: (e) => degreeOf(e, edgeTypes),
+      degreeOf: (e) => degreeOf(e, edgeTypes, defaultHiddenSet),
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hoverPreview, placed, links, edgeKey]);
+  }, [hoverPreview, placed, links, edgeKey, defaultHiddenKey]);
+
+  const nodeExtraHeight = useMemo(() => {
+    if (!defaultHiddenSet.size) return undefined;
+    return (node: Placed) => {
+      const counts = hiddenEdgeCountsForNode({
+        node,
+        defaultHiddenEdgeTypes: defaultHiddenSet,
+        links: links.values(),
+        revealedTypes: revealedDefaultHidden.get(node.ref_id),
+        onlyEdgeTypes: edgeTypes,
+      });
+      return counts.length > 0 ? HIDDEN_EDGE_ROW_HEIGHT : 0;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaultHiddenKey, links, revealedDefaultHidden, edgeKey]);
 
   /** Committed (non-preview) graph visibility and layout — kept completely stable across hover previews. */
   const baseVisible = useMemo(
@@ -772,9 +973,12 @@ export function NodeGraph({
   const baseActiveLinks = useMemo(
     () =>
       [...links.entries()].filter(
-        ([, e]) => baseVisible.has(e.source) && baseVisible.has(e.target) && !isLinkHiddenByNode(e, hiddenEdgeTypes, placed),
+        ([, e]) =>
+          baseVisible.has(e.source) &&
+          baseVisible.has(e.target) &&
+          !isLinkHiddenByNode(e, hiddenEdgeTypes, placed, defaultHiddenSet, revealedDefaultHidden),
       ),
-    [links, baseVisible, hiddenEdgeTypes, placed],
+    [links, baseVisible, hiddenEdgeTypes, placed, defaultHiddenSet, revealedDefaultHidden],
   );
   const baseReachable = useMemo(() => reachableFrom(refId, baseActiveLinks.map(([, e]) => e)), [refId, baseActiveLinks]);
   const baseShown = useMemo(
@@ -789,12 +993,16 @@ export function NodeGraph({
       links: baseShown.map(([, e]) => e),
       collapsedGroups,
       expandedNodes: expanded,
+      nodeExtraHeight,
     });
-  }, [refId, baseVisible, baseReachable, baseShown, collapsedGroups, expanded]);
+  }, [refId, baseVisible, baseReachable, baseShown, collapsedGroups, expanded, nodeExtraHeight]);
 
   const baseVisibleIds = useMemo(() => new Set(baseVisible.keys()), [baseVisible]);
   /** Incident edge counts strictly from committed `(placed, links)`, invariant during hover preview. */
-  const committedDrawnCounts = useMemo(() => countCommittedDrawnEdges(placed, links), [placed, links]);
+  const committedDrawnCounts = useMemo(
+    () => countCommittedDrawnEdges(placed, links, defaultHiddenSet.size ? defaultHiddenSet : undefined),
+    [placed, links, defaultHiddenSet],
+  );
   /** What is drawn (including any active hover preview): the centre, and every placed/previewed node of a type not hidden. */
   const visible = useMemo(
     () => new Map([...effective.placed].filter(([id, p]) => id === refId || !hiddenTypes?.has(p.node_type))),
@@ -805,9 +1013,12 @@ export function NodeGraph({
   const activeLinks = useMemo(
     () =>
       [...effective.links.entries()].filter(
-        ([, e]) => visible.has(e.source) && visible.has(e.target) && !isLinkHiddenByNode(e, hiddenEdgeTypes, effective.placed),
+        ([, e]) =>
+          visible.has(e.source) &&
+          visible.has(e.target) &&
+          !isLinkHiddenByNode(e, hiddenEdgeTypes, effective.placed, defaultHiddenSet, revealedDefaultHidden),
       ),
-    [effective.links, visible, hiddenEdgeTypes, effective.placed],
+    [effective.links, visible, hiddenEdgeTypes, effective.placed, defaultHiddenSet, revealedDefaultHidden],
   );
   /** Nodes reachable from the centre over `activeLinks`. */
   const reachable = useMemo(() => reachableFrom(refId, activeLinks.map(([, e]) => e)), [refId, activeLinks]);
@@ -827,7 +1038,7 @@ export function NodeGraph({
   // A filter or swimlane toggle moves what is drawn: refit to it.
   useEffect(() => {
     fit();
-  }, [hiddenTypes, hiddenEdgeTypes, collapsedGroups, fit]);
+  }, [hiddenTypes, hiddenEdgeTypes, revealedDefaultHidden, collapsedGroups, fit]);
 
   const openMenuAt = useCallback((nodeId: string, clientX: number, clientY: number) => {
     const rect = containerRef.current?.getBoundingClientRect();
@@ -957,7 +1168,7 @@ export function NodeGraph({
   );
 
   const flowNodes = useMemo<Node[]>(() => {
-    const toCardData = (p: { ref_id: string; name: string; node_type: string; width: number; height: number; degree: number; from?: string }): CardNodeData => {
+    const toCardData = (p: { ref_id: string; name: string; node_type: string; width: number; height: number; degree: number; edges?: Record<string, number>; from?: string; edgeType?: string }): CardNodeData => {
       const isProposed = !!proposedId && p.ref_id === proposedId;
       const isCenter = p.ref_id === refId;
       const isPreview = effective.addedNodeIds.has(p.ref_id);
@@ -973,12 +1184,28 @@ export function NodeGraph({
       const hiddenForNode = hiddenEdgeTypes.get(p.ref_id);
       const edgeCounts = hiddenForNode?.size ? edgeTypesForNode(p.ref_id, links.values(), baseVisibleIds, p.from) : null;
       const shownTypeCount = edgeCounts ? edgeCounts.filter((c) => !hiddenForNode!.has(c.type)).length : 0;
+      const hiddenEdgeCounts =
+        !isProposed && !isPreview && defaultHiddenSet.size
+          ? hiddenEdgeCountsForNode({
+              node: p,
+              defaultHiddenEdgeTypes: defaultHiddenSet,
+              links: links.values(),
+              revealedTypes: revealedDefaultHidden.get(p.ref_id),
+              onlyEdgeTypes: edgeTypes,
+            })
+          : undefined;
+      const loadingHiddenEdgeType =
+        loadingHiddenEdge && loadingHiddenEdge.startsWith(`${p.ref_id}|`)
+          ? loadingHiddenEdge.slice(p.ref_id.length + 1)
+          : null;
       const highlighted = !!focusHighlight && focusHighlight.linkedNodeIds.has(p.ref_id);
       const dimmed = !!focusHighlight && !focusHighlight.linkedNodeIds.has(p.ref_id);
+      const sm = seededByRef.current.get(p.ref_id);
       return {
         refId: p.ref_id,
         name: p.name,
         nodeType: p.node_type,
+        ...(sm ? { seeded: sm.seeded, seededRepo: sm.seededRepo } : {}),
         width: p.width,
         height: p.height,
         isCenter,
@@ -995,7 +1222,10 @@ export function NodeGraph({
         more,
         showToggle,
         filterSummary: edgeCounts && edgeCounts.length > 0 ? { shown: shownTypeCount, total: edgeCounts.length } : null,
+        hiddenEdgeCounts: hiddenEdgeCounts && hiddenEdgeCounts.length > 0 ? hiddenEdgeCounts : undefined,
+        loadingHiddenEdgeType,
         onToggleExpand: handleToggleExpand,
+        onToggleHiddenEdge: handleToggleHiddenEdge,
         onOpenFilter: openMenuAt,
         onSelectNode: handleSelectNode,
         onHoverStart: compact ? undefined : handleHoverStart,
@@ -1323,7 +1553,10 @@ export function NodeGraph({
             <>
               <div className="max-h-60 overflow-y-auto">
                 {menuEdgeTypes.map(({ type, count }) => {
-                  const on = !menuHidden?.has(type);
+                  const isDefaultHidden = defaultHiddenSet.has(type);
+                  const on = isDefaultHidden
+                    ? (revealedDefaultHidden.get(menuNode.ref_id)?.has(type) ?? false) && !menuHidden?.has(type)
+                    : !menuHidden?.has(type);
                   const color = edgeColor(type);
                   return (
                     <button
@@ -1332,7 +1565,10 @@ export function NodeGraph({
                       role="menuitemcheckbox"
                       aria-checked={on}
                       data-testid={`edge-type-${type}`}
-                      onClick={() => setHiddenEdgeTypes((prev) => toggleNodeEdgeType(prev, menuNode.ref_id, type))}
+                      onClick={() => {
+                        if (isDefaultHidden) void handleToggleHiddenEdge(menuNode.ref_id, type);
+                        else setHiddenEdgeTypes((prev) => toggleNodeEdgeType(prev, menuNode.ref_id, type));
+                      }}
                       className={cn(
                         "flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-muted",
                         !on && "text-muted-foreground",

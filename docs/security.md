@@ -153,7 +153,16 @@ container in the compose (strut and any service that registers steps).
   says so, an app's own calls included (`/mcp`, web/src/api.ts
   `watchedFetch`); only for a session that was live when the page loaded
   (web/src/main.tsx), since one whose cookie the browser never kept
-  would be refused again and asking would loop. **Same site only:** `SameSite=Lax` (kept)
+  would be refused again and asking would loop. **Opened directly**
+  (web/src/host-signin.ts): a host names its sign-in page in
+  `STRUT_SIGN_IN_URL`, which the page carries as `<meta
+  name="strut-sign-in">`. The shell, opened top-level with no session (or a
+  kept key that no longer works), goes there at its first 401 with its own
+  address as `?next=`, and the host sends the person back with a ticket.
+  Never from a frame, from a page whose session ran out while it was open
+  (it may hold unsaved work: it says to refresh, and the refresh goes), or
+  from one that just traded a ticket (a loop). Unset: the key prompt.
+  **Same site only:** `SameSite=Lax` (kept)
   sends the cookie to a framed page only when strut and its framer are
   same-site — `strut.acme.com` in `acme.com`; framed by another site, no
   cookie is stored and the next request is a 401.
@@ -368,6 +377,55 @@ container in the compose (strut and any service that registers steps).
   host's launch still refuses it); else nobody. A host links nothing: a
   person links their Sphinx account through Peel ("Peel links to a box"
   below).
+- **Workflow keys — one workflow's launch and its runs**
+  (`src/workflow-keys.ts`; specs/API.md §13.8). A program that only ever
+  calls one workflow here should not hold the deployment key, which opens
+  everything to whoever takes it from that program's machine: the Sphinx
+  mixer sends phone pushes through `push-send`. A WORKFLOW KEY starts that one workflow
+  and reads back the runs it started, nothing else. A host key does not
+  fit: its launch needs a linked person, runs only conversation turns, and
+  reads no run.
+  - **Minted, not configured.** The deployment key's equal mints one
+    (`POST /workflows/:name/keys`), lists them (`GET`, never the key) and
+    revokes one (`DELETE …/keys/:id`); anyone else gets `403` there, a
+    peer's read included. Minted rather than an env var because a Stadeum
+    box hands strut named variables only (stadeum `stack/stadeum.yml`), so
+    a new variable would wait on a stadeum release; and because a key in
+    the environment is revoked only by a restart. The key,
+    `strut-workflow.<id>.<secret>`, is in the mint's answer once. The box
+    keeps `{ id, workflow, createdAt }` and the secret's SHA-256 in an
+    encrypted file of its own, `workflow-keys.json` (`WORKFLOW_KEYS_FILE`,
+    the peers' and payments' pattern), never the key. A revoked key is
+    `401` from the next request on. No expiry: a server holds it, and
+    revoking is the way to end it.
+  - **The gate** reads it as `Authorization: Bearer` only (never `?key=`),
+    before a host key, dev mode too, and passes two routes of the workflow
+    it names (`KEYED_ROUTES`, the path's segment decoded): `POST
+    /workflows/:name/run` and `GET /workflows/:name/runs/:runId`. Every
+    other route is `403`, reads included; `createStrut.test.ts` "a workflow
+    key" sweeps them. Its scope is `workflow` (`keyedCalls`, read by
+    `resolveScope` before a host's hook).
+  - **The launch** takes `input` and `params` alone (any other field is
+    `403`): the active version as published, no callback, run id, job, MCP
+    servers or settings. **Who it runs as: nobody.** `resolveActor` answers
+    undefined whatever `x-strut-actor` says, so the run is what a
+    deployment key's launch with no actor is: the principal rule makes the
+    workflow's owner its principal, and its secrets resolve as that one's
+    do (the owner's own, then the box's, then env). So `push-send` reads the
+    same APNs and FCM credentials it read when the mixer held the full
+    key. **Never an admin's:** `personIsAdmin` answers false for it, as for
+    a host's or a peer's run, where a key's launch with no actor says
+    nothing. `run.start` says `workflowKey: <id>`.
+  - **Reading back.** The run route answers a key only for a run whose
+    `run.start` names that key, and for any other run (the deployment
+    key's, another key's) the `404` of a run that does not exist. A run
+    started a moment ago is `404` until its `run.start` is written; the
+    mixer polls on past it.
+  - **What a leaked key is worth:** launches of that one workflow with the
+    caller's input and params, and the runs that key started. For
+    `push-send` that is a push to any device token the caller knows, as
+    the box. Revoke it (`DELETE`), and mint a key only for a workflow whose
+    input is safe in a caller's hands.
 - **Peel links to a box** (plans/people-and-hosts.md §2.1, ruling 9;
   specs/API.md §13.6). The person, signed in here, opens Connect in the
   Jamie app — or their host's own settings (Stadeum's Your settings), whose
@@ -1373,6 +1431,10 @@ THE MACHINE'S OWN GIT LOGIN (`STRUT_GIT_LOCAL`, 2026-12-10): `machineLogin(run?)
 ### `src/actor-secrets.ts`
 
 per-ACTOR secrets (plans/code-change.md §3.2): ActorSecretStore over any SecretStore (`A_<hex(actor)>_<NAME>` keys; a third encrypted file, actor-secrets.json), behind PUT/DELETE /actors/:actor/secrets/:name + GET /actors/:actor/secrets. The runner binds a run's `secrets` to its principal (`SecretsCapability.forPrincipal`), so `secrets.get(NAME)` resolves the actor's value first — never in /secrets or list_secrets. A value pushed with `expires_in`, `refresh_token` and `provider` refreshes itself: `get` renews it through the connect seam (`connectRefresher`, `CONNECT_URL` + `CONNECT_TOKEN`) when it is within five minutes of its end, one refresh at a time per (actor, name); the refresh is kept under `AR_<hex(actor)>_<NAME>`, never listed or read
+
+### `src/workflow-keys.ts`
+
+WORKFLOW KEYS ("Workflow keys — one workflow's launch and its runs" above): `workflowKeys(store)` over any SecretStore (`K_<id>` entries; its own encrypted file, `WORKFLOW_KEYS_FILE` = workflow-keys.json) — `mint(workflow)` (the key, `strut-workflow.<id>.<secret>`, returned once; the entry holds `{ id, workflow, createdAt }` and the secret's SHA-256), `list(workflow)`, `revoke(workflow, id)`, `check(token)` (the key's record, or undefined: not one, forged, or revoked). createStrut's gate holds a request that carries one to `KEYED_ROUTES`; the launch takes `input` and `params` alone and stamps `run.start.workflowKey`; the run read answers it for those runs alone.
 
 ### `src/env.ts`
 

@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   clearNodeEdgeTypes,
   edgeTypesForNode,
+  hiddenEdgeCountsForNode,
+  hiddenEdgeLabel,
   isLinkHiddenByNode,
   reachableFrom,
   toggleNodeEdgeType,
@@ -10,6 +12,7 @@ import {
   type NodeParent,
 } from "./views/src/lib/node-graph-filter.js";
 import {
+  CENTER_HEIGHT,
   columnForNeighbor,
   computeCardToggleState,
   computeFocusHighlight,
@@ -23,10 +26,12 @@ import {
   edgeGroupsFromCounts,
   expandNeighborhood,
   fetchAllEdgeTypeNeighbors,
+  HIDDEN_EDGE_ROW_HEIGHT,
   LANE_GAP,
   layoutHoverPreview,
   layoutSwimlanes,
   mergeNeighborExpansion,
+  NODE_HEIGHT,
   type LayoutNodeInput,
   type NeighborRecord,
 } from "./views/src/lib/node-graph-layout.js";
@@ -1129,6 +1134,162 @@ describe("NodeGraph circular directional arrow badge placement", () => {
     const badge = edgeArrowBadgeOnLine({ x: 0, y: 0 }, { x: 120, y: 120 }, 60, 60, "RELATED");
     assert.ok(badge.y < 60 - 20, `expected badge above label (got y=${badge.y})`);
     assert.equal(Math.round(badge.angle), 45);
+  });
+});
+
+describe("NodeGraph default-hidden edge types and count indicators", () => {
+  const DEFAULT_HIDDEN = new Set(["ACCESSED", "ACCESSED_BY", "IN_RUN"]);
+
+  it("formats readable labels for ACCESSED, ACCESSED_BY, IN_RUN, and generic edge types", () => {
+    assert.equal(hiddenEdgeLabel("ACCESSED", { reverse: 5, forward: 0 }), "accessed by");
+    assert.equal(hiddenEdgeLabel("ACCESSED", { reverse: 0, forward: 3 }), "accessed");
+    assert.equal(hiddenEdgeLabel("ACCESSED_BY", { forward: 2 }), "accessed by");
+    assert.equal(hiddenEdgeLabel("IN_RUN", { reverse: 4 }), "in run");
+    assert.equal(hiddenEdgeLabel("DERIVED_FROM"), "derived from");
+  });
+
+  it("computes counts only for present default-hidden edge types and excludes a revealed node's parent link", () => {
+    const counts = hiddenEdgeCountsForNode({
+      node: {
+        ref_id: "concept-a",
+        edges: { PARENT_OF: 2, "<-ACCESSED": 14, "<-IN_RUN": 0 },
+      },
+      defaultHiddenEdgeTypes: DEFAULT_HIDDEN,
+    });
+    assert.deepEqual(counts, [
+      { type: "ACCESSED", count: 14, label: "accessed by", revealed: false },
+    ]);
+
+    // A run revealed via ACCESSED with only 1 ACCESSED edge (its parent) and 3 IN_RUN edges
+    // shows only IN_RUN, not a redundant ACCESSED indicator back to its parent.
+    const leafRunCounts = hiddenEdgeCountsForNode({
+      node: {
+        ref_id: "run-1",
+        from: "concept-a",
+        edgeType: "ACCESSED",
+        edges: { ACCESSED: 1, "<-IN_RUN": 3 },
+      },
+      defaultHiddenEdgeTypes: DEFAULT_HIDDEN,
+      revealedTypes: new Set(["IN_RUN"]),
+    });
+    assert.deepEqual(leafRunCounts, [
+      { type: "IN_RUN", count: 3, label: "in run", revealed: true },
+    ]);
+
+    // When a node has no edges map, falls back to incident links (excluding from).
+    const fallbackCounts = hiddenEdgeCountsForNode({
+      node: { ref_id: "run-2" },
+      defaultHiddenEdgeTypes: DEFAULT_HIDDEN,
+      links: [
+        { source: "session-1", target: "run-2", type: "IN_RUN" },
+        { source: "prop-1", target: "run-2", type: "IN_RUN" },
+        { source: "run-2", target: "concept-a", type: "ACCESSED" },
+      ],
+    });
+    assert.deepEqual(fallbackCounts, [
+      { type: "ACCESSED", count: 1, label: "accessed", revealed: false },
+      { type: "IN_RUN", count: 2, label: "in run", revealed: false },
+    ]);
+  });
+
+  it("hides default-hidden edges until revealed on a connected node, then hides them again on retap", () => {
+    const parents = new Map<string, NodeParent>([
+      ["concept-a", {}],
+      ["concept-b", { from: "concept-a" }],
+      ["run-1", { from: "concept-a" }],
+      ["session-1", { from: "run-1" }],
+    ]);
+    const links: GraphLink[] = [
+      { source: "concept-a", target: "concept-b", type: "PARENT_OF" },
+      { source: "run-1", target: "concept-a", type: "ACCESSED" },
+      { source: "session-1", target: "run-1", type: "IN_RUN" },
+    ];
+
+    // Default: ACCESSED and IN_RUN hidden -> only concept-a and concept-b reachable.
+    let revealed = new Map<string, Set<string>>();
+    const activeDefault = links.filter((e) => !isLinkHiddenByNode(e, new Map(), parents, DEFAULT_HIDDEN, revealed));
+    assert.deepEqual([...reachableFrom("concept-a", activeDefault)].sort(), ["concept-a", "concept-b"]);
+
+    // Tap ACCESSED count indicator on concept-a -> run-1 appears, session-1 (IN_RUN) stays hidden.
+    revealed = toggleNodeEdgeType(revealed, "concept-a", "ACCESSED");
+    const activeAfterAccessed = links.filter((e) => !isLinkHiddenByNode(e, new Map(), parents, DEFAULT_HIDDEN, revealed));
+    assert.deepEqual([...reachableFrom("concept-a", activeAfterAccessed)].sort(), ["concept-a", "concept-b", "run-1"]);
+
+    // Tap IN_RUN count indicator on run-1 -> session-1 appears too.
+    revealed = toggleNodeEdgeType(revealed, "run-1", "IN_RUN");
+    const activeAfterInRun = links.filter((e) => !isLinkHiddenByNode(e, new Map(), parents, DEFAULT_HIDDEN, revealed));
+    assert.deepEqual(
+      [...reachableFrom("concept-a", activeAfterInRun)].sort(),
+      ["concept-a", "concept-b", "run-1", "session-1"],
+    );
+
+    // Retap IN_RUN on run-1 -> session-1 hides again, run-1 stays.
+    revealed = toggleNodeEdgeType(revealed, "run-1", "IN_RUN");
+    const activeAfterRetapInRun = links.filter((e) => !isLinkHiddenByNode(e, new Map(), parents, DEFAULT_HIDDEN, revealed));
+    assert.deepEqual([...reachableFrom("concept-a", activeAfterRetapInRun)].sort(), ["concept-a", "concept-b", "run-1"]);
+
+    // Retap ACCESSED on concept-a -> run-1 hides again.
+    revealed = toggleNodeEdgeType(revealed, "concept-a", "ACCESSED");
+    const activeAfterRetapAccessed = links.filter((e) => !isLinkHiddenByNode(e, new Map(), parents, DEFAULT_HIDDEN, revealed));
+    assert.deepEqual([...reachableFrom("concept-a", activeAfterRetapAccessed)].sort(), ["concept-a", "concept-b"]);
+  });
+
+  it("skips default-hidden edge types in fetchAllEdgeTypeNeighbors and countCommittedDrawnEdges", async () => {
+    const calls: Array<{ edgeTypes?: string[]; direction?: "forward" | "reverse" }> = [];
+    // Node with ONLY default-hidden edges makes zero fetches.
+    const none = await fetchAllEdgeTypeNeighbors({
+      edges: { "<-ACCESSED": 20, "<-IN_RUN": 5 },
+      excludeEdgeTypes: DEFAULT_HIDDEN,
+      fetch: async (f) => {
+        calls.push(f);
+        return [];
+      },
+    });
+    assert.deepEqual(none, []);
+    assert.equal(calls.length, 0);
+
+    // Hub node skips ACCESSED and only fetches non-hidden edge types.
+    const rows = await fetchAllEdgeTypeNeighbors({
+      edges: { "<-ACCESSED": 80, PARENT_OF: 2, "<-PARENT_OF": 1 },
+      excludeEdgeTypes: DEFAULT_HIDDEN,
+      fetch: async (f) => {
+        calls.push(f);
+        return [
+          { ref_id: "child-1", node_type: "Concept", name: "Child 1", edge_type: "PARENT_OF", direction: "forward" },
+          { ref_id: "run-x", node_type: "StrutRun", name: "Run X", edge_type: "ACCESSED", direction: "reverse" },
+        ];
+      },
+    });
+    assert.deepEqual(calls, [{ edgeTypes: ["PARENT_OF"] }]);
+    assert.deepEqual(rows.map((r) => r.ref_id), ["child-1"]);
+
+    // countCommittedDrawnEdges ignores default-hidden links so regular degree math stays accurate.
+    const placed = new Map<string, LayoutNodeInput>([
+      ["a", { ref_id: "a", node_type: "Concept", name: "A", degree: 1, col: 0 }],
+      ["b", { ref_id: "b", node_type: "Concept", name: "B", degree: 1, col: 1 }],
+      ["r", { ref_id: "r", node_type: "StrutRun", name: "R", degree: 0, col: -1 }],
+    ]);
+    const links = new Map<string, GraphLink>([
+      ["a|PARENT_OF|b", { source: "a", target: "b", type: "PARENT_OF" }],
+      ["r|ACCESSED|a", { source: "r", target: "a", type: "ACCESSED" }],
+    ]);
+    const drawn = countCommittedDrawnEdges(placed, links, DEFAULT_HIDDEN);
+    assert.equal(drawn.get("a"), 1);
+    assert.equal(drawn.get("r"), undefined);
+  });
+
+  it("expands node and swimlane heights when nodeExtraHeight reserves room for count indicators", () => {
+    const layout = layoutSwimlanes({
+      rootId: "root",
+      nodes: [
+        { ref_id: "root", node_type: "Concept", name: "Root", degree: 1, col: 0, edges: { "<-ACCESSED": 5 } },
+        { ref_id: "child", node_type: "Concept", name: "Child", degree: 1, from: "root", col: 1, edgeType: "PARENT_OF", edges: { "<-ACCESSED": 2 } },
+      ],
+      links: [{ source: "root", target: "child", type: "PARENT_OF" }],
+      nodeExtraHeight: (n) => (n.edges?.["<-ACCESSED"] ? HIDDEN_EDGE_ROW_HEIGHT : 0),
+    });
+    assert.equal(layout.center?.height, CENTER_HEIGHT + HIDDEN_EDGE_ROW_HEIGHT);
+    assert.equal(layout.lanes[0]?.nodes[0]?.height, NODE_HEIGHT + HIDDEN_EDGE_ROW_HEIGHT);
   });
 });
 

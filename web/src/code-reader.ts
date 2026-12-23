@@ -82,3 +82,10 @@ export function coverPoint(p: Point, video: { width: number; height: number }, b
   const scale = Math.max(box.width / video.width, box.height / video.height);
   return { x: p.x * scale + (box.width - video.width * scale) / 2, y: p.y * scale + (box.height - video.height * scale) / 2 };
 }
+
+/** Where a point of a `video`-sized picture lands in a `box` it fits with
+ *  `object-fit: contain` (full-frame viewfinder): scaled to fit, centred. */
+export function containPoint(p: Point, video: { width: number; height: number }, box: { width: number; height: number }): Point {
+  const scale = Math.min(box.width / video.width, box.height / video.height);
+  return { x: p.x * scale + (box.width - video.width * scale) / 2, y: p.y * scale + (box.height - video.height * scale) / 2 };
+}

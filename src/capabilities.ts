@@ -4,6 +4,7 @@ import { jobsCapability, type JobsCapability } from "./jobs.js";
 import type { PeersCapability } from "./peers.js";
 import type { HistoryCapability } from "./history.js";
 import type { Channels } from "./channels.js";
+import type { InboxCapability } from "./inbox.js";
 import type { DevicesCapability } from "./devices.js";
 import type { AppDatabases } from "./apps/data.js";
 import type { PackagesCapability } from "./packages/indexes.js";
@@ -872,6 +873,10 @@ export interface StrutCapabilities {
    *  what `git/repositories` and `git/pull-request` pick by host. Set by the
    *  standard server; without it those steps read strut's own entry. */
   gitHosts?: GitHostsCapability;
+  /** Durable per-actor inbox (`src/inbox.ts`, `deliver` core step): persists
+   *  messages with monotonic sequence numbers and pushes compact envelopes
+   *  onto the recipient's `GET /rooms` socket. Set by the standard server. */
+  inbox?: InboxCapability;
   /** One person's own machine (`STRUT_LOCAL_AGENTS=1`, the desktop's
    *  default): the coding agents installed here are offered to its person
    *  (`acp/agents`), each on their own login. Never on a shared server in

@@ -763,7 +763,7 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
     for (const url of row.urls) {
       try {
         const { card, digest } = await fetchCatalog(row.key, url, { cache: deps.cache, fetch: crawlFetch });
-        if (state.accepted?.digest !== digest) await writeFileAtomic(cardFile(prefix), canonicalJson(card));
+        if (state.accepted?.digest !== digest || !existsSync(cardFile(prefix))) await writeFileAtomic(cardFile(prefix), canonicalJson(card));
         state.accepted = { seq: card.seq, digest, at, url };
         state.packages = Object.keys(card.packages).filter((pkg) => underPrefix(prefix, pkg)).length;
         delete state.error;
@@ -1051,6 +1051,8 @@ export function createPackageIndex(deps: IndexDeps): PackageIndex {
       }
       card.publishers = rest;
       await seal(card);
+      pendingCrawl.delete(prefix);
+      await inFlight.get(prefix)?.catch(() => undefined);
       await rm(stateFile(prefix), { force: true });
       await rm(cardFile(prefix), { force: true });
       await rm(pagesDir(prefix), { recursive: true, force: true });

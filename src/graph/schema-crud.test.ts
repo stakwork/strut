@@ -1,6 +1,6 @@
 /**
  * Node-schema registration: pure planning rules, and (live) the write —
- * a new type becomes writable through the NodeWriter, an existing jarvis
+ * a new type becomes writable through the NodeWriter, an existing seeded
  * type can be extended add-only, and Strut's closed registry is refused.
  * The same calls on a Ladybug file, and the one-name-one-type rule, are in
  * `ladybug/ontology.test.ts`.
@@ -11,7 +11,6 @@ import { Bolt } from "./bolt.js";
 import type { GraphEngine } from "./engine.js";
 import { EdgeWriter } from "./edge-writer.js";
 import { GraphValidationError, NodeWriter } from "./node-writer.js";
-import { seedJarvisOntology } from "./__fixtures__/jarvis-seed.js";
 import { createNodeSchema, planNodeSchema } from "./schema-crud.js";
 import { SchemaResolver } from "./schema-resolver.js";
 import { seedStrutDomain } from "./schema-seed.js";
@@ -84,7 +83,7 @@ describe("planNodeSchema (pure)", () => {
 });
 
 describe("createNodeSchema: the one-name rule is the store's", () => {
-  it("a source without `typesNamed` (Neo4j) keeps jarvis's rules: an alias another type holds is not refused", async () => {
+  it("a source without `typesNamed` (Neo4j) checks no names: an alias another type holds is not refused", async () => {
     const created: Array<Record<string, unknown>> = [];
     const source = {
       holdsStrutTypes: false,
@@ -110,7 +109,6 @@ describe("createNodeSchema (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4
     bolt = new Bolt(cfg!);
     await bolt.verify();
     await wipeGraph(bolt);
-    await seedJarvisOntology(bolt);
     await seedStrutDomain(bolt);
     resolver = new SchemaResolver(bolt);
     nodes = new NodeWriter(bolt, { resolver });
@@ -137,11 +135,11 @@ describe("createNodeSchema (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4
     assert.equal(r.parent, "Thing");
     assert.equal(r.key_spec, "fieldnote-description");
     assert.deepEqual(r.added, []);
-    // `description` is a jarvis dual-use (core) name: the resolver reports it
+    // `description` is a dual-use (core) name: the resolver reports it
     // optional, and its presence is enforced through the node_key instead.
     assert.equal(r.attributes.description, "?string");
     assert.equal(r.attributes.evidence_status, "?string");
-    assert.equal(r.attributes.name, "?string", "Thing's name inherited (optional, as for every jarvis type)");
+    assert.equal(r.attributes.name, "?string", "Thing's name inherited (optional, as for every type outside strut)");
     assert.equal(r.attributes.content, "?string");
 
     const w = await nodes.write({ type: "FieldNote", data: { description: "Falkor docs mention vector indexes", evidence_status: "planned" } }, "create");
@@ -163,12 +161,13 @@ describe("createNodeSchema (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4
     assert.ok(listed.schemas.some((s) => s.type === "FieldNote"));
   });
 
-  // Evan's review of #425: on Neo4j the jarvis types keep what they had.
-  it("a jarvis type's own created_at is its field: written, stored as created_at, read back in properties", async () => {
-    const w = await nodes.write({ type: "Concept", data: { name: "Own date", created_at: "2024-01-01" } }, "create");
+  // Evan's review of #425: on Neo4j a type may keep a `created_at` of its own.
+  it("a type's own created_at is its field: written, stored as created_at, read back in properties", async () => {
+    await createNodeSchema(bolt, resolver, { type: "Memo", attributes: { created_at: "?string" } });
+    const w = await nodes.write({ type: "Memo", data: { name: "Own date", created_at: "2024-01-01" } }, "create");
     const [raw] = await bolt.run(`MATCH (n {ref_id: $r}) RETURN n.created_at AS own, n.date_added_to_graph AS stamp, n.title AS title`, { r: w.ref_id });
     assert.equal(raw!["own"], "2024-01-01");
-    assert.equal(typeof raw!["stamp"], "number", "the core stamp keeps jarvis's name");
+    assert.equal(typeof raw!["stamp"], "number", "the core stamp keeps its storage name");
     assert.equal(raw!["title"], null, "no core title on a Neo4j node");
     const got = await reader.getNode(w.ref_id);
     assert.equal(got?.properties["created_at"], "2024-01-01");
@@ -179,19 +178,12 @@ describe("createNodeSchema (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4
     assert.equal(Number(after!["stamp"]), Number(raw!["stamp"]));
   });
 
-  it("a node jarvis wrote with its own created_at reads back with it", async () => {
+  it("a node written raw with its own created_at reads back with it", async () => {
     await bolt.run(
       `CREATE (:PullRequest:Data_Bank {ref_id: "pr-own", node_key: "pullrequest-fixlogin", namespace: "default", name: "Fix login", created_at: "2024-03-03", date_added_to_graph: 1700000000000})`,
     );
     const got = await reader.getNode("pr-own");
     assert.equal(got?.properties["created_at"], "2024-03-03");
-  });
-
-  it("a Person's title is a job title, not its name", async () => {
-    const w = await nodes.write({ type: "Person", data: { name: "Alice Smith", title: "CEO" } }, "create");
-    const got = await reader.getNode(w.ref_id);
-    assert.equal(got?.name, "Alice Smith");
-    assert.equal(got?.properties["title"], "CEO");
   });
 
   it("an edge schema between a new type and a seeded one lets the edge write through", async () => {
@@ -203,8 +195,8 @@ describe("createNodeSchema (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4
     assert.equal(e.created, true);
   });
 
-  it("extends an existing jarvis type add-only, with cache invalidation, and refuses Strut types", async () => {
-    // Claim (from the seeded ontology) has no review_note.
+  it("extends an existing seeded type add-only, with cache invalidation, and refuses Strut types", async () => {
+    // Claim (from the seed) has no review_note.
     await assert.rejects(nodes.write({ type: "Claim", data: { id: "c2", name: "c2", claim_text: "t", review_note: "unknown" } }, "create"), (e: any) => e.code === "UNKNOWN_ATTRIBUTE");
     const before = await bolt.run(`MATCH (s:Schema {type: "Claim"}) RETURN s.ref_id AS r, s.node_key AS k, s.claim_text AS ct`);
     const r = await createNodeSchema(bolt, resolver, {

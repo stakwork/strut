@@ -529,6 +529,14 @@ describe("jobs — artifact refs", () => {
         { id: "v", kind: "claims", title: "Bad", error: `a node is named <Type>/<name> of a package's type, not "stadeum"` },
       ],
     );
+    // A test of a page change is kept as named too: strut's own app reads its result live.
+    assert.deepEqual(
+      await resolveArtifactRefs({ artifacts: [{ id: "t1", title: "Plan test", kind: "test", test: "t5774f7acc2", concept: "Plan" }, { id: "t2", title: "No page", test: "t1" }] }, at("j-1")),
+      [
+        { id: "t1", kind: "test", title: "Plan test", test: "t5774f7acc2", concept: "Plan" },
+        { id: "t2", kind: "url", title: "No page", error: `a test is handed over with the page it is on: { kind: "test", test, concept }` },
+      ],
+    );
     // With no id, an app's entry is known by the app AND what it opens on: two
     // links into one app are two entries, whatever order their keys came in.
     assert.deepEqual(

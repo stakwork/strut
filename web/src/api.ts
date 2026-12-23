@@ -1,5 +1,6 @@
 import type { ConnectionRequest } from "@strut/kit/wallet";
 import { fileScopeOf, isPeerPath, type AccessedNode, type RunApp, type TokenUsage, type WorkersView } from "@strut/kit/folds";
+import { hostSignIn } from "./host-signin";
 import { takeTicket } from "./ticket";
 import { vouchedEmbedOrigin } from "./embed";
 import { claimAnswerOf, type ClaimAnswer } from "./visitor-pay";
@@ -40,11 +41,14 @@ export { isArtifactPath, fileScopeOf } from "@strut/kit/folds";
  *  gets the bare path: no token minted here opens the read-through, the
  *  listing's is the peer's, and the key never rides there — the viewer
  *  shows such a file from its bytes (`useFileBlob`). */
-export function artifactUrl(path: string, token = ""): string {
+export function artifactUrl(path: string, token = "", bust?: string | number): string {
   if (isPeerPath(path)) return `${BASE}${path}`;
   const key = token ? "" : getApiKey();
-  const q = token ? `?t=${encodeURIComponent(token)}` : key ? `?key=${encodeURIComponent(key)}` : "";
-  return `${BASE}${path}${q}`;
+  const params: string[] = [];
+  if (token) params.push(`t=${encodeURIComponent(token)}`);
+  else if (key) params.push(`key=${encodeURIComponent(key)}`);
+  if (bust !== undefined && bust !== "") params.push(`_r=${encodeURIComponent(String(bust))}`);
+  return params.length ? `${BASE}${path}?${params.join("&")}` : `${BASE}${path}`;
 }
 
 /** A scope's listing: the files under it, as the listing route spells them
@@ -60,13 +64,14 @@ const fileScopes = new Map<string, Promise<FileScope>>();
 /** The listing of the scope a served-file path (or the scope itself)
  *  belongs to. Rejects for a path that is not a served file, and when the
  *  listing cannot be read — on an open server the bare URL still works, on
- *  a gated one the 401 opens Settings. */
-export function fileScope(path: string): Promise<FileScope> {
+ *  a gated one the 401 opens Settings. Pass `{ fresh: true }` to bypass the
+ *  in-memory and HTTP caches (e.g. when the viewer reloads). */
+export function fileScope(path: string, opts?: { fresh?: boolean }): Promise<FileScope> {
   const scope = fileScopeOf(path);
   if (!scope) return Promise.reject(new Error(`not a served file: ${path}`));
-  let p = fileScopes.get(scope);
+  let p = opts?.fresh ? undefined : fileScopes.get(scope);
   if (!p) {
-    p = apiFetch(scope).then(async (res) => {
+    p = apiFetch(scope, opts?.fresh ? { cache: "no-store" } : undefined).then(async (res) => {
       if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
       const body = (await res.json()) as { files?: unknown; token?: unknown };
       return {
@@ -74,7 +79,7 @@ export function fileScope(path: string): Promise<FileScope> {
         token: typeof body.token === "string" ? body.token : "",
       };
     });
-    p.catch(() => fileScopes.delete(scope));
+    p.catch(() => { if (fileScopes.get(scope) === p) fileScopes.delete(scope); });
     fileScopes.set(scope, p);
   }
   return p;
@@ -99,8 +104,8 @@ export async function fetchArtifactText(path: string, init?: RequestInit): Promi
 /** An artifact's bytes, read with the UI's own credential — for a peer's
  *  file (`isPeerPath`), which no `?t=` link opens. `type`, when given, is
  *  the type they are kept as: a PDF a frame renders must be one. */
-export async function fetchArtifactBlob(path: string, type?: string): Promise<Blob> {
-  const res = await apiFetch(path);
+export async function fetchArtifactBlob(path: string, type?: string, init?: RequestInit): Promise<Blob> {
+  const res = await apiFetch(path, init);
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
   const blob = await res.blob();
   return type ? new Blob([blob], { type }) : blob;
@@ -283,6 +288,8 @@ export function apiHeaders(): Record<string, string> {
 // The server refused the key (or the lack of one). The app is told once per
 // key — every poll would say it again — and opens Settings → Connection.
 let refused = false;
+/** No session answered for this page when it loaded, and it came with no ticket. */
+let openedSignedOut = false;
 let onRefused: (() => void) | null = null;
 export function onUnauthorized(fn: (() => void) | null): void {
   onRefused = fn;
@@ -303,6 +310,15 @@ function noteRefusal(res: Response): Response {
   if (res.status === 401 && !refused) {
     refused = true;
     setSession(null); // a session the server refused has run out
+    // The shell, opened with no session (or a key that no longer works): the
+    // host signs the person in and sends them back (./host-signin). Not a
+    // page whose session ran out while it was open, which may hold unsaved
+    // work, nor one that just came back with a ticket: asking would loop.
+    const away = openedSignedOut && onRefused ? hostSignIn() : null;
+    if (away) {
+      location.replace(away);
+      return res;
+    }
     // A person a host signed in has no key to paste: their host signs them in again.
     if (signedInByHost()) onHostSignInEnded?.();
     else onRefused?.();
@@ -476,6 +492,12 @@ function servedVisit(): boolean {
  * with no session; the marker follows the answer.
  */
 export const pageSession: Promise<SessionInfo | null> = ticketSignIn.then(async (signedIn) => {
+  const session = await askSession(signedIn);
+  openedSignedOut = !session && signedIn === "none";
+  return session;
+});
+
+async function askSession(signedIn: TicketSignIn): Promise<SessionInfo | null> {
   if (signedIn === "refused" || servedVisit()) return null;
   if (!getSession() && getApiKey()) return null;
   try {
@@ -489,7 +511,7 @@ export const pageSession: Promise<SessionInfo | null> = ticketSignIn.then(async 
   } catch {
     return null;
   }
-});
+}
 
 // ── Speech-to-text (src/audio) ─────────────────────────────────────────────
 

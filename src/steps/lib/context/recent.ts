@@ -84,6 +84,15 @@ export function recentItems(output: unknown): RecentItem[] {
   return out;
 }
 
+/** Pure: the items as they were at a run's cut (`RunTrial.cut`, a past
+ *  job's case): only those dated before it, since one used or made later was
+ *  not there then. No cut: all of them. */
+export function asOf(items: RecentItem[], cut: string | undefined): RecentItem[] {
+  if (!cut) return items;
+  const c = Date.parse(cut);
+  return items.filter((i) => !!i.at && Date.parse(i.at) < c);
+}
+
 /** Pure: at most `pageItems` a page and `allItems` in all. A page keeps its
  *  step's order (the person's own first), so past the cap the last item of
  *  the longest page goes first: a page's fill before anyone's own. */
@@ -161,7 +170,9 @@ async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabil
   if (!registry) return undefined;
   const memo = perServer(kept, registry);
   const runs = perServer(going, registry);
-  const key = `${ctx.actor ?? ""}\n${step}`;
+  // A run with a cut reads through its own view (src/runner.ts `bindTrial`):
+  // what it gets is kept apart from everyone else's.
+  const key = `${ctx.trial?.cut ?? ""}\n${ctx.actor ?? ""}\n${step}`;
   const hit = memo.get(key);
   if (hit && Date.now() - hit.at < RECENT.keepMs) return hit.items;
   let running = runs.get(key);
@@ -241,7 +252,7 @@ export default defineStep({
           if (!page) return undefined;
           const step = typeof page.properties?.["step"] === "string" ? (page.properties["step"] as string).trim() : "";
           const docs = typeof page.properties?.["docs"] === "string" ? (page.properties["docs"] as string) : undefined;
-          const items = step ? ((await itemsOf(c.name, step, ctx)) ?? []) : [];
+          const items = step ? asOf((await itemsOf(c.name, step, ctx)) ?? [], ctx.trial?.cut) : [];
           return { name: page.name ?? c.name, ...(docs ? { docs } : {}), items };
         }),
       )

@@ -555,6 +555,252 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.deepEqual(of(now, reworded.id).cases.map((c) => c.id), [setup!.id]);
   });
 
+  it("a past job is a case: its first turn, run again seeing only the jobs from before it was asked", async () => {
+    // What a job's lookups show the turn (job/list, job/get).
+    const look = defineStep({
+      type: "trialtest/look",
+      input: z.object({}),
+      output: z.any(),
+      async run(_cfg, ctx: StepContext) {
+        const jobs = (ctx.services as { jobs: JobsCapability }).jobs;
+        return { listed: (await jobs.list!()).jobs.map((j) => j.job), original: !!(await jobs.get!("original")), cut: ctx.trial?.cut };
+      },
+    });
+    const strut = await boot([look] as AnyStepDef[]);
+    const trials = trialsOf(strut);
+    const jobs = (strut.services as unknown as { jobs: JobsCapability }).jobs;
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } }]);
+    await strut.workspace.publishWorkflowByContent(
+      "job",
+      ["name: job", "steps:", "  - id: page", "    type: context/concept", "    config: { name: Tone, frame: false }", "  - id: look", "    type: trialtest/look", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}", look: "{{ look }}" }', ""].join("\n"),
+    );
+    const tick = () => new Promise((r) => setTimeout(r, 5));
+    // One job before, the job a person asked for, and one after.
+    await jobs.recordRun!("earlier", { workflow: "job", runId: "r-earlier" });
+    await tick();
+    await jobs.recordRun!("original", { workflow: "job", runId: "r-original" });
+    await store.append("job", "r-original", { type: "run.start", runId: "r-original", workflow: "job", ts: new Date().toISOString(), input: { prompt: "Plan a cake order form.", kind: "Plan", session: "original" } } as never);
+    await tick();
+    await jobs.recordRun!("later", { workflow: "job", runId: "r-later" });
+
+    const added = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    const [made] = ok(await trials.setCases({ claim: added.id, fromJobs: ["original"] })).cases;
+    const original = (await readJobRecord(jobRoot(dir, "original")))!;
+    assert.deepEqual([made!.workflow, made!.input, made!.cut], ["job", { prompt: "Plan a cake order form.", kind: "Plan" }, original.createdAt], "its request, without the job's own thread, as of when it was asked");
+    assert.match((await trials.setCases({ claim: added.id, fromJobs: ["nope"] }) as { error: string }).error, /no job "nope"/);
+    assert.deepEqual(ok(await trials.setCases({ claim: added.id, fromJobs: ["original"] })).cases.map((c) => c.id), [made!.id], "the same job again is the same case");
+
+    ok(await trials.trial({ claim: added.id, n: 1 }));
+    const [sample] = of(await settled(strut, "Tone"), added.id).samples;
+    assert.equal(sample?.case, made!.id);
+    const summary = (await store.getRunSummary("job", sample!.run))!;
+    assert.equal(summary.trial?.cut, made!.cut);
+    const end = (await store.getRunEvents("job", sample!.run)).find((e) => e.type === "step.end" && e.path === "job/look") as { output?: { listed: string[]; original: boolean; cut?: string } } | undefined;
+    const seen = end?.output;
+    assert.equal(seen?.cut, made!.cut);
+    assert.equal(seen?.original, false, "the job being tested is not there");
+    assert.deepEqual(seen?.listed.sort(), ["earlier", summary.job!].sort(), "the job from before, and its own");
+  });
+
+  it("a job kept as a test is a case on every check of the pages it used, once, and what it should have done a check of its own", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    const jobs = (strut.services as unknown as { jobs: JobsCapability }).jobs;
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } }]);
+    await strut.workspace.publishWorkflowByContent("job", ["name: job", "steps:", "  - id: result", "    type: pack", '    config: { text: "ok" }', ""].join("\n"));
+    const polite = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    const brief = ok(await trials.addCheck({ concept: "Tone", text: "The reply is brief" }, asAdmin("ada")));
+    await jobs.recordRun!("ann-job", { workflow: "job", runId: "r-ann", actor: "ann" });
+    await store.append("job", "r-ann", { type: "run.start", runId: "r-ann", workflow: "job", ts: new Date().toISOString(), input: { prompt: "Write the welcome email.", session: "ann-job" } } as never);
+
+    const kept = ok(await trials.keepJob({ job: "ann-job", concepts: ["Tone", "Nowhere"] }, asAdmin("ann")));
+    assert.deepEqual(kept.pages, [{ concept: "Tone", checks: 2 }, { concept: "Nowhere", checks: 0 }]);
+    const view = (await trials.checks("Tone"))!;
+    for (const id of [polite.id, brief.id]) assert.deepEqual(of(view, id).cases.map((c) => c.id), [kept.case], "on every check of the page");
+    assert.deepEqual(of(view, polite.id).cases[0]!.input, { prompt: "Write the welcome email." }, "its request, without the job's own thread");
+    assert.ok(of(view, polite.id).cases[0]!.cut, "seen as of when it was asked");
+
+    // Kept again: the same case, nothing more.
+    assert.equal(ok(await trials.keepJob({ job: "ann-job", concepts: ["Tone"] }, asAdmin("ann"))).case, kept.case);
+    assert.equal(of((await trials.checks("Tone"))!, polite.id).cases.length, 1);
+    assert.equal(of((await trials.checks("Tone"))!, polite.id).cases[0]!.pages, undefined, "its turn read no page");
+    // Kept again once its turn shows a page it read (as a job kept before
+    // cases knew them): the case learns it.
+    await store.append("job", "r-ann", { type: "step.end", runId: "r-ann", path: "job/page", stepType: "context/concept", ts: new Date().toISOString(), nodes: [{ ref_id: "c-tone", node_type: "Concept", name: "Tone" }] } as never);
+    assert.equal(ok(await trials.keepJob({ job: "ann-job", concepts: ["Tone"] }, asAdmin("ann"))).case, kept.case);
+    assert.deepEqual(of((await trials.checks("Tone"))!, polite.id).cases.map((c) => [c.id, c.pages]), [[kept.case, ["Tone"]]]);
+
+    // What it should have done: a check of its own, this job its first case.
+    const ruled = ok(await trials.keepJob({ job: "ann-job", concepts: ["Tone"], rule: { concept: "Tone", text: "It greets the person by name" } }, asAdmin("ann")));
+    assert.deepEqual(of((await trials.checks("Tone"))!, ruled.rule!).cases.map((c) => c.id), [kept.case]);
+    assert.deepEqual(ruled.pages, [{ concept: "Tone", checks: 3 }]);
+    assert.match((await trials.keepJob({ job: "nope", concepts: ["Tone"] }, asAdmin("ann")) as { error: string }).error, /no job "nope"/);
+
+    // A full rule keeps its newest 20: the job kept now goes in, the oldest goes out.
+    const twenty = Array.from({ length: 20 }, (_, i) => ({ workflow: "job", input: { prompt: `Older request ${i}.` } }));
+    const full = ok(await trials.setCases({ claim: brief.id, cases: twenty })).cases;
+    await jobs.recordRun!("bo-job", { workflow: "job", runId: "r-bo", actor: "bo" });
+    await store.append("job", "r-bo", { type: "run.start", runId: "r-bo", workflow: "job", ts: new Date().toISOString(), input: { prompt: "Write the goodbye email." } } as never);
+    const newer = ok(await trials.keepJob({ job: "bo-job", concepts: ["Tone"] }, asAdmin("bo")));
+    const now = of((await trials.checks("Tone"))!, brief.id).cases.map((c) => c.id);
+    assert.equal(now.length, 20);
+    assert.ok(!now.includes(full[0]!.id), "the oldest let go");
+    assert.deepEqual([now[0], now.at(-1)], [full[1]!.id, newer.case], "the rest kept in order, the newest last");
+
+    // Adding past jobs to a full rule does the same. (A case is as old as when
+    // it was first written: this one, written above, is listed among the first.)
+    const added = ok(await trials.setCases({ claim: brief.id, fromJobs: ["ann-job"] })).cases.map((c) => c.id);
+    assert.deepEqual([added.length, added.includes(full[1]!.id), added.includes(kept.case)], [20, false, true]);
+  });
+
+  it("a chat's page cards are one test: waiting, the page now against them applied; accepted, the page before them against the page now", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    await backend.nodes.writeMany([{ type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } }]);
+    await strut.workspace.publishWorkflowByContent(
+      "job",
+      ["name: job", "steps:", "  - id: page", "    type: context/concept", "    config: { name: Tone, frame: false }", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}" }', ""].join("\n"),
+    );
+    const added = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    ok(await trials.setCases({ claim: added.id, cases: [{ workflow: "job", input: { prompt: "Say hello." } }] }));
+    const tone = (await trials.checks("Tone"))!.ref_id;
+    const proposals = (strut.services as unknown as { proposals: import("../proposals.js").ProposalsCapability }).proposals;
+    // The chat's one card: an edit Jamie proposed in its turn.
+    const card = await proposals.propose({
+      step: "knowledge/edit-page",
+      input: { ref_id: tone, edits: [{ old: "Be polite.", new: "Be polite and brief." }] },
+      title: "Edit page: Tone",
+      by: { workflow: "orchestrator", runId: "r-chat", path: "orchestrator/turn", session: "ann/chat-1", actor: "ann" },
+    });
+    const sides = async (test: string) => {
+      const t = (await trials.checks("Tone"))!.tests.find((x) => x.id === test)!;
+      return { now: t.page.docs, other: t.change.docs, tried: t.tried };
+    };
+
+    // Waiting: the page as it is, against the page with the card applied.
+    const waiting = ok(await trials.test({ conversation: "ann/chat-1", n: 1 }));
+    assert.deepEqual(await sides(waiting.test), { now: "Be polite.", other: "Be polite and brief.", tried: "change" });
+    await settled(strut, "Tone");
+
+    // Accepted: the page has it now, so the test is the page before it against the page now.
+    await proposals.decide!(card.id, { action: "accept", by: "ann" });
+    assert.equal((await proposals.get(card.id))?.status, "applied");
+    assert.equal((await trials.checks("Tone"))!.docs, "Be polite and brief.");
+    const accepted = ok(await trials.test({ conversation: "ann/chat-1", n: 1 }));
+    assert.deepEqual(await sides(accepted.test), { now: "Be polite and brief.", other: "Be polite.", tried: "page" }, "the change is what is in use: the page now is the side tried");
+    await settled(strut, "Tone");
+
+    assert.match((await trials.test({ conversation: "bo/nothing", n: 1 }) as { error: string }).error, /has no page change waiting or accepted/);
+  });
+
+  it("a chat's change to a page under another is tested on the whole tree, and the test lists every rule in it, not only the root's", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    await backend.nodes.writeMany([
+      { type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } },
+      { type: "Concept", data: { name: "Brevity", description: "how long replies are", docs: "Keep it short." } },
+    ]);
+    const ref = async (name: string) => (await trials.checks(name))!.ref_id;
+    await backend.edges.writeMany([{ edge: "PARENT_OF", source_ref_id: await ref("Tone"), target_ref_id: await ref("Brevity") }]);
+    // The page under the root is what the work reads, so its check judges it.
+    await strut.workspace.publishWorkflowByContent("job", ["name: job", "steps:", "  - id: page", "    type: context/concept", "    config: { name: Brevity, frame: false }", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}" }', ""].join("\n"));
+    const short = ok(await trials.addCheck({ concept: "Brevity", text: "The reply is short" }, asAdmin("ada")));
+    ok(await trials.setCases({ claim: short.id, cases: [{ workflow: "job", input: { prompt: "Say hello." } }] }));
+    // A rule on the same page that no case is run for.
+    const cheerful = ok(await trials.addCheck({ concept: "Brevity", text: "The reply is cheerful" }, asAdmin("ada")));
+    const proposals = (strut.services as unknown as { proposals: import("../proposals.js").ProposalsCapability }).proposals;
+    await proposals.propose({
+      step: "knowledge/edit-page",
+      input: { ref_id: await ref("Brevity"), edits: [{ old: "Keep it short.", new: "Keep it to one line." }] },
+      title: "Edit page: Brevity",
+      by: { workflow: "orchestrator", runId: "r-chat2", path: "orchestrator/turn", session: "ann/chat-2", actor: "ann" },
+    });
+    const made = ok(await trials.test({ conversation: "ann/chat-2", n: 1 }));
+    assert.equal(made.batch.concept, "Tone", "tested on the tree, from its root");
+    const t = (await trials.checks("Tone"))!.tests.find((x) => x.id === made.test)!;
+    assert.deepEqual(t.claims?.map((c) => [c.text, c.concept]).sort(), [["The reply is cheerful", "Brevity"], ["The reply is short", "Brevity"]], "every rule under the root");
+    await settled(strut, "Tone");
+    // Its verdicts are on the page under the root, at that page's versions:
+    // each side reads them by the runs it recorded.
+    const judged = (await trials.checks("Tone"))!.tests.find((x) => x.id === made.test)!;
+    assert.deepEqual([judged.page.samples[short.id]?.length, judged.change.samples[short.id]?.length], [1, 1], JSON.stringify(judged.page.samples));
+    // Only the rules each case was run for count: a judge that judged the run
+    // on another rule of a page it read counts on neither side.
+    assert.deepEqual([judged.page.samples[cheerful.id]?.length ?? 0, judged.change.samples[cheerful.id]?.length ?? 0], [0, 0]);
+
+    // Taken, then run again: the page now is the change, so the two swap
+    // places, and each run still lands on the side it ran.
+    ok(await trials.use({ test: made.test, by: "ada" }));
+    ok(await trials.test({ test: made.test, n: 1 }));
+    await settled(strut, "Tone");
+    const after = (await trials.checks("Tone"))!.tests.find((x) => x.id === made.test)!;
+    assert.equal(after.page.treeVersion, judged.change.treeVersion, "the change is the page now");
+    assert.deepEqual([after.page.samples[short.id]?.length, after.change.samples[short.id]?.length], [2, 2], JSON.stringify(after));
+    const read = async (samples: Array<{ run: string; workflow?: string }>) =>
+      Promise.all(samples.map(async (x) => JSON.stringify((await trials.sample({ workflow: x.workflow ?? "job", run: x.run }))?.output ?? "")));
+    for (const out of await read(after.page.samples[short.id]!)) assert.match(out, /one line/, "the page now's runs read the change");
+    for (const out of await read(after.change.samples[short.id]!)) assert.match(out, /Keep it short/, "the other side's runs read the page before it");
+  });
+
+  it("a test runs the past jobs that read a page it changes, or the ones named for it, kept for running it again", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    await backend.nodes.writeMany([
+      { type: "Concept", data: { name: "Tone", description: "how replies sound", docs: "Be polite." } },
+      { type: "Concept", data: { name: "Brevity", description: "how long replies are", docs: "Keep it short." } },
+    ]);
+    const ref = async (name: string) => (await trials.checks(name))!.ref_id;
+    await backend.edges.writeMany([{ edge: "PARENT_OF", source_ref_id: await ref("Tone"), target_ref_id: await ref("Brevity") }]);
+    await strut.workspace.publishWorkflowByContent("job", ["name: job", "steps:", "  - id: page", "    type: context/concept", "    config: { name: Brevity, frame: false }", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}" }', ""].join("\n"));
+    const polite = ok(await trials.addCheck({ concept: "Tone", text: "The reply is polite" }, asAdmin("ada")));
+    const [rootOnly, both, byHand] = ok(
+      await trials.setCases({
+        claim: polite.id,
+        cases: [
+          { workflow: "job", input: { prompt: "Say hello." }, pages: ["Tone"] },
+          { workflow: "job", input: { prompt: "Say bye." }, pages: ["Tone", "Brevity"] },
+          { workflow: "job", input: { prompt: "Say hi." } },
+        ],
+      }),
+    ).cases;
+    assert.deepEqual(rootOnly!.pages, ["Tone"], "a case keeps the pages its job read");
+    const changes = [{ concept: "Brevity", docs: "Keep it to one line." }];
+
+    // A change to the page under the root: the job that read only the root cannot be changed by it.
+    const made = ok(await trials.test({ root: "Tone", changes, n: 1 }));
+    assert.deepEqual(made.cases.map((c) => c.id).sort(), [both!.id, byHand!.id].sort(), "the one that read the changed page, and the one written by hand");
+    assert.equal(made.skipped, 1);
+    assert.equal(made.cases.find((c) => c.id === both!.id)?.request, "Say bye.");
+    await settled(strut, "Tone");
+    // The one written by hand learned what its runs read (the page under the
+    // root, never the root): a change to the root alone skips it now.
+    const learned = (await trials.checks("Tone"))!.checks.find((c) => c.id === polite.id)!.cases;
+    assert.deepEqual(learned.find((c) => c.id === byHand!.id)?.pages, ["Brevity"]);
+    assert.deepEqual(learned.find((c) => c.id === rootOnly!.id)?.pages, ["Tone"], "one not run keeps its own");
+    const rooted = ok(await trials.test({ root: "Tone", changes: [{ concept: "Tone", docs: "Be kind." }], n: 1 }));
+    assert.deepEqual(rooted.cases.map((c) => c.id).sort(), [rootOnly!.id, both!.id].sort());
+    assert.equal(rooted.skipped, 1);
+    await settled(strut, "Tone");
+
+    // Named: those alone, for this test, kept for running it again; the check keeps all three.
+    const named = ok(await trials.test({ test: made.test, cases: [rootOnly!.id], n: 1 }));
+    assert.deepEqual(named.cases.map((c) => c.id), [rootOnly!.id]);
+    await settled(strut, "Tone");
+    const again = ok(await trials.test({ test: made.test, n: 1 }));
+    assert.deepEqual(again.cases.map((c) => c.id), [rootOnly!.id], "running it again runs the named ones");
+    await settled(strut, "Tone");
+    assert.equal((await trials.checks("Tone"))!.checks.find((c) => c.id === polite.id)!.cases.length, 3);
+    assert.match((await trials.test({ test: made.test, cases: ["nope"], n: 1 }) as { error: string }).error, /is not one of this test's checks' cases/);
+
+    // None read it: said, not run.
+    ok(await trials.setCases({ claim: polite.id, cases: [{ workflow: "job", input: { prompt: "Say good night." }, pages: ["Tone"] }] }));
+    assert.match((await trials.test({ root: "Tone", changes: [{ concept: "Brevity", docs: "Two words." }], n: 1 }) as { error: string }).error, /none of the 1 cases these checks hold read "Brevity"/);
+    // Its description is what the page above it shows of it: a change to that reaches those who read the page above.
+    const described = ok(await trials.test({ root: "Tone", changes: [{ concept: "Brevity", docs: "Keep it short.", description: "how short replies are" }], n: 1 }));
+    assert.equal(described.cases.length, 1, "the one that read the page above it runs");
+    await settled(strut, "Tone");
+  });
+
   it("a trial a job asked for spends that job's budget: each sample's cost and its judging are on the job's ledger after the samples' own jobs are gone, and a spent budget runs no more", async () => {
     // A step that spent on model calls, as an agent does.
     const spend = defineStep({
@@ -590,6 +836,15 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     }
     const judging = Object.keys(spent).filter((r) => !samples.some((s) => s.run === r));
     assert.ok(judging.length >= 1 && judging.every((r) => spent[r]! > 0), `the judge's calls spend it too: ${JSON.stringify(spent)}`);
+
+    // Down to its last tenth: that is the job's own, to report with, so the
+    // next trial starts nothing and the page says why.
+    const used = Object.values(spent).reduce((n, c) => n + c, 0);
+    await jobs.setBudget!("experiment", used / 0.95);
+    ok(await trials.trial({ claim: added.id, n: 1, budgetJob: "experiment" }));
+    const kept = await settled(strut, "Tone");
+    assert.match(kept.problem ?? "", /job_budget_kept: job "experiment" has \$[\d.]+ of its \$[\d.]+ budget left, kept for the job to say what its runs showed/);
+    assert.equal(of(kept, added.id).samples.length, 2, "nothing more was judged");
 
     // Spent: the next trial's samples are refused, and the page says why.
     await jobs.setBudget!("experiment", 1);

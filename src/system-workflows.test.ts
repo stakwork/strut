@@ -38,6 +38,15 @@ describe("system workflows", () => {
     assert.ok(!isSystemWorkflow("job"));
   });
 
+  it("prd-choice-points is a valid workflow: one llm step with structured pros/cons schema and pack", async () => {
+    const text = await readFile(join(SYSTEM_DIR, "prd-choice-points", "workflow.yaml"), "utf-8");
+    const v = validateWorkflowYaml(text, { registry: await createRegistry([]) });
+    assert.equal(v.ok, true, JSON.stringify(v.errors, null, 2));
+    const flow = flowFromYaml("prd-choice-points", "v1", text);
+    assert.deepEqual(flow.steps.map((s) => s.type), ["llm", "pack"]);
+    assert.ok(isSystemWorkflow("prd-choice-points"));
+  });
+
   it("a fresh workspace gets the workflow at its shipped version, category system, with its automation off", async () => {
     const r = await installSystemWorkflow(ws, "sys", yamlV(1), automationJson);
     assert.equal(r.action, "created");

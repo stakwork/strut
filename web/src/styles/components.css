@@ -845,10 +845,56 @@ button.artifact-dialog-open:disabled { opacity: 0.5; cursor: default; text-decor
   overflow: auto;
   padding: var(--sp-4);
 }
+.artifact-img-stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 120px;
+}
 .artifact-img {
   display: block;
   max-width: 100%;
   margin: 0 auto;
+}
+.artifact-gallery-nav {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  transition: background-color 120ms ease, opacity 120ms ease;
+}
+.artifact-gallery-nav:hover:not(:disabled) {
+  background: var(--surface-2);
+}
+.artifact-gallery-nav:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.artifact-gallery-nav:disabled {
+  opacity: 0.3;
+  cursor: default;
+  pointer-events: none;
+}
+.artifact-gallery-nav.is-prev { left: var(--sp-2); }
+.artifact-gallery-nav.is-next { right: var(--sp-2); }
+.artifact-gallery-count {
+  flex-shrink: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
 }
 .artifact-media {
   display: block;
@@ -5115,7 +5161,8 @@ html.solo-light .app-solo {
 }
 /* The primary button's text is the accent's own (strut's reads its page
    color, `--bg`, which the frame leaves alone). */
-.app-solo .btn-primary { color: var(--color-text-inverse, var(--solo-bg)); }
+.app-solo .btn-primary,
+.app-solo .app-update-refresh { color: var(--color-text-inverse, var(--solo-bg)); }
 .app-solo .btn-primary:hover { background: var(--accent); filter: brightness(1.08); }
 .app-solo > .empty,
 .app-solo .app-host-overlay:not(.is-error),
@@ -6906,7 +6953,49 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
   height: 100vh;
   height: 100dvh;
 }
+.camera-stage {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  container-type: size;
+}
+/* Viewfinder framing box:
+   - full (default): fills the stage and shows the entire native frame with
+     `object-fit: contain` so what the person sees is saved 1:1 with zero hidden margins.
+   - portrait: exact 3:4 box fitting inside the stage; the video fills it with
+     `object-fit: cover`, and capture crops to the same visible slice. */
+.camera-frame { position: relative; overflow: hidden; background: #000; }
+.camera-frame.is-portrait {
+  width: min(100cqw, calc(100cqh * 3 / 4));
+  height: min(100cqh, calc(100cqw * 4 / 3));
+}
+.camera-frame.is-full { width: 100%; height: 100%; }
 .camera-media { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+.camera-frame.is-full .camera-media { object-fit: contain; }
+/* Subtle rectangular page-framing guide in default portrait mode: crisp corner
+   brackets plus a faint hairline so workers see the exact captured boundary. */
+.camera-guide {
+  position: absolute;
+  inset: 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  pointer-events: none;
+  background:
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) top left / 22px 2px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) top left / 2px 22px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) top right / 22px 2px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) top right / 2px 22px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) bottom left / 22px 2px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) bottom left / 2px 22px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) bottom right / 22px 2px no-repeat,
+    linear-gradient(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.85)) bottom right / 2px 22px no-repeat;
+}
 /* Scan mode: a reticle says a code is expected; the code caught is outlined where it is. */
 .camera-scan { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-4); pointer-events: none; --cam-caught: #22c55e; }
 .camera-reticle { position: relative; width: min(78vw, 360px); aspect-ratio: 16 / 10; border-radius: 14px; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, 0.35); overflow: hidden;
@@ -6925,14 +7014,60 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
 .camera-scan-outline polygon { fill: rgba(34, 197, 94, 0.25); stroke: var(--cam-caught); stroke-width: 3; stroke-linejoin: round; }
 .camera-scan-hint { position: relative; z-index: 2; max-width: 80vw; padding: 6px 14px; border-radius: 999px; background: var(--cam-scrim); color: #fff; font-size: 14px; font-weight: 600; text-align: center; overflow-wrap: anywhere; }
 .camera-scan.is-caught .camera-scan-hint { background: var(--cam-caught); color: #04210f; }
-.camera-top { position: relative; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); font-size: 13px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); }
+.camera-head { position: relative; z-index: 4; flex: none; }
+.camera-top { position: relative; z-index: 2; display: flex; align-items: flex-start; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); font-size: 13px; text-shadow: 0 1px 3px rgba(0, 0, 0, 0.6); }
+.camera-top.has-timer { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 8px; }
+.camera-top-left { display: flex; align-items: center; justify-content: flex-start; }
+.camera-top-right { display: flex; align-items: center; justify-content: flex-end; }
 .camera-asks { flex: 1; min-width: 0; padding-top: 6px; text-align: right; color: rgba(255, 255, 255, 0.85); }
+.camera-top.has-timer .camera-asks { padding-top: 0; text-align: center; display: flex; flex-direction: column; align-items: center; }
+.camera-app-name { font-size: 11px; color: rgba(255, 255, 255, 0.72); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 160px; line-height: 1.2; }
 .camera-title { margin-top: 2px; color: #fff; font-size: 14px; font-weight: 600; }
 .camera-cancel { flex: none; padding: 6px 12px; border: 0; border-radius: 999px; background: var(--cam-scrim); color: #fff; font: inherit; cursor: pointer; }
-.camera-error { position: relative; align-self: center; margin: 0 var(--sp-4); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: rgba(120, 53, 15, 0.92); color: #fff; font-size: 13px; }
-.camera-bar { position: relative; display: flex; justify-content: center; align-items: center; gap: var(--sp-3); min-height: 120px; padding: var(--sp-3) var(--sp-4) var(--sp-5); }
+.camera-timer-trigger {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 32px; min-width: 32px; padding: 0 8px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.24); background: var(--cam-scrim);
+  color: #fff; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+  white-space: nowrap; text-shadow: none;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.camera-timer-trigger.is-off { width: 34px; padding: 0; }
+.camera-timer-trigger.is-open { width: 34px; padding: 0; background: rgba(255, 255, 255, 0.24); border-color: rgba(255, 255, 255, 0.55); }
+.camera-timer-trigger.is-running { padding: 0 11px 0 9px; background: #0071e3; border-color: #0071e3; color: #fff; }
+.camera-timer-trigger.is-paused { padding: 0 10px 0 8px; background: rgba(20, 20, 22, 0.72); border-color: rgba(255, 255, 255, 0.36); color: rgba(255, 255, 255, 0.92); }
+.camera-timer-trigger:disabled { opacity: 0.4; cursor: default; }
+.camera-timer-icon { width: 15px; height: 15px; flex: none; }
+.camera-timer-paused-dot { width: 6px; height: 6px; border-radius: 50%; background: rgba(255, 255, 255, 0.65); flex: none; }
+.camera-timer-backdrop { position: absolute; inset: 0; z-index: 3; }
+.camera-timer-drawer {
+  position: absolute; top: 100%; left: 0; right: 0; z-index: 1;
+  padding: 8px var(--sp-4) 10px;
+  background: rgba(20, 20, 22, 0.88);
+  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  opacity: 0; transform: translateY(-10px); pointer-events: none;
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+.camera-timer-drawer.is-open { opacity: 1; transform: translateY(0); pointer-events: auto; }
+.camera-timer-drawer-label { font-size: 12px; font-weight: 500; color: rgba(255, 255, 255, 0.74); white-space: nowrap; }
+.camera-timer-options { display: inline-flex; align-items: center; gap: 4px; padding: 3px; border-radius: 999px; background: rgba(255, 255, 255, 0.1); }
+.camera-pace-btn { min-width: 44px; height: 28px; padding: 0 11px; border: 0; border-radius: 999px; background: transparent; color: rgba(255, 255, 255, 0.84); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; transition: background 140ms ease, color 140ms ease; }
+.camera-pace-btn.is-active { background: #0071e3; color: #fff; }
+.camera-pace-btn:disabled { opacity: 0.4; cursor: default; }
+.camera-error { position: absolute; z-index: 2; max-width: calc(100% - 2 * var(--sp-4)); padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md); background: rgba(120, 53, 15, 0.92); color: #fff; font-size: 13px; }
+.camera-bar { position: relative; z-index: 4; display: flex; justify-content: center; align-items: center; gap: var(--sp-3); min-height: 120px; padding: var(--sp-3) var(--sp-4) var(--sp-5); }
 /* A white ring round a white disc, the picture showing between them. */
-.camera-shutter { width: 74px; height: 74px; padding: 4px; border: 4px solid #fff; border-radius: 50%; background: #fff content-box; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); cursor: pointer; }
+.camera-shutter-wrap { position: relative; flex: none; width: 88px; height: 88px; display: flex; align-items: center; justify-content: center; }
+.camera-countdown-ring { position: absolute; inset: 0; width: 88px; height: 88px; pointer-events: none; }
+.camera-countdown-track { fill: none; stroke: rgba(255, 255, 255, 0.28); stroke-width: 4; }
+.camera-countdown-progress { fill: none; stroke: #0071e3; stroke-width: 4; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 44px 44px; }
+.camera-countdown-ring.is-paused .camera-countdown-progress { stroke: rgba(255, 255, 255, 0.55); }
+.camera-shutter { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 74px; height: 74px; padding: 4px; border: 4px solid #fff; border-radius: 50%; background: #fff content-box; color: #1d1d1f; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); cursor: pointer; }
+.camera-shutter.is-auto { border-color: transparent; background: #fff; }
+.camera-shutter-icon { width: 28px; height: 28px; display: block; }
+.camera-countdown-num { display: none; font-size: 24px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
 .camera-actions, .camera-actions-balance { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-2); min-width: 0; }
 .camera-action { max-width: 100%; padding: 8px 14px; border: 1px solid rgba(255, 255, 255, 0.7); border-radius: 999px; background: var(--cam-scrim); color: #fff; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .camera-shutter:active { transform: scale(0.94); }
@@ -6966,6 +7101,8 @@ html.solo-light .app-rail-tile { color: hsl(var(--hue) 55% 36%); }
 @media (prefers-reduced-motion: reduce) {
   .camera-pile-card.is-flying { animation: camera-pile-appear 160ms ease-out both; }
   .camera-title { animation: none; }
+  .camera-shutter.is-running .camera-shutter-pause { display: none; }
+  .camera-shutter.is-running .camera-countdown-num { display: block; }
 }
 @keyframes camera-pile-appear { from { opacity: 0; } }
 /* No square over the round shutter: Android's web view draws its tap highlight

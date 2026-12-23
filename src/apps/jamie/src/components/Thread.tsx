@@ -33,7 +33,7 @@ import { formatDuration, formatExactDateTime, hasUserMessage, relativeTime, rela
 import { conceptsReadBy, conversationDeliverables, conversationJobIds, conversationLive, conversationRuns, conversationTraceTree } from "../lib/trace";
 import type { ConversationListItem, ConversationTurn, WakeMark } from "../lib/types";
 import { useAgents, useConversation, useConversationJobs, useEffortPick, useFork, useModelPick, useModels, useNow, useReached, useSend, useStop, useUpdateConversation } from "../hooks";
-import { ArtifactCard, type TurnRuns } from "./ArtifactCard";
+import { ArtifactCard, type ArtifactGallery, type TurnRuns } from "./ArtifactCard";
 import { ConceptGroup } from "./Concepts";
 import { ConversationPanel, type PanelView } from "./ConversationPanel";
 import { Deliverables } from "./Deliverables";
@@ -52,6 +52,8 @@ import { CopyButton, IconButton, Notice, RenameInput, errorText } from "./bits";
 import { ShareMenu } from "./Share";
 import { DayDivider, GapHeader, Timestamp } from "./Timestamp";
 import { TurnAttachments } from "./Attachments";
+import { TestChanges } from "./TestChanges";
+import { isPageCard, testChangesPrompt } from "../lib/test-changes";
 import { ReadOnlyContext, useReadOnly, useViewer } from "../viewer";
 
 export interface ThreadProps {
@@ -524,6 +526,24 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
     const row = await fork.mutateAsync({ session, ...(everyone ? { everyone: true } : {}) }).catch(() => null);
     if (row) onOpen(row.id);
   };
+  // The chat's page cards still in play, and "Test these changes": asked of
+  // Jamie in this chat, or in the viewer's own copy of someone else's,
+  // naming this chat either way.
+  const pageCards = turns.reduce((n, t) => n + (t.proposals ?? []).filter(isPageCard).length, 0);
+  const testChanges = async (usd: number) => {
+    if (!session) return;
+    const prompt = testChangesPrompt(session, usd);
+    const context = turnContext(new Date(), host.timeZone);
+    if (!reading) {
+      await send.mutateAsync({ session, prompt, context });
+      conv.refresh();
+      setPinned(true);
+      return;
+    }
+    const row = await fork.mutateAsync({ session, ...(everyone ? { everyone: true } : {}) });
+    await send.mutateAsync({ session: row.id, prompt, context });
+    onOpen(row.id);
+  };
   return (
     <div
       ref={paneRef}
@@ -688,6 +708,7 @@ export function Thread({ session, draft, conversations = [], isAdmin = false, ev
                 {rename.isError && <Notice tone="error">{errorText(rename.error)}</Notice>}
                 {stop.isError && <Notice tone="error">{errorText(stop.error)}</Notice>}
                 {refusal && <Notice tone={refusal.kind === "error" ? "error" : "warn"}>{refusal.text}</Notice>}
+                {!unreadable && !hosted && !draft && pageCards > 0 && <TestChanges count={pageCards} onTest={testChanges} />}
                 {unreadable ? null : hosted ? (
                   <>
                     {fork.isError && <Notice tone="error">{errorText(fork.error)}</Notice>}
@@ -888,9 +909,9 @@ function Turn({
     const key = threadCardKey(artifact);
     return !key || cards.get(key)?.runId === turn.runId;
   };
-  const card = ({ artifact, job }: Shown, open?: boolean) => {
+  const card = ({ artifact, job }: Shown, open?: boolean, gallery?: ArtifactGallery) => {
     const from = job ?? prJob;
-    return <ArtifactCard key={`${job ?? ""}:${artifact.id}`} artifact={artifact} runs={runs} conversation={conversation} defaultOpen={!!open} {...(from ? { job: from } : {})} />;
+    return <ArtifactCard artifact={artifact} runs={runs} conversation={conversation} defaultOpen={!!open} {...(gallery ? { gallery } : {})} {...(from ? { job: from } : {})} />;
   };
   const userRel = relativeTime(turn.at, now, { timeZone });
   const userExact = formatExactDateTime(turn.at, timeZone);

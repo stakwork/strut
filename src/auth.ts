@@ -183,8 +183,13 @@ export function apiKeyMatches(authorization: string | undefined, queryKey?: stri
  * proposals.ts `visibleTo`, which no other host's, person's or threadless
  * one passes), decides those proposals and links accounts. The gate
  * refuses it everything else.
+ *
+ * `workflow` (src/workflow-keys.ts): a WORKFLOW KEY, which starts the one
+ * workflow it was minted for and reads back the runs it started. Its run
+ * has no actor, as a launch with the deployment key and no
+ * `x-strut-actor` has none. The gate refuses it everything else.
  */
-export type Scope = "full" | "peer" | "peer:person" | "member" | "visitor" | "host";
+export type Scope = "full" | "peer" | "peer:person" | "member" | "visitor" | "host" | "workflow";
 
 /** Is this a peer's request — a strut server's, or a person's through one? */
 export function isPeerScope(scope: Scope | undefined): boolean {
@@ -838,6 +843,21 @@ export function bareOrigin(value: unknown): string | undefined {
   try {
     const url = new URL(value);
     return (url.protocol === "https:" || url.protocol === "http:") && url.origin === value ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Where a person with no session signs in to this strut: a page of the
+ *  host's (`STRUT_SIGN_IN_URL`), which signs them in by its own means and
+ *  sends them back with a ticket, to the `next` it was given. Undefined
+ *  when unset or not an http(s) URL: the page asks for the key. */
+export function signInUrl(): string | undefined {
+  const value = bootEnv()["STRUT_SIGN_IN_URL"]?.trim();
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : undefined;
   } catch {
     return undefined;
   }

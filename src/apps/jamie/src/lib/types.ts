@@ -245,6 +245,9 @@ export interface ArtifactRef {
   app?: { name: string; version?: string; hash?: string; input?: Record<string, string> };
   /** A node a package keeps, `<Type>/<name>`: its claims (`kind: "claims"`). */
   node?: string;
+  /** A test of a change to a page (`kind: "test"`): its id, and the page. */
+  test?: string;
+  concept?: string;
 }
 
 /** A job run a wake woke on, and what it delivered. */
@@ -301,6 +304,10 @@ export interface RunConcept {
   /** The step of the run's plan under way when it first read it (strut's
    *  `RunConcept.step`): absent when read before any plan. */
   step?: string;
+  /** True when this Concept is sourced from git (strut's own or a package's). */
+  seeded?: boolean;
+  /** Repository the seeded Concept comes from (`host/owner/name`), when known. */
+  seededRepo?: string;
 }
 
 /** Token counts for a run (`src/pricing.ts` `TokenUsage`). */

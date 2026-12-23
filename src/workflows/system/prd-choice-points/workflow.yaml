@@ -1,0 +1,46 @@
+name: prd-choice-points
+description: Generate concise pros and cons for a custom choice added to a Requirements card decision.
+input:
+  title: { type: string, description: "the Requirements card title" }
+  why: { type: string, default: "", description: "brief context from the card" }
+  question: { type: string, description: "the decision question" }
+  choice: { type: string, description: "the new choice text the user added" }
+  existing: { type: string, default: "", description: "existing choices and their pros/cons for tone reference" }
+steps:
+  - id: points
+    type: llm
+    config:
+      schema:
+        type: object
+        additionalProperties: false
+        required: [short, pros, cons]
+        properties:
+          short:
+            type: string
+            description: "2-5 words summarizing the choice for a compact summary line"
+          pros:
+            type: array
+            items: { type: string }
+            description: "1-2 short, concrete pros matching the style of existing options"
+          cons:
+            type: array
+            items: { type: string }
+            description: "1-2 short, concrete cons matching the style of existing options"
+      prompt: |
+        A user added a new choice to a decision on a Requirements card.
+        Write 1-2 concise pros, 1-2 concise cons, and a 2-5 word short label for the new choice.
+        Match the brevity, plain language, and tone of the existing choices. No markdown, no leading "+" or "-" signs.
+
+        Card: {{ input.title }}
+        Context: {{ input.why }}
+        Decision: {{ input.question }}
+        Existing choices:
+        {{ input.existing }}
+
+        New choice: {{ input.choice }}
+  - id: out
+    type: pack
+    config:
+      short: "{{ points.short }}"
+      pros: "{{ points.pros }}"
+      cons: "{{ points.cons }}"

@@ -132,6 +132,7 @@ import wait from "./core/wait.js";
 import human from "./core/human.js";
 import pack from "./core/pack.js";
 import exec from "./core/exec.js";
+import deliver from "./core/deliver.js";
 
 const CORE_STEPS: StepRegistry = {
   http,
@@ -148,6 +149,7 @@ const CORE_STEPS: StepRegistry = {
   human,
   pack,
   exec,
+  deliver,
 };
 
 export const CORE_STEP_TYPES = Object.freeze(Object.keys(CORE_STEPS));

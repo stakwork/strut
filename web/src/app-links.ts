@@ -12,7 +12,38 @@ import { isServedFilePath } from "@strut/kit/folds";
  *  `artifact` is a served file, and `hold` beside `job` what the job holds
  *  at an address, which the app host opens in its side panel
  *  (`panelTarget`). */
-const STRUT_PARAMS = new Set(["wf", "run", "v", "job", "hold", "app", "input", "open", "chat", "artifact", "title"]);
+const STRUT_PARAMS = new Set(["wf", "run", "v", "job", "hold", "app", "input", "open", "chat", "artifact", "title", "gallery"]);
+
+/** One served image in a gallery passed beside `?artifact=` (`?gallery=`). */
+export interface ArtifactGalleryItem {
+  path: string;
+  title?: string;
+}
+
+/** Parse a `?gallery=` JSON list into validated served-file entries; undefined
+ *  when malformed or fewer than two valid items remain. */
+export function parseArtifactGallery(raw: string | null | undefined): ArtifactGalleryItem[] | undefined {
+  if (!raw) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const items: ArtifactGalleryItem[] = [];
+  for (const entry of parsed) {
+    if (items.length >= 200) break;
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    const path = typeof rec["p"] === "string" ? rec["p"] : typeof rec["path"] === "string" ? rec["path"] : "";
+    if (!path || !isServedFilePath(path)) continue;
+    const rawTitle = typeof rec["t"] === "string" ? rec["t"] : typeof rec["title"] === "string" ? rec["title"] : "";
+    const title = rawTitle.trim();
+    items.push(title ? { path, title } : { path });
+  }
+  return items.length > 1 ? items : undefined;
+}
 
 /** Where `ui/open-link` leads: the SPA's own navigation for a link to THIS
  *  strut (the same origin and mount, carrying strut's deep-link params —
@@ -101,9 +132,18 @@ export function panelAppTabAddress(href: string, target: { app: string; input?: 
 export function peerAppLink(params: Record<string, string>, peer: string): Record<string, string> | null {
   const artifact = params["artifact"];
   if (artifact) {
-    return isServedFilePath(artifact)
-      ? { artifact: `/peers/${encodeURIComponent(peer)}${artifact}`, ...(params["title"] ? { title: params["title"] } : {}), ...(params["open"] ? { open: params["open"] } : {}) }
-      : null;
+    if (!isServedFilePath(artifact)) return null;
+    const prefix = `/peers/${encodeURIComponent(peer)}`;
+    const gallery = parseArtifactGallery(params["gallery"]);
+    const peerGallery = gallery
+      ? JSON.stringify(gallery.map((g) => (g.title ? { p: `${prefix}${g.path}`, t: g.title } : { p: `${prefix}${g.path}` })))
+      : undefined;
+    return {
+      artifact: `${prefix}${artifact}`,
+      ...(params["title"] ? { title: params["title"] } : {}),
+      ...(peerGallery ? { gallery: peerGallery } : {}),
+      ...(params["open"] ? { open: params["open"] } : {}),
+    };
   }
   const app = params["app"];
   if (!app || app.startsWith("@")) return null;
@@ -114,7 +154,10 @@ export function peerAppLink(params: Record<string, string>, peer: string): Recor
  *  (plans/jamie-app.md §4): a served file, through the artifact viewer;
  *  another app — a peer's too — with what it is opened with; or what a job
  *  holds at an address (a pod's app), by the job and the hold's kind. */
-export type PanelTarget = { artifact: string; title?: string } | { app: string; input?: string } | { job: string; hold: string };
+export type PanelTarget =
+  | { artifact: string; title?: string; gallery?: ArtifactGalleryItem[] }
+  | { app: string; input?: string }
+  | { job: string; hold: string };
 
 /** Which of a hosted app's strut links open in the side panel, and with
  *  what: `?artifact=<path>` when the path is a served file
@@ -131,7 +174,14 @@ export type PanelTarget = { artifact: string; title?: string } | { app: string; 
 export function panelTarget(params: Record<string, string>, onScreen: { name: string; version: string; peer?: string }[]): PanelTarget | null {
   if (tabOpen(params) || artifactDownload(params)) return null;
   const artifact = params["artifact"];
-  if (artifact && isServedFilePath(artifact)) return { artifact, ...(params["title"] ? { title: params["title"] } : {}) };
+  if (artifact && isServedFilePath(artifact)) {
+    const gallery = parseArtifactGallery(params["gallery"]);
+    return {
+      artifact,
+      ...(params["title"] ? { title: params["title"] } : {}),
+      ...(gallery ? { gallery } : {}),
+    };
+  }
   const job = params["job"];
   const hold = params["hold"];
   if (job && hold) return { job, hold };

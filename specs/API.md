@@ -98,6 +98,11 @@ admin's app is never one of them (a `400`). It is for a box that should
 reach one app of this one's, such as a customer's box and the door app of
 the box that does its work.
 
+**A workflow key.** `POST /workflows/:name/keys` mints a key that starts
+that one workflow and reads back the runs it started, and nothing else
+(§13.8). It is for a program that only ever calls one workflow here, such
+as a Sphinx mixer sending pushes, which then never holds the deployment key.
+
 ## 1. Publish
 
 | Method | Path                | Body                                                                 | Response |
@@ -462,7 +467,7 @@ One object per line of the run's append-only log. Common fields:
 
 | Type              | Meaning |
 | ----------------- | ------- |
-| `run.start`       | first line; carries `input`, `workflowHash`, `stepHashes` (custom step versions), `params` / `paramOverrides`, `actor` / `principal`, `origin` (`schedule` / `verify` / `peer`), `peerPerson` (a peer run a person's credential launched, §3), `continues` (the conversation a person's turn continues under an id not their own, §3), `automation`, `callback: { origin }`, `mcp: [{ name, origin }]`, `attachments: [{ name, mediaType, size, path }]`, `parentRunId` when nested, `startedBy` (a job a turn started), `conversation` (the launch's, §3), `wakeAsked: true` (the launch asked for the wake, §3), `wake: { job, runId, peer?, also? }` (a wake turn: the job run it woke on) |
+| `run.start`       | first line; carries `input`, `workflowHash`, `stepHashes` (custom step versions), `params` / `paramOverrides`, `actor` / `principal`, `origin` (`schedule` / `verify` / `peer`), `peerPerson` (a peer run a person's credential launched, §3), `workflowKey` (the id of the workflow key that launched it, §13.8), `continues` (the conversation a person's turn continues under an id not their own, §3), `automation`, `callback: { origin }`, `mcp: [{ name, origin }]`, `attachments: [{ name, mediaType, size, path }]`, `parentRunId` when nested, `startedBy` (a job a turn started), `conversation` (the launch's, §3), `wakeAsked: true` (the launch asked for the wake, §3), `wake: { job, runId, peer?, also? }` (a wake turn: the job run it woke on) |
 | `step.start` / `step.end` / `step.error` | one execution; `step.error` is final, after retries |
 | `step.retry`      | an attempt failed and another follows |
 | `step.skipped`    | not run: its `when` gate did not match, or every step it depends on was skipped |
@@ -1568,10 +1573,24 @@ credential (`peer:person`); the shared peer key and a request with no actor
 are `403`, plain HTTP `426`. A launch's `callback` / `jobCallback` `{ room:
 true }` (§3) delivers that run's `run.end` and its jobs' `job.update`s and
 `run.end`s to every socket in the room, one JSON text message each; with
-none open the newest 1 000 wait in memory for the next join. A host that owns
+none open the newest 1 000 wait in memory for the next join. Inbox deliveries
+(below) also push `{ event: "inbox.message", message }` to every socket in
+the recipient's room. A host that owns
 the Node server routes its upgrades to `strut.upgrade(req, socket, head, {
 basePath })`. `strut/run-workflow { room: true }` asks a peer for this on its
 launch.
+
+**Inbox** — durable per-actor message store (`<dataDir>/inbox.db`, `src/inbox.ts`)
+with a persistent monotonic sequence cursor across restarts, `dedupeKey` upsert,
+and `deliver` core step. Scoped to the request's actor like `GET /rooms` (`full`
+with an actor or `peer:person`; plain `peer` key or missing actor answers `403`).
+
+| Method | Path | Response |
+| ------ | ---- | -------- |
+| GET    | `/inbox?limit=&before=&kind=` | `{ messages: [InboxEnvelope], cursor, more? }` — newest first (`seq DESC`). `limit` default 50, max 200; `before` paginates `seq < before`; `kind` filters by message kind. `cursor` is the current latest sequence number as a string, ready for `/inbox/changes` |
+| GET    | `/inbox/changes?cursor=&wait=&limit=&kind=` | `{ cursor, reset?, more?, messages: [InboxEnvelope] }` — oldest first (`seq ASC`) strictly after `cursor` (`since` also accepted; `"0"` or omitted reads from the start; `"now"` starts at current head). `cursor` persists across restarts; `reset: true` (read from the start) when the cursor is invalid, ahead of the store, or before a message dropped from the person's inbox. `wait` long-polls up to 55 000 ms; `limit` max 200 (`more: true`, read again from returned `cursor`) |
+
+Each `InboxEnvelope` carries `{ id, dedupeKey?, origin?, seq, kind, severity, title, summary?, pointer?, sender?, createdAt, updatedAt }`. Delivering with the same `dedupeKey` for the same actor updates the message in place (preserving `id` and `createdAt`) and advances `seq` so `/inbox/changes` and `GET /rooms` emit the update. A person keeps their newest 1 000 messages. Only what the `deliver` step sends lands here: proposals are on `GET /proposals/changes`, jobs on `GET /jobs/:id/updates`.
 
 **The token** is whatever the peer accepts as a bearer. Give it the peer's
 `STRUT_PEER_KEY` (Auth), not its deployment key: that is everything a call
@@ -2074,6 +2093,14 @@ starts a builder job as them), the member can — except what only an admin
 accepts: installing a package (`package/install`, `approver: "admin"`, §12)
 is an admin's decision whichever door it comes through, so a member's
 Jamie neither proposes one nor accepts one, and tells them to ask an admin.
+
+**Opened directly.** With `STRUT_SIGN_IN_URL` set (a page of the host's),
+strut's own UI opened top-level with no session goes to
+`<STRUT_SIGN_IN_URL>?next=<path, query and hash>` instead of asking for the
+key. The host signs the person in, mints a ticket and redirects to
+`<strut><next>` with `ticket` (and its own `embed_origin`, so the session it
+replaces is still framed by the host). `next` comes from the address bar:
+the host resolves it against strut's origin and refuses any other.
 
 **Same site only.** The cookie is `SameSite=Lax`, so a framed page gets it
 only when strut and the page framing it are SAME-SITE — `strut.acme.com`
@@ -2622,6 +2649,48 @@ curl -X POST $STRUT/devices/pair
 curl -X POST $STRUT/devices/pair/token -H 'content-type: application/json' -d '{"poll":"strut-pair.…"}'
 curl -X POST $STRUT/mcp -H "authorization: Bearer strut-paired.…" -H 'content-type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"step_run","arguments":{"app":"acme/robots","type":"acme/robots/hello","config":{}}}}'
+```
+
+### 13.8 A workflow key — one workflow's launch and its runs
+
+`src/workflow-keys.ts`; docs/security.md "Workflow keys". A key for a
+program that calls one workflow here and does nothing else: the Sphinx
+mixer, which sends phone pushes through `push-send`. It is sent as
+`Authorization: Bearer strut-workflow.<id>.<secret>`, never as `?key=`.
+
+| Method | Path | Who | Response |
+| ------ | ---- | --- | -------- |
+| POST | `/workflows/:name/keys` | the deployment key's equal | 201 `{ id, workflow, createdAt, key }`; 404 for no such workflow |
+| GET | `/workflows/:name/keys` | the deployment key's equal | 200 `[{ id, workflow, createdAt }]`, oldest first |
+| DELETE | `/workflows/:name/keys/:id` | the deployment key's equal | 204; 404 for no key of that workflow by that id |
+
+The answer to the mint is the only place the key appears; the box keeps a
+hash of it, in an encrypted file of its own (`workflow-keys.json`). A
+revoked key is `401` from the next request on. Anyone else asking these
+routes gets `403`, a peer's read included.
+
+**What the key may do.** Two routes, its own workflow's, and every other is
+`403` ("a workflow key starts "<name>" and reads the runs it started —
+nothing else"), reads included:
+
+- `POST /workflows/:name/run` with `input` and `params` alone (§3): the
+  workflow's active version, as published. Any other field is `403`
+  ("… with input and params alone — drop callback"). The answer is the
+  usual `202 { runId }`. The run has no actor, whatever `x-strut-actor`
+  says, so it runs as a deployment key's launch with no actor does: the
+  workflow's owner is its principal and it reads the same secrets.
+  `run.start` says `workflowKey: <id>`.
+- `GET /workflows/:name/runs/:runId` (§5): a run this key started. Any other
+  run is `404`, as a run that does not exist is.
+
+```bash
+curl -X POST $STRUT/workflows/push-send/keys -H "authorization: Bearer $STRUT_API_KEY"
+# → 201 { "id": "4e03…", "workflow": "push-send", "createdAt": "2026-12-21T…", "key": "strut-workflow.4e03….Xb9…" }
+curl -X POST $STRUT/workflows/push-send/run -H "authorization: Bearer strut-workflow.…" -H 'content-type: application/json' \
+  -d '{"input":{"devices":[{"token":"…","platform":"auto"}],"title":"Peel","body":"You have new messages"},"params":{"apnsSandbox":false}}'
+# → 202 { "runId": "1797…" }
+curl $STRUT/workflows/push-send/runs/1797… -H "authorization: Bearer strut-workflow.…"
+curl -X DELETE $STRUT/workflows/push-send/keys/4e03… -H "authorization: Bearer $STRUT_API_KEY"
 ```
 
 ## 14. Apps — a front-end project over workflows
@@ -3509,11 +3578,14 @@ calls `knowledge/trial { claim, n }` (each case `n` times, as trials, each
 judged by every claim its case tests: the jobs, proposals and runs on
 other servers a trial would start are held, and a case whose workflow is
 a job's runs as a job of its own, closed once judged; a trial's
-`run.start` and summary carry `trial: { case, claims }`, and no launch
+`run.start` and summary carry `trial: { case, claims, cut? }`, and no launch
 body takes the field),
-`knowledge/cases { claim, cases }`, `knowledge/add-check { concept, text }`,
+`knowledge/cases { claim, cases?, fromJobs? }`, `knowledge/add-check { concept, text }`,
+`knowledge/test-result { concept, test }` (per check, how often it held before and after the change, and `settled`),
 `knowledge/test { concept, docs, n }` or `{ test, n }` (the page against a
-changed wording; nothing on the page changes), `knowledge/use { test }`
+changed wording; nothing on the page changes; `cases`, ids, runs those
+alone, else the cases that read a changed page; it answers with
+`cases: [{ id, request }]` and `skipped`), `knowledge/use { test }`
 (the page takes the other wording: `{ ok, landed }`, or `{ ok, proposed }`
 for a page whose text comes from git) and `knowledge/sample { workflow, run
 }` (a trial run's input and output). Trials return at once; the page reads
@@ -4140,7 +4212,7 @@ installed it, it can be a mirror. `file:`, `pk:` and `git+` refs resolve
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. `graphTypes`: the types its release declares (`graph/*.yaml`), absent for a release from before they were recorded. Each with `git: true` and `pay: true` when its `strut.yaml` requires them ("Git credentials by host", "A package records pay" below), and `missing: { secrets, binaries?, runtimes?, images?, types? }`: `types` the task types its apps declare that are not turned on here ("An app's task types" below), present when they declare any. Each says its `home` (`PackageHome`): where its newest version is kept and where a change to it goes — `{ here: true }` (this box's own catalog: Commit… releases it here), `{ repository }` (opened here, or followed from a branch; `host/owner/name`), `{ peer }` (a team's, followed from that peer's `main`) or `{ publisher, url? }` (installed by a person, or followed from a catalog at an address). A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }`, and it and one kept here `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
+| GET    | `/packages` | What is installed: `{ packages: InstalledPackage[] }` (`src/packages/installed.ts`), a fold over the workspace, never a store. `graphTypes`: the types its release declares (`graph/*.yaml`), absent for a release from before they were recorded. A package of graph types alone is listed too, with `items: []`, its release read off the stamps an install puts on its types; `DELETE /packages/:publisher/:name` lists each of its types under `kept` (a type is never removed). Each with `git: true` and `pay: true` when its `strut.yaml` requires them ("Git credentials by host", "A package records pay" below), and `missing: { secrets, binaries?, runtimes?, images?, types? }`: `types` the task types its apps declare that are not turned on here ("An app's task types" below), present when they declare any. Each says its `home` (`PackageHome`): where its newest version is kept and where a change to it goes — `{ here: true }` (this box's own catalog: Commit… releases it here), `{ repository }` (opened here, or followed from a branch; `host/owner/name`), `{ peer }` (a team's, followed from that peer's `main`) or `{ publisher, url? }` (installed by a person, or followed from a catalog at an address). A TEAM's package (one a subscription follows from a peer's `main`) also carries `team: { peer, subscription }`, and it and one kept here `changes: PackageChange[]` (`src/packages/pushes.ts`): `{ kind, name, change: "edited" \| "new" \| "set-aside", locked?, replaces?, version?, at? }`, what is edited, made, set aside and locked here ("Pushing from your own strut" below) |
 | POST   | `/packages/build` | `BuildRequest` → 201 `{ package, version, digest, files, requires, warnings, leftToInstaller, suggested }` (`src/packages/build.ts`): a package built from this workspace into the cache. With `dryRun: true`, 200 and the same answer with nothing kept: the package page's preview of what comes along. Both pack the package as the archive route would and read it back as a fetching strut does: one past what a strut fetches (10,000 files, 256 MB unpacked, 64 MB as `.tar.gz`) is 400 `package_unarchivable: …`, and nothing is kept. A person's act like install: full scope, one at a time with install and uninstall |
 | POST   | `/packages/export` | A `BuildRequest` (`version` optional, default `export-<date>`). Runs the build DETACHED (a big app's build outlasts one request): 202 `{ export: { id: "exp_…", status: "running", package, version } }`. Poll `GET /packages/export/:id` → `{ export: { id, status: running\|done\|failed, package, version, digest?, warnings?, error? } }` (404 once forgotten: the last 20 are kept, in memory); the file is `GET /packages/:publisher/:name/archive?digest=<digest>&format=zip`. No release, channel or publisher key. 400 for a malformed request; a build's refusal is the record's `error`. Full scope, one at a time with the other package writes |
 | POST   | `/packages/import` | Body: an exported `.zip` (`application/zip`). 200 a PREVIEW `{ package, version, digest, description, items: [{ kind, name }], requires }`, nothing installed; with `?install=true`, 202 `{ install }` — the ordinary install of the same file (`file:` of the cached package) in the background, followed at `GET /packages/installs/:id`. 400 `bad_package: …` for a file that is no zip, a path out of the directory, or no package in it; the install's own refusals as `POST /packages/install`. Full scope |
@@ -4341,11 +4413,11 @@ What goes in:
   come along up to a type every strut has (`Thing`, strut's own, the
   seed's Claim / Check / Evidence / Concept) or one a required package
   carries. Its `key_spec` is the attributes after the key's type prefix,
-  whoever declared the key: a type with none of its own (jarvis's
-  `Content`, `Legal`, which inherit Thing's `thing-name`) is keyed by
+  whoever declared the key: a type with none of its own (an older graph's
+  `Legal`, which inherits Thing's `thing-name`) is keyed by
   `name`, the default, and writes no `key_spec`. The edges are the ontology's rules among the carried types and
-  every edge the graph HOLDS between two of them — so an edge a Jarvis
-  graph let through on its allowlist, with no rule, travels as a rule.
+  every edge the graph HOLDS between two of them — so an edge an older
+  graph holds with no rule (jarvis's old allowlist) travels as a rule.
   Rules carry no `temporal`, `cardinality` or aliases yet. An edge the
   graph holds between a carried type and one the package does not carry
   is a warning. A type no package carries (strut's own, the seed's) or
@@ -4982,6 +5054,7 @@ has `aheadCount` 0.
   // "calls": { "kind": "Call Canvas", "app": "stadeum/canvas/canvas" },  // its strut.yaml's calls, the app by its full name: what a group call records onto (absent when it has none, and once only forks of the package are left)
   // "commit": "8f2c…",               // a git+ ref: the commit its newest installed version was read at
   "door": "install",                  // or "distro": the distro wrote it (absent for a package of Concepts alone)
+  // "graphTypes": ["XPost"],         // its release's graph/*.yaml types; a package of types alone has these and "items": []
   "items": [
     { "kind": "workflow", "name": "acme/linear/sync", "installed": "v1", "active": "v2", "modified": true },
     { "kind": "step", "name": "acme/linear/_shared", "helper": true, "installed": "v1", "active": "v1", "modified": false },

@@ -122,6 +122,15 @@ describe("concept files (pure)", () => {
     assert.equal(planConceptSeed({ ...node, description: "Added in the graph." }, stamp, [], { attributes: {}, docs: file.docs }), "keep", "a field the file does not set is left as it is");
     assert.equal(planConceptSeed({ ref_id: "r", docs: "A person wrote this." }, stamp, [], file), "skip", "a person's page stays theirs");
 
+    // A page made here and then shipped in git: its text is the file's, so it is the file's page.
+    const handed = { ref_id: "r", description: "The job.", docs: "How a job works." };
+    assert.equal(planConceptSeed(handed, stamp, [], file), "update", "the file's text, no stamp: taken and stamped");
+    assert.equal(planConceptSeed({ ...handed, extra: "kept" }, stamp, [], file), "update", "a field the file does not set is no difference");
+    assert.equal(planConceptSeed({ ...handed, description: "Other." }, stamp, [], file), "skip", "another description: a person's page");
+    assert.equal(planConceptSeed({ ...handed, deleted: true }, stamp, [], file), "skip", "a deleted page with no stamp stays deleted");
+    assert.equal(planConceptSeed({ ...handed, unique_source_id: "other/Job.md@aaaaaaaaaaaa" }, stamp, [], file), "skip", "someone else's stamp: never taken");
+    assert.equal(planConceptSeed({ ref_id: "r", description: "The job." }, stamp, [], { attributes: { description: "The job." } }), "skip", "a file with no docs has no text to know its page by");
+
     // A package's set (`keepEdited`, plans/marketplace.md §3): an edit is kept,
     // and a deleted node under the name is taken — the install checked every live one.
     assert.equal(planConceptSeed({ ...node, docs: "Edited in the graph." }, stamp, [], file, true), "keep", "an edit made here stays");
@@ -604,6 +613,19 @@ for (const tb of testBackends()) {
       assert.deepEqual(await children(theirs), [out["Under"]!.ref_id]);
     });
 
+    it("takes a page made here whose text a file now ships: the same node, stamped and parented", async () => {
+      await page("Root", "r");
+      const root = byName(await seedConcepts(b, [set()]))["Root"]!.ref_id!;
+      const mine = await concept("Mine", { description: "Mine.", docs: "Written here." });
+      await page("Mine", "Written here.", { description: "Mine.", parent: "Root" });
+      const out = byName(await seedConcepts(b, [set()]))["Mine"]!;
+      assert.deepEqual([out.action, out.ref_id], ["update", mine], "the same node");
+      assert.equal((await props(mine))["docs"], "Written here.");
+      assert.match(String((await props(mine))["unique_source_id"]), /^test\/concepts\/Mine\.md@[0-9a-f]{12}$/);
+      assert.deepEqual(await children(root), [mine], "under the parent its file names");
+      assert.equal(byName(await seedConcepts(b, [set()]))["Mine"]!.action, "keep", "the next seed keeps it");
+    });
+
     it("takes over a page made here once it carries the set's stamp: left as it is until its file ships, then the same node takes the file's text", async () => {
       // How a server hands a page it made (from a proposal) to the strut that later ships it: its stamp set before the deploy.
       await page("Root", "r");
@@ -671,7 +693,7 @@ for (const tb of testBackends()) {
       assert.equal(old.action, "create");
       const strut = byName(await seedConcepts(b, [STRUT_CONCEPTS]));
       assert.ok((await props(old.ref_id!))["deleted_at"] != null, "retired");
-      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Artifact Design Style"]!.ref_id!, strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Packages"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Problems Found"]!.ref_id!, strut["Requirements First"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Job keeps only what strut ships under it: Artifact Design Style, Browser, Journey Tests, Packages, Plan, Problems Found, Requirements First and Workflow Builder, since Job App went too");
+      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Artifact Design Style"]!.ref_id!, strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Packages"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Problems Found"]!.ref_id!, strut["Requirements First"]!.ref_id!, strut["Testing a Page Change"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Job keeps only what strut ships under it: Artifact Design Style, Browser, Journey Tests, Packages, Plan, Problems Found, Requirements First, Testing a Page Change and Workflow Builder, since Job App went too");
     });
 
     it("the `Job App` page an earlier strut seeded under Job goes at the next boot", async () => {
@@ -680,7 +702,7 @@ for (const tb of testBackends()) {
       assert.equal(old.action, "create");
       const strut = byName(await seedConcepts(b, [STRUT_CONCEPTS]));
       assert.ok((await props(old.ref_id!))["deleted_at"] != null, "retired");
-      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Artifact Design Style"]!.ref_id!, strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Packages"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Problems Found"]!.ref_id!, strut["Requirements First"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Artifact Design Style, Browser, Journey Tests, Packages, Plan, Problems Found, Requirements First and Workflow Builder, the Concepts strut ships under Job");
+      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Artifact Design Style"]!.ref_id!, strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Packages"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Problems Found"]!.ref_id!, strut["Requirements First"]!.ref_id!, strut["Testing a Page Change"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Artifact Design Style, Browser, Journey Tests, Packages, Plan, Problems Found, Requirements First, Testing a Page Change and Workflow Builder, the Concepts strut ships under Job");
     });
 
     it("the `HTML Artifact Design Style` Concept an earlier strut seeded under Job goes at the next boot", async () => {
@@ -690,7 +712,7 @@ for (const tb of testBackends()) {
       const strut = byName(await seedConcepts(b, [STRUT_CONCEPTS]));
       assert.ok((await props(old.ref_id!))["deleted_at"] != null, "retired");
       assert.equal(strut["HTML Artifact Design Style"], undefined, "HTML Artifact Design Style is no longer seeded");
-      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Artifact Design Style"]!.ref_id!, strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Packages"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Problems Found"]!.ref_id!, strut["Requirements First"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Job keeps only the eight Concepts strut ships under it");
+      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Artifact Design Style"]!.ref_id!, strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Packages"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Problems Found"]!.ref_id!, strut["Requirements First"]!.ref_id!, strut["Testing a Page Change"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "Job keeps only the nine Concepts strut ships under it");
     });
 
     it("strut's pages seed, a host's page hangs under one, and the builder's section reads them", async () => {
@@ -700,7 +722,7 @@ for (const tb of testBackends()) {
         ["create", "create", "create"],
       );
       assert.equal(strut["Job App"], undefined, "no job side of an app ships");
-      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Artifact Design Style"]!.ref_id!, strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Packages"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Problems Found"]!.ref_id!, strut["Requirements First"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "strut ships eight Concepts under Job: Artifact Design Style, Browser, Journey Tests, Packages, Plan, Problems Found, Requirements First and Workflow Builder; a deployment grows that tree");
+      assert.deepEqual(await children(strut["Job"]!.ref_id!), [strut["Artifact Design Style"]!.ref_id!, strut["Browser"]!.ref_id!, strut["Journey Tests"]!.ref_id!, strut["Packages"]!.ref_id!, strut["Plan"]!.ref_id!, strut["Problems Found"]!.ref_id!, strut["Requirements First"]!.ref_id!, strut["Testing a Page Change"]!.ref_id!, strut["Workflow Builder"]!.ref_id!].sort(), "strut ships nine Concepts under Job: Artifact Design Style, Browser, Journey Tests, Packages, Plan, Problems Found, Requirements First, Testing a Page Change and Workflow Builder; a deployment grows that tree");
       await page("Janitor", "How a janitor is built here.", { description: "Cleans something up.", parent: "Workflow Builder" });
       const host = byName(await seedConcepts(b, [set()]));
       const wb = strut["Workflow Builder"]!.ref_id!;
@@ -902,8 +924,10 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     const page = async () => (await names()).includes("Release Notes");
     const run = await strut.run("job", { prompt: "Record a kind for release notes." }, { job: "job-pages", actor: "ann" });
     assert.equal(run.status, "success", JSON.stringify(run.error));
-    // The two steps a page is changed with, never the rest of `knowledge/`.
-    assert.deepEqual(out["held"], ["knowledge_add_page", "knowledge_edit_page"]);
+    // The two steps a page is changed with, and the ones a change to it is
+    // tested with (they spend only a budget the person gave): never the
+    // dream's sealed writers, nor what only an admin's page may call.
+    assert.deepEqual(out["held"], ["knowledge_add_check", "knowledge_add_page", "knowledge_cases", "knowledge_checks", "knowledge_edit_page", "knowledge_sample", "knowledge_test", "knowledge_test_result"]);
     assert.equal(await page(), false, "a proposal: nothing is written by the call");
 
     const listed = (await (await strut.app.request("/proposals?status=pending")).json()) as { proposals: Array<{ id: string; step: string; title: string; by: { job?: string; actor?: string } }> };
@@ -960,7 +984,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     await make({ concepts: false });
     assert.deepEqual(await names(), []);
     const strut = await make();
-    assert.deepEqual(await names(), ["App", "App Grants", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "App Grants", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
     // Each Recent Work page keeps the read step it names (`Concept.step`),
     // and context/recent renders the pages under the root from the graph.
     for (const [page, step] of [["Recent Apps", "app/recent"], ["Recent Jobs", "job/recent"], ["Recent Packages", "package/recent"], ["Recent Workflows", "meta/recent-workflows"]] as const) {
@@ -975,7 +999,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
   it("concepts: { personal: true } seeds Personal; an agent walks it with context/concept and graph_get, and the run records both reads", async () => {
     const store = new MemoryRunStore();
     const strut = await make({ concepts: { personal: true }, store });
-    assert.deepEqual(await names(), ["App", "App Grants", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Personal", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
+    assert.deepEqual(await names(), ["App", "App Grants", "Artifact Design Style", "Asking About Needs", "Assistant Conversations", "Browser", "Dream", "Game", "Installing Packages", "Job", "Journey Tests", "Orchestrator", "Packages", "Peers and Lookups", "Personal", "Plan", "Problems Found", "Product Development", "Public View", "Recent Apps", "Recent Jobs", "Recent Packages", "Recent Work", "Recent Workflows", "Requirements First", "Secrets", "Testing a Page Change", "User Story Mappings", "Work for People", "Workflow Builder", "Workflow Language"]);
     const root = (await b.reader.namesLike("Concept", "Personal", 1))[0]!.ref_id;
     // A page the person taught, under the root.
     const cooking = (await b.nodes.write({ type: "Concept", data: { name: "Cooking", description: "How meals are planned", docs: "Plan on Sundays." } })).ref_id;
