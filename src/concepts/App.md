@@ -405,7 +405,7 @@ tool (`step_run`) the host relays to the strut server:
 | `useHost()` → `{ theme, public, runnable, results, sendMessage(text), openLink(url) }` | the host: `sendMessage` reaches the builder chat ("change this app"), `openLink` opens a link to the strut server's UI in place; `public` is true when a visitor opened the page in the server's public view, `runnable` the workflows a visitor may start there and `results` what it reads of its own runs (see "The public view") |
 | `useAssistant({ thread? })` → `{ messages, send(text, files?), pending, jobs }` | a chat with the person's ASSISTANT (`orchestrator`), as the viewer — see "The assistant" |
 | `useAccountWidget()` → `{ available, setPlacement({ corner?, collapsed? }) }` | on a public page, strut's own account widget (see "Signed-in visitors"): move it to another corner or collapse / expand it — e.g. a game collapses it during play and expands it in menus. It can never be hidden |
-| `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review?, frame? }), captureOrAction({ …, actions?, scan?, pile?, haptics?, autoShutter? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
+| `useCamera()` → `{ available, scanAvailable, capture({ facing?, maxSide?, title?, review?, frame? }), captureOrAction({ …, actions?, scan?, pile?, haptics?, autoShutter?, pileReview? }) }` | a photo the person takes in strut's camera sheet, as a JPEG `File` (null when they cancel), or with `scan` a barcode or QR code read off the live picture; needs `camera` in `permissions:` — see "The camera" |
 | `<LiveVideo url token publish? facing? fit? placeholder? onStatus?>…</LiveVideo>`, `useLiveVideo()` → `{ available, canPublish }` | a live video room in a box the page lays out: subscribe-only by default (joined in the page; needs `live-video` in `permissions:` and the server under `csp.resourceDomains`), or `publish` to stream the device's camera from the host (`facing`: `"environment"` | `"user"`, needs both `camera` and `live-video` in `permissions:`) — see "Live video" |
 | `useHaptics()` → `{ available, play(kind?) }` | a tap or a buzz on the person's phone, played by strut — every app has it; see "Haptics" |
 | `useLocation()` → `{ available, read() }` | where the person is, asked for by strut's own page — list `geolocation` in `permissions:`; see "Location" |
@@ -621,7 +621,18 @@ Asked again within a second, the camera stays open between photos, and
 each one flies as a small card to a pile beside the shutter, so the person
 sees every page taken; the phone gives a light buzz at each where it can.
 `pile: false` leaves out the pile and `haptics: false` the buzz (both on
-by default).
+by default). Pass `autoShutter: true` (or `{ paces?: number[], defaultSec?: number }`)
+with `review: false` to add a top-bar hands-free timer (`Off / 2s / 3s / 4s`):
+picking a pace arms the timer paused/ready so the person taps the shutter (`▶`)
+to start the continuous countdown loop, and taps again to pause or resume.
+Pass `pileReview: true` (with `review: false` and `pile`
+enabled) to make the bottom-right pile tappable once a shot is taken: tapping
+it pauses any running auto-shutter and opens a full-screen preview of the most
+recent shot with **Keep** (returns to the viewfinder, leaving auto-shutter
+paused) and **Delete** (pops that card off the pile and resolves
+`captureOrAction` with `{ undoLast: true }` while keeping the camera open, so
+the page can drop that last photo and step its counter back by one). Only the
+single most recent shot can be deleted until another shot is taken.
 
 #### Scanning a barcode or QR code
 
