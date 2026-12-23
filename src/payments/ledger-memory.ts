@@ -883,6 +883,13 @@ export class MemoryLedgerStore implements LedgerStore {
     return { ...p };
   }
 
+  async setPayoutAddress(key: string, address: string): Promise<void> {
+    need("key", key);
+    need("address", address);
+    const p = this.payoutByKey.get(key);
+    if (p && p.state === "out") p.address = address;
+  }
+
   async payoutOf(key: string): Promise<Payout | undefined> {
     const p = this.payoutByKey.get(key);
     return p ? { ...p } : undefined;

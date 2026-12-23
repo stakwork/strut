@@ -69,7 +69,7 @@ import {
   type PayoutSettings,
   type PayoutSettingsInput,
 } from "./ledger.js";
-import { sphinxAddressLsp, type Payer } from "./payer.js";
+import { sphinxAddressLsp, type Payer, type WalletInvite } from "./payer.js";
 import { levelOf, type Level } from "./levels.js";
 import { KEYSEND_STALE_MS, TEST_PERSON_REFUSAL, WithdrawError, type WithdrawAnswer, type Withdrawals } from "./withdrawals.js";
 
@@ -83,6 +83,17 @@ export const PAYOUT_BALANCE_MS = 5_000;
 /** A payout `out` in the ledger this long, on no pending list, was never
  *  sent: the process stopped between its reserve and its send. */
 export const ORPHAN_AFTER_MS = 60_000;
+/** Payout `address` prefix for Peel upgrade reserves in the `payouts` table. */
+export const PEEL_INVITE_ADDRESS_PREFIX = "peel-invite:";
+/** Placeholder code while `payer.invite()` is in flight before the daemon returns its code. */
+export const PEEL_INVITE_PENDING = "pending";
+
+/** Extract the invite code from a `peel-invite:<code>` payout address, or undefined. */
+export function peelInviteCodeOf(address: string): string | undefined {
+  if (!address.startsWith(PEEL_INVITE_ADDRESS_PREFIX)) return undefined;
+  const code = address.slice(PEEL_INVITE_ADDRESS_PREFIX.length);
+  return code || undefined;
+}
 
 /** Why `<package>/withdraw` refused, as a code its page reads. */
 export type PayoutErrorCode =
@@ -185,6 +196,10 @@ export interface PayoutsDeps {
   /** A load test's person (src/tests.ts): never paid, refused before anything
    *  is reserved or the payer asked. */
   testPerson?(actor: string): boolean;
+  /** Whether `sphinx:<pubkey>` is linked to `actor` in `people.db`, so an
+   *  upgraded browser worker (`p256:…`) signed in from Peel gets one-tap
+   *  keysend payouts to their linked Sphinx address. */
+  addressLinked?(actor: string, pubkey: string): Promise<boolean>;
 }
 
 /** How long `view` waits on a rate the server has not read yet: as `<package>/me`. */
@@ -357,11 +372,19 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
     ...(a.error && a.state !== "settled" ? { error: a.error } : {}),
   });
 
-  /** Check 1 for a keysend: the session's address, the actor's own. */
-  const toAddress = (actor: string, o: { address?: string; msat: number }) => {
+  /** Whether `address` belongs to `actor`: either their own `secp:` key or
+   *  a `sphinx:<pubkey>` linked to `actor` in `people.db`. */
+  const isOwnAddress = async (actor: string, address: string | undefined): Promise<boolean> => {
+    if (addressIsActors(actor, address)) return true;
+    const pubkey = address ? sphinxAddressPubkey(address) : undefined;
+    return !!pubkey && !!(await deps.addressLinked?.(actor, pubkey));
+  };
+
+  /** Check 1 for a keysend: the session's address, the actor's own (or linked). */
+  const toAddress = async (actor: string, o: { address?: string; msat: number }) => {
     const msat = o?.msat;
     if (!Number.isSafeInteger(msat) || msat <= 0) throw new PayoutError("bad_request", "msat, what you receive, is a whole number of msat above 0");
-    if (!addressIsActors(actor, o.address)) {
+    if (!(await isOwnAddress(actor, o.address))) {
       throw new PayoutError(
         "no_address",
         o.address
@@ -422,9 +445,9 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
     async pay(actor, o) {
       // 0. A load test's person is never paid (plans/scale-tests.md ruling 6).
       if (deps.testPerson?.(actor)) throw new PayoutError("test_person", TEST_PERSON_REFUSAL);
-      // 1. Where it goes: the session's address, the actor's own — or, for a
+      // 1. Where it goes: the session's address, the actor's own (or linked) — or, for a
       // sign-in that carries none, the invoice their host page sent.
-      const { msat, address, key, invoice } = o && "invoice" in o ? toInvoice(actor, o) : toAddress(actor, o);
+      const { msat, address, key, invoice } = o && "invoice" in o ? toInvoice(actor, o) : await toAddress(actor, o);
       // 2. The switch, and a wallet that can pay it.
       if (!(await settings()).on) throw new PayoutError("payouts_off", "withdrawing is turned off on this server");
       const payer = await deps.payer();
@@ -483,7 +506,7 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       const payer = await deps.payer().catch(() => null);
       // A browser key's sign-in carries no address: it withdraws to an
       // invoice its host page asks for, which any wallet that pays can pay.
-      const own = addressIsActors(actor, o.address);
+      const own = await isOwnAddress(actor, o.address);
       const lightning = !own && !!browserKeyOf(actor);
       const why: PayoutView["why"] = !own && !lightning ? "no_address" : !s.on ? "off" : !payer ? "no_wallet" : own && !payer.keysend ? "no_keysend" : undefined;
       // To their own Sphinx address on the wallet's LSP: no fee to hold back.
@@ -547,7 +570,46 @@ export function createPayouts(deps: PayoutsDeps): Payouts {
       if (!out.length) return 0;
       const pending = new Set((await deps.withdrawals.pending()).map((p) => p.paymentHash));
       let failed = 0;
+      let invites: Map<string, WalletInvite> | null | undefined;
+      const loadInvites = async (): Promise<Map<string, WalletInvite> | null> => {
+        if (invites !== undefined) return invites;
+        try {
+          const payer = await deps.payer();
+          if (!payer?.invites) return (invites = null);
+          invites = new Map((await payer.invites()).map((i) => [i.code, i]));
+        } catch {
+          invites = null;
+        }
+        return invites;
+      };
       for (const p of out) {
+        const inviteCode = peelInviteCodeOf(p.address);
+        if (inviteCode !== undefined) {
+          if (inviteCode === PEEL_INVITE_PENDING) {
+            if (now() - p.at >= ORPHAN_AFTER_MS) {
+              await ledger.payoutFailed({ key: p.key, why: "never sent: the server stopped before the Peel invite was created", at: now() });
+              failed++;
+            }
+            continue;
+          }
+          const byCode = await loadInvites();
+          if (!byCode) continue;
+          const inv = byCode.get(inviteCode);
+          if (!inv) {
+            if (now() - p.at >= ORPHAN_AFTER_MS) {
+              await ledger.payoutFailed({ key: p.key, why: `Peel invite ${inviteCode} no longer exists at the wallet`, at: now() });
+              failed++;
+            }
+            continue;
+          }
+          if (inv.status === "used") {
+            await ledger.payoutSettled({ key: p.key, feeMsat: p.maxFeeMsat, at: now() });
+          } else if (inv.status === "cancelled" || inv.status === "failed") {
+            await ledger.payoutFailed({ key: p.key, why: `Peel invite ${inviteCode} ${inv.status}`, at: now() });
+            failed++;
+          }
+          continue;
+        }
         if (pending.has(p.key) || now() - p.at < ORPHAN_AFTER_MS) continue;
         await ledger.payoutFailed({ key: p.key, why: "never sent: the server stopped between the reserve and the send", at: now() });
         failed++;
