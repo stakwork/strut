@@ -142,9 +142,10 @@ describe("first-party apps through a whole strut", () => {
     }, "idle");
 
   /** A page's `step_run`, as the viewer `actor` (none: no person); `admin`
-   *  when the door holds full scope (an admin's session, the key). */
-  const page = (name: string, actor?: string, admin = false) => {
-    const tools = buildAppTools({ apps: strut.apps, registry, services: strut.services, ...(actor ? { actor } : {}), admin, runStepDeps: { store, workspace: strut.workspace } });
+   *  when the door holds full scope (an admin's session, the key); `look`
+   *  when it is an app look's page, which an agent drives. */
+  const page = (name: string, actor?: string, admin = false, look = false) => {
+    const tools = buildAppTools({ apps: strut.apps, registry, services: strut.services, ...(actor ? { actor } : {}), admin, look, runStepDeps: { store, workspace: strut.workspace } });
     const app = appIdentity(name, "v1");
     const call = async (type: string, config: Record<string, unknown> = {}) =>
       (await (tools[STEP_RUN_TOOL] as any).execute({ type, config, app }, { toolCallId: "t", messages: [] })) as { error?: string; result?: any };
@@ -280,6 +281,13 @@ describe("first-party apps through a whole strut", () => {
     const bob = page("strut/jamie", "bob");
     assert.deepEqual((await bob.ok("proposal/list", { status: "pending" })).proposals, []);
     assert.match((await bob.call("proposal/decide", { id: proposals[0].id, action: "accept" })).error!, /not yours to decide/);
+    assert.deepEqual(noted, []);
+
+    // A look at the page shows her card and her conversation; nobody is there to accept it.
+    const look = page("strut/jamie", "alice", false, true);
+    assert.deepEqual((await look.ok("proposal/get", { id: proposals[0].id })).viewer, { admin: false, decides: true });
+    assert.deepEqual((await look.ok("conversation/list")).conversations.map((c: any) => c.id), ["alice/c1"]);
+    assert.match((await look.call("proposal/decide", { id: proposals[0].id, action: "accept" })).error!, /a person's decision/);
     assert.deepEqual(noted, []);
 
     const decided = await alice.ok("proposal/decide", { id: proposals[0].id, action: "accept" });

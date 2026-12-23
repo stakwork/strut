@@ -375,6 +375,13 @@ export interface AppToolDeps {
    *  member's session or a person token (plans/member-rights.md). Stamped
    *  on every call's `AppRef.admin`, and so on every run the page launches. */
   admin?: boolean;
+  /** The page is a LOOK's (`app/look`, auth.ts `lookRequest`): an agent
+   *  drives it for the viewer, and nobody clicked. So an admin's rights are
+   *  used by a step that declares `effect: "read"` and no other, and a step
+   *  that declares `effect: "write"` is not a first-party page's: every
+   *  admin door, and every act only a person takes (an Accept, a merge, a
+   *  secret, an account link), rests on those two marks. */
+  look?: boolean;
   /** Services added to the bag for a FIRST-PARTY page's call shown to an
    *  ADMIN (`AppRef.firstParty` and `AppRef.admin`) and no other: the admin
    *  door the `earnings/*` steps go through (src/steps/lib/earnings/_door.ts),
@@ -539,6 +546,11 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
   const wired = (deps.services as { graph?: GraphBackend } | undefined)?.graph;
   // An app of a package reads that package's private domains (`PrivateDomains`).
   const readerOf = (app: AppRef) => deps.reader ?? (pinnedTo(wired, "apps", packagePrefixOf(app.name)) ?? wired)?.reader;
+  /** The step a call of `type` runs: in an app of a package, the package's
+   *  own of that name first, as `runStep` finds it (src/package-lookup.ts) —
+   *  so a host's call of `support/receive` reaches a package's own when it
+   *  ships one. */
+  const stepOf = (app: string, type: string) => resolveStep(deps.registry, stepInPackage(packagePrefixOf(app), type, (t) => !!deps.registry[t])).catch(() => null);
   /** One call past the identity check: the grant checks, then the step.
    *  `status` and `bytes` are what the monitor counts. */
   const dispatch = async (
@@ -577,6 +589,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     // opens nothing: not its database (`sqlite/*`, Support's `support/*`),
     // not a read. A host still calls what its `hosts:` list names.
     if (manifest.admin === true && !deps.host && app.admin !== true) {
+      if (deps.look && deps.admin) return refuse(`step_run refused: a look at an admin's app only reads, and ${base} does not declare that it does`);
       return refuse(`step_run refused: ${app.name} is an admin's app: its tools answer an admin of this server alone`);
     }
     const refused = deps.host ? hostRefusal(base, cfg, manifest, deps.host.ref, deps.registry) : grantRefusal(base, cfg, manifest, deps.registry);
@@ -589,7 +602,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       const workspace = deps.workspace;
       if (deps.host || deps.visitor) return refuse(`step_run refused: "${base}" is a signed-in member's page's: a host or a visitor manages no schedules`);
       if (!bag?.automations?.api || !workspace) return refuse(`step_run refused: this strut server keeps no automations to manage`);
-      const done = await runAppAutomation({ type: base, config: cfg, manifest, app: app.name, viewer: { ...(deps.actor ? { actor: deps.actor } : {}), admin: deps.admin === true }, api: bag.automations.api, workspace });
+      const done = await runAppAutomation({ type: base, config: cfg, manifest, app: app.name, viewer: { ...(deps.actor ? { actor: deps.actor } : {}), admin: app.admin === true }, api: bag.automations.api, workspace });
       const text = "error" in done ? "" : JSON.stringify(done.result ?? null);
       return "error" in done ? refuse(done.error.startsWith("step_run") ? done.error : `step_run refused: ${done.error}`) : { out: { result: JSON.parse(text) as unknown }, status: "ok", bytes: text.length };
     }
@@ -635,11 +648,8 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
       const bad = await graphWriteRefusal(base, cfg, manifest, own ?? readerOf(app), app);
       if (bad) return refuse(`step_run refused: ${bad}`);
     }
-    // The step that runs: in an app of a package, the package's own of that
-    // name first, as `runStep` finds it (src/package-lookup.ts) — so a
-    // host's call of `support/receive` reaches a package's own when it
-    // ships one. The grants above are checked by the name as called.
-    const resolved = await resolveStep(deps.registry, stepInPackage(packagePrefixOf(app.name), type, (t) => !!deps.registry[t])).catch(() => null);
+    // The grants above are checked by the name as called.
+    const resolved = await stepOf(app.name, type);
     if (!resolved) return refuse(`step_run: step type "${type}" not found (${app.name}@${app.version})`);
     // A host's config the step cannot take is the host's mistake, not the
     // step failing: checked before it runs, so the door answers 400 and not
@@ -689,7 +699,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
   /** The app a call names and its manifest, or why there is none: a page's
    *  identity (its token, at its version), or for a host the app's name at
    *  its live version (never first-party, never an admin's). */
-  const appOfCall = async (identity: string): Promise<{ app: AppRef; manifest: AppManifest; package?: string; page?: PeerPage } | { error: string }> => {
+  const appOfCall = async (identity: string, type: string): Promise<{ app: AppRef; manifest: AppManifest; package?: string; page?: PeerPage } | { error: string }> => {
     if (deps.host) {
       let name = identity;
       try {
@@ -708,11 +718,13 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
     }
     const found = await appOf(named, deps);
     if ("error" in found) return found;
+    // What the step that runs declares, asked for a look alone (`look`).
+    const effect = deps.look ? (await stepOf(named.name, type))?.def.effect : undefined;
     const app: AppRef = {
       name: named.name,
       version: named.version,
-      ...(firstPartyApp(named, found.seeded, deps.actor, !!deps.visitor) ? { firstParty: true as const } : {}),
-      ...(deps.admin && !deps.visitor ? { admin: true as const } : {}),
+      ...(firstPartyApp(named, found.seeded, deps.actor, !!deps.visitor) && effect !== "write" ? { firstParty: true as const } : {}),
+      ...(deps.admin && !deps.visitor && (!deps.look || effect === "read") ? { admin: true as const } : {}),
     };
     if (!deps.visitor && packageAdminOf(app, found.manifest, found.package)) app.packageAdmin = true;
     // A copy of a linked box's page: the peer it lives on, from the copy's
@@ -737,7 +749,7 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
         app: z.string().describe(deps.host ? "The app's name, such as strut/workers." : "The app's identity: the content of the document's <meta name=\"strut-app-token\">."),
       }),
       execute: async ({ type, config, input, app: identity }) => {
-        const found = await appOfCall(identity);
+        const found = await appOfCall(identity, type);
         if ("error" in found) {
           deps.host?.outcome?.("refused");
           return found;
