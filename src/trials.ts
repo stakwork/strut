@@ -42,14 +42,16 @@ import { branchNamespace, type BranchesCapability } from "./branches.js";
 import { fileArtifactsCapability, type ArtifactsCapability } from "./capabilities.js";
 import type { CheckSpecInput, ClaimsAuthoring } from "./claims-authoring.js";
 import { caseSchema, type Case, type PageClaim } from "./claims-schemas.js";
-import { parseConceptFile, renderConceptPage } from "./concept-seed.js";
+import { parseConceptFile, renderConceptPage, type ConceptFiles } from "./concept-seed.js";
 import { applyTextEdits, type TextEdit } from "./graph/text-edits.js";
 import type { ConceptSources, ProposedCheckout } from "./concept-sources.js";
 import type { RunResult, RunTrial, StepContext } from "./core.js";
 import { bootEnv } from "./env.js";
 import type { GraphBackend } from "./graph/backend.js";
+import { cutSql, graphCutOf } from "./graph/cut.js";
 import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef } from "./graph/claims.js";
 import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
+import { BRANCH_NAMESPACE_PREFIX } from "./graph/search.js";
 import { budgetSpentMessage, jobRoot, readJobRecord, type JobBudget } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
 import { caseFromJob } from "./job-case.js";
@@ -336,12 +338,15 @@ export interface TrialsDeps {
   graph: GraphBackend;
   claims: ClaimsAuthoring;
   /** The pass over a sample's run: `subjects`, what it observed that carries claims, says whether it opened the page. */
-  verifier: { verifyRun(key: string, runId: string): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
+  verifier: { verifyRun(key: string, runId: string, opts?: { root?: string }): Promise<{ skipped?: string; subjects?: readonly SubjectRef[] }> };
   /** `getRunEvents`: what a past job's first turn was launched with, to make a case of it,
    *  and the pages each trial run read, which its case learns. */
   store: Pick<RunStore, "getRunSummary"> & Partial<Pick<RunStore, "getRunEvents">>;
   branches?: BranchesCapability;
   sources?: ConceptSources;
+  /** The pages strut ships, from their files: what a run reads where no graph
+   *  holds the page (`ctx.services.conceptFiles`). */
+  conceptFiles?: ConceptFiles | undefined;
   /** `git` and `settle`: an accepted card's page as it was before it, for a
    *  test of a chat's page changes (`test({ conversation })`). */
   history?: { touch(t: { cause: string; actor?: string }): void; git?(args: string[]): Promise<string>; settle?(): Promise<void> };
@@ -642,7 +647,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** The cases a claim is tested by, first written first, with their `TESTS` edges. */
   const linkedTo = (claim: string) => reader.testCasesFor(claim, { includeSealed: true });
   const casesOf = async (claim: string): Promise<TestCase[]> =>
-    (await linkedTo(claim)).map(({ id, workflow, input, params, cut, pages }) => ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}), ...(pages ? { pages } : {}) }));
+    (await linkedTo(claim)).map(({ id, workflow, input, params, cut, pages, read }) => ({ id, workflow, input, ...(params ? { params } : {}), ...(cut ? { cut } : {}), ...(pages ? { pages } : {}), ...(read ? { read } : {}) }));
   const caseNode = (c: Case) => {
     const p = canonicalParams(c.params);
     return {
@@ -655,13 +660,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
         ...(p ? { case_params: p } : {}),
         ...(c.cut ? { case_cut: c.cut } : {}),
         ...(c.pages?.length ? { case_pages: JSON.stringify(c.pages) } : {}),
+        ...(c.read ? { case_read: JSON.stringify(c.read) } : {}),
       },
     };
   };
   /** The pages a past job read, on its case: one kept before cases knew
    *  them learns them when the job is kept again (its age stays). */
   const notePages = async (cases: readonly Case[]) => {
-    const known = cases.filter((c) => c.pages?.length);
+    const known = cases.filter((c) => c.pages?.length || c.read);
     if (known.length) await graph.nodes.writeMany(known.map(caseNode), "upsert");
   };
   /**
@@ -1201,30 +1207,79 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** The deliverables' bytes each batch's samples kept (`sampleRun`). */
   const retained = new Map<string, number>();
 
+  /** The pages a batch is about: a test's own and those it changes, and those
+   *  the `open` claims judging it are on. A past job's case sees them whenever
+   *  they were made, since they are what it tests (`RunTrial.pages`). Never a
+   *  sealed claim's page: the list is in the run's log. */
+  const pagesTested = async (batch: Batch, open: readonly string[]): Promise<string[]> => {
+    const rec = batch.test ? await readTest(batch.test) : null;
+    const on = (await Promise.all(open.map(conceptOf))).filter((n) => n !== null);
+    return [...new Set([...(rec ? [batch.concept] : []), ...on, ...(rec?.sides ?? []).flatMap((x) => Object.keys(x.changes ?? {}))])];
+  };
+
+  /** The first of `names` a run can read nowhere, neither in the graph (its
+   *  `branch`'s pages, on one; those of then, with a `cut`) nor as a page strut ships. */
+  const unreadable = async (names: readonly string[], branch: string | undefined, cut?: string): Promise<string | undefined> => {
+    const d = graph.dialect;
+    const then = cutSql(graph.kind, graphCutOf({ ...(cut ? { cut } : {}) }));
+    const where = branch ? "p.namespace = $ns" : `NOT coalesce(p.namespace, '') STARTS WITH '${BRANCH_NAMESPACE_PREFIX}'`;
+    const rows = names.length
+      ? await graph.query(`MATCH ${d.node("p", CONCEPT)} WHERE p.name IN $names AND ${where} AND ${d.live("p")} RETURN DISTINCT p.name AS name, (true${then.node("p")}) AS seen`, { names, ...(branch ? { ns: branchNamespace(branch) } : {}), ...then.params })
+      : [];
+    const seen = new Set(rows.filter((r) => r["seen"]).map((r) => r["name"]));
+    const held = new Set(rows.map((r) => r["name"]));
+    for (const name of names) if (!seen.has(name) && (held.has(name) || !(await deps.conceptFiles?.get(name)))) return name;
+    return undefined;
+  };
+
   /** One sample: the case run as a trial (a job's case as a job of its own), judged,
    *  deliverables retained into `artifacts/<runId>/`, then its job closed. */
   const sampleRun = async (batch: Batch, s: Sampled) => {
     // A batch on a job's budget starts nothing once that budget is spent:
     // the runner would refuse each sample, and still leave a run of it.
     const budgetJob = budgets.get(batch.id);
-    const spent = budgetJob ? await spentOut(budgetJob, batch.id) : undefined;
-    if (spent) {
-      if (!batch.errors.includes(spent)) batch.errors.push(spent);
+    const notRun = (why: string) => {
+      if (!batch.errors.includes(why)) batch.errors.push(why);
       batch.done++;
-      return;
-    }
+    };
+    const spent = budgetJob ? await spentOut(budgetJob, batch.id) : undefined;
+    if (spent) return notRun(spent);
     const job = deps.jobs?.workflows.includes(s.c.workflow) ? `trial-${batch.id}-${randomBytes(4).toString("hex")}` : undefined;
+    let open: string[];
+    let pages: string[] | undefined;
+    try {
+      // The run's log names the open claims alone, and their pages: what the
+      // solver can read never says which sealed claims judge it (the verifier
+      // finds those from the case, src/verify.ts `trialClaimsOf`).
+      const known = new Set(await reader.claimsOfTestCase(s.c.id));
+      open = s.claims.filter((c) => known.has(c));
+      if (s.c.cut) {
+        // Its instructions are today's: the pages the test is about, and those
+        // the job's own turn read. Without one of those it would run with no
+        // word that its rules are gone, so it is not run.
+        const about = await pagesTested(batch, open);
+        const read = s.c.read ?? [];
+        const others = (names: readonly string[]) => names.filter((p) => !about.includes(p));
+        const missing = await unreadable(others(read), s.branch);
+        if (missing) return notRun(`the job read the page "${missing}", which is no longer here: a run without it would not be that job again`);
+        // One kept before `read` was: its `pages` hold what the job wrote too, so none is shown it as it is now.
+        const unsure = s.c.read ? undefined : await unreadable(others(s.c.pages ?? []), s.branch, s.c.cut);
+        if (unsure) return notRun(`this test does not say which pages the job read, and "${unsure}" may be one that was made since: keep the job as a test again`);
+        pages = [...new Set([...about, ...read])];
+      }
+    } catch (err) {
+      return notRun(errorText(err));
+    }
     let runId: string | undefined;
     let output: unknown;
     try {
-      // The run's log names the open claims alone: what the solver can read
-      // never says which sealed claims judge it (the verifier finds those
-      // from the case, src/verify.ts `trialClaimsOf`).
-      const open = new Set(await reader.claimsOfTestCase(s.c.id));
+      // Nor does a sealed claim's trial log its root, that claim's page or one
+      // above it: the verifier is handed it, below.
+      const logsRoot = !!s.root && (!!batch.test || !batch.claim || open.includes(batch.claim));
       const res = await deps.run(s.c.workflow, s.c.input, {
         ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
         ...(s.branch ? { branch: s.branch } : {}),
-        trial: { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}), ...(s.c.cut ? { cut: s.c.cut } : {}) },
+        trial: { case: s.c.id, claims: open, ...(logsRoot ? { root: s.root! } : {}), ...(s.c.cut ? { cut: s.c.cut, pages: pages! } : {}) },
         ...(s.c.params ? { params: s.c.params } : {}),
         ...(job ? { job } : {}),
         ...(budgetJob ? { budgetJob } : {}),
@@ -1234,7 +1289,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       if (res.status !== "success") batch.errors.push(res.error?.message ?? `the run ended ${res.status}`);
       const sample: { claims: string[]; run: string; case: string; opened?: boolean } = { claims: s.claims, run: res.runId, case: s.c.id };
       ran.get(batch.id)?.push(sample);
-      const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId);
+      const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId, s.root && !logsRoot ? { root: s.root } : {});
       if (batch.test && s.side !== undefined) await recordSideRun(batch.test, s.side, res.runId);
       await learnPages(s.c, s.c.workflow, res.runId);
       // A run that ended well and whose pass observed no such page never opened it: nothing judged it on the page.

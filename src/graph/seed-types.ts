@@ -132,6 +132,8 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     case_cut: "?string",
     /** The pages the case read (its past job's, its runs'), as a JSON list of names. */
     case_pages: "?string",
+    /** With a `case_cut`: the pages that job's own turn read (`Case.read`), as JSON. */
+    case_read: "?string",
   }), embed: false },
   seedType(CONCEPT_TYPE, "concept-name", ["name", "description", "docs"], "name", "description", {
     name: "string",

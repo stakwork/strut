@@ -64,6 +64,10 @@ export interface EdgeInput {
   namespace?: string;
   /** Who wrote it: the host's name for the actor (Ladybug stores it). */
   created_by?: string;
+  /** The `created_at` of the link this one takes the place of (a node moved,
+   *  a page a merge puts under another parent): it is dated as that one, so a
+   *  run that replays a past job finds the node where it is now (`cut.ts`). */
+  since?: number;
 }
 
 export interface EdgeWriteResult {
@@ -141,7 +145,7 @@ export interface EdgeWriterOptions {
 const STAMPS = new Set(["ref_id", "edge_key", "weight", "created_at", "date_added_to_graph", "unique_source_id"]);
 /** The core attributes a Ladybug edge has besides the stamps: the
  *  writer's, never carried over as properties. */
-const EDGE_CORE = new Set(["namespace", "created_by", "updated_at", "deleted_at"]);
+const EDGE_CORE = new Set(["namespace", "created_by", "updated_at", "deleted_at", "deleted_from", "deleted_until"]);
 /** Stamps `update` may never touch (`weight` is caller-settable, as on create). */
 const PROTECTED = new Set(["ref_id", "edge_key", "created_at", "date_added_to_graph", "unique_source_id"]);
 /** Whether a caller's property `k` is one of the writer's stamps on this
@@ -151,6 +155,14 @@ const PROTECTED = new Set(["ref_id", "edge_key", "created_at", "date_added_to_gr
 const isStamp = (stamps: ReadonlySet<string>, k: string, kind: GraphKind): boolean => stamps.has(k) && !(kind === "neo4j" && k === "created_at");
 const IDENT = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const EDGE_TYPE = /^[A-Z][A-Z0-9_]*$/;
+
+/** When the first of some edges read off the engine was made
+ *  (`EdgeEngine.liveEdgesOf`), for the one that takes their place
+ *  (`EdgeInput.since`). */
+export function madeAt(...edges: Array<{ props: Record<string, unknown> }>): { since?: number } {
+  const at = edges.map((e) => e.props["date_added_to_graph"] ?? e.props["created_at"]).filter((x) => typeof x === "number");
+  return at.length ? { since: Math.min(...at) } : {};
+}
 
 /** Registry check for one (source type, edge, target type) triple. */
 export function isRegisteredEdge(edge: string, sourceType: string, targetType: string): boolean {
@@ -300,8 +312,8 @@ export class EdgeWriter {
    * Move a node: re-point the live `edge` that ties it to where it hangs now
    * at `to_ref_id`, in one transaction. Edges cannot be re-pointed in place,
    * so the old edge is deleted and a new one written the same way round,
-   * carrying the old edge's properties (the triple is validated like any
-   * write). Refused when `to_ref_id` is the node itself or hangs under it
+   * carrying the old edge's properties and its date (`EdgeInput.since`; the
+   * triple is validated like any write). Refused when `to_ref_id` is the node itself or hangs under it
    * along `edge` (a cycle would cut the subtree loose). A legacy muted edge
    * to `to_ref_id` is made live rather than duplicated (`mergeEdges`).
    * With `tx`, on the caller's transaction.
@@ -344,12 +356,14 @@ export class EdgeWriter {
 
       const props = Object.fromEntries(Object.entries(old.props).filter(([k]) => !STAMPS.has(k) && !EDGE_CORE.has(k) && k !== "is_muted" && k !== "is_deleted"));
       // The moved edge keeps its namespace and author (Ladybug's; Neo4j has neither).
-      const kept = Object.fromEntries(["namespace", "created_by"].filter((k) => typeof old.props[k] === "string").map((k) => [k, old.props[k] as string]));
+      const kept = { ...Object.fromEntries(["namespace", "created_by"].filter((k) => typeof old.props[k] === "string").map((k) => [k, old.props[k] as string])), ...madeAt(old) };
       const input: EdgeInput = forward
         ? { edge, source_ref_id: node, target_ref_id: m.to_ref_id, properties: props, ...kept }
         : { edge, source_ref_id: m.to_ref_id, target_ref_id: node, properties: props, ...kept };
       validateEdgeShape(input, this.engine.kind);
       const resolved = await this.validateEndpoints(tx, [input], old.edge_ref_id);
+      // Where the new parent already lists it, that edge stands with its own
+      // date: a run with a cut before it finds the node under neither.
       const [written] = await this.mergeEdges(tx, edge, resolved);
       // `to_ref_id` was an alias of where it already hangs.
       if (written!.ref_id === old.edge_ref_id) return unmoved;
@@ -434,7 +448,8 @@ export class EdgeWriter {
       edge_key: e.edge_key,
       ref_id: randomUUID(),
       weight: e.input.weight ?? 1,
-      created_at: Date.now(),
+      created_at: e.input.since ?? Date.now(),
+      ...(e.input.since !== undefined ? { moved: true as const } : {}),
       ...(e.unique_source_id ? { unique_source_id: e.unique_source_id } : {}),
       ...(e.namespace ? { namespace: e.namespace } : {}),
       ...(e.input.created_by !== undefined ? { created_by: e.input.created_by } : {}),

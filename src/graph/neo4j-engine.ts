@@ -216,7 +216,8 @@ class Neo4jNodes implements NodeEngine {
    * CREATE gets the full stamped payload; ON MATCH gets the non-identity
    * payload only when the mode is `upsert` or the node is soft-deleted
    * (restore). A restore clears both delete markers (`deleted_at`,
-   * `is_deleted`) and the `deleted_reason`, and never touches `is_muted`; otherwise the markers are left
+   * `is_deleted`) and the `deleted_reason`, keeps when the node was gone (`deleted_from`,
+   * `deleted_until`: `cut.ts`), and never touches `is_muted`; otherwise the markers are left
    * exactly as they were. Whether the node was deleted is read in a WITH
    * before the MERGE: SET items apply in order, so a CASE reading a marker an
    * earlier item cleared would never fire.
@@ -250,6 +251,8 @@ class Neo4jNodes implements NodeEngine {
          node += CASE WHEN $mode = 'upsert' OR restore THEN row.on_match ELSE {} END,
          node.created_by = CASE WHEN ($mode = 'upsert' OR restore) AND row.created_by IS NOT NULL THEN coalesce(node.created_by, row.created_by) ELSE node.created_by END,
          node.updated_at = CASE WHEN restore OR ($mode = 'upsert' AND NOT same) THEN row.stamp ELSE node.updated_at END,
+         node.deleted_from = CASE WHEN restore THEN node.deleted_at ELSE node.deleted_from END,
+         node.deleted_until = CASE WHEN restore THEN row.stamp ELSE node.deleted_until END,
          node.deleted_at = CASE WHEN restore THEN null ELSE node.deleted_at END,
          node.is_deleted = CASE WHEN restore THEN null ELSE node.is_deleted END,
          node.deleted_reason = CASE WHEN restore THEN null ELSE node.deleted_reason END
@@ -396,6 +399,7 @@ class Neo4jEdges implements EdgeEngine {
       src: e.src,
       tgt: e.tgt,
       edge_key: e.edge_key,
+      moved: e.moved ?? false,
       on_create: {
         ...e.props,
         ref_id: e.ref_id,
@@ -414,7 +418,8 @@ class Neo4jEdges implements EdgeEngine {
        WITH COALESCE(sa, source) AS ns, COALESCE(ta, target) AS nt, e
        MERGE (ns)-[r:${q(edge)} {edge_key: e.edge_key}]->(nt)
        ON CREATE SET r += e.on_create
-       ON MATCH SET r.is_muted = null, r.is_deleted = null, r.muted_by_delete_of = null
+       ON MATCH SET r.deleted_until = CASE WHEN e.moved THEN null WHEN ${EDGE_LIVE("r")} THEN r.deleted_until ELSE timestamp() END,
+         r.is_muted = null, r.is_deleted = null, r.muted_by_delete_of = null
        RETURN e.k AS k, r.ref_id AS ref_id, r.ref_id = e.on_create.ref_id AS created,
               ns.ref_id AS source_ref_id, nt.ref_id AS target_ref_id`,
       { edges: rows },
@@ -539,7 +544,7 @@ class Neo4jEdges implements EdgeEngine {
        MATCH ()-[new${rel(hint)} {ref_id: $new}]->()
        WITH old, new, new.edge_key AS edge_key, new.date_added_to_graph AS added
        SET new += properties(old)
-       SET new.ref_id = $new, new.edge_key = edge_key, new.date_added_to_graph = added, new.unique_source_id = $uid`,
+       SET new.ref_id = $new, new.edge_key = edge_key, new.date_added_to_graph = added, new.unique_source_id = $uid, new.deleted_until = null`,
       { old: fromRef, new: toRef, uid },
     );
   }

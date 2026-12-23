@@ -274,20 +274,22 @@ interface ViewOf {
   store: NodeFileStore;
   package: string;
   runId?: string;
+  /** What every write answers instead, in a run that writes nothing. */
+  refuse?: () => Promise<never>;
 }
 const VIEWS = new WeakMap<NodeFilesCapability, ViewOf>();
 
 /** The capability over `store`: `package`'s folder (strut's unless given),
  *  its writes recorded with `runId`. */
-export function nodeFilesCapability(store: NodeFileStore, o: { package?: string; runId?: string } = {}): NodeFilesCapability {
+export function nodeFilesCapability(store: NodeFileStore, o: Partial<Omit<ViewOf, "store">> = {}): NodeFilesCapability {
   const pkg = checkPackage(o.package ?? STRUT_FILES);
   const view: NodeFilesCapability = Object.freeze({
     write: (ref_id: string, files: NodeFilesInput, w?: { note?: string }) =>
-      store.write(pkg, ref_id, files, { ...(w?.note ? { note: w.note } : {}), ...(o.runId ? { runId: o.runId } : {}) }),
+      o.refuse ? o.refuse() : store.write(pkg, ref_id, files, { ...(w?.note ? { note: w.note } : {}), ...(o.runId ? { runId: o.runId } : {}) }),
     read: (ref_id: string, r?: { package?: string; version?: number }) => store.read(ref_id, r?.package ?? pkg, r?.version),
     list: (ref_id: string) => store.list(ref_id),
   });
-  VIEWS.set(view, { store, package: pkg, ...(o.runId ? { runId: o.runId } : {}) });
+  VIEWS.set(view, { ...o, store, package: pkg });
   return view;
 }
 
@@ -297,20 +299,21 @@ export function nodeFilesCapability(store: NodeFileStore, o: { package?: string;
 export function nodeFilesAs(cap: NodeFilesCapability | undefined, pkg: string): NodeFilesCapability | undefined {
   const of = cap ? VIEWS.get(cap) : undefined;
   if (!of || of.package === pkg) return cap;
-  return nodeFilesCapability(of.store, { package: pkg, ...(of.runId ? { runId: of.runId } : {}) });
+  return nodeFilesCapability(of.store, { ...of, package: pkg });
 }
 
 /** Whose folder `cap` writes, when strut built it. */
 export const nodeFilesPackageOf = (cap: NodeFilesCapability | undefined): string | undefined => (cap ? VIEWS.get(cap)?.package : undefined);
 
-/** The run's bag: its `nodeFiles` records `runId` with each write. The bag
- *  as it is when it holds none strut built. */
-export function bindNodeFiles<TServices>(services: TServices, runId: string): TServices {
+/** The run's bag: its `nodeFiles` records `runId` with each write, or
+ *  answers each with `refuse`. The bag as it is when it holds none strut
+ *  built. */
+export function bindNodeFiles<TServices>(services: TServices, runId: string, refuse?: () => Promise<never>): TServices {
   if (services == null || typeof services !== "object") return services;
   const cap = (services as { nodeFiles?: NodeFilesCapability }).nodeFiles;
   const of = cap ? VIEWS.get(cap) : undefined;
-  if (!of || of.runId === runId) return services;
-  return { ...services, nodeFiles: nodeFilesCapability(of.store, { package: of.package, runId }) };
+  if (!of || (of.runId === runId && !refuse)) return services;
+  return { ...services, nodeFiles: nodeFilesCapability(of.store, { package: of.package, runId, ...(refuse ? { refuse } : {}) }) };
 }
 
 /** A file's content for a step's output: its text when it is UTF-8, else

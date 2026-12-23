@@ -3614,7 +3614,8 @@ grants: `knowledge/claims`, `knowledge/checks`, `knowledge/add-check`,
 `proposal/decide`. A Concept's panel lists its CHECKS (`knowledge/checks {
 concept }`, shown only when the page it answers is that node;
 plans/claim-trials.md): each claim, the cases that test it (`{ id,
-workflow, input }`, `id` the TestCase node several claims may share) and a
+workflow, input, params?, cut?, pages?, read? }`, `id` the TestCase node several claims may share; a past job's
+case has `cut`, when it was asked, and `read`, the pages its own turn read) and a
 dot per verdict on the page's wording now (`byTree`: the page has pages
 under it, so the verdicts and each claim's `status` are on the whole tree
 as it is now, by `treeVersion`, and an edit to any page under it starts a
@@ -3635,8 +3636,9 @@ calls `knowledge/trial { claim, n }` (each case `n` times, as trials, each
 judged by every claim its case tests: the jobs, proposals and runs on
 other servers a trial would start are held, and a case whose workflow is
 a job's runs as a job of its own, closed once judged; a trial's
-`run.start` and summary carry `trial: { case, claims, cut? }`, and no launch
-body takes the field),
+`run.start` and summary carry `trial: { case, claims, root?, cut?, pages? }`, and no launch
+body takes the field; one with a `cut`, a past job's, also writes nothing to
+the graph and publishes nothing: each is refused, saying so),
 `knowledge/cases { claim, cases?, fromJobs? }`, `knowledge/add-check { concept, text }`,
 `knowledge/test-result { concept, test }` (per check, how often it held before and after the change, and `settled`),
 `knowledge/test { concept, docs, n }` or `{ test, n }` (the page against a

@@ -31,6 +31,7 @@
  */
 import type { GraphBackend } from "./backend.js";
 import type { Params, Row } from "./engine.js";
+import { CUT_PARAM, cutSql, graphCutOf, readsOnly, refuseInReplay, type CutSql, type GraphCut } from "./cut.js";
 import { branchedNamespace, isBranchNamespace, type GraphReader, type ReadScope } from "./search.js";
 
 /** The namespace an eval's sealed claims are kept in (src/graph/claims.ts
@@ -142,6 +143,9 @@ export interface ReaderCtx {
   /** The package of the frame the step runs in (`StepContext.package`): a
    *  package's workflow or app reads and writes its own private domains. */
   package?: string;
+  /** The past-job case the run replays (`StepContext.trial`): its cut
+   *  (./cut.ts) holds whichever graph the step opens. */
+  trial?: { cut?: string; pages?: string[] };
 }
 
 /** The workflow name of one step run on its own, a page's call among them: `RUN_STEP_FLOW` (src/run-step.ts), kept
@@ -200,19 +204,21 @@ const hiddenDomains = (list: ReaderList): string[] => [...new Set([...(list.excl
 /** A list as the reader applies it: `default` as the backend's own
  *  namespace, `"*"` as no namespace filter. Undefined reads everything. On
  *  a Concept branch (`branch`, its namespace) the Concepts are its: a list
- *  that reads the backend's own namespace reads the branch too.
+ *  that reads the backend's own namespace reads the branch too. In a run
+ *  with a cut, nothing made after it (`cut`), whatever the list.
  *  `SEALED_NAMESPACE` is never included in any reader's list. */
-function readScope(list: ReaderList | undefined, own: string, branch?: string): ReadScope | undefined {
-  if (!list) return branch ? { concepts: branch } : undefined;
+function readScope(list: ReaderList | undefined, own: string, branch?: string, cut?: GraphCut): ReadScope | undefined {
+  const run = { ...(branch ? { concepts: branch } : {}), ...(cut ? { cut } : {}) };
+  if (!list) return branch || cut ? run : undefined;
   const all = list.namespaces.includes(ALL_NAMESPACES);
   const hide = hiddenDomains(list);
-  if (all && !hide.length && !branch) return undefined;
+  if (all && !hide.length && !branch && !cut) return undefined;
   const namespaces = all ? undefined : [...new Set(list.namespaces.map((n) => (n === "default" ? own : n)).filter((n) => !isSealedNamespace(n)))];
   if (branch && namespaces?.includes(own)) namespaces.push(branch);
   return {
     ...(namespaces ? { namespaces } : {}),
     ...(hide.length ? { exclude_domains: hide } : {}),
-    ...(branch ? { concepts: branch } : {}),
+    ...run,
   };
 }
 
@@ -232,6 +238,8 @@ interface ScopeInfo {
   branch?: string;
   /** Whether the run is part of an eval now (`withEval`): raw queries off. */
   evalRun?: () => boolean;
+  /** A run that replays a past job (`withCut`): nothing made after its cut. */
+  cut?: GraphCut;
   /** The box's private domains, as its packages name them. */
   privates?: PrivateDomains;
   /** The package this view is (`ownedBy`): its own private domains are its. */
@@ -254,17 +262,43 @@ export function carryScope<T extends object>(from: object, target: T, query: Gra
   return info ? ({ ...target, [SCOPE]: { ...info, query } } as T) : target;
 }
 
-/** Reads everything: a branch view's list when the host set none. */
+/** Reads everything: the list of a branch's or a cut's view when the host set none. */
 const EVERYTHING: ReaderList = { namespaces: [ALL_NAMESPACES] };
 
-/** A scoped backend's list and its unscoped query, for a read that applies
- *  the list itself (graph/find: one type, one namespace). A branch view with
- *  no list is held to reading everything, and to its branch
- *  (`branchedNamespaceOf`). */
-export function boundsOf(b: object): { list: ReaderList; query: GraphBackend["query"] } | undefined {
-  const info = infoOf(b);
-  return info?.list || info?.branch || info?.evalRun ? { list: info.list ?? EVERYTHING, query: info.query } : undefined;
+/** What a read past a scoped backend's reader holds itself to. */
+export interface Bounds {
+  list: ReaderList;
+  /** The unscoped query, for a read that applies `list` and `cut` itself. In
+   *  a run with a cut it refuses a statement that does not name the cut, so a
+   *  read that forgets it is refused, never answered. */
+  query: GraphBackend["query"];
+  /** The cut to write into that read's statements; empty with none. */
+  cut: CutSql;
+  /** The unscoped query, held to nothing: what strut must know of the graph
+   *  as it is (a node's type, a page's version, the ontology's rows). Its
+   *  rows are never a caller's answer. */
+  whole: GraphBackend["query"];
 }
+
+/** A scoped backend's bounds, for a read that applies them itself
+ *  (graph/find: one type, one namespace). A branch's or a cut's view with no
+ *  list is held to reading everything, and to its branch
+ *  (`branchedNamespaceOf`) and its cut. */
+export function boundsOf(b: object): Bounds | undefined {
+  const info = infoOf(b);
+  if (!info || !(info.list || info.branch || info.evalRun || info.cut)) return undefined;
+  const whole = info.query;
+  const query: GraphBackend["query"] = info.cut
+    ? async (cypher, params) => {
+        if (!cypher.includes(CUT_PARAM)) throw new CutRawQueryRefused();
+        return whole(cypher, params);
+      }
+    : whole;
+  return { list: info.list ?? EVERYTHING, query, cut: cutSql((b as GraphBackend).kind, info.cut), whole };
+}
+
+/** The cut a view is held to (`withCut`), if any. */
+export const cutOf = (b: unknown): GraphCut | undefined => infoOf(b)?.cut;
 
 /** The Concept branch a view reads and writes the Concepts of (its
  *  namespace), when it is a run's on one (`withBranch`). */
@@ -359,11 +393,20 @@ export class EvalRawQueryRefused extends ScopeRefused {
   }
 }
 
+/** A run that replays a past job (`withCut`): raw rows carry nothing to tell
+ *  what was made after it. */
+export class CutRawQueryRefused extends ScopeRefused {
+  constructor() {
+    super("raw graph queries are off in a test on a past job: it reads the graph as it was when that job began, and a raw query would read what was made since — use the typed reads (graph/graph-search, graph/graph-get, graph/graph-neighbors, graph/find)");
+  }
+}
+
 /** Throw `RawQueryRefused` when the backend's list may not run raw queries
- *  (`readQuery` and every view's `query` call it), on a branch, or in an
- *  eval's run (`withEval`). */
+ *  (`readQuery` and every view's `query` call it), in a run with a cut
+ *  (`withCut`), on a branch, or in an eval's run (`withEval`). */
 export async function assertRawQuery(b: object): Promise<void> {
   const info = infoOf(b);
+  if (info?.cut) throw new CutRawQueryRefused();
   if (info?.branch) throw new BranchRawQueryRefused();
   if (info?.evalRun?.()) throw new EvalRawQueryRefused();
   if (!info?.list) return;
@@ -371,8 +414,8 @@ export async function assertRawQuery(b: object): Promise<void> {
   if (!(await mayQueryRaw(info.list, info.reader, own, sealedHeldBy(b as GraphBackend, info.query)))) throw new RawQueryRefused();
 }
 
-/** What every view made from one keeps of the private domains. */
-const carried = (info: ScopeInfo | undefined): Pick<ScopeInfo, "privates" | "owner"> => ({ ...(info?.privates ? { privates: info.privates } : {}), ...(info?.owner ? { owner: info.owner } : {}) });
+/** What every view made from one keeps: the private domains, and the cut. */
+const carried = (info: ScopeInfo | undefined): Pick<ScopeInfo, "privates" | "owner" | "cut"> => ({ ...(info?.privates ? { privates: info.privates } : {}), ...(info?.owner ? { owner: info.owner } : {}), ...(info?.cut ? { cut: info.cut } : {}) });
 
 /** The private domains a caller may not see: every one but its own package's. */
 function hiddenFrom(privates: PrivateDomains | undefined, owner: string | undefined): string[] {
@@ -483,8 +526,9 @@ export function scopedBackend<B extends GraphBackend>(b: B, list: ReaderList | u
   const query = info?.query ?? b.query.bind(b);
   const branch = info?.branch;
   const evalRun = info?.evalRun;
-  if (!list && !branch && !evalRun) return b;
-  const scope = readScope(list, b.namespace, branch);
+  const cut = info?.cut;
+  if (!list && !branch && !evalRun && !cut) return b;
+  const scope = readScope(list, b.namespace, branch, cut);
   if (scope && !reader.withScope) throw new ScopeRefused("this graph's reader cannot apply reader lists");
   const scoped: ScopeInfo = { readers: info?.readers, reader, query, ...(list ? { list } : {}), ...(info?.kind ? { kind: info.kind } : {}), ...(branch ? { branch } : {}), ...(evalRun ? { evalRun } : {}), ...carried(info) };
   const out = {
@@ -493,6 +537,7 @@ export function scopedBackend<B extends GraphBackend>(b: B, list: ReaderList | u
     ...(unwritable(list).length ? guardedWriters(b, reader, unwritable(list), info?.privates) : {}),
     reader: scope ? reader.withScope!(scope) : reader,
     async query(cypher: string, params?: Params): Promise<Row[]> {
+      if (cut) throw new CutRawQueryRefused();
       if (branch) throw new BranchRawQueryRefused();
       if (evalRun?.()) throw new EvalRawQueryRefused();
       if (list && !(await mayQueryRaw(list, reader, b.namespace, sealedHeldBy(b, query)))) throw new RawQueryRefused();
@@ -525,6 +570,32 @@ export function withBranch<B extends GraphBackend>(b: B, branch: string): B {
 export function withEval<B extends GraphBackend>(b: B, evalRun: () => boolean): B {
   const info = infoOf(b);
   const base = { ...b, [SCOPE]: { readers: info?.readers, reader: info?.reader ?? b.reader, query: info?.query ?? b.query.bind(b), ...(info?.kind ? { kind: info.kind } : {}), ...(info?.branch ? { branch: info.branch } : {}), evalRun, ...carried(info) } };
+  return scopedBackend(base as B, info?.list);
+}
+
+/** The backend as a run that replays a past job has it (./cut.ts): its
+ *  reader without what was made after the cut, on top of whatever list and
+ *  branch it is held to, raw queries off, the cut carried so every
+ *  `graph/*` step's view (`graphFor`) keeps it. It writes nothing: the
+ *  writers and the engine under them refuse, a transaction does, and the
+ *  database handles are not there. A view that has a cut keeps its own; with
+ *  no `cut`, the backend as it is. */
+export function withCut<B extends GraphBackend>(b: B, cut: GraphCut | undefined): B {
+  const info = infoOf(b);
+  if (!cut || info?.cut) return b;
+  const base: object = {
+    ...b,
+    ...(b.nodes ? { nodes: readsOnly(b.nodes, ["prepare", "prepareMany"]) } : {}),
+    ...(b.edges ? { edges: readsOnly(b.edges, []) } : {}),
+    ...(b.schemas ? { schemas: readsOnly(b.schemas, ["invalidate", "resolveType", "schema", "edgeSchema"]) } : {}),
+    ...(b.nodeEngine ? { nodeEngine: readsOnly(b.nodeEngine, []) } : {}),
+    ...(b.edgeEngine ? { edgeEngine: readsOnly(b.edgeEngine, []) } : {}),
+    ...(b.schemaSource ? { schemaSource: readsOnly(b.schemaSource, []) } : {}),
+    tx: refuseInReplay,
+    bolt: undefined,
+    lbug: undefined,
+    [SCOPE]: { ...(info ?? { readers: undefined, reader: b.reader, query: b.query.bind(b) }), cut },
+  };
   return scopedBackend(base as B, info?.list);
 }
 
@@ -603,11 +674,12 @@ export function pinnedTo<B extends GraphBackend>(g: B | undefined, kind: ReaderK
  *  caller's list, narrowed by the call's own asks, and without the private
  *  domains of every package but the caller's own. A backend that is no
  *  view (no `graphReaders` and no private domains, or one handed in as it
- *  is) is held only to the asks. */
+ *  is) is held only to the asks. In a run with a cut, the cut holds
+ *  whichever it is, a graph the step opened itself among them. */
 export function graphFor<B extends GraphBackend>(given: B, ctx: ReaderCtx | undefined, ask: Narrowing = {}): B {
   // A step strut ships runs its own Cypher: never held to the raw-write check
   // a package's or a member's step code is (./raw-writes.ts), only to this view.
-  const g = unchecked(given);
+  const g = withCut(unchecked(given), graphCutOf(ctx?.trial));
   const n: Narrowing = { ...(ask.exclude_domains?.length ? { exclude_domains: ask.exclude_domains } : {}), ...(ask.namespace && g.kind === "ladybug" ? { namespace: ask.namespace } : {}) };
   const info = infoOf(g);
   const base = info?.readers ? listFor(info.readers, info.kind ?? readerKindOf(ctx, info.readers)) : undefined;

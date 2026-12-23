@@ -14,6 +14,7 @@
  */
 import type { GraphBackend } from "../../../graph/backend.js";
 import type { Row } from "../../../graph/engine.js";
+import { NO_CUT } from "../../../graph/cut.js";
 import { boundsOf, readsNamespace, SEALED_NAMESPACE } from "../../../graph/scope.js";
 import { MISHEARING_TYPE } from "../../../graph/seed-types.js";
 
@@ -37,6 +38,9 @@ function rawQuery(b: GraphBackend): GraphBackend["query"] | null {
   const q = boundsOf(b)?.query ?? (typeof b.query === "function" ? b.query.bind(b) : null);
   return q && b.dialect ? q : null;
 }
+
+/** The run's cut on a record (`h`): one made after it is not there. */
+const cutOn = (b: GraphBackend) => boundsOf(b)?.cut ?? NO_CUT;
 
 function namespaceReadable(b: GraphBackend, ns: string | undefined): boolean {
   const effective = ns ?? b.namespace;
@@ -69,10 +73,11 @@ export async function mishearingsForEntity(
   const query = rawQuery(b);
   if (!query) return [];
   try {
-    const live = opts.include_deleted ? "" : ` AND ${b.dialect.live("h")}`;
+    const cut = cutOn(b);
+    const live = `${opts.include_deleted ? "" : ` AND ${b.dialect.live("h")}`}${cut.node("h")}`;
     const rows = await query(
       `MATCH ${b.dialect.node("h", MISHEARING_TYPE)} WHERE h.entity_ref_id = $id${live} RETURN ${b.dialect.project("h", FIELDS)} AS h`,
-      { id: entityRefId },
+      { id: entityRefId, ...cut.params },
     );
     const out: MishearingRecord[] = [];
     for (const r of rows) {
@@ -94,9 +99,10 @@ export async function mishearingCountsForEntities(
   const query = rawQuery(b);
   if (!query || entityRefIds.length === 0) return counts;
   try {
+    const cut = cutOn(b);
     const rows = await query(
-      `MATCH ${b.dialect.node("h", MISHEARING_TYPE)} WHERE h.entity_ref_id IN $ids AND ${b.dialect.live("h")} RETURN ${b.dialect.project("h", ["ref_id", "entity_ref_id", "value", "namespace"])} AS h`,
-      { ids: [...new Set(entityRefIds)] },
+      `MATCH ${b.dialect.node("h", MISHEARING_TYPE)} WHERE h.entity_ref_id IN $ids AND ${b.dialect.live("h")}${cut.node("h")} RETURN ${b.dialect.project("h", ["ref_id", "entity_ref_id", "value", "namespace"])} AS h`,
+      { ids: [...new Set(entityRefIds)], ...cut.params },
     );
     for (const r of rows) {
       const rec = parseRow(r);
@@ -119,10 +125,11 @@ export async function getMishearingRecord(
   const query = rawQuery(b);
   if (!query) return null;
   try {
-    const live = opts.include_deleted ? "" : ` AND ${b.dialect.live("h")}`;
+    const cut = cutOn(b);
+    const live = `${opts.include_deleted ? "" : ` AND ${b.dialect.live("h")}`}${cut.node("h")}`;
     const rows = await query(
       `MATCH ${b.dialect.node("h", MISHEARING_TYPE)} WHERE h.ref_id = $id${live} RETURN ${b.dialect.project("h", FIELDS)} AS h LIMIT 1`,
-      { id: refId },
+      { id: refId, ...cut.params },
     );
     if (rows.length === 0) return null;
     const rec = parseRow(rows[0]!);

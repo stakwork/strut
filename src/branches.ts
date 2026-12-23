@@ -146,6 +146,21 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
     return count;
   };
 
+  /** When a node or an edge was made, and when it was gone, as this graph
+   *  stores the writers' stamps (src/graph/cut.ts). */
+  const stamps = [graph.kind === "neo4j" ? "date_added_to_graph" : "created_at", "deleted_from", "deleted_until"];
+  const stampsOf = (x: string) => `[${stamps.map((s) => `${x}.${s}`).join(", ")}] AS at`;
+  /** Each copy dated as what it copies, not now: a run that replays a past
+   *  job reads a branch's pages as main's were then (src/graph/cut.ts). */
+  const dated = async (match: string, x: string, rows: Array<Record<string, unknown> & { at: unknown }>) => {
+    const at = (i: number) => (graph.kind === "neo4j" ? `toInteger(row.at${i})` : `CAST(row.at${i} AS INT64)`);
+    // One statement per stamp: most have only the first.
+    for (const [i, stamp] of stamps.entries()) {
+      const known = rows.flatMap(({ at: was, ...row }) => (Array.isArray(was) && typeof was[i] === "number" ? [{ ...row, [`at${i}`]: was[i] as number }] : []));
+      if (known.length) await graph.tx((tx) => tx.run(`UNWIND $rows AS row MATCH ${match} SET ${x}.${stamp} = ${at(i)}`, { rows: known }));
+    }
+  };
+
   /** The live tree, copied into `ns`. */
   const copy = async (ns: string): Promise<{ pages: number; links: number }> => {
     const schema = await graph.schemas.schema(CONCEPT);
@@ -153,31 +168,34 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
     const d = graph.dialect;
     // Every attribute of the page but its source stamp: a copy is nobody's seed or package.
     const fields = [...new Set(["ref_id", "name", ...Object.keys(schema.attributes)])].filter((f) => f !== "unique_source_id");
-    const rows = await graph.query(`MATCH ${d.node("c", CONCEPT, { namespace: "$ns" })} WHERE ${d.live("c")} RETURN ${d.project("c", fields)} AS p`, { ns: graph.namespace });
+    const rows = await graph.query(`MATCH ${d.node("c", CONCEPT, { namespace: "$ns" })} WHERE ${d.live("c")} RETURN ${d.project("c", fields)} AS p, ${stampsOf("c")}`, { ns: graph.namespace });
     const pages = rows
-      .map((r) => r["p"] as Record<string, unknown>)
-      .filter((p) => typeof p["name"] === "string" && p["name"])
-      .map((p) => {
+      .map((r) => ({ p: r["p"] as Record<string, unknown>, at: r["at"] }))
+      .filter(({ p }) => typeof p["name"] === "string" && p["name"])
+      .map(({ p, at }) => {
         const data: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(p)) if (k !== "ref_id" && v !== null && v !== undefined) data[k] = v;
-        return { from: String(p["ref_id"]), data };
+        return { from: String(p["ref_id"]), data, at };
       });
     const to = new Map<string, string>();
     for (let i = 0; i < pages.length; i += CHUNK) {
       const chunk = pages.slice(i, i + CHUNK);
       const out = await graph.nodes.writeMany(chunk.map((p) => ({ type: CONCEPT, data: p.data })), "upsert", { namespace: ns, embed: "later" });
       chunk.forEach((p, k) => to.set(p.from, out[k]!.ref_id));
+      await dated(d.node("n", CONCEPT, { ref_id: "row.ref" }), "n", chunk.map((p, k) => ({ ref: out[k]!.ref_id, at: p.at })));
     }
     const ups = await graph.query(
       `MATCH ${d.node("p", CONCEPT, { namespace: "$ns" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { namespace: "$ns" })}
-       WHERE ${d.edgeLive("r")} AND ${d.live("p")} AND ${d.live("c")} RETURN p.ref_id AS p, c.ref_id AS c`,
+       WHERE ${d.edgeLive("r")} AND ${d.live("p")} AND ${d.live("c")} RETURN p.ref_id AS p, c.ref_id AS c, ${stampsOf("r")}`,
       { ns: graph.namespace },
     );
     const links = ups
-      .map((r) => ({ source_ref_id: to.get(String(r["p"])), target_ref_id: to.get(String(r["c"])) }))
-      .filter((l): l is { source_ref_id: string; target_ref_id: string } => !!l.source_ref_id && !!l.target_ref_id);
+      .map((r) => ({ from: to.get(String(r["p"])), to: to.get(String(r["c"])), at: r["at"] }))
+      .filter((l): l is { from: string; to: string; at: unknown } => !!l.from && !!l.to);
     for (let i = 0; i < links.length; i += CHUNK) {
-      await graph.edges.writeMany(links.slice(i, i + CHUNK).map((l) => ({ edge: PARENT_OF, ...l })));
+      const chunk = links.slice(i, i + CHUNK);
+      await graph.edges.writeMany(chunk.map((l) => ({ edge: PARENT_OF, source_ref_id: l.from, target_ref_id: l.to })));
+      await dated(`${d.node("p", CONCEPT, { ref_id: "row.from" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { ref_id: "row.to" })}`, "r", chunk);
     }
     return { pages: pages.length, links: links.length };
   };

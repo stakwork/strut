@@ -34,10 +34,11 @@ const embedder: Embedder = {
 const refused = (re: RegExp) => (e: unknown) => e instanceof MergeError && re.test(e.message);
 const EDGES = ["LIVES_IN", "KNOWS", "WORKS_WITH"];
 
-/** Live nodes and every edge, as stored: what an undo must give back. */
+/** Live nodes and every edge, as stored: what an undo must give back. When a
+ *  node was last gone is left out: an undo notes it (cut.ts). */
 async function snapshot(b: GraphBackend): Promise<unknown> {
   const nodes = (await b.query(`MATCH (n:Node) WHERE n.deleted_at IS NULL AND NOT n.node_type IN ['Schema', 'Merge'] RETURN n AS n`)).map((r) => {
-    const { text_embeddings: _v, ...n } = r["n"] as Record<string, unknown>;
+    const { text_embeddings: _v, deleted_from: _f, deleted_until: _u, ...n } = r["n"] as Record<string, unknown>;
     // A search row's own clock moves with its edge's; its fields are what count.
     if (n["node_type"] === "EdgeText") delete n["updated_at"];
     return n;
@@ -140,6 +141,8 @@ describe("merge on a ladybug file (plans/graph-memory-plan.md step 5)", { skip: 
     const u = await unmergeNodes(b, { merge: r.merge });
     assert.deepEqual(u, { merge: r.merge, kept: kate, restored: katie, removed: r.moved.map((m) => m.to) });
     assert.deepEqual(await snapshot(b), was);
+    const [gone] = await b.query(`MATCH (n:Node {ref_id: $r}) WHERE n.deleted_from <= n.deleted_until RETURN n.ref_id AS id`, { r: katie });
+    assert.equal(gone?.["id"], katie, "when she was gone is noted");
     assert.equal((await b.reader.getNode(katie))?.ref_id, katie, "her own id is hers again");
     await assert.rejects(unmergeNodes(b, { merge: r.merge }), refused(/already undone/));
 

@@ -25,6 +25,7 @@ import { posix } from "node:path";
 import { declaredAttributes, findConcepts, parseConceptFile, type ConceptFile } from "./concept-seed.js";
 import type { ConceptSources, PageSource, ProposedCheckout, SkippedPage } from "./concept-sources.js";
 import type { GraphBackend } from "./graph/backend.js";
+import { madeAt } from "./graph/edge-writer.js";
 import type { History } from "./history.js";
 import type { Proposal } from "./proposals.js";
 
@@ -192,16 +193,17 @@ export async function landPages(graph: GraphBackend, pages: Planned[]): Promise<
     if (!p.after) continue;
     const child = live.get(p.after.name)!;
     const was = p.change === "edited" ? (p.before?.parents ?? []) : [];
+    const dropped = was.filter((x) => !p.after!.parents.includes(x)).map((x) => live.get(x)).filter((x): x is string => !!x);
+    const ups = dropped.length ? await graph.tx((tx) => graph.edgeEngine.liveEdgesOf(tx, child, PARENT_OF, false)) : null;
+    const gone = (ups?.edges ?? []).filter((e) => dropped.includes(e.other));
+    // Out of one place and into another is a move: the new link is dated as the old one.
+    const moved = madeAt(...gone);
     for (const parent of p.after.parents.filter((x) => !was.includes(x))) {
       const from = live.get(parent);
       if (!from) notes.push(`${p.after.name} is under ${parent} on the branch, and main has no page ${parent}: not linked`);
-      else await graph.edges.write({ edge: PARENT_OF, source_ref_id: from, target_ref_id: child });
+      else await graph.edges.write({ edge: PARENT_OF, source_ref_id: from, target_ref_id: child, ...moved });
     }
-    const dropped = was.filter((x) => !p.after!.parents.includes(x)).map((x) => live.get(x)).filter((x): x is string => !!x);
-    if (dropped.length) {
-      const ups = await graph.tx((tx) => graph.edgeEngine.liveEdgesOf(tx, child, PARENT_OF, false));
-      for (const e of ups?.edges ?? []) if (dropped.includes(e.other)) await graph.edges.delete({ ref_id: e.edge_ref_id, edge: PARENT_OF });
-    }
+    for (const e of gone) await graph.edges.delete({ ref_id: e.edge_ref_id, edge: PARENT_OF });
   }
   for (const p of pages) {
     if (p.change !== "removed" || !p.before) continue;

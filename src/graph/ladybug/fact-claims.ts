@@ -32,6 +32,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { GraphTx, Params } from "../engine.js";
 import { CHECK_TYPE, CLAIM_EDGES, CLAIM_TYPE, EVIDENCE_TYPE } from "../claims.js";
 import { boundedName } from "../claims-writer.js";
+import { NO_CUT, type CutSql } from "../cut.js";
 import { edgeKeyFor } from "../edge-writer.js";
 import type { EvidenceIn } from "../fact-score.js";
 
@@ -214,15 +215,16 @@ export async function clearFactEvidence(tx: GraphTx, subject: string, edge: stri
   await tx.run(`${claimRow(claim)} MATCH (c)-[:${q(CLAIM_EDGES.EVIDENCED_BY)}]->(e:Node {node_type: '${EVIDENCE_TYPE}'}) DETACH DELETE e`, { claim });
 }
 
-/** Each claim's live evidence (by claim id), for the trust read. */
-export async function factEvidence(run: (cypher: string, params?: Params) => Promise<Array<Record<string, unknown>>>, claims: string[]): Promise<Map<string, EvidenceIn[]>> {
+/** Each claim's live evidence (by claim id), for the trust read: none made
+ *  after a run's cut. */
+export async function factEvidence(run: (cypher: string, params?: Params) => Promise<Array<Record<string, unknown>>>, claims: string[], cut: CutSql = NO_CUT): Promise<Map<string, EvidenceIn[]>> {
   const out = new Map<string, EvidenceIn[]>();
   if (!claims.length) return out;
   const rows = await run(
     `UNWIND $ids AS id MATCH (c:Node {node_type: '${CLAIM_TYPE}'})-[r:${q(CLAIM_EDGES.EVIDENCED_BY)}]->(e:Node {node_type: '${EVIDENCE_TYPE}'})
-     WHERE c.id = id AND c.deleted_at IS NULL AND e.deleted_at IS NULL
+     WHERE c.id = id AND c.deleted_at IS NULL AND e.deleted_at IS NULL${cut.node("e")}${cut.edge("r")}
      RETURN id AS claim, e.id AS id, e.observed_at AS at, e.created_at AS made, r.strength AS strength, r.context AS context`,
-    { ids: claims },
+    { ids: claims, ...cut.params },
   );
   for (const r of rows) {
     let context: Record<string, unknown> = {};

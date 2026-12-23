@@ -181,6 +181,10 @@ export const GENERIC_COLUMNS: Readonly<Record<string, ColumnType>> = {
   deleted_at: "INT64",
   // Why a soft delete happened, when the deleter said (`SoftDeleteOptions.reason`).
   deleted_reason: "STRING",
+  // A row that was deleted and is back: when it went and when it came back,
+  // the last time it did (a run that replays a past job reads them, `cut.ts`).
+  deleted_from: "INT64",
+  deleted_until: "INT64",
 };
 
 /** The columns every edge has: the writer's stamps and `importance` (the
@@ -195,6 +199,9 @@ export const EDGE_COLUMNS: Readonly<Record<string, ColumnType>> = {
   created_at: "INT64",
   updated_at: "INT64",
   deleted_at: "INT64",
+  // As a row's: an edge that was deleted and is back.
+  deleted_from: "INT64",
+  deleted_until: "INT64",
   weight: "DOUBLE",
   importance: "DOUBLE",
 };
