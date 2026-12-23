@@ -131,6 +131,8 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
   let root: string;
   before(async () => {
     b = await tb.open();
+    await tb.wipe(b);
+    await seedStrutDomain(b);
     root = await mkdtemp(join(tmpdir(), "strut-errors-"));
   });
   after(async () => {
@@ -139,8 +141,7 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
   });
   beforeEach(async () => {
     await projectionsSettled(b);
-    await tb.wipe(b);
-    await seedStrutDomain(b);
+    await tb.clear(b); // the schema stays: seeding it takes longer than any test here
     ws = new GraphWorkspaceStore(b, { materializeDir: join(root, "steps"), appsDir: join(root, "apps") });
   });
 
