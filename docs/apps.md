@@ -403,7 +403,12 @@ waited: the graph's `StrutRun.finished_at` says which ended on the days being
 written, so no run list is walked; a child's cost is in its parent's. NOBODY'S
 USE is left out: a trial, a `verify` run, a load test's person or token
 (`via.test`), strut's own browser and what the page it opened launched
-(`AppRef.use: false`). The PASS (`createUsagePass`) runs in
+(`AppRef.use: false`). A REPLAY of a past job (`RunTrial.cut`) adds nothing at
+all: its runs are trials, and the page of a look it takes reaches no monitor
+(`replay` on `lookRequest`), where an ordinary look's calls are written as
+nobody's use. `app/get` and `app/list` answer it, with the week as it is now.
+One case is not told apart: a run whose browser opens the PUBLIC page by its
+address is a visitor like any other. The PASS (`createUsagePass`) runs in
 process at boot and each hour beside the retention sweep, like it and for its
 reason: it is strut's own upkeep on every box, where a seeded workflow's
 schedule ships switched off. It writes yesterday and today, and from the last

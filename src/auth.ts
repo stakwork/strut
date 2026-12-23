@@ -87,11 +87,14 @@ export function carriesApiKey(c: Context): boolean {
 // (the gate, `requireApiKey`, scope `full` unless narrowed) and names its
 // actor itself, whatever its headers say — the browser never holds a credential.
 
-/** `look`: the page `app/look` opened (`lookRequest`). */
+/** `look`: the page `app/look` opened (`lookRequest`); `replay`: in a run
+ *  that replays a past job (`RunTrial.cut`), so its calls are counted in no
+ *  app's usage file (src/apps/monitor.ts). */
 interface InProcess {
   actor?: string;
   scope?: Scope;
   look?: true;
+  replay?: true;
 }
 
 const IN_PROCESS = new WeakMap<Request, InProcess>();
@@ -106,8 +109,8 @@ export function inProcessRequest(req: Request, actor?: string, scope?: Scope): R
  *  role that person has here, a member's unless they are an admin. The gate
  *  holds it to what a member's page calls, whichever it is, and the app door
  *  to reads where an admin's rights are used (src/apps/tools.ts `look`). */
-export function lookRequest(req: Request, actor?: string, admin?: boolean): Request {
-  IN_PROCESS.set(req, { ...(actor ? { actor } : {}), scope: admin === true ? "full" : "member", look: true });
+export function lookRequest(req: Request, actor?: string, admin?: boolean, replay?: boolean): Request {
+  IN_PROCESS.set(req, { ...(actor ? { actor } : {}), scope: admin === true ? "full" : "member", look: true, ...(replay ? { replay } : {}) });
   return req;
 }
 

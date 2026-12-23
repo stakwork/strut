@@ -13848,7 +13848,8 @@ export async function createStrut<TServices = unknown>(
         // A linked box's page copied here: its own calls go to that box.
         peerPages,
         runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
-        monitor: appMonitor,
+        // What a replay of a past job does in a look is written on no app's day.
+        ...(inProcessOf(c)?.replay ? {} : { monitor: appMonitor }),
         notUse: nobodysUse(c, actor),
         arrivedAt: arrivedAt.get(c.req.raw),
       });
@@ -14379,7 +14380,7 @@ export async function createStrut<TServices = unknown>(
     // app, every request it makes answered here, in process, as the run's
     // actor with that person's role — the browser needs no address for strut
     // and holds no key.
-    playwrightOf((services as Record<string, unknown>)["browser"])?.serveStrut(async (req, actor, admin) => app.fetch(lookRequest(req, actor, admin)), channelSocketInProcess);
+    playwrightOf((services as Record<string, unknown>)["browser"])?.serveStrut(async (req, actor, admin, replay) => app.fetch(lookRequest(req, actor, admin, replay)), channelSocketInProcess);
   }
 
   // ── Programmatic run helper ──────────────────────────────────────────────

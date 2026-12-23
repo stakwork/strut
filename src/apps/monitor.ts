@@ -60,7 +60,8 @@
  * lines of what is new since the last. A call that is nobody's use (`use: false`: a
  * load test's, strut's own browser looking at the app) is load like any
  * other, so it is counted, on a minute line of its own that says
- * `use: false`; `day()` leaves it out.
+ * `use: false`; `day()` leaves it out. A look by a run that replays a past
+ * job (`RunTrial.cut`) reaches no monitor: nothing of it is written.
  *
  * And a LOG of the calls themselves (plans/app-calls.md): per app and
  * viewer, each call's start, version, type, status, time, the door's time
