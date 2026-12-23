@@ -70,15 +70,14 @@ import {
   parseQueryParams,
 } from "./knowledge/src/lib/query.js";
 import {
-  DEFAULT_ROW_LIMIT,
-  QUERY_STEP,
-  ROW_LIMIT_OPTIONS,
-  classifyQueryError,
-  formatElapsed,
-  formatRowSummary,
-  isRunShortcut,
-  parseQueryParams,
-} from "./knowledge/src/lib/query.js";
+  defaultResultViewMode,
+  extractQueryGraph,
+  formatCellValue,
+  formatResultJson,
+  isGraphNodeValue,
+  isGraphRelationshipValue,
+  resolveActiveNodeRef,
+} from "./knowledge/src/lib/query-results.js";
 import {
   DOTS_MAX, allSamples, askOf, capped, caseFor, caseLabel, costWords, countedOn, drawnOf, durationWords, heldOf, messageOf, outcomeOf, replyOf, runningWords, samplesOf, speakerLabel, spendOf, spendWords, tally, tallyWords, unopenedOf, unopenedWords, useLabel, verdictOf, workflowFor, type Sample,
 } from "./knowledge/src/lib/checks.js";
@@ -1082,6 +1081,121 @@ describe("strut/knowledge: admin Cypher query console helpers", () => {
     assert.equal(isRunShortcut({ key: "Enter", ctrlKey: true }), true);
     assert.equal(isRunShortcut({ key: "Enter" }), false);
     assert.equal(isRunShortcut({ key: "a", metaKey: true }), false);
+  });
+});
+
+describe("strut/knowledge: Cypher query result viewer adapter", () => {
+  const node = (ref_id: string, name: string, labels: string[], elementId?: string, extra: Record<string, unknown> = {}) => ({
+    ...(elementId ? { elementId } : {}),
+    labels,
+    properties: { ref_id, name, ...extra },
+  });
+  const rel = (type: string, startNodeElementId: string, endNodeElementId: string, elementId?: string, properties: Record<string, unknown> = {}) => ({
+    ...(elementId ? { elementId } : {}),
+    type,
+    startNodeElementId,
+    endNodeElementId,
+    properties,
+  });
+
+  it("extracts deduplicated nodes and relationships with endpoint ref_ids from Neo4j and LadybugDB rows", () => {
+    const a = node("ref-a", "Alpha", ["Data_Bank", "Domain_Entity", "Concept"], "4:abc:1");
+    const b = node("ref-b", "Beta", ["Node"], "4:abc:2", { node_type: "Concept" });
+    const r = rel("PARENT_OF", "4:abc:1", "4:abc:2", "5:abc:9", { weight: 1 });
+
+    const out = extractQueryGraph({
+      rows: [
+        { a, r, b },
+        { a, r, b },
+      ],
+    });
+    assert.equal(out.hasGraph, true);
+    assert.equal(defaultResultViewMode(out), "graph");
+    assert.deepEqual(
+      out.nodes.map((n) => ({ ref_id: n.ref_id, node_type: n.node_type, name: n.name })),
+      [
+        { ref_id: "ref-a", node_type: "Concept", name: "Alpha" },
+        { ref_id: "ref-b", node_type: "Concept", name: "Beta" },
+      ],
+    );
+    assert.equal(out.relationships.length, 1);
+    assert.equal(out.relationships[0]!.type, "PARENT_OF");
+    assert.equal(out.relationships[0]!.sourceRefId, "ref-a");
+    assert.equal(out.relationships[0]!.targetRefId, "ref-b");
+    assert.deepEqual(out.edgeTypes, ["PARENT_OF"]);
+    assert.equal(resolveActiveNodeRef(out, null), "ref-a");
+    assert.equal(resolveActiveNodeRef(out, "ref-b"), "ref-b");
+    assert.equal(resolveActiveNodeRef(out, "ref-missing"), "ref-a");
+  });
+
+  it("extracts entities from arrays (collect), Ladybug paths, and Neo4j path segments", () => {
+    const n1 = node("ref-1", "One", ["Concept"], "0:1");
+    const n2 = node("ref-2", "Two", ["Concept"], "0:2");
+    const n3 = node("ref-3", "Three", ["Topic"], "0:3");
+    const r12 = rel("PARENT_OF", "0:1", "0:2", "1:1");
+    const r23 = rel("LINKS_TO", "0:2", "0:3", "1:2");
+
+    const out = extractQueryGraph({
+      rows: [
+        { path: { nodes: [n1, n2], relationships: [r12] } },
+        { neoPath: { start: n2, end: n3, segments: [{ start: n2, relationship: r23, end: n3 }] } },
+        { bag: [n1, n3] },
+      ],
+    });
+    assert.deepEqual(out.nodes.map((n) => n.ref_id), ["ref-1", "ref-2", "ref-3"]);
+    assert.deepEqual(out.edgeTypes, ["PARENT_OF", "LINKS_TO"]);
+    assert.equal(out.relationships.length, 2);
+  });
+
+  it("handles scalar aggregations (no graph) and flat ref_id projections", () => {
+    const scalar = extractQueryGraph({ rows: [{ node_type: "Concept", total: 42 }] });
+    assert.equal(scalar.hasGraph, false);
+    assert.equal(scalar.nodes.length, 0);
+    assert.equal(defaultResultViewMode(scalar), "table");
+    assert.equal(resolveActiveNodeRef(scalar, null), null);
+
+    const flat = extractQueryGraph({ rows: [{ ref_id: "ref-flat", name: "Job", node_type: "Concept" }] });
+    assert.equal(flat.hasGraph, true);
+    assert.equal(flat.nodes[0]!.ref_id, "ref-flat");
+    assert.equal(flat.nodes[0]!.name, "Job");
+    assert.equal(flat.nodes[0]!.node_type, "Concept");
+  });
+
+  it("formats cells for table view and pretty-prints JSON", () => {
+    const n = node("ref-1", "Job", ["Concept"], "0:1");
+    const r = rel("PARENT_OF", "0:1", "0:2", "1:1");
+    assert.equal(isGraphNodeValue(n), true);
+    assert.equal(isGraphNodeValue(r), false);
+    assert.equal(isGraphRelationshipValue(r), true);
+    assert.equal(isGraphRelationshipValue(n), false);
+
+    assert.deepEqual(formatCellValue(null), { kind: "null", text: "null" });
+    assert.deepEqual(formatCellValue(undefined), { kind: "null", text: "null" });
+    assert.deepEqual(formatCellValue(true), { kind: "boolean", text: "true" });
+    assert.deepEqual(formatCellValue(42), { kind: "number", text: "42" });
+    assert.deepEqual(formatCellValue("hello"), { kind: "string", text: "hello" });
+    const longStr = "a".repeat(300);
+    const longCell = formatCellValue(longStr);
+    assert.equal(longCell.kind, "string");
+    assert.ok(longCell.text.endsWith("…"));
+    assert.equal(longCell.full, longStr);
+
+    const nodeCell = formatCellValue(n);
+    assert.equal(nodeCell.kind, "node");
+    if (nodeCell.kind === "node") {
+      assert.equal(nodeCell.ref_id, "ref-1");
+      assert.equal(nodeCell.node_type, "Concept");
+      assert.equal(nodeCell.name, "Job");
+    }
+
+    const relCell = formatCellValue(r);
+    assert.deepEqual(relCell, { kind: "relationship", type: "PARENT_OF", text: "[:PARENT_OF]" });
+
+    const objCell = formatCellValue({ a: 1, b: [2, 3] });
+    assert.equal(objCell.kind, "json");
+    assert.equal(objCell.text, '{"a":1,"b":[2,3]}');
+
+    assert.equal(formatResultJson({ rows: [{ total: 3 }] }), '[\n  {\n    "total": 3\n  }\n]');
   });
 });
 
