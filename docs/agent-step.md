@@ -50,7 +50,13 @@ index. A change in this area updates this file, not AGENTS.md.
   compaction's summary is told to keep (`AGENT_RETAIN`: files, commands, and
   the Concept pages opened, by name: a page read as a tool result goes with
   the messages, so the agent opens it again) with
-  the caller's own references. `tags` (small strings) are kept on the
+  the caller's own references. `carry` (`[{ text, tags? }]`) is what no
+  compaction may drop, as it is: the server's memory and Recent Work, which
+  sit in the thread's messages and not in the system prompt. After any
+  compaction, at open or between steps, each text follows the summary in the
+  `[compaction]` message, unless the turn's own prompt, still to come, has
+  it; the turn's line keeps their tags as `carried`, read off the messages
+  that were sent (docs/knowledge.md "A server's memory"). `tags` (small strings) are kept on the
   turn's line for a later step of the workflow to read back; the agent
   never reads them (`context/recent` and `context/memory` keep their section's hash
   there, so an unchanged section is not sent again; `picked` holds the ids

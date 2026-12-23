@@ -170,6 +170,30 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     assert.equal(await nodeCount(b, "Person"), people, "no one is made by a read");
   });
 
+  it("lists what is under Recent Events newest first, so a new event shows and moves the hash", async () => {
+    const event = async (n: number) => {
+      const { ref_id } = await b.nodes.write({ type: "Concept", data: { name: `Event ${String(n).padStart(2, "0")}`, docs: "What happened." } }, "create");
+      await b.edges.write({ edge: "PARENT_OF", source_ref_id: refs["Recent Events"]!, target_ref_id: ref_id });
+      await new Promise((r) => setTimeout(r, 5));
+    };
+    for (let n = 1; n <= 12; n++) await event(n);
+    const before = await run({ picked: false });
+    assert.ok(before.text.includes("under it: Event 12, Event 11, Event 10, Event 09, Event 08, Event 07, Event 06, Event 05, Event 04, Event 03, …"), before.text);
+    await event(13);
+    const after = await run({ picked: false });
+    assert.ok(after.text.includes("under it: Event 13, Event 12,") && after.hash !== before.hash, after.text);
+  });
+
+  it("renders nothing of a page a person has under the root's name", async (t) => {
+    t.mock.method(console, "log", () => {});
+    await tb.wipe(b);
+    if (b.kind === "neo4j") await seedStrutDomain(b);
+    await b.nodes.write({ type: "Concept", data: { name: "Organization", description: "Who we are", docs: "The charity we volunteer for." } }, "create");
+    await seedConcepts(b, [ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS]);
+    const out = await run();
+    assert.deepEqual([out.text, openedBy(out)], ["", []]);
+  });
+
   it("what its decisions spent is the step's", async () => {
     played = decisions({ relevant: ALL, next: ["Organization"] });
     const out = await run();
@@ -198,6 +222,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     await turn(first);
     const again = await go(few);
     assert.deepEqual([again.text, again.ids, again.hash], ["", "", first.hash]);
+    assert.deepEqual(again.carry, { text: first.text, tags: { memory: first.hash, picked: first.ids } }, "what a compaction must not drop: both parts whole, seen or not");
     assert.deepEqual(openedBy(again), [["Organization", true], ["Refunds", true]], "the thread still holds the page's text, so its claims judge this turn too");
     await turn(again);
     const more = await go({ ...few, "Shipping": 0.8 });
@@ -212,6 +237,12 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     await turn({ hash: first.hash, ids: "" }, 8); // all before the last two turns was summarized away
     const after = await go({ ...few, "Shipping": 0.8 });
     assert.ok(after.text.includes("REFUND DOCS") && after.text.includes('"Shipping"'), "what the compaction dropped is sent again");
+    // A turn that compacted midway carried what it had picked, and no more.
+    const record: NewTurn = { workflow: "orchestrator", runId: "r", path: "turn", provider: "anthropic", model: "anthropic/x", routed: false, tags: { memory: after.hash, picked: after.ids }, carried: again.carry!.tags, replayFrom: 13 };
+    await thread.appendTurn("s1", { system: "sys", messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "ok" }], record });
+    const next2 = await go({ ...few, "Shipping": 0.8 });
+    assert.ok(!next2.text.includes("REFUND DOCS") && !next2.text.includes('Under "Organization"'), next2.text);
+    assert.ok(next2.text.includes('"Shipping"'), "its line was in the prompt the compaction dropped");
   });
 
   it("holds a turn no longer than its time, with what was kept by then", async (t) => {
@@ -243,7 +274,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     const keyless = ctxOf(services({ secrets: { get: async (k: string) => (k === "ANTHROPIC_API_KEY" ? "a" : undefined) } }));
     const alone = await run({}, keyless);
     assert.ok(alone.text.includes('Under "Organization"'));
-    assert.deepEqual(Object.keys(alone).sort(), ["hash", "ids", "text"], "a language model never stands in unasked");
+    assert.deepEqual(Object.keys(alone).sort(), ["carry", "hash", "ids", "text"], "a language model never stands in unasked");
     for (const cfg of [{ picked: false }, { message: "" }, { message: undefined }]) assert.deepEqual(await run(cfg), alone, JSON.stringify(cfg));
     assert.deepEqual(await run({ name: "" }), { text: "", hash: "", ids: "" }, "a host with no root keeps no memory: nothing is picked either");
     assert.equal(played.asked.length, 0);

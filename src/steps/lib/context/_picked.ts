@@ -14,6 +14,7 @@ import { nodeTitle } from "../../../graph/title.js";
 import { graphCtx } from "../graph/_shared.js";
 import graphGet from "../graph/graph-get.js";
 import { PROPERTY_MAX, runWalk, type WalkOutput } from "../graph/walk.js";
+import { carriedOver, type ThreadLine } from "./recent.js";
 
 /**
  * The part of a server's memory PICKED for one message (`context/memory`,
@@ -103,10 +104,12 @@ const docsOf = (i: PickedItem) => cut((i.docs ?? "").trim(), PICKED.pageMax);
 const withDocs = (i: PickedItem) => `${pickedLine(i)}\n${docsOf(i)}`;
 
 /** The ids a thread was sent and still replays: each turn's line keeps its
- *  own, and a turn before the last compaction's start is not replayed. */
-export function sentIds(turns: ReadonlyArray<{ offset: number; replayFrom?: number; tags?: Record<string, string> }>): Set<string> {
+ *  own, and of the turns before the last compaction only what it carried
+ *  over is still there. */
+export function sentIds(turns: readonly ThreadLine[]): Set<string> {
   const from = turns[turns.length - 1]?.replayFrom ?? 0;
-  return new Set(turns.filter((t) => t.offset >= from).flatMap((t) => (t.tags?.[PICKED.tag] ?? "").split(" ").filter(Boolean)));
+  const lists = [carriedOver(turns), ...turns.filter((t) => t.offset >= from).map((t) => t.tags)];
+  return new Set(lists.flatMap((tags) => (tags?.[PICKED.tag] ?? "").split(" ").filter(Boolean)));
 }
 
 /** What a thread has not seen of `items`, in order, as the section's text
@@ -165,6 +168,8 @@ export interface PickRoot {
 export interface Picked {
   text: string;
   ids: string[];
+  /** The same with nothing left out as seen: what a compaction carries over. */
+  whole: { text: string; ids: string[] };
   /** The pages it read whole, at a version each. */
   opened: AccessedNode[];
   /** Everything the walk kept, sent or already seen: most relevant first. */
@@ -325,10 +330,10 @@ export async function pickMemory(cfg: PickInput, ctx: Ctx, root: PickRoot, seen:
     inlined.add(pages[k]!.ref_id);
     opened.push(...(accessedNodesOf(read) ?? []));
   }
-  const { text, ids } = renderPicked(items.filter((i) => inlined.has(i.ref_id) || !(i.node_type === CONCEPT_TYPE && listed.has(i.title))), inlined, seen);
+  const shows = items.filter((i) => inlined.has(i.ref_id) || !(i.node_type === CONCEPT_TYPE && listed.has(i.title)));
   return {
-    text,
-    ids,
+    ...renderPicked(shows, inlined, seen),
+    whole: renderPicked(shows, inlined, new Set()),
     opened,
     kept: walked.nodes.filter((n) => n.ref_id !== root.ref_id).map(({ ref_id, node_type, name, relevance }) => ({ ref_id, node_type, name, relevance })),
     stopped: walked.stopped,

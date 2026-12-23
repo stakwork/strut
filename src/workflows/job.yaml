@@ -133,6 +133,9 @@ steps:
         memory: "{{ memory.hash }}"
         picked: "{{ memory.ids }}"
         recent: "{{ recent.hash }}"
+      # Both sections whole: a compaction, at the open of the turn or in the
+      # middle of it, drops the thread's copy, so it carries them over.
+      carry: ["{{ memory.carry }}", "{{ recent.carry }}"]
       agentTools: "{{ params.tools }}"
       approve: "{{ params.approve }}"
       # The person's SSH key, signed with by an agent in strut's process:

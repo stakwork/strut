@@ -163,9 +163,10 @@ index. A change in this area updates this file, not AGENTS.md.
   changed and its mode's ask. The step ignores `cacheTtl` and `maxSteps`
   and passes no `sshKeys`, and a `note` event in the run says so. Not for
   it: strut's checklist notes (`trackChecklist`, strut's own loop); its
-  checklist is the agent's own plan instead (below), and the
-  memory and Recent Work hashes on the thread's line (`tags`), so the
-  sections come on every turn that has them. The host's
+  checklist is the agent's own plan instead (below), and what a compaction
+  carries over (`carry`): the agent compacts its own conversation, out of
+  strut's sight, so the memory and Recent Work it drops come back only when
+  they change. The host's
   side (mint an id, launch, store the refs, proxy a link) is closed by design.
   **Holds** (§6): a tool that claims something that must outlive the run —
   a pod — records it on the job through `ctx.services.jobs.hold(job, { id,

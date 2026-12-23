@@ -970,6 +970,14 @@ function turnTags(tags: Record<string, string> | undefined): Record<string, stri
   return kept.length ? Object.fromEntries(kept) : undefined;
 }
 
+/** What a compaction must not drop (the step's `carry`), the empty ones left out. */
+interface Carried {
+  text: string;
+  tags?: Record<string, string>;
+}
+const carriedTexts = (carry: Array<Carried | null | undefined> | undefined): Carried[] =>
+  (carry ?? []).flatMap((c) => (c?.text.trim() ? [{ ...c, text: c.text.trim() }] : []));
+
 /** The share of the model's window past which a thread takes no more turns. */
 const SESSION_FULL_AT = 0.9;
 
@@ -1195,7 +1203,7 @@ export function flowCacheTtlMs(
 }
 
 /** What only strut's own loop reads: a turn on an ACP agent ignores it. */
-const LOOP_ONLY = ["maxSteps", "cacheTtl", "toolFilter", "reasoning", "retain", "stream", "bashTimeoutMs", "provider", "finalAnswer", "returnMessages"];
+const LOOP_ONLY = ["maxSteps", "cacheTtl", "toolFilter", "reasoning", "retain", "carry", "stream", "bashTimeoutMs", "provider", "finalAnswer", "returnMessages"];
 /** What strut does not hand an agent it doesn't run: a secret, which it
  *  could not mask out of the agent's own shell before the agent's model
  *  reads it (plans/agent-containers.md open question 19), and the SSH agent. */
@@ -1331,6 +1339,12 @@ const agentStep = defineStep({
       .optional()
       .describe(
         "What a compaction's summary must keep, word for word, in place of the default (the working directory, the files by path, the commands run, what was verified). Name the caller's own references — e.g. \"the chats read, by chat id; message uuids and links, verbatim\".",
+      ),
+    carry: z
+      .array(z.object({ text: z.string(), tags: z.record(z.string(), z.string()).optional() }).nullish())
+      .optional()
+      .describe(
+        "What a compaction must not drop, as it is: text an earlier step put at the head of the prompt, or left out because the thread had it (`context/memory`'s and `context/recent`'s `carry`). After any compaction, at the open of the turn or in the middle of it, the next request holds each, after the summary. `tags` are then kept on the turn's line as `carried`, which those steps read back. An empty one is nothing.",
       ),
     tags: z
       .record(z.string(), z.string())
@@ -2102,6 +2116,7 @@ const agentStep = defineStep({
       let prior = session ? (session.messages as any[]).slice(session.replayFrom) : [];
       const lead: any[] = [];
       let compactedAt: number | undefined;
+      const carry = carriedTexts(cfg.carry);
       const conversation = (): any[] =>
         compactedAt === undefined ? [...prior, ...lead, task, ...bankedMessages] : bankedMessages.slice(compactedAt);
       /** Where the thread's next turn starts replaying, when this turn moved it. */
@@ -2111,12 +2126,23 @@ const agentStep = defineStep({
         if (compactedAt !== undefined) return offset + lead.length + 1 + compactedAt;
         return lead.length ? offset : undefined;
       };
+      /** The tags of what this turn's last compaction left in the thread's
+       *  replay: `carry` as the compaction message has it, or, after one at
+       *  open, the prompt that follows. Read off the messages, so a turn a
+       *  restart cut off says what it really sent. */
+      const carried = (): Record<string, string> | undefined => {
+        const at = compactedAt !== undefined ? [bankedMessages[compactedAt]?.content] : lead.length ? [lead[lead.length - 1].content, basePrompt] : [];
+        const held = at.filter((t): t is string => typeof t === "string");
+        return turnTags(Object.assign({}, ...carry.filter((c) => held.some((t) => t.includes(c.text))).map((c) => c.tags)));
+      };
       let compactions = 0;
 
       /** Fold the conversation into the model's own summary and put the
        *  boundary in: at open the thread is summarized and the summary leads
        *  this turn; between steps the whole request so far is, and the request
-       *  begins at the summary from then on. The summarizer runs under the
+       *  begins at the summary from then on. What the caller carries over
+       *  (`carry`) follows the summary: its only copy goes with the messages
+       *  before it, unless the prompt still to come has it. The summarizer runs under the
        *  loop's own system, tools and provider options — the prefix the
        *  thinking blocks are bound to, and the cache's. A summarizer that
        *  fails is a warning: the loop goes on uncompacted and tries again at
@@ -2145,7 +2171,8 @@ const agentStep = defineStep({
           notifyUsage();
           if (got.summary === undefined) throw new Error(`the summary ended with finishReason "${got.finishReason}"`);
           const text = compactionMessage(got.summary, { messages: before.length, tokens });
-          const message = { role: "user" as const, content: preamble ? `${text}\n\n${preamble}` : text };
+          const kept = carry.map((c) => c.text).filter((t) => where === "step" || !basePrompt.includes(t));
+          const message = { role: "user" as const, content: [text, ...kept, ...(preamble ? [preamble] : [])].join("\n\n") };
           if (where === "open") {
             lead.push(message);
             prior = [];
@@ -2381,6 +2408,7 @@ const agentStep = defineStep({
               ...(contextUsed ? { context: { used: contextUsed, limit: resolved.contextLimit } } : {}),
               ...(lastModelCallAt ? { cacheAt: lastModelCallAt } : {}),
               ...(from !== undefined ? { replayFrom: from } : {}),
+              ...(carried() ? { carried: carried() } : {}),
             },
           });
           // `keptSystem`: the thread ran on its first turn's prompt and this

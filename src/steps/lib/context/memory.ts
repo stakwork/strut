@@ -2,7 +2,9 @@ import { z } from "zod";
 import { defineStep, withAccessedNodes, withUsage, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { listedFileSchema } from "../../../ai/attachments.js";
+import { MEMORY_ROOTS } from "../../../concept-seed.js";
 import { usageForCost } from "../../../pricing.js";
+import { graphCtx } from "../graph/_shared.js";
 import { childLines, readConceptPage, type ConceptPage } from "./concept.js";
 import { nothingSpent, PICKED, pickMemory, sentIds, type Picked, type PickSpent } from "./_picked.js";
 import { alreadySent, recentHash } from "./recent.js";
@@ -13,7 +15,9 @@ import { alreadySent, recentHash } from "./recent.js";
  *
  * The part ALWAYS loaded is the root the host seeds (`Personal`, or
  * `Organization`): its docs, each Concept directly under it with its one
- * line, and the names under those. It is read with graph/graph-get, so the
+ * line, and the names under those, the events newest first. It is strut's
+ * own page of that name, told by its stamp: one a person or a package has
+ * under the name is not this server's memory, and nothing is rendered. It is read with graph/graph-get, so the
  * run opened the root at a version and the claims on it judge the turn, a
  * turn whose thread already holds the section included. It is sent when it
  * changed since the thread last saw it, as context/recent's section is,
@@ -24,7 +28,10 @@ import { alreadySent, recentHash } from "./recent.js";
  * rest, records and pages alike (`_picked.ts`): a line each, and the text of
  * the first few pages, which the run opened too. A line the thread was sent
  * and still replays is left out: the ids of what a turn was sent are on its
- * line (`tags: { picked: <ids> }`). It is off where no decision model is in
+ * line (`tags: { picked: <ids> }`). A compaction drops the thread's copy of
+ * both parts, so the step also answers this turn's whole, seen or not, as
+ * `carry`: the agent step puts it after the compaction's summary and records
+ * it on the line. It is off where no decision model is in
  * reach (a language model standing in is a generative call per hop) unless
  * `model` names one, and where `picked` is false.
  *
@@ -37,6 +44,10 @@ export const MEMORY = {
   /** The tag the agent step keeps the always-loaded part's hash under. */
   tag: "memory",
   docsMax: 6000,
+  /** The Concept under the root that lists what is under it newest first, so
+   *  a new one shows and the hash moves; every other list is by name. */
+  events: "Recent Events",
+  eventsMax: 10,
 } as const;
 
 const HEAD = "[Memory: this server's notes, not the person's words]";
@@ -60,13 +71,42 @@ export function renderRoot(page: ConceptPage): string {
   ].join("\n");
 }
 
+/** Whether the page read as the root is the one strut seeds under that name.
+ *  Asked of main's page: a branch's copy carries no stamp. */
+async function strutsOwn(name: string, ctx: StepContext<StrutCapabilities>): Promise<boolean> {
+  const set = MEMORY_ROOTS[name];
+  const source = set && (await ctx.services.conceptSources?.fromGit([name]).catch(() => undefined))?.get(name);
+  if (source && source.set === set.prefix) return true;
+  console.log(`[context/memory] the Concept "${name}" here is not a root strut seeds: left out`);
+  return false;
+}
+
+/** The names under a Concept, the newest first; as they were when the read fails. */
+async function newestFirst(at: ConceptPage["children"][number], ctx: StepContext<StrutCapabilities>): Promise<ConceptPage["children"][number]> {
+  if (!at.ref_id || !at.children?.length) return at;
+  try {
+    const { nodes } = await (await graphCtx(ctx)).reader.neighbors(at.ref_id, { edge_types: ["PARENT_OF"], direction: "forward" });
+    const names = nodes
+      .filter((n) => n.ref_id !== at.ref_id)
+      .map((n) => ({ name: String((n.properties as Record<string, unknown> | undefined)?.["name"] ?? ""), at: Number(n.created_at ?? 0) }))
+      .filter((n) => n.name)
+      .sort((a, b) => b.at - a.at || a.name.localeCompare(b.name))
+      .map((n) => n.name);
+    const { more: _, ...rest } = at;
+    return { ...rest, children: names.slice(0, MEMORY.eventsMax), ...(names.length > MEMORY.eventsMax ? { more: true } : {}) };
+  } catch (err) {
+    console.warn(`[context/memory] what is under "${at.name}" could not be read by date: ${reason(err)}`);
+    return at;
+  }
+}
+
 const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export default defineStep({
   type: "context/memory",
   description:
     "Render this server's memory for an agent's turn: its root Concept (\"Personal\", \"Organization\"), with the name + description of each Concept under it and the names under those; and, given the turn's `message`, what a decision model picks for it from the graph (apps, jobs, Concepts, a package's records), a line each, with the text of the first few Concepts. " +
-    "`{ text, hash, ids }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` and `ids` on the turn (the agent step's `tags: { memory, picked }`). With `session`, `text` holds only what that thread has not seen. " +
+    "`{ text, hash, ids }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` and `ids` on the turn (the agent step's `tags: { memory, picked }`). With `session`, `text` holds only what that thread has not seen; `carry` is all of it, for the agent step's `carry` (a compaction drops the thread's copy). " +
     "The pick needs a decision model (Gemini Decision, or jev) or a named `model`; without one the root goes alone. Never fails the run, and never holds it past `maxMs`.",
   input: z.object({
     name: z.string().optional().describe('The root Concept, by name ("Organization"). None renders nothing.'),
@@ -85,6 +125,7 @@ export default defineStep({
     text: z.string(),
     hash: z.string(),
     ids: z.string(),
+    carry: z.object({ text: z.string(), tags: z.record(z.string(), z.string()) }).optional(),
     /** What the pick did, when one ran. */
     kept: z.array(z.object({ ref_id: z.string(), node_type: z.string(), name: z.string(), relevance: z.number() })).optional(),
     stopped: z.string().optional(),
@@ -95,8 +136,9 @@ export default defineStep({
   }),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     const root = await readConceptPage(cfg.name, ctx, "context/memory");
-    if (!root?.opened.length) return { text: "", hash: "", ids: "" };
-    const section = renderRoot(root.page);
+    if (!root?.opened.length || !(await strutsOwn(root.page.name, ctx))) return { text: "", hash: "", ids: "" };
+    const children = await Promise.all(root.page.children.map((c) => (c.name === MEMORY.events ? newestFirst(c, ctx) : c)));
+    const section = renderRoot({ ...root.page, children });
     const hash = recentHash(section);
     const turns = (cfg.session ? await ctx.services?.sessions?.turns(cfg.session).catch(() => []) : undefined) ?? [];
     const always = alreadySent(turns, hash, MEMORY.tag) ? "" : section;
@@ -106,6 +148,7 @@ export default defineStep({
       text: renderMemory([always, picked?.text ?? ""]),
       hash,
       ids: picked?.ids.join(" ") ?? "",
+      carry: { text: renderMemory([section, picked?.whole.text ?? ""]), tags: { [MEMORY.tag]: hash, [PICKED.tag]: picked?.whole.ids.join(" ") ?? "" } },
       ...(picked ? { kept: picked.kept, stopped: picked.stopped, hops: picked.hops } : {}),
       ...(await costOf(spent)),
     };

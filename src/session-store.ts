@@ -183,6 +183,11 @@ export interface NewTurn {
    *  carried (`context/recent`, `context/memory`).
    *  Absent when none were given. */
   tags?: Record<string, string>;
+  /** On a turn that compacted: the tags of what its compaction carried over
+   *  (the agent step's `carry`), so a step that leaves out what the thread
+   *  has seen knows the copy after the boundary. Absent when it carried
+   *  nothing, and on every other turn. */
+  carried?: Record<string, string>;
   provider: string;
   /** Canonical `provider/id`. */
   model: string;

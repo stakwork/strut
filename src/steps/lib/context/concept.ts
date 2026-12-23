@@ -45,7 +45,7 @@ export interface ConceptPage {
   /** Where the page sits: for each page above it, the names from the top down to that page. */
   paths?: string[][];
   /** Each child, with the names of the pages under it (`more` when graph-get listed only some). */
-  children: Array<{ name: string; description?: string; children?: string[]; more?: boolean }>;
+  children: Array<{ ref_id?: string; name: string; description?: string; children?: string[]; more?: boolean }>;
   /** graph-get lists 50 children; true when there are more. */
   more?: boolean;
 }
@@ -116,7 +116,7 @@ export async function readConceptPage(name: string | undefined, ctx: StepContext
     console.warn(`[${step}] "${name}" could not be read:`, err instanceof Error ? err.message : err);
     return undefined;
   }
-  type Child = { name: string; description?: string; children?: string[]; children_truncated?: boolean };
+  type Child = { ref_id?: string; name: string; description?: string; children?: string[]; children_truncated?: boolean };
   const page = out as { name?: string; ref_id?: string; properties?: { docs?: unknown }; paths?: string[][]; children?: Child[]; children_truncated?: boolean } | string | undefined;
   if (!page || typeof page === "string" || !page.ref_id) {
     console.log(`[${step}] no "${name}" page: ${typeof page === "string" ? page : "not found"}`);
@@ -128,6 +128,7 @@ export async function readConceptPage(name: string | undefined, ctx: StepContext
       ...(typeof page.properties?.docs === "string" ? { docs: page.properties.docs } : {}),
       ...(page.paths?.length ? { paths: page.paths } : {}),
       children: (page.children ?? []).map((c) => ({
+        ...(c.ref_id ? { ref_id: c.ref_id } : {}),
         name: c.name,
         ...(c.description ? { description: c.description } : {}),
         ...(c.children?.length ? { children: c.children } : {}),

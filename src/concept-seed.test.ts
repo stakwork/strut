@@ -594,6 +594,39 @@ for (const tb of testBackends()) {
       assert.ok(warned.some((w) => w.includes('no live Concept "Organization" to parent "Goals" under')), warned.join("\n"));
     });
 
+    it("a server that changes roots moves Goals and Recent Events under the new one, and what a person wrote stays where it is", async () => {
+      const personal = byName(await seedConcepts(b, [PERSONAL_CONCEPTS, MEMORY_CONCEPTS]));
+      const [old, goals, events] = [personal["Personal"]!.ref_id!, personal["Goals"]!.ref_id!, personal["Recent Events"]!.ref_id!];
+      const own = async (name: string, parent: string) => {
+        const { ref_id } = await b.nodes.write({ type: "Concept", data: { name, docs: name } }, "create");
+        await b.edges.write({ edge: "PARENT_OF", source_ref_id: parent, target_ref_id: ref_id });
+        return ref_id;
+      };
+      const [routine, goal] = [await own("Morning routine", old), await own("Ship the store", goals)];
+      // Goals also sits under a page a person made: theirs to keep.
+      const work = (await b.nodes.write({ type: "Concept", data: { name: "Work", docs: "Mine." } }, "create")).ref_id;
+      await b.edges.write({ edge: "PARENT_OF", source_ref_id: work, target_ref_id: goals });
+      for (const boot of ["first", "second"]) {
+        const out = byName(await seedConcepts(b, [ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS]));
+        assert.deepEqual([out["Goals"]!.ref_id, out["Recent Events"]!.ref_id], [goals, events], "the same two pages");
+        assert.deepEqual(await children(out["Organization"]!.ref_id!), [goals, events].sort(), `${boot} boot`);
+        assert.deepEqual(await children(old), [routine], `${boot} boot: the former root keeps what was written under it, and neither of the two`);
+        assert.deepEqual([await children(goals), await children(work)], [[goal], [goals]]);
+      }
+      const back = byName(await seedConcepts(b, [PERSONAL_CONCEPTS, MEMORY_CONCEPTS]));
+      assert.deepEqual(await children(old), [routine, goals, events].sort(), "and back again");
+      assert.equal(back["Organization"], undefined);
+    });
+
+    it("says when a package has a page under a name strut ships: its own is not seeded", async (t) => {
+      const warned: string[] = [];
+      t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.map(String).join(" ")));
+      await b.nodes.write({ type: "Concept", data: { name: "Organization", docs: "The CRM's organizations.", unique_source_id: "pkg/acme/crm/Organization.md@0123456789ab" } }, "create");
+      const out = byName(await seedConcepts(b, [ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS]));
+      assert.equal(out["Organization"]!.action, "skip");
+      assert.ok(warned.some((w) => w.includes("left 1 Concept(s) another seeder has") && w.includes("Organization (pkg/acme/crm/Organization.md)")), warned.join("\n"));
+    });
+
     it("creates the pages and their tree, then keeps them; every boot puts a graph-side edit back to the file's text", async () => {
       await page("Root", "The root page.", { description: "The root." });
       await page("Child", "A kind.", { description: "One kind.", parent: "Root" });

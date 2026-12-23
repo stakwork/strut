@@ -7,8 +7,9 @@ parents:
 ---
 What happened here that is worth knowing before work starts. Each Concept
 under this one is one event: what happened, when, what it led to, and what
-to do differently. Its description carries the lesson in a line, so the
-list alone is enough to avoid the same mistake.
+to do differently. Its description carries the lesson in a line. Work
+starts with the names of the newest few in view; the rest are found by what
+the work is about, so give an event the words that work would use.
 
 Most of what happens is not an event. A job that finished is found without
 a Concept; it is an event when it changes how the next piece of work should

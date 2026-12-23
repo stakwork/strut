@@ -12,6 +12,8 @@ import { MemorySessionStore, sessionsCapability, type NewTurn, type SessionsCapa
 import { MemoryRunStore } from "../../store.js";
 import { createRegistry } from "../registry.js";
 import agent from "./agent.js";
+import memory from "../lib/context/memory.js";
+import { memoryStandIn } from "../../test-util/memory-standin.js";
 import { newSshKey, sshPublicKey } from "../../ssh-agent.js";
 
 // Agent sessions (plans/agent-sessions.md), OFFLINE: a stand-in Anthropic
@@ -893,6 +895,116 @@ describe("agent sessions", () => {
       } finally {
         s2.close();
       }
+    } finally {
+      s.close();
+    }
+  });
+
+  // ── carry (what a compaction must not drop) ─────────────────────────────
+
+  /** A turn as the shipped workflows make one: the server's memory, then the agent. */
+  const remembering = (server: ReturnType<typeof memoryStandIn>, s: Server) => async (prompt: string, cfg: Record<string, unknown> = {}) => {
+    const services = { sessions, graph: server.graph, conceptSources: server.conceptSources };
+    const mem = await memory.run(memory.input.parse({ name: "Organization", session: "s1" }), { runId: "r1", path: "wf/memory", services } as any);
+    const before = s.calls();
+    const out = await run({ session: "s1", toolFilter: ["bash"], prompt: `${mem.text}${prompt}`, tags: { memory: mem.hash, picked: mem.ids }, carry: [mem.carry, undefined, { text: "" }], ...cfg }, { services });
+    return { sent: mem.text, out, requests: s.bodies.slice(before).map((b) => JSON.stringify(b.messages)) };
+  };
+  const ROOT = "What this organization knows.";
+  const times = (body: string, words: string) => body.split(words).length - 1;
+
+  it("carry: a thread compacted at the open of a turn still answers with the memory in front of it, and the turn after is not sent it again", async () => {
+    const s = await serve([
+      { tool: ["toolu_1", "final_answer", { answer: "one" }], input: 990_000 },
+      summary("HANDOFF: so far."),
+      answer("toolu_2", "two"),
+      answer("toolu_3", "three"),
+    ]);
+    try {
+      const turn = remembering(memoryStandIn(), s);
+      const first = await turn("hello");
+      assert.ok(first.sent.includes(ROOT));
+      const second = await turn("carry on");
+      assert.equal(second.sent, "", "the thread had it when the turn began");
+      assert.equal(second.out.compactions, 1);
+      const [summarizer, answering] = second.requests;
+      assert.equal(times(summarizer!, ROOT), 1, "what the summary replaces");
+      assert.equal(times(answering!, ROOT), 1, "the request that answers holds it");
+      assert.ok(answering!.indexOf("HANDOFF") < answering!.indexOf(ROOT) && answering!.indexOf(ROOT) < answering!.indexOf("carry on"), answering);
+      const third = await turn("and again");
+      assert.equal(third.sent, "", "carried over: the thread has it");
+      assert.equal(times(third.requests[0]!, ROOT), 1);
+      const lines = await sessions.turns("s1");
+      assert.deepEqual(lines.map((l) => l.carried), [undefined, { memory: lines[0]!.tags!["memory"] }, undefined]);
+      // Append-only: the turn after replays the same bytes from the boundary.
+      const { messages, replayFrom } = (await store.load("s1"))!;
+      assert.ok(JSON.stringify(messages[replayFrom]).includes("[compaction]") && JSON.stringify(messages[replayFrom]).includes(ROOT));
+    } finally {
+      s.close();
+    }
+  });
+
+  it("carry: a compaction in the middle of a turn keeps it too, each time, and the next turn knows", async () => {
+    const s = await serve([
+      bash("toolu_1", "echo one", 950_000),
+      summary("HANDOFF: echoed one."),
+      bash("toolu_2", "echo two", 950_000),
+      summary("HANDOFF: echoed two."),
+      answer("toolu_3", "done"),
+      answer("toolu_4", "more"),
+    ]);
+    try {
+      const turn = remembering(memoryStandIn(), s);
+      const first = await turn("a long job");
+      assert.equal(first.out.compactions, 2);
+      const [, , after, , again] = first.requests;
+      for (const [body, words] of [[after!, "echoed one."], [again!, "echoed two."]] as const) {
+        assert.ok(!body.includes("a long job"), "the prompt it came in is gone");
+        assert.equal(times(body, ROOT), 1);
+        assert.ok(body.includes(words));
+      }
+      assert.ok(!again!.includes("HANDOFF: echoed one."));
+      const second = await turn("go on");
+      assert.equal(second.sent, "");
+      assert.equal(times(second.requests[0]!, ROOT), 1);
+      assert.deepEqual((await sessions.turns("s1")).map((l) => !!l.carried), [true, false]);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("carry: at the open of a turn whose own prompt brings it, it is not said twice; a line only the thread had counts as not seen", async () => {
+    const s = await serve([
+      { tool: ["toolu_1", "final_answer", { answer: "one" }], input: 990_000 },
+      summary("HANDOFF: so far."),
+      answer("toolu_2", "two"),
+    ]);
+    try {
+      const server = memoryStandIn();
+      const turn = remembering(server, s);
+      await turn("hello", { tags: { memory: "x", picked: "old1 old2" } });
+      server.pages["Goals"]!.description = "What we are working toward";
+      const second = await turn("carry on");
+      assert.ok(second.sent.includes("What we are working toward"), "it changed, so the prompt has it");
+      assert.equal(times(second.requests[1]!, ROOT), 1);
+      const { alreadySent } = await import("../lib/context/recent.js");
+      const { sentIds } = await import("../lib/context/_picked.js");
+      const lines = await sessions.turns("s1");
+      assert.equal(alreadySent(lines, lines[1]!.tags!["memory"]!, "memory"), true);
+      assert.deepEqual([...sentIds(lines)], [], "the lines picked before went with the compaction");
+    } finally {
+      s.close();
+    }
+  });
+
+  it("carry: nothing without a compaction, and a summarizer that fails drops nothing", async () => {
+    const s = await serve([bash("toolu_1", "echo one", 950_000), { status: 400 }, answer("toolu_2", "done"), answer("toolu_3", "ok")]);
+    try {
+      const failed = await run({ session: "s2", prompt: "hi", carry: [{ text: "KEEP THIS", tags: { memory: "h" } }] });
+      assert.ok(!("compactions" in failed));
+      await run({ session: "s3", prompt: "hi", carry: [{ text: "KEEP THIS", tags: { memory: "h" } }] });
+      assert.ok(s.bodies.every((b) => !JSON.stringify(b.messages).includes("KEEP THIS")));
+      for (const id of ["s2", "s3"]) assert.equal((await sessions.turns(id))[0]!.carried, undefined);
     } finally {
       s.close();
     }

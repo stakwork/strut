@@ -217,8 +217,10 @@ steps:
       maxSteps: "{{ params.maxSteps }}"
       # The rules (the `Orchestrator` page),
       # then the reply's mechanics with the host's section, then the kinds
-      # of job and the kinds of build.
-      system: |-
+      # of job and the kinds of build. It ends in a newline: a conversation
+      # keeps its first turn's prompt, and the claims on these Concepts judge
+      # its turns only while this renders the same, byte for byte.
+      system: |
         {{ rules.text }}
 
         {{ params.system }}
@@ -241,6 +243,9 @@ steps:
         memory: "{{ memory.hash }}"
         picked: "{{ memory.ids }}"
         recent: "{{ recent.hash }}"
+      # Both sections whole: a compaction, at the open of the turn or in the
+      # middle of it, drops the thread's copy, so it carries them over.
+      carry: ["{{ memory.carry }}", "{{ recent.carry }}"]
       toolFilter: [none]
       agentTools: "{{ params.tools }}"
       approve: "{{ params.approve }}"

@@ -799,7 +799,8 @@ index. A change in this area updates this file, not AGENTS.md.
   of the TURN's prompt, and only when it changed: the agent step keeps its
   hash on the turn's line (`tags: { recent }`), and the step answers `text:
   ""` while the thread's last line has the same hash and the turn that sent
-  it is still replayed (no compaction since). The page names are `Recent …`
+  it is still replayed, or the last compaction carried it over ("A server's
+  memory" below). The page names are `Recent …`
   because a Concept's name is its identity: a deployment's own `Apps` page
   is left alone. A `Concept` Schema with no `step` gains it at the next
   boot (schema-seed.ts, add-only); until then the pages render their docs
@@ -823,19 +824,46 @@ index. A change in this area updates this file, not AGENTS.md.
   (what happened, when, what it led to, what to do differently). They hang
   only under the root the same boot seeds (`ConceptSet.ownParents`): the
   root a server does not have is skipped without a warning, and a Concept a
-  person made under one of those names is never their parent.
+  person made under one of those names is never their parent. A server that
+  changes roots keeps the old one (strut's page, with what was written under
+  it), and the seed takes the two pages from under it: they hang under the
+  root of this boot and no other root.
   A Concept someone here already made under one of these names is left as it
-  is, as with any seed. createStrut names the root in `params.memoryConcept`
+  is, as with any seed, and the boot log says so, a package's page of the
+  name included. Then the server has no memory: `context/memory` renders
+  only the page main holds under strut's own stamp for that root
+  (`MEMORY_ROOTS`, `conceptSources.fromGit`), so a page of the same name
+  never heads a turn. createStrut names the root in `params.memoryConcept`
   of `orchestrator` and `job`, whose `context/memory` step renders it (its
   docs, each Concept directly under it with its one line, the names under
-  those, in words of its own: `context/concept`'s speak of kinds of request)
+  those, in words of its own: `context/concept`'s speak of kinds of request;
+  the names under `Recent Events` are its ten newest, newest first, so a new
+  event shows and moves the hash, where every other list is by name)
   at the head of the TURN's prompt, before
   Recent Work and only when it changed (`tags: { memory }`), never in the
   system prompt: a conversation lasts for days, and until 2026-12-22 it kept
   the `Personal` its first turn read. So a lesson for almost every turn is a
   Concept directly under the root, whose line is always there. The run
   opened the root at a version, sent again or not, so a claim on it judges
-  every turn, a continued conversation's too.
+  every turn, a continued conversation's too. A server's memory is its own:
+  neither what going public brings along (`src/public-view.ts`) nor what a
+  package is offered (`src/packages/suggest.ts`) reads this step.
+
+  **A compaction keeps it.** The section is in the thread's messages, and a
+  compaction replaces those with a summary, at the open of a turn (after
+  `context/memory` saw the thread hold it) or in the middle of one (a long
+  job is one long turn). So `context/memory` and `context/recent` also answer
+  `carry: { text, tags }`, this turn's whole section whether the thread had
+  it or not, and the workflow hands both to the agent step (`carry`), which
+  puts each after the summary, unless the turn's own prompt, still to come,
+  has it. The request that answers next therefore holds the memory, whichever
+  compaction ran. The turn's line keeps the tags of what was carried
+  (`carried`), and the steps read them back with the line's own
+  (`carriedOver`): what was carried is not sent again, and what only the
+  dropped messages held, a line picked for an earlier message, counts as not
+  seen. Nothing earlier is rewritten: the text is in the new `[compaction]`
+  message. A coding agent over ACP compacts its own conversation out of
+  strut's sight, so there the sections come back only once they change.
 
   **What is picked for the message** (`src/steps/lib/context/_picked.ts`).
   With the root always loaded, the same step walks the graph for this one
@@ -863,7 +891,8 @@ index. A change in this area updates this file, not AGENTS.md.
   over its text too. A turn keeps the ids of what IT was sent, on its line
   (`tags: { picked: "<id> <id>" }`), and the next turn leaves out every id on
   the turns its thread still replays (`sentIds`: from the last `replayFrom`
-  on), so what a compaction dropped is sent again. The tag needs no cutting:
+  on, and what that compaction carried over), so what a compaction dropped is
+  sent again. The tag needs no cutting:
   it holds one turn's ids, never the thread's, and a turn is sent 30 lines
   at most, under 270 characters.
 
@@ -1039,9 +1068,9 @@ the Concept pages strut SHIPS (copied into build/ by `npm run build`). In what a
 
 ### `src/steps/lib/context/`
 
-context/memory { name, session?, message?, picked?, maxHops?, maxNodes?, maxMs?, inline?, attachments?, model?, provider? }: the server's memory (see "A server's memory" above): `{ text, hash, ids, kept?, stopped?, hops?, model?, usage?, cost? }`, `text` between `[Memory: …]` and `[end of Memory]`: the root (`renderRoot`, read by `readConceptPage`, what `context/concept` reads with) and what `_picked.ts` picked for the message (`pickMemory`; `pickedLine`, `renderPicked`, `sentIds` pure). It reports the root as opened, also on a turn whose thread already has the section (`alreadySent` over `tags.memory`). `""` with no name, no root, no graph or a read that fails, a shipped root's FILE included: nothing can have been written under it. Its hops are no events of the run: `kept` names what the walk kept, sent or already seen.
+context/memory { name, session?, message?, picked?, maxHops?, maxNodes?, maxMs?, inline?, attachments?, model?, provider? }: the server's memory (see "A server's memory" above): `{ text, hash, ids, carry?, kept?, stopped?, hops?, model?, usage?, cost? }`, `text` between `[Memory: …]` and `[end of Memory]`: the root (`renderRoot`, read by `readConceptPage`, what `context/concept` reads with) and what `_picked.ts` picked for the message (`pickMemory`; `pickedLine`, `renderPicked`, `sentIds` pure). It reports the root as opened, also on a turn whose thread already has the section (`alreadySent` over `tags.memory`). `carry` is both parts whole, for the agent step's `carry`. `""` with no name, no root, a page of the root's name that is not strut's own, no graph or a read that fails, a shipped root's FILE included: nothing can have been written under it. Its hops are no events of the run: `kept` names what the walk kept, sent or already seen.
 
-context/recent { name, session? }: the Recent Work section (see "Recent Work" above): `{ text, hash }`, `text` ending with a blank line so a template puts it first as it is, `""` with no root, and with `session` while that thread already has it (`alreadySent`: its last turn line's `tags.recent` is the hash and the first of the trailing lines that carry it starts at or after `replayFrom`); `recentOutput`, the `{ items: [{ name, what?, at?, link? }] }` shape a page's step answers; `renderRecent`, `capRecent` (past 20 the last item of the longest page goes first: a page's fill before its person's own), `recentItems`, `newerDay` (a page step's order: the newer day first, 0 for the same day) pure and tested in recent.test.ts, the three strut steps in recent-pages.test.ts. context/concept: a Concept as an agent's context — the page's docs (capped at 6k), the name + description of each Concept under it (PARENT_OF) with the names under each of those (`  under it: A, B`), and where the page sits (`under Job › Workflow Builder` in its first line, one path per page above it) — three levels, as graph/graph-get returns them with `children`, so a kind's refinements show without opening it (2026-11-28) — read through graph/graph-get and rendered as a system-prompt section, framed as the workspace's notes, with how to open a child page (`tool`: the agent's name for graph-get; `""` for an agent with none). `docs: false` renders the kinds under the page ALONE — for an agent that routes BY them rather than follows a page's convention; nothing under the page is `""`. The builder's default `chatSystem` is this step on `Workflow Builder`; the `job` workflow puts `{{ concepts.text }}` after `params.system` on `Job`, the `orchestrator` the kinds alone under `Job` and under `Workflow Builder` (`docs: false`, `tool: ""`). A page strut SHIPS is always there: where no graph holds it (no wired graph, no such node, a read that failed) graph/graph-get answers with the page's file (`ctx.services.conceptFiles`), so the same section renders on plain files and the pages under it open with the same tool. `{ text: "" }` without the page — never a failed run, never a Neo4j-from-env fallback (with no wired graph only a shipped name is read). Not under `graph/`, so a `graph/*` grant does not hand it to an agent. context/run: a run as a JUDGE's context — what it was asked, what it returned (or the error it ended in) and the Concept pages it opened, as one block of text cut to its head and tail in code (12,000 characters by default), so a large output never reaches a prompt whole; inside a check the verify pass runs over a WORK it renders that work instead, from `ctx.services.work` (src/work.ts `renderWork`), never from its input; unsealed (the `concept-check` workflow's first step, which an `ai`-stamped check must be able to reach). context/work-file { path, from? }: one file or folder of the work a check judges (`<folder>/<path>`, `""` lists the folders), read through `ctx.services.work` — which only the verify pass sets, so no input points a read elsewhere; read only, the work's own folders, symbolic links resolved; text in pieces, a Word file as text, an image SHOWN (`withMedia`); refuses outside such a check. The standard judge's one tool; unsealed `frame: false` is for a page that IS an agent's rules and that strut ships (the orchestrator's `Orchestrator`): the page's docs as they are, with no frame, up to `max` characters (6,000 by default, the orchestrator asks for 20,000), then the pages under it as the `docs: false` list, framed as the server's notes (a shipped page's text is put back from git at every boot, so the server's own rules are pages under it, 2026-12-07); the read is still graph/graph-get's, so the run opened the page at a version.
+context/recent { name, session? }: the Recent Work section (see "Recent Work" above): `{ text, hash, carry? }`, `text` ending with a blank line so a template puts it first as it is, `""` with no root, and with `session` while that thread already has it (`alreadySent`: its last turn line's `tags.recent` is the hash and the first of the trailing lines that carry it starts at or after `replayFrom`, or `carriedOver` the thread's lines has it); `recentOutput`, the `{ items: [{ name, what?, at?, link? }] }` shape a page's step answers; `renderRecent`, `capRecent` (past 20 the last item of the longest page goes first: a page's fill before its person's own), `recentItems`, `newerDay` (a page step's order: the newer day first, 0 for the same day) pure and tested in recent.test.ts, the three strut steps in recent-pages.test.ts. context/concept: a Concept as an agent's context — the page's docs (capped at 6k), the name + description of each Concept under it (PARENT_OF) with the names under each of those (`  under it: A, B`), and where the page sits (`under Job › Workflow Builder` in its first line, one path per page above it) — three levels, as graph/graph-get returns them with `children`, so a kind's refinements show without opening it (2026-11-28) — read through graph/graph-get and rendered as a system-prompt section, framed as the workspace's notes, with how to open a child page (`tool`: the agent's name for graph-get; `""` for an agent with none). `docs: false` renders the kinds under the page ALONE — for an agent that routes BY them rather than follows a page's convention; nothing under the page is `""`. The builder's default `chatSystem` is this step on `Workflow Builder`; the `job` workflow puts `{{ concepts.text }}` after `params.system` on `Job`, the `orchestrator` the kinds alone under `Job` and under `Workflow Builder` (`docs: false`, `tool: ""`). A page strut SHIPS is always there: where no graph holds it (no wired graph, no such node, a read that failed) graph/graph-get answers with the page's file (`ctx.services.conceptFiles`), so the same section renders on plain files and the pages under it open with the same tool. `{ text: "" }` without the page — never a failed run, never a Neo4j-from-env fallback (with no wired graph only a shipped name is read). Not under `graph/`, so a `graph/*` grant does not hand it to an agent. context/run: a run as a JUDGE's context — what it was asked, what it returned (or the error it ended in) and the Concept pages it opened, as one block of text cut to its head and tail in code (12,000 characters by default), so a large output never reaches a prompt whole; inside a check the verify pass runs over a WORK it renders that work instead, from `ctx.services.work` (src/work.ts `renderWork`), never from its input; unsealed (the `concept-check` workflow's first step, which an `ai`-stamped check must be able to reach). context/work-file { path, from? }: one file or folder of the work a check judges (`<folder>/<path>`, `""` lists the folders), read through `ctx.services.work` — which only the verify pass sets, so no input points a read elsewhere; read only, the work's own folders, symbolic links resolved; text in pieces, a Word file as text, an image SHOWN (`withMedia`); refuses outside such a check. The standard judge's one tool; unsealed `frame: false` is for a page that IS an agent's rules and that strut ships (the orchestrator's `Orchestrator`): the page's docs as they are, with no frame, up to `max` characters (6,000 by default, the orchestrator asks for 20,000), then the pages under it as the `docs: false` list, framed as the server's notes (a shipped page's text is put back from git at every boot, so the server's own rules are pages under it, 2026-12-07); the read is still graph/graph-get's, so the run opened the page at a version.
 
 ### `src/steps/lib/knowledge/`
 

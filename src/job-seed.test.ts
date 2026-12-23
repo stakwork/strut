@@ -49,6 +49,7 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     const work = flow.steps.find((s) => s.id === "work")!;
     assert.deepEqual(work.depends, ["kindPage", "recent", "memory"]);
     assert.deepEqual((work.config as Record<string, unknown>)["tags"], { memory: "{{ memory.hash }}", picked: "{{ memory.ids }}", recent: "{{ recent.hash }}" });
+    assert.deepEqual((work.config as Record<string, unknown>)["carry"], ["{{ memory.carry }}", "{{ recent.carry }}"], "a long job compacts in the middle of its one turn");
     // The launch names the agent, and the step reads it from its config alone.
     assert.equal((work.config as Record<string, unknown>)["agent"], "{{ input.agent }}");
     assert.equal(flow.inputBlock?.["prompt"]?.required ?? true, true);

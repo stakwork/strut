@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
+import type { SessionTurn } from "../../../session-store.js";
 import { resolveStep } from "../../registry.js";
 import graphGet from "../graph/graph-get.js";
 
@@ -18,7 +19,9 @@ import graphGet from "../graph/graph-get.js";
  * at its first turn), and only when it changed since that thread last saw
  * it: the agent step keeps `tags: { recent: <hash> }` on each turn's line,
  * and this step answers `text: ""` while the thread's last line carries the
- * same hash and the turn that sent it is still replayed (no compaction since).
+ * same hash and the turn that sent it is still replayed. A compaction drops
+ * that copy: the step also answers the whole section as `carry`, which the
+ * agent step puts after a compaction's summary and records on the line.
  *
  * Never fails a run: no root, a page whose step fails, is slow or is not a
  * read, each leaves that part out (one log line) and the rest renders.
@@ -138,12 +141,24 @@ export function renderRecent(root: { name: string; docs?: string }, pages: Recen
 
 export const recentHash = (text: string) => (text ? createHash("sha256").update(text).digest("hex").slice(0, 16) : "");
 
-/** Pure: whether a thread already has this section in what it replays: its
- *  last line carries `hash` under the section's `tag`, and the first of the trailing lines that do (the
- *  turn that sent it) starts at or after where the replay begins. */
-export function alreadySent(turns: Array<{ offset: number; replayFrom?: number; tags?: Record<string, string> }>, hash: string, tag: string = RECENT.tag): boolean {
+/** What of a thread's lines tells what it still replays (`SessionTurn`). */
+export type ThreadLine = Pick<SessionTurn, "offset" | "replayFrom" | "tags" | "carried">;
+
+/** Pure: the tags of what the thread's last compaction carried over: on the
+ *  line of the turn that set where the replay now begins. */
+export function carriedOver(turns: readonly ThreadLine[]): Record<string, string> {
+  const from = turns[turns.length - 1]?.replayFrom;
+  return [...turns].reverse().find((t) => t.carried && t.replayFrom === from)?.carried ?? {};
+}
+
+/** Pure: whether a thread already has this section in what it replays. Its
+ *  last line has `hash` under the section's `tag`, and either the first of
+ *  the trailing lines that do (the turn that sent it) starts at or after
+ *  where the replay begins, or the compaction it begins at carried it. */
+export function alreadySent(turns: readonly ThreadLine[], hash: string, tag: string = RECENT.tag): boolean {
   let i = turns.length - 1;
   if (!hash || i < 0 || turns[i]!.tags?.[tag] !== hash) return false;
+  if (carriedOver(turns)[tag] === hash) return true;
   const from = turns[i]!.replayFrom ?? 0;
   while (i > 0 && turns[i - 1]!.tags?.[tag] === hash) i--;
   return turns[i]!.offset >= from;
@@ -232,12 +247,12 @@ export default defineStep({
   type: "context/recent",
   description:
     "Render the person's Recent Work for an agent's turn: the Concepts under a root Concept (\"Recent Work\"), each with its docs and the items its `step` lists as this run's person (theirs first, then what else the server has). " +
-    "`{ text, hash }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` on the turn (the agent step's `tags: { recent }`). With `session`, `text` is \"\" while that thread already has this section. Never fails the run.",
+    "`{ text, hash }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` on the turn (the agent step's `tags: { recent }`). With `session`, `text` is \"\" while that thread already has this section; `carry` is the whole of it, for the agent step's `carry` (a compaction drops the thread's copy). Never fails the run.",
   input: z.object({
     name: z.string().optional().describe('The root Concept, by name ("Recent Work"). None renders nothing.'),
     session: z.string().optional().describe("The thread the agent continues: text is \"\" when its last turn kept the same hash and that copy is still replayed."),
   }),
-  output: z.object({ text: z.string(), hash: z.string() }),
+  output: z.object({ text: z.string(), hash: z.string(), carry: z.object({ text: z.string(), tags: z.record(z.string(), z.string()) }).optional() }),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     const none = { text: "", hash: "" };
     if (!cfg.name) return none;
@@ -262,10 +277,8 @@ export default defineStep({
     const section = renderRecent({ name: root.name ?? cfg.name, ...(docs ? { docs } : {}) }, pages);
     const text = section ? `${section}\n\n` : "";
     const hash = recentHash(text);
-    if (cfg.session && hash) {
-      const turns = await ctx.services?.sessions?.turns(cfg.session).catch(() => []);
-      if (turns && alreadySent(turns, hash)) return { text: "", hash };
-    }
-    return { text, hash };
+    if (!hash) return none;
+    const turns = (cfg.session ? await ctx.services?.sessions?.turns(cfg.session).catch(() => []) : undefined) ?? [];
+    return { text: alreadySent(turns, hash) ? "" : text, hash, carry: { text, tags: { [RECENT.tag]: hash } } };
   },
 });

@@ -122,15 +122,22 @@ describe("the orchestrator workflow strut ships", () => {
     for (const id of ["recent", "memory"]) assert.deepEqual(flow.steps.find((st) => st.id === id)!.depends, []);
     assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "memory", "scripted"]);
     assert.deepEqual(turn["tags"], { memory: "{{ memory.hash }}", picked: "{{ memory.ids }}", recent: "{{ recent.hash }}" });
+    assert.deepEqual(turn["carry"], ["{{ memory.carry }}", "{{ recent.carry }}"], "a compaction drops neither");
     assert.equal((yaml.load(text) as { params: { recentConcept: string } }).params.recentConcept, "Recent Work");
     assert.match((await ruleUnder("Public View")).docs!, /approves it there — the person themself, when the line before their\s+message says they are an admin\./);
     assert.equal(turn["systemAtCompaction"], undefined, "a session keeps its first turn's prompt");
     assert.deepEqual(turn["toolFilter"], ["none"]);
     assert.equal(
       turn["system"],
-      "{{ rules.text }}\n\n{{ params.system }}\n{{ concepts.text }}\n{{ builds.text }}",
+      "{{ rules.text }}\n\n{{ params.system }}\n{{ concepts.text }}\n{{ builds.text }}\n",
       "the rules (the page), the mechanics, then the two lists; the memory is in the turn's prompt",
     );
+    // The last newline is what a line for a person's own pages left here on a
+    // host that kept none: without it, every conversation begun before holds
+    // another prompt, and the claims on these Concepts stop judging it.
+    const before = "{{ rules.text }}\n\n{{ params.system }}\n{{ concepts.text }}\n{{ builds.text }}\n{{ personal.text }}";
+    const scope = { rules: { text: "R" }, params: { system: "M" }, concepts: { text: "C" }, builds: { text: "B" }, personal: { text: "" } };
+    assert.equal(resolveTemplate(turn["system"] as string, scope), resolveTemplate(before, scope));
 
     const { tools } = paramsOf(text);
     for (const t of ["job/start", "job/continue", "job/cancel", "job/list", "job/get", "job/read"]) assert.ok(tools.includes(t), t);
