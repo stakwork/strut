@@ -149,9 +149,9 @@ export function recentLine(i: RecentItem, whose?: string): string {
 
 /** Pure: the root's docs, then each page's docs and items (as many as the
  *  caller kept), a line each. `head` is what a page is called. */
-export function recentLines(root: { docs?: string }, pages: RecentPage[], line: (i: RecentItem) => string = (i) => recentLine(i), head: (p: RecentPage) => string = (p) => p.name): string[] {
+export function recentLines(root: { docs?: string }, pages: RecentPage[], lines: (p: RecentPage) => string[] = (p) => p.items.map((i) => recentLine(i)), head: (p: RecentPage) => string = (p) => p.name): string[] {
   const docs = (d: string | undefined) => [cut((d ?? "").trim(), RECENT.docsMax)].filter(Boolean);
-  return [...docs(root.docs), ...pages.flatMap((p) => ["", `${head(p)}:`, ...docs(p.docs), ...p.items.map(line)])];
+  return [...docs(root.docs), ...pages.flatMap((p) => ["", `${head(p)}:`, ...docs(p.docs), ...lines(p)])];
 }
 
 /** Pure: the root and its pages → the section. "" with no page. */

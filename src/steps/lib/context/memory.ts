@@ -107,6 +107,15 @@ export function listedLine(i: RecentItem, apps: ReadonlyMap<string, PickedItem>,
   return pickedLine({ ...app, ...(whose ? { whose } : {}) });
 }
 
+/** Pure: a list's lines. The apps every strut comes with are the last of
+ *  theirs, by name alone: what each is for is a few hundred characters, about
+ *  strut and not about this server, and it is a call away (`app/get`). */
+export function listedLines(p: RecentPage, apps: ReadonlyMap<string, PickedItem>, person: string | undefined): string[] {
+  const named = (i: RecentItem) => (apps.has(i.node!.id) ? `"${apps.get(i.node!.id)!.title}" (${i.node!.id})` : i.name);
+  const shipped = p.items.filter((i) => i.shipped && isApp(i));
+  return [...p.items.filter((i) => !shipped.includes(i)).map((i) => listedLine(i, apps, person)), ...(shipped.length ? [`- strut's own, on every server: ${shipped.map(named).join(", ")}`] : [])];
+}
+
 const isApp = (i: RecentItem) => i.node?.type === "StrutApp";
 const isApps = (p: RecentPage) => p.items.length > 0 && p.items.every(isApp);
 
@@ -148,7 +157,7 @@ async function readLists(name: string, ctx: StepContext<StrutCapabilities>): Pro
   const pages = given.map((p, k) => (isApps(p) ? { ...p, items: appsInOrder(p.items, apps).slice(0, MEMORY.appsMax) } : capped[k]!));
   const has = new Set(pages.flatMap((p) => p.items.flatMap((i) => (i.node ? [recordKey(i.node)] : []))));
   return {
-    section: [`${read.root.name}:`, ...recentLines(read.root, pages, (i) => listedLine(i, apps, person), (p) => listHead(p, given[pages.indexOf(p)]!))].join("\n"),
+    section: [`${read.root.name}:`, ...recentLines(read.root, pages, (p) => listedLines(p, apps, person), (p) => listHead(p, given[pages.indexOf(p)]!))].join("\n"),
     told: { has, apps: given.some((p, k) => isApps(p) && p.total === pages[k]!.items.length) },
   };
 }

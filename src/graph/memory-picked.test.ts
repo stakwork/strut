@@ -499,9 +499,9 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
       const lines = out.text.split("\n");
       const apps = lines.filter((l) => l.startsWith("- app "));
       assert.ok(lines.includes("Recent Apps (all 23, the last 1 strut's own):"), out.text);
-      assert.equal(apps.length, 23);
+      assert.equal(apps.length, 22);
       assert.match(apps[0]!, /^- app "Checkout desk" \(checkout\): .*Ada Park's/, "theirs");
-      assert.match(apps[22]!, /^- app "Knowledge" \(strut\/knowledge\): .*you opened it 2026-12-20, strut's own/, "last, though they opened it");
+      assert.equal(lines[lines.indexOf(apps[21]!) + 1], '- strut\'s own, on every server: "Knowledge" (strut/knowledge)', "last and by name alone, though they opened it");
       assert.ok(lines.includes("Recent Jobs (38 in all, the first few here):") && lines.includes("Recent Vials (12 in all, the first few here):"), out.text);
       assert.equal(lines.filter((l) => /^- (Job|Vial) \d/.test(l)).length, 16, "the apps take no other list's room");
       assert.ok(out.text.length < 12_000, String(out.text.length));
