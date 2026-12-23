@@ -59,7 +59,8 @@ person, so publish what is finished, not each attempt. `app/look { name,
 version }` looks at a published version instead — a held app's draft by
 its version. `viewport` looks at another size, a phone's `{ width: 390,
 height: 844 }`; `wait` gives a slow page longer. A look runs the page as a
-person opening it would: its reads and writes are real calls.
+person opening it would: its reads and writes are real calls. An admin's
+app opens only when an admin asked for the run, and there it only reads.
 
 A look opens on the app's first page. To see another, open it the way a
 person's link does: `input` is what the link carries (`{ view: "/runs" }`

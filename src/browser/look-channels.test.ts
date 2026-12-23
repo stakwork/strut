@@ -139,6 +139,6 @@ describe("app/look's channel socket, answered by a strut", () => {
     assert.deepEqual(joined.members.map((m) => m.actor), ["alice"]);
 
     const refused = await open("wss://strut.invalid/channels?ticket=forged", "alice", { send: () => undefined });
-    assert.ok("error" in refused && /401/.test(refused.error));
+    assert.ok("error" in refused && /403/.test(refused.error));
   });
 });

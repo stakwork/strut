@@ -121,9 +121,22 @@ the same steps are an agent's tools (`agentTools: ["browser/*"]`), and
   strut's UI loaded from `STRUT_ORIGIN` (`https://strut.invalid`, never
   resolved) with every request answered by `app.fetch` in this process
   (`serveStrut`, wired by createStrut when it serves the UI), marked
-  in-process with the run's actor — so it works over a Playwright server,
+  in-process with the run's actor and role (auth.ts `lookRequest`) — so it works over a Playwright server,
   a CDP Chrome or a local one alike, with no route from the browser to
   strut and no credential in it. A session of its own, closed after.
+  The role is the person's the run is for: an admin's only when `isAdmin`
+  (src/proposals.ts) answers a clear yes, else a member's, so a run nobody
+  is named on looks as a member. The gate holds a look to a member's routes
+  whoever it is for (strut's page alone with one app needs no other), and
+  its `/mcp` is `step_run` alone. A member's look at an `admin: true` app is
+  refused before a page opens. In an admin's look (`AppToolDeps.look`) a step
+  is called as an admin only when it declares `effect: "read"`, and one that
+  declares `effect: "write"` is not a first-party page's: an agent drives the
+  page, so nothing that moves money, changes what an admin sets or stands
+  for a person's click (an Accept, a merge, a secret, an account link) is
+  done from one. The same holds for `POST /apps/:name/screenshots/take`,
+  whose role is the caller's. An app's own writes are real calls, as when a
+  person opens it.
 - **A hosted page** (`hostApp`, `withHosted`, `hostedShown`; the journey
   runner, src/journeys/ and docs/apps.md "Journeys"): an app opened as
   `lookAtApp` opens it, but answered by ANOTHER strut in this process (a
@@ -153,7 +166,10 @@ the same steps are an agent's tools (`agentTools: ["browser/*"]`), and
   away closes the socket (`1011`, the reason in a text message first). The
   upgrade is admitted through createStrut's one gate as the person
   (`upgrade`, as `/rooms` and `/channels` are), not with `/audio/stream`'s
-  key check: the page runs as someone. Not over CDP; strut's own
+  key check: the page runs as someone, with that person's role: an admin's
+  for an admin's session or a token on an admin's Peel link, a member's for
+  any other person token and for the key with `x-strut-actor`, which says who
+  and not what they are (an `admin: true` app is then a 403). Not over CDP; strut's own
   `BrowserService` only (a host's browser or `McpBrowser` is a `503`).
   `npm run test:app-look` runs it against a real browser.
 - **Credentials:** a logged-in session is a Playwright storage state saved

@@ -443,9 +443,10 @@ container in the compose (strut and any service that registers steps).
   only then (one someone only saw cannot be burned), links `sphinx:<key>`
   to the challenge's actor (`409 linked_elsewhere:` when the key is another
   person's; a challenge naming nobody is refused) and answers `{ actor,
-  name?, token, exp }`. The TOKEN is a person token (scope `peer:person`,
-  what any person token may do) whose claims also name the account
-  (`PersonToken.account`), for `LINKED_TOKEN_DAYS` (7). **The gate checks
+  name?, token, exp }`. The TOKEN is a person token (scope `peer:person`) whose claims also
+  name the account (`PersonToken.account`), for `LINKED_TOKEN_DAYS` (7). It
+  sends what any person token may, and reads less ("What a link reads",
+  below). **The gate checks
   it on every request:** a person token that names an account holds only
   while that account is linked to its actor (`people.linkOf`), so
   `account/unlink` ends it at once (401). **The link carries the role**
@@ -459,7 +460,30 @@ container in the compose (strut and any service that registers steps).
   passes `admin`) and reads `viewer: { admin: true }` on the proposal reads.
   The token itself names no role, so a renewal keeps the link's; a link
   made again with no role is a member's, and a host whose person's role
-  changes unlinks them. Peel renews by signing again:
+  changes unlinks them.
+  **What a link reads** (createStrut `LINK_READS`, `linkRefusal`; the list
+  is what Peel calls, kept in `people-link-reads.test.ts`, and a new route
+  Peel needs is added to both). A phone holds the token for a week, so it
+  opens its person's own things and what this server runs, an admin's link
+  the same: reading every conversation is full scope alone, and a run's log
+  or a job's thread holds one. On a GET it passes `MEMBER_ROUTES`;
+  `/people/places`, `/proposals[/:id]`, `/conversations`, `/inbox`,
+  `/rooms`, `/channels`, `/voice/calls` and `/tests`, which answer for the
+  request's actor; the workflows (not their keys, version list or export),
+  the steps with their schema and source, `/graph/get`, an app's `/usage`
+  (less a warning's `example`), `/publisher` and the package catalog and
+  archives; and a peer's read-through. `GET /jobs` needs `mine=1`, `GET
+  /jobs/:id` a job the person launched a run in (`JobRecord.actors`), and a
+  run, with everything under it, one that is theirs, a turn of a
+  conversation they may read (`ownRun`) or of a job they are in; `GET
+  /workflows/:name/runs` lists those of the newest 500. Another person's run
+  or job is a 404, as one that does not exist. Every other read is 403, a
+  host's later routes included: agent sessions, builder chats, the lists of
+  everyone's jobs and live runs, people, secrets, peers. `GET /auth/session`
+  answers it as a member's, so strut's page opened in Peel shows the
+  person's apps (`askSession`, web/src/api.ts). A file of a run or a job is
+  read by its id, as a member's session reads it.
+  Peel renews by signing again:
   `GET /people/challenge` (`{ host, nonce }`, a minute) then `POST
   /people/token { challenge, key, sig }` — a linked key gets a new token,
   an unlinked one `403 not_linked:`. **These three routes are open** (the
