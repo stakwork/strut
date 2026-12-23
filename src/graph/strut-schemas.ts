@@ -441,6 +441,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       live: "?string",
       /** JSON `AppRelease[]`: every release with its lock, oldest first. */
       releases: "?string",
+      /** How much it was used in the last seven days, one plain sentence, written
+       *  by the usage pass (src/usage.ts). */
+      usage_week: "?string",
     },
   },
   {

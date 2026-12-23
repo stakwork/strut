@@ -2770,7 +2770,12 @@ publish. `app/publish` stamps `publisher: "ai"` and applies the meta
 surface's rules. `app/get` (and `GET /apps/:name`) also carries `errors`:
 the app's latest client-side errors, newest first, at most 50 — the kept
 `step:app/report-error` runs stamped with the app (§14.1) — and `usage`:
-§14.6's report without its per-minute series.
+§14.6's report without its per-minute series. `visitorErrors`: the messages
+of the crashes its public page reported, yesterday's and today's (§14.6),
+for the app's owner or an admin and absent for anyone else, as when there are
+none; whoever opened the page wrote them, so they are data. And `usageWeek`,
+as in `app/list` and `GET /apps`: the app's last seven days in one sentence
+(§14.6), absent for an app nobody used, and over HTTP for another strut's key.
 
 ### 14.1 The app door — `step_run` (plans/apps.md §5, §7.2, §9)
 
@@ -3194,10 +3199,36 @@ app's folder under the data directory, `apps/<name>/.usage/<YYYY-MM-DD>.jsonl`
 (one file per UTC day, 30 days kept): one line per minute and version,
 `{ "at": "2026-10-24T08:30:00.000Z", "version": "v3", "types": { "run/events": [calls, errors, bytes, ms] } }`
 (a minute may span a few lines; they are summed), and a `{ "warning": … }`
-line written the moment a warning fires. Counts are written every 15 s and
-when the server shuts down cleanly, and read back the first time an app is
-asked about after a restart, so a crash loses the last few seconds of
-counts — never a warning. Deleting the app deletes its usage.
+line written the moment a warning first fires, and with the next counts when
+it fired again. Counts are written every 15 s and when the server shuts down
+cleanly, and read back the first time an app is asked about after a restart,
+so a crash loses the last few seconds of counts — never a warning. What the
+disk refused is written with the next. A visitor's call of a step that does
+not exist counts as `(no such step)`. Deleting the app deletes its usage.
+
+Beside them, whose use it was: `{ "use": { "people": ["<tag>"], "opens":
+[members, visitors], "crashes": n, "messages": ["<message>"] } }`, what is
+new since the last such line. A member is there once a day, by a keyed tag and
+never a name, when they opened the app or a call of theirs did something: wrote, sent a file, or started or
+stopped a run. `opens` counts
+the page being served (`dist/index.html` of a published version, a `304`
+included; `/public/apps/:name/document`). `crashes` counts the ones VISITORS'
+pages reported, and `messages` holds the day's first 20 different ones, each
+written once, 200 characters with no control characters; past those only the
+count grows, and no other words of a visitor's are written. A load test's calls,
+and strut's own browser looking at the app, are on minute lines of their own
+with `"use": false`.
+
+**The usage lines** (`src/usage.ts`, a graph workspace only). Each hour strut
+writes one `Usage` node per app and per workflow and UTC day, `ABOUT` it,
+summed from these files and the run summaries; and the app's `usageWeek`:
+"14 people opened it or did something in it on 6 of the last 7 days; public
+page loaded 212 times" (loads, not people). A person who only reads in a page
+left open is not counted. Nothing says who: only how many. Deleting an app
+erases its lines.
+What an app earned is not here (§14.14). A line is kept 90 days. Its
+fields are in docs/graph.md.
+
 `GET /apps/:name/usage` reports the last day:
 
 ```json
@@ -3227,7 +3258,7 @@ in tumbling windows and kept on the VERSION that caused it:
 | `bytes` | the version's results pass 50 MB in a minute |
 | `failing` | one viewer's call of one step type fails (a refusal or the step's error) ≥ 20 times in a minute; `error` is the last one |
 
-`peak` is the most seen in one window (bytes for `bytes`), `times` how
+A visitor's call gives a warning no `example` and no `error`. `peak` is the most seen in one window (bytes for `bytes`), `times` how
 often it fired (once a window for each viewer it caught), `example` the last such call's config (cut
 to 300 chars). `message` and `fix` are written for whoever fixes the app.
 A version published and live starts clean: `GET /apps` counts the active
@@ -6248,7 +6279,8 @@ can show:
 | the same on a workflow anyone may RUN (§17.4) whose runs are not public | the runs THIS VISIT launched (§17.6), as far as the item's `results` lets its launcher: `output` — `run/get` (the summary's run, status, input, output, totals, error message, declared artifacts), `run/list`, and `run/files` of the files its output declares; `run` — all of them. `run/workflow` is its name, description and `input:` block alone |
 | `run/launch` | a workflow anyone may run (`runnable`) that the app grants: through the public launcher (§17.6) |
 | `graph/graph-get`, `graph-get-batched`, `graph-search`, `graph-neighbors`, `graph-edges` | through a reader that sees only visible nodes (§17.2) |
-| `run/launch` of anything else, `run/cancel`, `job/*`, `app/*` (state and error reports included), any other `graph/*` | refused: a visitor starts only what a person made runnable, and keeps nothing |
+| `app/report-error` | counted, with its message alone (§14.6); no run is kept |
+| `run/launch` of anything else, `run/cancel`, `job/*`, `app/*` (state included), any other `graph/*` | refused: a visitor starts only what a person made runnable, and keeps nothing |
 | anything else granted | only when the app's `reads` name it |
 
 The step runs with NO actor and a bag of reads alone: `http`, `secrets`

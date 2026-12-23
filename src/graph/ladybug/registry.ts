@@ -352,6 +352,7 @@ function seedFlat(s: NodeSchema): Record<string, unknown> {
     ...(s.type_description ? { type_description: s.type_description } : {}),
     embed: s.embed,
     ...(s.untyped_search === false ? { untyped_search: false } : {}),
+    ...(s.erase_on_delete ? { erase_on_delete: true } : {}),
     ...(s.exact_key ? { exact_key: true } : {}),
     ...(s.role ? { role: s.role } : {}),
     ...(s.identifiers?.length ? { identifiers: [...s.identifiers] } : {}),

@@ -11,7 +11,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
       LADYBUG_SCHEMAS.map((s) => s.type),
       [
         ...LADYBUG_STRUT_TYPES,
-        "Claim", "Check", "Evidence", "TestCase", "Concept", "Person", "Plan", "PlanStep", "Error",
+        "Claim", "Check", "Evidence", "TestCase", "Concept", "Person", "Plan", "PlanStep", "Usage", "Error",
         "Content", "Video", "Article", "SocialMediaPost", "WebPage", "TextContent", "Image",
         "Account", "Topic",
         "Lingo", "EdgeText", "Merge", "Mishearing",
@@ -94,6 +94,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
     for (const v of ["StrutWorkflowVersion", "StrutStepVersion", "StrutAppVersion"]) assert.ok(ladybugEdge("PUBLISHED", "Person", v) && ladybugEdge("PUBLISHED", "StrutJob", v), `who and what published a version: ${v}`);
     // A job's plan (plans/plan-nodes.md): the job that keeps it, its items, their order, the jobs that did them.
     assert.ok(ladybugEdge("IN_JOB", "Plan", "StrutJob") && ladybugEdge("HAS_STEP", "Plan", "PlanStep") && ladybugEdge("AFTER", "PlanStep", "PlanStep") && ladybugEdge("IN_JOB", "PlanStep", "StrutJob"));
+    assert.ok(ladybugEdge("ABOUT", "Usage", "StrutApp") && ladybugEdge("ABOUT", "Usage", "StrutWorkflow"));
     // Apps (plans/apps.md §1.3): the version → app pair and the workflows a version's grants name.
     assert.ok(ladybugEdge("VERSION_OF", "StrutAppVersion", "StrutApp") && ladybugEdge("ACTIVE_VERSION", "StrutApp", "StrutAppVersion") && ladybugEdge("USES_WORKFLOW", "StrutAppVersion", "StrutWorkflow"));
   });
@@ -151,7 +152,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:29040070f95d008e");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:41f9e7053995efa4");
   });
 
   it("seeds Content, its kinds of media, Account, and Topic with descriptions and edges", () => {

@@ -621,7 +621,7 @@ for (const tb of testBackends()) {
 
     it("ontology: listSchemas and getSchema mirror jarvis's shapes", { skip: neoOnly("the Schema meta-graph with Thing") }, async () => {
       const { schemas, edges } = await reader.listSchemas();
-      assert.equal(schemas.length, 36, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep, Error, Content + its 6 kinds of media, Account, Topic) and dictation's (Lingo, Mishearing)");
+      assert.equal(schemas.length, 37, "the Strut domain, Thing, the seed types (Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep, Usage, Error, Content + its 6 kinds of media, Account, Topic) and dictation's (Lingo, Mishearing)");
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
       assert.equal(run["parent"], "Thing");
@@ -662,7 +662,7 @@ for (const tb of testBackends()) {
         "SocialMediaPost", "StrutApp", "StrutAppVersion",
         "StrutArtifact", "StrutJob", "StrutProposal", "StrutRun", "StrutStep", "StrutStepVersion",
         "StrutWorkflow", "StrutWorkflowStep", "StrutWorkflowVersion", "TestCase", "TextContent",
-        "Topic", "Video", "WebPage",
+        "Topic", "Usage", "Video", "WebPage",
       ]);
       const run = schemas.find((s) => s.type === "StrutRun")!;
       assert.equal(run["domain"], "Strut");
@@ -1256,7 +1256,7 @@ for (const tb of testBackends()) {
       const { default: step } = await import("../steps/lib/graph/get-ontology.js");
       const out = (await step.run({}, { services: { graph: b } } as never)) as { node_types: Record<string, Array<{ type: string; untyped_search?: false }>> };
       const marked = Object.values(out.node_types).flat().filter((t) => t.untyped_search === false).map((t) => t.type).sort();
-      assert.deepEqual(marked, ["Snippet", "StrutWorkflowStep", "SubSnippet"]);
+      assert.deepEqual(marked, ["Snippet", "StrutWorkflowStep", "SubSnippet", "Usage"]);
     });
 
     it("a type that shares a domain with types that stay is dropped after the read", async () => {

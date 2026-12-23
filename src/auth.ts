@@ -87,11 +87,14 @@ export function carriesApiKey(c: Context): boolean {
 // (the gate, `requireApiKey`, scope `full` unless narrowed) and names its
 // actor itself, whatever its headers say — the browser never holds a credential.
 
-/** `look`: the page `app/look` opened (`lookRequest`). */
+/** `look`: the page `app/look` opened (`lookRequest`); `replay`: in a run
+ *  that replays a past job (`RunTrial.cut`), so its calls are counted in no
+ *  app's usage file (src/apps/monitor.ts). */
 interface InProcess {
   actor?: string;
   scope?: Scope;
   look?: true;
+  replay?: true;
 }
 
 const IN_PROCESS = new WeakMap<Request, InProcess>();
@@ -106,8 +109,8 @@ export function inProcessRequest(req: Request, actor?: string, scope?: Scope): R
  *  role that person has here, a member's unless they are an admin. The gate
  *  holds it to what a member's page calls, whichever it is, and the app door
  *  to reads where an admin's rights are used (src/apps/tools.ts `look`). */
-export function lookRequest(req: Request, actor?: string, admin?: boolean): Request {
-  IN_PROCESS.set(req, { ...(actor ? { actor } : {}), scope: admin === true ? "full" : "member", look: true });
+export function lookRequest(req: Request, actor?: string, admin?: boolean, replay?: boolean): Request {
+  IN_PROCESS.set(req, { ...(actor ? { actor } : {}), scope: admin === true ? "full" : "member", look: true, ...(replay ? { replay } : {}) });
   return req;
 }
 
@@ -315,6 +318,13 @@ export function fileToken(scope: FileScope): string | undefined {
   const secret = tokenSecret();
   if (!secret) return undefined;
   return createHmac("sha256", secret).update(`${scope.kind}:${scope.id}`).digest("base64url");
+}
+
+/** A member in an app's day files (src/apps/monitor.ts): the same tag each
+ *  time they use that app, another on every other app, and a name to nobody
+ *  who reads the file without the key — a job's shell reads the disk. */
+export function appUserTag(app: string, actor: string): string {
+  return createHmac("sha256", tokenSecret() ?? DEV_CHANNEL_KEY).update(`app-user:${app}:${actor}`).digest("base64url").slice(0, 16);
 }
 
 /** The scope a path reads from — `/artifacts/<runId>[/…]`,

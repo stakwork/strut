@@ -34,7 +34,7 @@
  */
 import { INVITE_PREVIEW_HEADERS, PEEL_ICON, PEEL_ICON_PATH, invitePreviewPage } from "./invite-preview.js";
 import type { Context, Hono } from "hono";
-import type { Flow, RunEvent, StepRegistry } from "./core.js";
+import type { Flow, PublicVia, RunEvent, StepRegistry } from "./core.js";
 import { RunArchiveError } from "./run-archive.js";
 import type { RunStore } from "./store.js";
 import { summarizeFromEvents } from "./store.js";
@@ -102,6 +102,8 @@ export interface PublicRouteDeps {
   };
   /** The headers an app's document is served with (it runs: it is the app). */
   documentHeaders?: (path: string) => Record<string, string>;
+  /** A visitor was served an app's page (src/apps/monitor.ts `opened`). */
+  opened?: (app: string, c: Context) => void;
   /** The app that opens in place of `name` while `name` is not in the public
    *  view: for `strut/tasks`, the box's worker page (src/apps/tasks-link.ts
    *  `boxWorkerPage`). Null or left out: none. */
@@ -149,7 +151,7 @@ export interface PublicLaunchDeps {
    *  id the caps minted, with its cap (`RunOptions.maxCostUsd`) and, when
    *  priced, the credit token's id (`run.start.credit`), and the files the
    *  launch carried (an item with `attachments: true`). */
-  launch(flow: Flow, input: unknown, o: { runId: string; maxCostUsd?: number; credit?: string; visitor?: string; actor?: string; attachments?: Attachment[] }): void;
+  launch(flow: Flow, input: unknown, o: { runId: string; maxCostUsd?: number; credit?: string; visitor?: string; via?: PublicVia; actor?: string; attachments?: Attachment[] }): void;
   /** Cancel a live run's tree: 202, or why not (404, 409). */
   cancel(name: string, runId: string): Promise<{ status: 202 | 404 | 409; body: Record<string, unknown> }>;
   /** Launches one visitor address may make a minute (`PUBLIC_LAUNCHES_PER_MINUTE`). */
@@ -191,6 +193,11 @@ export interface PublicLaunchRequest {
   /** A visitor's page's launch: the visit's hash, on the run's `run.start`
    *  (plans/paid-runs.md §10) — what lets that visit read it back. */
   visitor?: string;
+  /** The app whose page launched it, on the run beside the visit (`via`). */
+  app?: string;
+  /** Nobody's use of that app (`AppRef.use`): the run is marked as a load
+   *  test's is, and pays its budgets like any other. */
+  notUse?: boolean;
   /** A SIGNED-IN visitor's launch (plans/app-repos.md §5): the actor their
    *  session names — a key they proved they hold (`p256:…`, `secp:…`). The
    *  run's `actor`, who it was for and whose name its writes carry; never
@@ -662,6 +669,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
     await freshCopy(name);
     const doc = await deps.apps.document(name).catch(() => null);
     if (!doc) return notPublic(c, `app "${name}"`);
+    deps.opened?.(name, c);
     // Its pictures by link (src/file-links.ts), from the server it came from.
     return c.body(withFileLinks(doc.html, baseOf(c)), 200, { ...(deps.documentHeaders?.("dist/index.html") ?? { "content-type": "text/html; charset=utf-8" }), "cache-control": "no-cache" });
   });
@@ -1062,6 +1070,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
         ...(admitted.capUsd !== undefined ? { maxCostUsd: admitted.capUsd } : {}),
         ...(presented ? { credit: presented.tokenId } : {}),
         ...(r.visitor ? { visitor: r.visitor } : {}),
+        ...(r.app || r.pass || r.notUse ? { via: { ...(r.app ? { app: r.app } : {}), ...(r.pass || r.notUse ? { test: true as const } : {}) } } : {}),
         ...(r.actor ? { actor: r.actor } : {}),
         ...(files.length ? { attachments: files } : {}),
       });
