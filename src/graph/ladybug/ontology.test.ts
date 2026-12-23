@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { openGraphBackend, type LadybugBackend } from "../backend.js";
 import { GraphValidationError } from "../node-writer.js";
 import { createNodeSchema } from "../schema-crud.js";
-import { EXCLUDED_NODE_TYPES } from "../../steps/lib/graph/_shared.js";
+import { excludedNodeTypes } from "../../steps/lib/graph/_shared.js";
 import { nodeCount, testBackends } from "../test-util.js";
 import { catalogOf, readCatalog, seedOntology } from "./ontology.js";
 import { LADYBUG_EDGES, LADYBUG_SCHEMAS, ontologySeed, type OntologySeed } from "./registry.js";
@@ -191,7 +191,7 @@ describe("ladybug ontology: runtime types", { skip: tb.skip }, () => {
     assert.ok(r.nodes.length > 0, "the Concept is found");
     assert.ok(r.nodes.every((n) => n.node_type !== "Schema"), JSON.stringify(r.nodes.map((n) => n.node_type)));
     assert.equal((await b.reader.search({ q: "Organization" })).nodes.length, 0, "a type with no nodes finds nothing");
-    assert.ok(EXCLUDED_NODE_TYPES.includes("Schema"));
+    assert.ok(excludedNodeTypes().includes("Schema") && excludedNodeTypes(["Usage"]).includes("Schema"));
   });
 
   it("the test helpers' wipe keeps the ontology and drops the data; counts never include a Schema row", async () => {

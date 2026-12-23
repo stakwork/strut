@@ -123,6 +123,7 @@ export default defineStep({
           version: app.version,
           ...(ctx.principal ?? ctx.actor ? { actor: ctx.principal ?? ctx.actor } : {}),
           ...(admin ? { admin } : {}),
+          ...(ctx.trial?.cut ? { replay: true } : {}),
           ...(cfg.input ? { link: Object.fromEntries(Object.entries(cfg.input).map(([k, v]) => [k, String(v)])) } : {}),
           ...(cfg.steps?.length ? { steps: cfg.steps } : {}),
           ...(cfg.wait !== undefined ? { wait: cfg.wait } : {}),

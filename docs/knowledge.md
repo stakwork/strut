@@ -1187,10 +1187,11 @@ index. A change in this area updates this file, not AGENTS.md.
   Work stops at eight: they are the main thing on a server, a line each is
   about 130 characters, and asked "how many apps do we have" no way of
   picking or cutting could answer. The person's own come first (opened in the
-  last hour, or made by them), then the newest changed (the graph keeps no
-  last use of an app), and strut's own last (an item's `shipped`), all in one
+  last hour, or made by them), then the newest changed, and strut's own last (an item's `shipped`), all in one
   line of names (`listedLines`): what each is for was 375 characters an app,
-  and opening one moved the section's hash, which sent it all again. Every
+  and opening one moved the section's hash, which sent it all again. No line
+  says how much an app is used (`usage_week`), for that same reason: it moves
+  by the hour, and `app/list` says it. A picked app's line does. Every
   other list keeps Recent Work's caps, which the apps take no room from. A
   page's step may answer a `total` beside its items, and the list's heading
   then says it (`listHead`): `Recent Apps (all 24, the last 4 strut's own)`,

@@ -168,6 +168,19 @@ export function actorSecretStore(secrets: SecretStore, opts: { refresh?: Refresh
   const locks = locksOf(secrets);
   const refreshSecret = opts.refresh;
 
+  /** Keep a value and its refresh in one write. A refresh token that works
+   *  once is spent by now, so a crash that kept the new value beside the old
+   *  refresh would cost the person their connection. A store without
+   *  `setMany` takes two writes, the value first. */
+  async function keep(actor: string, name: string, value: string, kept: Kept): Promise<void> {
+    const key = keyFor(actor, name);
+    const rkey = refreshKeyFor(actor, name);
+    const refresh = JSON.stringify(kept);
+    if (secrets.setMany) return secrets.setMany({ [key]: value, [rkey]: refresh });
+    await secrets.set(key, value);
+    await secrets.set(rkey, refresh);
+  }
+
   /** Inside the entry's turn: a reader before us may have refreshed it. */
   async function renew(actor: string, name: string): Promise<string | undefined> {
     const key = keyFor(actor, name);
@@ -177,17 +190,11 @@ export function actorSecretStore(secrets: SecretStore, opts: { refresh?: Refresh
     if (value === undefined || !kept || !nearEnd(kept) || !refreshSecret) return value;
     const answer = await refreshSecret(kept.provider, kept.refreshToken).catch((): RefreshAnswer => ({ ok: false }));
     if (answer.ok) {
-      // The value first: a crash between the two leaves the new token with
-      // the old refresh, which the next read spends again.
-      await secrets.set(key, answer.accessToken);
-      await secrets.set(
-        rkey,
-        JSON.stringify({
-          refreshToken: answer.refreshToken ?? kept.refreshToken,
-          expiresAt: Date.now() + answer.expiresIn * 1000,
-          provider: kept.provider,
-        } satisfies Kept),
-      );
+      await keep(actor, name, answer.accessToken, {
+        refreshToken: answer.refreshToken ?? kept.refreshToken,
+        expiresAt: Date.now() + answer.expiresIn * 1000,
+        provider: kept.provider,
+      });
       return answer.accessToken;
     }
     if (answer.refused) {
@@ -204,10 +211,11 @@ export function actorSecretStore(secrets: SecretStore, opts: { refresh?: Refresh
   return {
     async get(actor, name) {
       const key = keyFor(actor, name);
+      // The refresh first: were the value first, a renewal between the two
+      // reads would hand over the old value as one with time left.
+      const kept = refreshSecret && readKept(await secrets.get(refreshKeyFor(actor, name)));
       const value = await secrets.get(key);
-      if (value === undefined || !refreshSecret) return value;
-      const kept = readKept(await secrets.get(refreshKeyFor(actor, name)));
-      if (!kept || !nearEnd(kept)) return value;
+      if (value === undefined || !kept || !nearEnd(kept)) return value;
       const under = locks.refreshing.get(key);
       if (under) return under;
       const p: Promise<string | undefined> = inTurn(locks, key, () => renew(actor, name)).finally(() => {
@@ -227,19 +235,15 @@ export function actorSecretStore(secrets: SecretStore, opts: { refresh?: Refresh
         }
       }
       return inTurn(locks, key, async () => {
-        await secrets.set(key, value);
-        if (!refresh) {
-          await secrets.delete(rkey);
-          return;
-        }
-        await secrets.set(
-          rkey,
-          JSON.stringify({
+        if (refresh) {
+          return keep(actor, name, value, {
             refreshToken: refresh.refreshToken,
             expiresAt: Date.now() + refresh.expiresIn * 1000,
             provider: refresh.provider,
-          } satisfies Kept),
-        );
+          });
+        }
+        await secrets.set(key, value);
+        await secrets.delete(rkey);
       });
     },
     async delete(actor, name) {

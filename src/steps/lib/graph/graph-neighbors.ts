@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { defineStep, type StepContext, withAccessedNodes } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { graphCtx, errText, deriveNodeName, describeNodes, edgeCountMap, isoDates, timeInputs, deletedOut, trustOut, seededMapFor, TRUST_NOTE, EXCLUDED_NODE_TYPES } from "./_shared.js";
+import { graphCtx, errText, deriveNodeName, describeNodes, edgeCountMap, isoDates, timeInputs, deletedOut, trustOut, seededMapFor, TRUST_NOTE, excludedNodeTypes } from "./_shared.js";
 import { getMishearingRecord, mishearingsForEntity, MISHEARING_EDGE } from "./_mishearings.js";
 import { MISHEARING_TYPE } from "../../../graph/seed-types.js";
 const NEIGHBOR_CAP = 50;
@@ -27,7 +27,7 @@ export default defineStep({
     node_type: z
       .array(z.string())
       .optional()
-      .describe('Filter neighbor nodes by type, e.g. ["StrutStep", "Concept"].'),
+      .describe('Filter neighbor nodes by type, e.g. ["StrutStep", "Concept"]. An app\'s or a workflow\'s daily use (`Usage`) is left out unless named here.'),
     direction: z
       .enum(["forward", "reverse"])
       .optional()
@@ -48,7 +48,7 @@ export default defineStep({
         edge_types: cfg.edge_type && cfg.edge_type.length > 0 ? cfg.edge_type : undefined,
         node_types: cfg.node_type && cfg.node_type.length > 0 ? cfg.node_type : undefined,
         direction: cfg.direction,
-        exclude_node_types: EXCLUDED_NODE_TYPES,
+        exclude_node_types: excludedNodeTypes(cfg.node_type),
         limit: NEIGHBOR_CAP,
         namespace: cfg.namespace,
         include_edge_counts: true,

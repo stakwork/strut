@@ -7,13 +7,13 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { actorSecretStore, connectRefresher, type RefreshAnswer, type RefreshSecret } from "./actor-secrets.js";
-import { MemorySecretStore } from "./secret-store.js";
+import { FileSecretStore, MemorySecretStore, type SecretStore } from "./secret-store.js";
 import { secretScopesOf, secretsCapability, type StrutCapabilities } from "./capabilities.js";
 import { flow, step, defineStep, type StepRegistry, type StepContext } from "./core.js";
 import { runWorkflow } from "./runner.js";
@@ -199,6 +199,130 @@ describe("actor secrets that refresh themselves", () => {
       for (const v of [await bound.get(name), await actors.get(ACTOR, name)]) {
         assert.ok(v === undefined || !v.includes("refresh-secret"), name);
       }
+    }
+  });
+});
+
+// ── refresh tokens that work once ──────────────────────────────────────────
+
+/** A provider whose newest pair alone is good: a renewal ends the old access
+ *  token, and a refresh token spent twice is refused. */
+function singleUse(expiresIn = HOUR) {
+  let n = 0;
+  const refresh: RefreshSecret = async (_provider, refreshToken) => {
+    if (refreshToken !== `rt-${n}`) return { ok: false, refused: true, error: "bad_refresh_token" };
+    n++;
+    return { ok: true, accessToken: `access-${n}`, expiresIn, refreshToken: `rt-${n}` };
+  };
+  return { refresh, live: () => `access-${n}` };
+}
+
+/** A host's own store, from before `setMany`: the four methods alone. */
+function withoutSetMany(s: SecretStore): SecretStore {
+  return { get: (n) => s.get(n), set: (n, v) => s.set(n, v), delete: (n) => s.delete(n), list: () => s.list() };
+}
+
+/** `s`, whose process stops after `writes` more writes. */
+function stopsAfter(s: SecretStore, writes: number): SecretStore {
+  const counted = <A extends unknown[], T>(write: (...a: A) => Promise<T>) => async (...a: A): Promise<T> => {
+    if (writes-- <= 0) throw new Error("stopped");
+    return write(...a);
+  };
+  return {
+    get: (n) => s.get(n),
+    list: () => s.list(),
+    set: counted((n, v) => s.set(n, v)),
+    delete: counted((n) => s.delete(n)),
+    ...(s.setMany ? { setMany: counted((v) => s.setMany!(v)) } : {}),
+  };
+}
+
+describe("a refresh token that works once", () => {
+  let dir: string;
+  beforeEach(async () => {
+    dir = join(tmpdir(), `strut-actor-pair-${randomUUID()}`);
+    await mkdir(dir, { recursive: true });
+  });
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const open = () => new FileSecretStore(dir, "actor-secrets.json");
+  /** What a restarted server finds: the value, and the refresh beside it. */
+  async function onDisk() {
+    const s = open();
+    const values = await Promise.all((await s.list()).map(async ({ name }) => [name.split("_")[0], await s.get(name)] as const));
+    const { A, AR } = Object.fromEntries(values);
+    return { value: A, refreshToken: AR && (JSON.parse(AR) as { refreshToken: string }).refreshToken };
+  }
+  const pair = (n: number) => ({ value: `access-${n}`, refreshToken: `rt-${n}` });
+  const first = { expiresIn: NEAR, refreshToken: "rt-0", provider: "google" };
+
+  it("a stop at a renewal's write leaves the old pair or the new one, never half of each", async () => {
+    for (const writes of [0, 1]) {
+      const provider = singleUse(NEAR);
+      await actorSecretStore(open()).set(ACTOR, "TOKEN", "access-0", first);
+      const stopped = actorSecretStore(stopsAfter(open(), writes), { refresh: provider.refresh });
+      await stopped.get(ACTOR, "TOKEN").catch(() => {});
+      assert.deepEqual(await onDisk(), pair(writes), `after ${writes} writes`);
+
+      if (writes === 0) continue;
+      const restarted = actorSecretStore(open(), { refresh: provider.refresh });
+      assert.equal(await restarted.get(ACTOR, "TOKEN"), "access-2", "the restarted server renews the pair it finds");
+      assert.deepEqual(await onDisk(), pair(2));
+    }
+  });
+
+  it("a stop at a connection's write leaves the old connection or the new one", async () => {
+    for (const writes of [0, 1]) {
+      await actorSecretStore(open()).set(ACTOR, "TOKEN", "access-0", first);
+      const stopped = actorSecretStore(stopsAfter(open(), writes));
+      await stopped.set(ACTOR, "TOKEN", "access-1", { ...first, refreshToken: "rt-1" }).catch(() => {});
+      assert.deepEqual(await onDisk(), pair(writes), `after ${writes} writes`);
+    }
+  });
+
+  it("a failed write leaves the old pair on disk, and the running server keeps the new one", async () => {
+    const provider = singleUse();
+    const s = actorSecretStore(open(), { refresh: provider.refresh });
+    await s.set(ACTOR, "TOKEN", "access-0", first);
+
+    // A file where the data dir was: every write fails.
+    await rename(dir, `${dir}.away`);
+    await writeFile(dir, "");
+    await assert.rejects(s.get(ACTOR, "TOKEN"), { code: "EEXIST" });
+    await rm(dir);
+    await rename(`${dir}.away`, dir);
+
+    assert.deepEqual(await onDisk(), pair(0));
+    assert.equal(await s.get(ACTOR, "TOKEN"), "access-1");
+    assert.equal(provider.live(), "access-1");
+    await s.set(ACTOR, "OTHER", "x");
+    assert.equal(await actorSecretStore(open()).get(ACTOR, "TOKEN"), "access-1", "the next write saves it");
+  });
+
+  it("a store without setMany keeps the pair in two writes, the value first", async () => {
+    const written: string[] = [];
+    const memory = new MemorySecretStore();
+    const old = withoutSetMany(memory);
+    const provider = singleUse(NEAR);
+    const s = actorSecretStore({ ...old, set: (n, v) => (written.push(n.split("_")[0]!), old.set(n, v)) }, { refresh: provider.refresh });
+    await s.set(ACTOR, "TOKEN", "access-0", first);
+    assert.equal(await s.get(ACTOR, "TOKEN"), "access-1");
+    assert.equal(await s.get(ACTOR, "TOKEN"), "access-2", "the new refresh token was kept too");
+    assert.deepEqual(written, ["A", "AR", "A", "AR", "A", "AR"]);
+  });
+
+  it("a read that a renewal lands in the middle of never hands over the ended token", async () => {
+    // Each start is one turn of the microtask queue later than the last.
+    for (let turns = 0; turns < 40; turns++) {
+      const provider = singleUse();
+      const s = actorSecretStore(new MemorySecretStore(), { refresh: provider.refresh });
+      await s.set(ACTOR, "TOKEN", "access-0", first);
+      const renewing = s.get(ACTOR, "TOKEN");
+      for (let i = 0; i < turns; i++) await null;
+      assert.equal(await s.get(ACTOR, "TOKEN"), "access-1", `${turns} turns in`);
+      await renewing;
     }
   });
 });

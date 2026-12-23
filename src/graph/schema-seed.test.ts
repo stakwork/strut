@@ -79,10 +79,10 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // StrutAppVersion; 23 since a Person's LAUNCHED and STARTED; 27 since a
     // plan's IN_JOB, HAS_STEP and AFTER and a step's IN_JOB. A package
     // node's two rules are registered when its first claim is, never seeded
-    // (plans/workspace-journey-claims.md). 31 since what a Concept is ABOUT.
-    // Last, a Jamie turn's speaker.
+    // (plans/workspace-journey-claims.md). 33 since what a Concept is ABOUT
+    // and a Usage line's two ABOUT (src/usage.ts). Last, a Jamie turn's speaker.
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
-    assert.equal(seedRows.length, 31);
+    assert.equal(seedRows.length, 33);
     assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ...seedRows, "Person-[SENT]->StrutAgentSession"]);
     assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));

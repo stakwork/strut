@@ -210,7 +210,7 @@ describe("graph/walk: runWalk (offline)", () => {
     await runWalk({ ...BASE, start: ["st"], query: "deliver", exclude_node_type: ["StrutRun"], maxHops: 2 }, { reader: searched, evaluate: less.evaluate });
     assert.deepEqual(offered(less), ["harvey/fetch-docs", "deliver", "deliver@2"]);
     assert.deepEqual([calls.search.at(-1)!.exclude_types, calls.search.at(-1)!.limit], [["StrutRun"], 5], "never dropped after it: many of them would fill its page");
-    assert.deepEqual(calls.neighbors.at(-1)![1]!.exclude_node_types, ["Schema", "StrutRun"], "nor is one offered on a hop");
+    assert.deepEqual(calls.neighbors.at(-1)![1]!.exclude_node_types, ["Schema", "Usage", "StrutRun"], "nor is one offered on a hop");
   });
 
   it("a search that fails takes nothing from the nodes start names, and is the walk's failure without them", async (t) => {
@@ -290,7 +290,7 @@ describe("graph/walk: runWalk (offline)", () => {
     const out = await runWalk({ ...BASE, start: ["wf"], edge_type: ["VERSION_OF"], node_type: ["StrutWorkflowVersion"], namespace: "ns", maxHops: 3 }, { reader, evaluate });
 
     assert.deepEqual(calls.neighbors[0], ["wf", {
-      edge_types: ["VERSION_OF"], node_types: ["StrutWorkflowVersion"], exclude_node_types: ["Schema"],
+      edge_types: ["VERSION_OF"], node_types: ["StrutWorkflowVersion"], exclude_node_types: ["Schema", "Usage"],
       limit: 50, namespace: "ns", include_edge_counts: true,
     }]);
     assert.equal(out.stopped, "hops");

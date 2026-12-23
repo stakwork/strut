@@ -97,14 +97,16 @@ export function renderRoot(page: ConceptPage): string {
 }
 
 /** Pure: an item of a list as the memory says it: an app as a pick says any
- *  app, with what the list adds (that it was opened, where it comes from);
- *  the person's own work with whose it is. */
+ *  app, with what the list adds (that it was opened, where it comes from) and
+ *  without how much it is used: that changes within the hour, and each change
+ *  would send the whole list again (`app/list` says it); the person's own
+ *  work with whose it is. */
 export function listedLine(i: RecentItem, apps: ReadonlyMap<string, PickedItem>, person: string | undefined): string {
   const app = i.node?.type === "StrutApp" ? apps.get(i.node.id) : undefined;
   const own = i.mine ? (person ? `${flat(person)}'s` : "the person's own") : undefined;
   if (!app) return recentLine(i, own);
   const whose = [i.mark, app.whose ?? own].filter(Boolean).join(", ");
-  return pickedLine({ ...app, ...(whose ? { whose } : {}) });
+  return pickedLine({ ...app, use: undefined, ...(whose ? { whose } : {}) });
 }
 
 /** Pure: a list's lines. The apps every strut comes with are the last of
@@ -120,8 +122,8 @@ const isApp = (i: RecentItem) => i.node?.type === "StrutApp";
 const isApps = (p: RecentPage) => p.items.length > 0 && p.items.every(isApp);
 
 /** Pure: every app, the person's own first (opened lately, or made by them),
- *  then the newest changed, strut's own last. The graph keeps no last use of
- *  an app: when its live version was made stands in for it. */
+ *  then the newest changed, strut's own last. An
+ *  app is as new as its live version. */
 export function appsInOrder(items: readonly RecentItem[], apps: ReadonlyMap<string, PickedItem>): RecentItem[] {
   const rank = (i: RecentItem) => (i.shipped ? 2 : i.at || i.mine ? 0 : 1);
   const day = (i: RecentItem) => Math.floor((apps.get(i.node?.id ?? "")?.at ?? 0) / 86_400_000);

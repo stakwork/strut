@@ -6,7 +6,7 @@ import { decisionParts, modelEvaluate, type Evaluate, type EvalQuestion, type Ev
 import { attachedFiles, listedFileSchema } from "../../../ai/attachments.js";
 import { addUsage, emptyUsage, type TokenUsage } from "../../../pricing.js";
 import { resolveEvaluationModel, stepAuth } from "../../../llm.js";
-import { graphCtx, errText, deriveNodeName, isoDates, timeInputs, deletedOut, seededMapFor, EXCLUDED_NODE_TYPES } from "./_shared.js";
+import { graphCtx, errText, deriveNodeName, isoDates, timeInputs, deletedOut, seededMapFor, excludedNodeTypes } from "./_shared.js";
 import { bootEnv } from "../../../env.js";
 import { stepFailed } from "../../../public-call.js";
 
@@ -453,7 +453,7 @@ async function walkWithin(cfg: WalkConfig, deps: WalkDeps, within: <T>(p: () => 
   const filters: NeighborsParams = {
     edge_types: cfg.edge_type?.length ? cfg.edge_type : undefined,
     node_types: cfg.node_type?.length ? cfg.node_type : undefined,
-    exclude_node_types: [...EXCLUDED_NODE_TYPES, ...(cfg.exclude_node_type ?? [])],
+    exclude_node_types: [...excludedNodeTypes(cfg.node_type), ...(cfg.exclude_node_type ?? [])],
     limit: NEIGHBOR_CAP,
     namespace: cfg.namespace,
     include_edge_counts: true,

@@ -74,11 +74,12 @@ describe("the lines of what was picked (pure)", () => {
     assert.deepEqual(ids([]), []);
   });
 
-  it("a list's app is said as any picked app, with what the list adds; the person's own work says whose, by name; the rest is the list's line", () => {
+  it("a list's app is said as any picked app, with what the list adds and without its use, which moves by the hour; the person's own work says whose, by name; the rest is the list's line", () => {
     const apps = new Map([["store", store]]);
     const item = { name: "store", what: "Store front, you opened it", at: "2026-12-22T10:00:00Z", node: { type: "StrutApp", id: "store" } };
-    assert.equal(listedLine(item, apps, "Ada Park"), pickedLine(store));
-    assert.equal(listedLine({ ...item, mark: "you opened it 2026-12-22, package acme/shop" }, apps, undefined), pickedLine({ ...store, whose: "you opened it 2026-12-22, package acme/shop, Ada Park's" }));
+    const said = { ...store, use: undefined };
+    assert.equal(listedLine(item, apps, "Ada Park"), pickedLine(said));
+    assert.equal(listedLine({ ...item, mark: "you opened it 2026-12-22, package acme/shop" }, apps, undefined), pickedLine({ ...said, whose: "you opened it 2026-12-22, package acme/shop, Ada Park's" }));
     assert.equal(listedLine(item, new Map(), undefined), "- store: Store front, you opened it (2026-12-22)", "not in the graph");
     const job = { name: "Tidy up", what: "job j1", at: "2026-12-21T10:00:00Z", link: "https://x.test/1", node: { type: "StrutJob", id: "j1" }, mine: true };
     assert.equal(listedLine(job, apps, "Ada Park"), "- Tidy up: job j1 (Ada Park's, 2026-12-21) https://x.test/1");
@@ -842,23 +843,20 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
   });
 
   it("an app's sentence about its use is on its line where the app has one, and nothing stands in for it where it has none", async () => {
-    // The attribute is not on this graph's schema: it is put on what the reader returns.
-    const used = (n: any) => (n?.node_type === "StrutApp" ? { ...n, properties: { ...n.properties, [PICKED.use]: "Used by 4 people on 6 of the last 7 days" } } : n);
-    const reader = new Proxy(b.reader, {
-      get: (r: any, k) => (k === "search" ? async (p: unknown) => { const out = await r.search(p); return { ...out, nodes: out.nodes.map(used) }; } : typeof r[k] === "function" ? r[k].bind(r) : r[k]),
-    });
-    const graph = new Proxy(b, { get: (g: any, k) => (k === "reader" ? reader : typeof g[k] === "function" ? g[k].bind(g) : g[k]) });
-    const lineIn = async (s: unknown, extra: Record<string, unknown> = {}) => {
+    const use = async (week: string | null) => void (await b.nodes.update(refs["app"]!, week ? { set: { [PICKED.use]: week } } : { remove: [PICKED.use] }));
+    const lineIn = async (extra: Record<string, unknown> = {}) => {
       played?.restore();
       played = decisions({ relevant: ALL });
-      return (await run({}, ctxOf(s, extra))).text.split("\n").find((l) => l.startsWith('- app "Checkout desk"'))!;
+      return (await run({}, ctxOf(services(), extra))).text.split("\n").find((l) => l.startsWith('- app "Checkout desk"'))!;
     };
-    assert.ok((await lineIn(services({ graph }))).includes("Where orders are paid. Used by 4 people on 6 of the last 7 days. (Ada Park's"));
-    assert.ok((await lineIn(services())).includes("Where orders are paid. (Ada Park's"));
+    assert.ok((await lineIn()).includes("Where orders are paid. (Ada Park's"));
+    await use("4 people opened it or did something in it on 6 of the last 7 days");
+    assert.ok((await lineIn()).includes("Where orders are paid. 4 people opened it or did something in it on 6 of the last 7 days. (Ada Park's"));
     // The sentence is of today: a past job's case has the app without it.
     const trial = { case: "c", claims: [] };
-    assert.ok((await lineIn(services({ graph }), { trial: { ...trial, cut: await cutNow() } })).includes("Where orders are paid. (Ada Park's"));
-    assert.ok((await lineIn(services({ graph }), { trial })).includes("Used by 4 people"));
+    assert.ok((await lineIn({ trial: { ...trial, cut: await cutNow() } })).includes("Where orders are paid. (Ada Park's"));
+    assert.ok((await lineIn({ trial })).includes("4 people opened it"));
+    await use(null);
   });
 
   it("someone strut does not know is no one in the goal, and still gets a pick", async () => {

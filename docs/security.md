@@ -798,7 +798,8 @@ instead of baked into env at deploy time.
   deriving it on every read stalled the server, 2026-12-09). `MemorySecretStore`
   for tests / in-memory deployments. The default `secrets` capability reads the
   store first, then falls back to `process.env` (so existing env-provided keys
-  keep working). Injectable via `createStrut({ secretStore })`.
+  keep working). Injectable via `createStrut({ secretStore })`. `setMany`,
+  several secrets in one write, is optional: a store without it works.
 
 - **Scope is deployment-global**, NOT per-user — matching the `STRUT_API_KEY`
   single-trust-domain model. (Per-user secrets would need an identity model strut
@@ -873,6 +874,14 @@ instead of baked into env at deploy time.
     that rotates refresh tokens (GitLab, Microsoft) invalidates the old
     pair, so two runs spending one would cost the person their connection.
     The turn is per process, which is all strut runs on one data dir.
+  - **One write for the pair.** The value and its refresh are kept with the
+    store's `setMany`, at a renewal and when the token is first pushed. Some
+    refresh tokens work once, so a crash that kept the new value beside the
+    old refresh would cost the person their connection. A failed write
+    leaves the old pair in the file and fails that read; the running server
+    keeps the new pair, and its next write saves it. A crash after the
+    provider answers and before the write still loses the connection, and a
+    host's store without `setMany` takes two writes, the value first.
   - **Refused** (`400`): the store deletes the secret and logs the
     provider's error code, never a token. The reader finds it missing and
     says to connect again.
@@ -1332,6 +1341,7 @@ in `cleared`):
 | Ledger and earnings | `payments/ledger.db`: `pay`, `pay_restores`, `adjustments`, `payees`, and their part of `pay_daily` | `LedgerStore.forgetWorkers`: the one delete the books take — the `*_kept` triggers stand down inside its transaction and are put back before it commits |
 | App state keyed by them | `apps/<app>/.state/<sha256(actor)>.json`, every app | removed |
 | The app monitor's call log | in memory, per app per viewer | `AppMonitor.forgetViewers` |
+| The usage lines (src/usage.ts) | never written: a call with the test's token or by a test person is counted as load and marked nobody's use, and a run says `via.test` (or, launched by such a call for the app, `app.use: false`) | nothing to clear |
 | Daily visitor counts | in memory, `writes` / `launches` per actor | `VisitorBudget.forget` |
 | People | `people.db`: `seen`, `people` (names), `accounts` and their `places` | `People.forget` |
 | A package's own data | its SQLite, its files | the package's `provides.cleanup` step, called with `{ people }`; a package that names none is listed in `kept` |

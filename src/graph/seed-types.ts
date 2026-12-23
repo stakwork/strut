@@ -9,7 +9,8 @@
  * strut once shared with jarvis keep their ids and keys; they declare
  * exactly the attributes strut writes and reads (`claims.ts`'s field lists, `concept-seed.ts`), and `Person`, whom
  * the projector links to the runs they launch, and `Plan` / `PlanStep`, a
- * job's plan and its items (plans/plan-nodes.md). Beside them, dictation's
+ * job's plan and its items (plans/plan-nodes.md), and `Usage`, a line per
+ * app or workflow per day (src/usage.ts). Beside them, dictation's
  * vocabulary (`VOCABULARY_TYPES`: `Lingo`, `Mishearing`), strut's own names.
  * And the types where different writers meet, so every graph defines them
  * once: `Content` with its kinds of media, `Account` and `Topic`. A type for one
@@ -41,6 +42,8 @@ export const PERSON_TYPE = "Person";
  *  items. Written by the projector from the file's items block (plans.ts). */
 export const PLAN_TYPE = "Plan";
 export const PLAN_STEP_TYPE = "PlanStep";
+/** One app's or workflow's use on one UTC day (src/usage.ts). */
+export const USAGE_TYPE = "Usage";
 /** External reference material (videos, articles, posts, pages, text, images). */
 export const CONTENT_TYPE = "Content";
 export const VIDEO_TYPE = "Video";
@@ -65,7 +68,7 @@ export const seedType = (
   title_key: string,
   description_key: string,
   attributes: Record<string, AttrType>,
-  rules: Pick<NodeSchema, "parent" | "role" | "identifiers" | "type_description"> = {},
+  rules: Pick<NodeSchema, "parent" | "role" | "identifiers" | "type_description" | "untyped_search" | "erase_on_delete"> & { embed?: boolean } = {},
 ): NodeSchema => ({
   type,
   parent: "Thing",
@@ -81,7 +84,7 @@ export const seedType = (
   ...rules,
 });
 
-/** Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep. */
+/** Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep, Usage. */
 export const SEED_TYPES: readonly NodeSchema[] = [
   seedType(CLAIM_TYPE, "claim-id", ["name", "claim_text", "speaker_name"], "name", "claim_text", {
     id: "string",
@@ -190,6 +193,51 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     summary: "?string",
     state: "string",
     position: "?int",
+  }),
+  // One app's, or one workflow's, use on one UTC day, `ABOUT` it, written
+  // again as the day grows (src/usage.ts). A workflow's has no page's counts.
+  // The names are their own (`people_count`, not `people`): a Ladybug file
+  // holds one column type per name, and an app may declare the plain ones.
+  // Read off its subject, never found by an untyped search, nor among a node's
+  // neighbors unless asked for by type; erased at 90 days. No role: it is
+  // strut's own record, so home sync does not take it for a person's memory.
+  // Nothing an app earned: any member may read a line.
+  seedType(USAGE_TYPE, "usage-usage_key-usage_day", ["name"], "name", "name", {
+    /** The subject as hex, so two never share a key. */
+    usage_key: "string",
+    /** The UTC day, `YYYY-MM-DD`. */
+    usage_day: "string",
+    /** `<app or workflow> <day>`. */
+    name: "string",
+    /** `app:<name>` or `workflow:<name>`, as the ledger names a workflow. */
+    usage_subject: "string",
+    /** An app's: its pages' calls. A workflow's: its runs. */
+    call_count: "?int",
+    failed_count: "?int",
+    /** Minutes with at least one call. */
+    minutes_used: "?int",
+    /** Members who opened it or did something in it. A visitor is counted, never named. */
+    people_count: "?int",
+    /** Times its page was served, to members and to visitors: loads, not people. */
+    open_count: "?int",
+    visitor_open_count: "?int",
+    /** Different visits that launched a run. */
+    visit_count: "?int",
+    /** Crashes its page reported, members' and visitors'. */
+    crash_count: "?int",
+    visitor_crash_count: "?int",
+    /** Its runs that ended that day, and what their models cost; then both
+     *  by who launched them, JSON: `{"app":2,"person":3,"public":9}` (and
+     *  `peer`, `schedule`, `other`), the ones at zero left out. */
+    run_count: "?int",
+    cost_usd: "?float",
+    runs_by_json: "?string",
+    cost_by_json: "?string",
+  }, {
+    embed: false,
+    untyped_search: false,
+    erase_on_delete: true,
+    type_description: "How much one app or one workflow was used on one UTC day: calls, people, opens, runs by who launched them, cost",
   }),
   // Content and its kinds of media (parents before children): external
   // reference material, keyed by ref_id. A type for one platform (a YouTube
@@ -361,6 +409,7 @@ export const SEED_DOMAINS: Readonly<Record<string, string>> = {
   [PERSON_TYPE]: "Entity",
   [PLAN_TYPE]: "General",
   [PLAN_STEP_TYPE]: "General",
+  [USAGE_TYPE]: "General",
   [CONTENT_TYPE]: "Content",
   [VIDEO_TYPE]: "Content",
   [ARTICLE_TYPE]: "Content",
@@ -432,6 +481,10 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "HAS_STEP", source: PLAN_TYPE, target: PLAN_STEP_TYPE },
   { edge: "AFTER", source: PLAN_STEP_TYPE, target: PLAN_STEP_TYPE },
   { edge: "IN_JOB", source: PLAN_STEP_TYPE, target: "StrutJob" },
+  // A day's use, of an app or a workflow (src/usage.ts). Never whose: a
+  // member may not see who uses an app, and a raw query reads every edge.
+  { edge: "ABOUT", source: USAGE_TYPE, target: "StrutApp" },
+  { edge: "ABOUT", source: USAGE_TYPE, target: "StrutWorkflow" },
   // Content attribution, account ownership, and topic links (inherited by all Content and Account subtypes).
   { edge: "AUTHORED_BY", source: CONTENT_TYPE, target: ACCOUNT_TYPE },
   { edge: "HAS_ACCOUNT", source: PERSON_TYPE, target: ACCOUNT_TYPE },

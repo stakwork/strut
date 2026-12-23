@@ -285,6 +285,7 @@ describe("strut/knowledge: the ontology and a node's links", () => {
     // Dictation mishearings appear under Mishearings / Mishearing of while other system types stay filtered out.
     assert.equal(isSystemType("Lingo"), false);
     assert.equal(isSystemType("Mishearing"), true);
+    assert.equal(isSystemType("Usage"), true, "how much each app is used (src/usage.ts)");
     const lingoGroups = groupLinks([
       n("m1", "Mishearing", "MISHEARING_OF", "reverse"),
       n("m2", "Mishearing", "MISHEARING_OF", "reverse"),
