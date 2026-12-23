@@ -128,6 +128,7 @@ export const caseSchema = z.object({
   params: z.record(z.string(), z.any()).optional().describe("Optional overrides for the workflow's `params` knobs (narrower grants only)."),
   cut: z.string().refine((s) => !Number.isNaN(Date.parse(s)), "an ISO time").optional().describe("A past job's case: when that job was asked (ISO). Its runs see the jobs, Recent Work and repositories as they were then."),
   pages: z.array(z.string().min(1)).optional().describe("The pages the case read: a past job's, those that job read, and every case adds those its runs read. A test of a page change runs it only when it read a changed page; a case that has never run, written by hand, always runs."),
+  read: z.array(z.string().min(1)).optional().describe("With a `cut`: the pages that job's own turn was handed or opened, never one it wrote. Its runs read them as they are now, and a run that could not read one is not started."),
 });
 export type Case = z.infer<typeof caseSchema>;
 

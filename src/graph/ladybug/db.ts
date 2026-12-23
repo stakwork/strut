@@ -22,7 +22,7 @@
  * `ALTER TABLE ADD IF NOT EXISTS`, so a new attribute in the seed lands on
  * the next open), the two indexes, the append-only `MIGRATIONS` and the
  * one-time ones (`renameCoreColumns`, `addSchemaRuleColumns`,
- * `moveToNamespaces`, `writeEdgeRows`), then the
+ * `moveToNamespaces`, `addDeletedSpan`, `writeEdgeRows`), then the
  * ontology seed (`registry.ts`), add-only, once per version of the seed
  * (its `Migration` stamp).
  *
@@ -313,6 +313,18 @@ async function moveToNamespaces(read: Query, write: Query): Promise<void> {
     throw err;
   }
   await write("MERGE (m:Migration {migration_id: $id}) ON CREATE SET m.executed_at = $now", { id: NAMESPACES_MIGRATION, now: Date.now() });
+}
+
+/** When an edge that is back was gone (`deleted_from`, `deleted_until`), on
+ *  every rel table an older build made: a new table has them from the DDL,
+ *  the Node table's come from it like any generic column. Looked for at every
+ *  open, with no stamp: an older strut opens this file as it is, after a
+ *  rollback, and an edge type made there has a table without them. */
+async function addDeletedSpan(read: Query, write: Query): Promise<void> {
+  for (const e of (await readCatalog(read)).edges) {
+    const has = new Set((await read(`CALL table_info('${e}') RETURN name`)).map((r) => String(r["name"])));
+    for (const k of ["deleted_from", "deleted_until"]) if (!has.has(k)) await write(`ALTER TABLE ${q(e)} ADD IF NOT EXISTS ${q(k)} INT64`);
+  }
 }
 
 /** The temporal edges' search rows (plans/graph-edge-search.md), once per
@@ -732,6 +744,7 @@ async function openFresh(path: string, opts: OpenOptions): Promise<LadybugHandle
     await renameCoreColumns(read, write);
     await addSchemaRuleColumns(read, write);
     await moveToNamespaces(read, write);
+    await addDeletedSpan(read, write);
     await writeEdgeRows(read, write);
     await searchTextOneLine(read, write);
     const have = new Set((await read(`CALL SHOW_INDEXES() RETURN index_name`)).map((r) => String(r["index_name"]))); // `_PK` rows included; harmless

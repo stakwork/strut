@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { withoutSealed } from "./ledger.js";
+import { runsAsOf, type TrialCaller } from "./runs.js";
 import { coerceJsonArg, foldAccessedNodes, withAccessedNodes, withUsage, type AccessedNode, type ModelUsage, type AnyStepDef, type Flow, type McpServer, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepRegistry } from "./core.js";
 import { buildRunView, type RunViewOptions } from "./run-view.js";
 import { claimsBlockOf, flowFromYaml, provenance, publishedBy, workflowDisabled, type PublishedBy, type PublishOptions, type WorkflowMetadata, type WorkspaceStore } from "./workspace.js";
@@ -641,9 +642,11 @@ export interface AuthoringCapability {
      *  step sends. */
     opts?: { parentRunId?: string; actor?: string; principal?: string; job?: string; budgetJob?: string; mcp?: McpServer[]; branch?: string; caller?: RunCaller },
   ): Promise<RunResult | { error: string }>;
-  listRuns(name: string, limit?: number): Promise<unknown>;
-  getRun(name: string, runId: string, opts?: RunViewOptions): Promise<unknown>;
-  searchRuns(name: string, pattern: string, opts?: RunSearchOptions): Promise<unknown>;
+  /** `by` (here and on the two below): the trial that asks, set by the runner
+   *  (`bindTrial`). With a `cut`, the runs of then and its own (`runsAsOf`). */
+  listRuns(name: string, limit?: number, by?: TrialCaller): Promise<unknown>;
+  getRun(name: string, runId: string, opts?: RunViewOptions, by?: TrialCaller): Promise<unknown>;
+  searchRuns(name: string, pattern: string, opts?: RunSearchOptions, by?: TrialCaller): Promise<unknown>;
   /** Resume a run (RUN_CONTROL_SPEC §5): unpause a live one, or heal a dead
    *  one — failed, cancelled, cut off — under its own id, replaying what
    *  succeeded, on `version` ("active", "vN"; omitted = the version it
@@ -1150,22 +1153,22 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       }
     },
 
-    async listRuns(name, limit = 20) {
+    async listRuns(name, limit = 20, by) {
       const gate = await sealedGate(name, "read its runs");
       if (gate) return { error: gate };
-      return { workflow: name, runs: await listRunSummaries(store, name, limit) };
+      return { workflow: name, runs: await listRunSummaries(runsAsOf(store, by), name, limit) };
     },
 
-    async getRun(name, runId, opts = {}) {
+    async getRun(name, runId, opts = {}, by) {
       const gate = await sealedGate(name, "read its runs");
       if (gate) return { error: gate };
-      return readRun(store, name, runId, opts);
+      return readRun(runsAsOf(store, by), name, runId, opts);
     },
 
-    async searchRuns(name, pattern, opts) {
+    async searchRuns(name, pattern, opts, by) {
       const gate = await sealedGate(name, "read its runs");
       if (gate) return { error: gate };
-      return searchRunEvents(store, name, pattern, opts);
+      return searchRunEvents(runsAsOf(store, by), name, pattern, opts);
     },
 
     async resumeRun(name, runId, body, caller = {}) {

@@ -27,6 +27,7 @@
 import type { GraphBackend } from "./backend.js";
 import { DEFAULT_NAMESPACE } from "./bolt.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
+import { NO_CUT } from "./cut.js";
 import { namespaceName } from "./ladybug/namespaces.js";
 import { HIDDEN_TYPES } from "./ladybug/registry.js";
 import { boundsOf, branchedNamespaceOf, hidesType, onBranchSide, readsNamespace } from "./scope.js";
@@ -102,7 +103,8 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
   const type = await b.schemas.resolveType(raw);
   const schema = type ? await b.schemas.schema(type) : null;
   // A reader's list (scope.ts) applies here, on the one type and namespace
-  // read: a hidden type is unknown, a hidden namespace holds nothing.
+  // read: a hidden type is unknown, a hidden namespace holds nothing. So
+  // does a run's cut: a node made after it is not there.
   const bounds = boundsOf(b);
   // A fact's search row (EdgeText) is read as its fact, through search, a
   // merge record (Merge) through the node it points to, and a mishearing
@@ -110,6 +112,7 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
   const hiddenRow = !!type && HIDDEN_TYPES.includes(type);
   if (!type || !schema || hiddenRow || (bounds && hidesType(bounds.list, schema.domainLabels))) throw new FindError(`unknown node type "${raw}" — graph/get-ontology lists the types`);
   const query = bounds?.query ?? b.query.bind(b);
+  const cut = bounds?.cut ?? NO_CUT;
 
   // Fields every node has besides its type's attributes: `ref_id` and the
   // core stamp, under the name the writer gives it on this type.
@@ -134,7 +137,7 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
   // A run on a Concept branch reads the branch's Concepts, and nothing else there.
   const at = branchedNamespaceOf(b, type, ns);
   if ((bounds && !readsNamespace(bounds.list, ns, b.namespace)) || !onBranchSide(b, type, at)) return { node_type: type, nodes: [], returned: 0, ...(input.count ? { total: 0 } : {}) };
-  const params: Record<string, unknown> = { ns: at, default_ns: DEFAULT_NAMESPACE };
+  const params: Record<string, unknown> = { ns: at, default_ns: DEFAULT_NAMESPACE, ...cut.params };
   let p = 0;
   const param = (name: string, value: unknown): string => {
     const base = baseOf(fields[name]!);
@@ -152,7 +155,7 @@ export async function findNodes(b: GraphBackend, input: FindInput): Promise<Find
     return `$${key}`;
   };
 
-  const clauses = [d.live("n"), `coalesce(n.namespace, $default_ns) = $ns`];
+  const clauses = [d.live("n"), `coalesce(n.namespace, $default_ns) = $ns${cut.node("n")}`];
   // jarvis's hide flag, which every Neo4j read honors (the file keeps none).
   // Not its blocked statuses: a `status: failed` is an app's data here.
   if (b.kind === "neo4j") clauses.push(`(n.is_muted IS NULL OR n.is_muted <> true)`);

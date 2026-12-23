@@ -70,8 +70,9 @@ plain peer key decides no proposal and sees none. A host maps its
 own credential to `peer:person` through `resolveScope` (mcp: a `lab:peer`
 JWT with a `sub`). The token Peel holds for a box (§13.6) is a person
 token that also names a linked account: it holds only while that account
-is still linked to its actor, checked on every request. It also links and
-removes that person's places (§13.6, "Places").
+is still linked to its actor, checked on every request, and it reads a
+list of routes and its person's own runs and jobs alone (§13.6, "What it
+reads"). It also links and removes that person's places (§13.6, "Places").
 
 **A person token for the apps alone.** `POST /peers/tokens { actor, apps:
 true }` mints a person token that opens what a member's session opens and
@@ -816,6 +817,13 @@ Two doors write and verify a node's claims:
   verifying run. Both `node/add-claim` and `node/verify` are fenced per package
   (`src/packages/fence.ts`, `upstream.graphTypes`) to graph types declared in
   the calling package's `graph/*.yaml`.
+- **A package keeping its nodes' claims** (the same fence; steps only, a
+  person has the `/claims` routes): `node/claims { node }` → `{ node, claims:
+  ClaimListing[] }`; `node/attach-claim { node, claim }` → `{ ok, id,
+  attached }` shares an existing claim with the node too; `node/remove-claim
+  { node, claim }` → `{ ok, id, retired }` takes one off the node, detaching
+  a claim that is about another subject too and retiring one that is about
+  nothing else. Each changes only which claims are about the node it names.
 
 `GET /claims?kind=node&name=<Type>/<name>` reads them (`ClaimListing`; sealed
 claims require admin auth + `?includeSealed=true`, same on `GET /claims`,
@@ -1879,12 +1887,13 @@ its actor's, whose `by.conversation` (else `by.session`) is `<actor>` or
 `<actor>/…` — the conversations a person's own strut opens here. A
 proposal shows where it was made: one from the same person's chat on the
 host's key (a Hive conversation, its session the conversation id) is
-answered there and never listed to the person's device. `GET /proposals/:id` answers it for ANY proposal on this strut —
-it already reads every run's log here (a gated call's `step.start` carries
-its input, its `step.end` the proposal's id) and every job's files by id, so
-one rule holds for files, jobs and proposals (plans/proposal-links.md). The
-plain `peer` scope decides none (`403`) and sees none, by id (`404`) or in a
-list. A repeat decide is still `409` with the record.
+answered there and never listed to the person's device. `GET /proposals/:id`
+answers it for ANY proposal on this strut: its id is random and comes in a
+link, as a file's path does (plans/proposal-links.md), and any person token
+but a Peel link's (§13.6, "What it reads") already reads every run's log
+here (a gated call's `step.start` carries its input, its `step.end` the
+proposal's id). The plain `peer` scope decides none (`403`) and sees none,
+by id (`404`) or in a list. A repeat decide is still `409` with the record.
 
 A **host key** (`host`, §13.4) sees the proposals made in its OWN
 conversations: those whose `by.conversation` (else `by.session`) is under
@@ -2513,6 +2522,22 @@ the lasting credential: no device flow, no device record.
    It holds until the link is made again, by a challenge naming the role
    anew (none: a member's), or removed: a host whose person's role changes
    removes their links, and they link Peel again.
+5. **What it reads.** The same on a member's link and an admin's: a member's
+   routes (§13.1, "Admins and members"); `GET` `/people/places`,
+   `/proposals`, `/proposals/:id`, `/proposals/changes`, `/conversations`,
+   `/conversations/item`, `/inbox`, `/inbox/changes`, `/rooms`, `/channels`,
+   `/voice/calls`, `/tests` (an admin's link), `/workflows`,
+   `/workflows/:name`, `/workflows/:name/flow`, `/workflows/:name/:version`,
+   `/steps`, `/steps/:type/schema`, `/steps/:type/source`, `/graph/get`,
+   `/apps/:name/usage` (no warning's `example`), `/publisher`,
+   `/packages/catalog`, `/packages/:publisher/:name/archive` and
+   `/peers/:id/…` (the read-through); and what is the person's own:
+   `/jobs?mine=1`, `/jobs/:id` and its `/updates` for a job they launched a
+   run in, `/workflows/:name/runs` (their own, of the newest 500), and
+   `/workflows/:name/runs/:runId[/…]` for a run that is theirs, a turn of a
+   conversation they may read, or a run of a job they are in. Another
+   person's run or job is a `404`; any other `GET` is a `403`. `GET
+   /auth/session` answers `{ actor, role: "member", exp }`, the token's.
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
@@ -3329,7 +3354,8 @@ request's actor (Hive: the member, with the swarm key; Peel: the person
 token's own). A ticket lives a
 minute (`CHANNEL_TICKET_MS`) and opens only `GET /channels`; the socket
 outlives it. 400 without `version`, 404 for a version this strut does not
-hold, 403 for a plain peer key. With no secret to sign under (dev mode,
+hold, 403 for a plain peer key, and for an `admin: true`
+app short of full scope. With no secret to sign under (dev mode,
 the gate open) the ticket is unsigned and taken at its word.
 
 **A peer's app** (`?app=@<peer>/<name>` in strut's UI): the ticket names
@@ -3557,7 +3583,8 @@ grants: `knowledge/claims`, `knowledge/checks`, `knowledge/add-check`,
 `proposal/decide`. A Concept's panel lists its CHECKS (`knowledge/checks {
 concept }`, shown only when the page it answers is that node;
 plans/claim-trials.md): each claim, the cases that test it (`{ id,
-workflow, input }`, `id` the TestCase node several claims may share) and a
+workflow, input, params?, cut?, pages?, read? }`, `id` the TestCase node several claims may share; a past job's
+case has `cut`, when it was asked, and `read`, the pages its own turn read) and a
 dot per verdict on the page's wording now (`byTree`: the page has pages
 under it, so the verdicts and each claim's `status` are on the whole tree
 as it is now, by `treeVersion`, and an edit to any page under it starts a
@@ -3578,8 +3605,9 @@ calls `knowledge/trial { claim, n }` (each case `n` times, as trials, each
 judged by every claim its case tests: the jobs, proposals and runs on
 other servers a trial would start are held, and a case whose workflow is
 a job's runs as a job of its own, closed once judged; a trial's
-`run.start` and summary carry `trial: { case, claims, cut? }`, and no launch
-body takes the field),
+`run.start` and summary carry `trial: { case, claims, root?, cut?, pages? }`, and no launch
+body takes the field; one with a `cut`, a past job's, also writes nothing to
+the graph and publishes nothing: each is refused, saying so),
 `knowledge/cases { claim, cases?, fromJobs? }`, `knowledge/add-check { concept, text }`,
 `knowledge/test-result { concept, test }` (per check, how often it held before and after the change, and `settled`),
 `knowledge/test { concept, docs, n }` or `{ test, n }` (the page against a
@@ -3930,7 +3958,11 @@ GET /apps/look/stream?app=<name>[&version=vN][&input=<deep link>]     (a WebSock
 
 - **As the person.** The upgrade passes the one gate, as any route does: a
   person token (its own actor), the deployment key with `x-strut-actor`
-  (the voice service), or an admin's signed-in session. The plain peer key
+  (the voice service), or an admin's signed-in session. The page has that
+  person's role: an admin's for an admin's session or a token on an admin's
+  Peel link (§13.6), a member's otherwise, and then an `admin: true` app is
+  a `403`. Whoever it is for, the page only reads as an admin and takes no
+  act a person must click. The plain peer key
   is a `403`, and so are a host key and a member's or a visitor's
   session. The page is strut's UI from `https://strut.invalid`, every
   request it makes answered by strut in this process as that person

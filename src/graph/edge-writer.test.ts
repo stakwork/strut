@@ -208,7 +208,7 @@ for (const tb of testBackends()) {
       await rawWrite(backend, `MATCH ()-[r {ref_id: $r}]->() SET r.is_muted = true, r.is_deleted = true, r.muted_by_delete_of = "n1"`, { r: a.ref_id });
       const b = await edges.write({ edge: "IN_JOB", source_ref_id: run, target_ref_id: job });
       assert.deepEqual([b.created, b.ref_id], [false, a.ref_id]);
-      assert.deepEqual(Object.keys((await rel(a.ref_id)).props).sort(), ["created_at", "edge_key", "note", "ref_id", "weight"], "flags cleared, nothing else touched");
+      assert.deepEqual(Object.keys((await rel(a.ref_id)).props).sort(), ["created_at", "deleted_until", "edge_key", "note", "ref_id", "weight"], "flags cleared, when it came back noted, nothing else touched");
     });
 
     it("ACCESSED may point at any node, including one of no Strut type; source must still be a Strut node", neoOnly("tool calls and ACCESSED are not in the file"), async () => {

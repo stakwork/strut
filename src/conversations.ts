@@ -54,6 +54,7 @@ import { aboutNodes, changeLinks, liveLinks, type AboutBy, type AboutChange, typ
 import { promptCachePolicy, splitCanonicalModel } from "./aieo/cache.js";
 import { artifactKind, type ArtifactRef } from "./artifact-refs.js";
 import type { Flow, PreparedJob, RunAttachment, RunEvent, RunSummary, WakeMark } from "./core.js";
+import { pastCut } from "./job-case.js";
 import { jobRoot, readJobRecord, withLock, type JobRun } from "./jobs.js";
 import { briefOf, listProposals, proposalsRoot, type Proposal, type ProposalBrief } from "./proposals.js";
 import { APP_NAMESPACE, PEER_NAMESPACE, PUBLIC_NAMESPACE, encodeId, hostOfSession, idProblem, type SessionStore, type SessionTurn } from "./session-store.js";
@@ -634,6 +635,9 @@ export interface ConversationListQuery {
   /** Only the ones about this graph node (`ConversationRecord.about`),
    *  archived or not: a lookup of "the chat about this", not the inbox. */
   about?: string;
+  /** Each as it was at this time (ISO), those begun then or later left out:
+   *  a run that replays a past job (`conversationsAsOf`, src/job-case.ts). */
+  asOf?: string;
 }
 
 export interface ConversationGetQuery {
@@ -645,6 +649,8 @@ export interface ConversationGetQuery {
   wait?: number;
   /** The `rev` the caller has; default the one it has now. */
   since?: number;
+  /** As it was at this time, as a list's `asOf`. Nothing to wait for then. */
+  asOf?: string;
 }
 
 export interface ConversationUpdate {
@@ -702,8 +708,8 @@ export interface ConversationsCapability {
    *  them (the dream, `dream/turns`), never a person's list. Read off the
    *  day logs from `since`'s day on, so only what changed is opened.
    *  Without `since`, every conversation on file (a dream from before its
-   *  mark kept one, once). */
-  changed(since?: string): Promise<ConversationEntry[]>;
+   *  mark kept one, once). `asOf`: each as it was then, as a list's. */
+  changed(since?: string, asOf?: string): Promise<ConversationEntry[]>;
 }
 
 export interface Conversations extends ConversationsCapability {
@@ -1046,9 +1052,9 @@ export function createConversations(deps: ConversationsDeps): Conversations {
   /** A row as an admin's Everyone shows it: the record's facts, who
    *  started it (a row from before that was kept: whose id it is under),
    *  never unread — nobody's seen is theirs to read. */
-  const everyoneItem = (e: Facts): ConversationListItem => {
+  const everyoneItem = (e: Facts, asOf?: string): ConversationListItem => {
     const owner = e.startedBy ?? ownerOf(e.id);
-    return { ...itemOf({ ...e, ...(owner ? { startedBy: owner } : {}) }), unread: false };
+    return { ...itemOf({ ...e, ...(owner ? { startedBy: owner } : {}) }, asOf), unread: false };
   };
 
   /** Every conversation on file, once, for an admin's Everyone: the rows of
@@ -1082,9 +1088,47 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     return itemOf(idx?.conversations[rec.id] ?? factsOf(rec));
   };
 
-  const itemOf = ({ jobs: _jobs, about, lastUserAt: _lastUserAt, asking, ...e }: ConversationEntry): ConversationListItem => {
+  /** The jobs of `ids` made before `cut`. */
+  const jobsBefore = async (ids: readonly string[], cut: string): Promise<string[]> => {
+    const made = await Promise.all(ids.map((id) => readJobRecord(jobRoot(deps.dataDir, id)).catch(() => null)));
+    return ids.filter((_, i) => !pastCut(cut, made[i]?.createdAt));
+  };
+
+  /** A record as it was at `cut`: the turns begun before it, and nothing a
+   *  later one left. Null when it began then or later. A turn begun before
+   *  it is whole, its reply too. */
+  const recordAsOf = async (rec: ConversationRecord, cut: string): Promise<ConversationRecord | null> => {
+    const turns = rec.turns.filter((t) => !pastCut(cut, t.at));
+    if (pastCut(cut, rec.createdAt) || (rec.turns.length && !turns.length)) return null;
+    const { asking, deliverable, lastUserAt: _last, cacheModel: _model, cacheAt: _at, cacheTtlMs: _ttl, ...then } = rec;
+    const lastUserAt = turns.filter((t) => !t.wake).at(-1)?.at;
+    return {
+      ...then,
+      turns,
+      updatedAt: pastCut(cut, rec.updatedAt) ? (turns.at(-1)?.at ?? rec.createdAt) : rec.updatedAt,
+      ...(rec.jobs ? { jobs: await jobsBefore(rec.jobs, cut) } : {}),
+      ...(asking && !pastCut(cut, asking.at) ? { asking } : {}),
+      ...(deliverable && !pastCut(cut, deliverable.at) ? { deliverable } : {}),
+      ...(lastUserAt ? { lastUserAt } : {}),
+    };
+  };
+
+  /** Rows as they were at `cut`, those of later conversations left out. */
+  const rowsAsOf = async (rows: ConversationEntry[], cut: string): Promise<ConversationEntry[]> => {
+    const then = await Promise.all(
+      rows.map(async (e) => {
+        const rec = pastCut(cut, e.createdAt) ? null : await readRecord(e.id);
+        const was = rec && (await recordAsOf(rec, cut));
+        return was ? { ...factsOf(was), ...(e.archived ? { archived: true as const } : {}), ...(e.seenAt && !pastCut(cut, e.seenAt) ? { seenAt: e.seenAt } : {}) } : null;
+      }),
+    );
+    return then.filter((e) => e !== null);
+  };
+
+  /** `asOf`: a row of `rowsAsOf`, whose running turn is not of that time. */
+  const itemOf = ({ jobs: _jobs, about, lastUserAt: _lastUserAt, asking, ...e }: ConversationEntry, asOf?: string): ConversationListItem => {
     const host = hostOfSession(e.id);
-    const isRunning = deps.running(e.id);
+    const isRunning = !asOf && deps.running(e.id);
     return {
       ...e,
       ...(nodesOf(about).length ? { about: nodesOf(about) } : {}),
@@ -1439,7 +1483,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
 
     delivered: deliveredBy,
 
-    async changed(since) {
+    async changed(since, asOf) {
       const from = since === undefined ? undefined : new Date(since).toISOString();
       await ensureBuilt();
       await ensureLogged();
@@ -1449,7 +1493,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
         // The last piece is an append still being written, or nothing.
         for (const line of (await readFile(join(changesDir, n), "utf-8").catch(() => "")).split("\n").slice(0, -1)) if (line) ids.add(decodeURIComponent(line));
       }
-      const records = await Promise.all([...ids].map(readRecord));
+      const now = await Promise.all([...ids].map(readRecord));
+      const records = asOf ? await Promise.all(now.map((r) => r && recordAsOf(r, asOf))) : now;
       return records
         .filter((r): r is ConversationRecord => !!r && (!from || r.updatedAt >= from))
         .map(factsOf)
@@ -1480,6 +1525,8 @@ export function createConversations(deps: ConversationsDeps): Conversations {
           .filter((e) => (q.about ? nodesOf(e.about).includes(q.about) : q.archived ? e.archived : !e.archived))
           .filter((e) => words.every((w) => e.title.toLowerCase().includes(w)));
       }
+      // Before the page is cut: a page of the newest would be later ones.
+      if (q.asOf) found = await rowsAsOf(found, q.asOf);
       const rows = found.sort((a, b) => cursor(b).localeCompare(cursor(a))).filter((e) => !q.before || cursor(e) < q.before);
       const limit = Math.min(CONVERSATION_LIST_MAX, Math.max(1, q.limit ?? CONVERSATION_LIST_DEFAULT));
       const page = rows.slice(0, limit);
@@ -1487,7 +1534,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       const conversations = await Promise.all(
         page.map(async (e) =>
           withJobBriefs(
-            by.everyone ? everyoneItem(e) : isTeam.has(e.id) ? { ...itemOf(e), unread: false, team: true as const } : itemOf(e),
+            by.everyone ? everyoneItem(e, q.asOf) : isTeam.has(e.id) ? { ...itemOf(e, q.asOf), unread: false, team: true as const } : itemOf(e, q.asOf),
             e.jobs,
             e.lastUserAt,
           ),
@@ -1499,19 +1546,27 @@ export function createConversations(deps: ConversationsDeps): Conversations {
     async get(q, by) {
       let rec = await recordOf(q.session);
       if (!rec || !canRead(rec, by)) return null;
-      if (q.wait && q.wait > 0) {
+      const asOf = q.asOf;
+      if (asOf) rec = await recordAsOf(rec, asOf);
+      if (!rec) return null;
+      if (q.wait && q.wait > 0 && !asOf) {
         const since = q.since ?? rec.rev;
         const deadline = Date.now() + Math.min(CONVERSATION_WAIT_MAX_MS, q.wait);
         while ((revs.get(q.session) ?? rec.rev) === since && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
         rec = (await readRecord(q.session)) ?? rec;
       }
-      const conversation = await entryOf(rec, by);
+      // As of a time it is only read: its reader is not made a viewer.
+      const conversation = asOf ? itemOf(factsOf(rec), asOf) : await entryOf(rec, by);
       const limit = Math.min(CONVERSATION_TURNS_MAX, Math.max(1, q.limit ?? CONVERSATION_TURNS_DEFAULT));
       const end = Math.max(0, Math.min(rec.turns.length, q.before ?? rec.turns.length));
       const start = Math.max(0, end - limit);
       const page = rec.turns.slice(start, end);
       const reads: Array<Omit<ConversationTurn, "turn" | "proposals">> = [];
       for (let i = page.length - 1; i >= 0; i--) reads.unshift(await readTurn(page[i]!));
+      if (asOf) {
+        const then = new Set(await jobsBefore([...new Set(reads.flatMap((r) => r.jobs.map((j) => j.job)))], asOf));
+        reads.forEach((r, i) => (reads[i] = { ...r, jobs: r.jobs.filter((j) => then.has(j.job)) }));
+      }
       const runIds = new Set(page.map((t) => t.runId));
       const jobs = [...new Set(reads.flatMap((r) => r.jobs.map((j) => j.job)))];
       // This page's runs' proposals, and those of the jobs its turns started
@@ -1544,7 +1599,7 @@ export function createConversations(deps: ConversationsDeps): Conversations {
       const byTurn = new Map<number, Proposal[]>();
       const seen = new Set<string>();
       for (const p of [...own, ...ofJobs].sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0))) {
-        if (seen.has(p.id)) continue;
+        if (seen.has(p.id) || pastCut(asOf, p.createdAt)) continue;
         seen.add(p.id);
         const i = turnOf(p);
         if (i !== undefined) byTurn.set(i, [...(byTurn.get(i) ?? []), p]);

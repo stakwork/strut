@@ -250,11 +250,19 @@ export interface RunTrial {
    *  (routing miss). */
   root?: string;
   /** A past job's case (`Case.cut`, src/job-case.ts): when that job was
-   *  asked, ISO. The run sees the server as it was then: its job lookups
-   *  (src/runner.ts `bindTrial`), its Recent Work (context/recent) and its
-   *  checkouts (git/checkout). Inherited by every run it starts, as the
-   *  trial is. */
+   *  asked, ISO. The run sees the server as it was then: the graph, its job
+   *  lookups, its run reads and the conversations (src/runner.ts
+   *  `bindTrial`), its Recent Work (context/recent) and its checkouts
+   *  (git/checkout). It writes nothing to the graph and publishes nothing.
+   *  Inherited by every run it starts, as the trial is. */
   cut?: string;
+  /** With a `cut`: the Concepts the run reads as they are NOW, by name,
+   *  whenever they were made: those the test is about (a page written because
+   *  of that job, put to the job again) and those the past job's own turn read
+   *  (`Case.read`), which it is told to follow. Each one's text and the link
+   *  that puts it under its parent, not what was put under it since. A sealed
+   *  claim's page is never named here: the list is in the run's log. */
+  pages?: string[];
 }
 
 /**

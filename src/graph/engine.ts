@@ -229,6 +229,9 @@ export interface EdgeMergeRow {
   ref_id: string;
   weight: number;
   created_at: number;
+  /** `created_at` is the date of the link this one takes the place of
+   *  (`EdgeInput.since`): one brought back is dated by it too. */
+  moved?: true;
   unique_source_id?: string;
   /** The edge's namespace and author: Ladybug stores them, Neo4j (whose
    *  edges carry no namespace, as in jarvis) does not. */
