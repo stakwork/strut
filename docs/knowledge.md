@@ -576,7 +576,9 @@ index. A change in this area updates this file, not AGENTS.md.
   only runs launched before the cut, and its own sample's, told by the
   trial's case and the job (`runSeen` and `runsAsOf`, src/runs.ts:
   `bindTrial` asks both capabilities as the trial), so the job's own run,
-  with its answer, is not there; THE GRAPH shows no
+  with its answer, is not there; one launched before the cut is as it was
+  THEN: what it logged at the cut or later is left out, and one that ended
+  since is still running, with no output and no files; THE GRAPH shows no
   node and no edge made at the cut or later, nor one that was deleted then
   and has been written again since, through every read
   (`withCut`, src/graph/cut.ts, docs/graph.md "A run with a cut"), the
@@ -590,17 +592,23 @@ index. A change in this area updates this file, not AGENTS.md.
   is not there answers as what never was. What cannot be held to the cut is
   refused, saying why: a raw graph/query (and any raw statement of a step
   strut does not ship), graph/changes, history/read, knowledge/claims, any
-  read of another strut (`peer`), and conversation/update and /fork, which
-  would change someone's conversation or copy its later turns.
+  read of another strut (`peer`), conversation/update and /fork, which
+  would change someone's conversation or copy its later turns, and
+  graph/assert (and graph/import-memory): a fact is weighed against those
+  held now, so its answer would tell a later one, and it could end one in
+  the live graph (`CutAssertRefused`, src/graph/scope.ts).
   A REPLAY PUTS TODAY'S PAGES TO A PAST JOB'S SITUATION: the pages its turn
   is told to follow are read as they are NOW, whenever they were made
   (`RunTrial.pages`), and every other page is held to the cut. They are the
   pages the test is ABOUT (`pagesTested`: a test's own page and those it
   changes, and those the open claims judging the sample are on; a page
   written because of a job, tried on that job, is what is being tested) and
-  the pages the job's OWN TURN READ (`Case.read`, `case_read`: given or
-  opened, off that turn's log; not one only searched or listed, nor one the
-  job wrote itself). So a kind's page written again since, or a graph rebuilt
+  the pages the job's OWN TURN READ (`Case.read`, `case_read`): those a step
+  or tool of that turn handed it or opened as a page (context/concept,
+  graph/graph-get and its batch, `PAGE_READS` in src/job-case.ts), never one
+  only searched, walked or listed, one that came with a run it started
+  (meta/run-workflow reports what its child touched), nor one the job wrote,
+  itself or in a run it started. So a kind's page written again since, or a graph rebuilt
   or imported since, does not leave the replay without its rules. Each is the
   page's own text and the link that puts it under its parent; what was put
   UNDER it since is not listed, unless it is another of them. A page MOVED
@@ -611,10 +619,17 @@ index. A change in this area updates this file, not AGENTS.md.
   test's side, its branch) nor as a shipped file, THE SAMPLE IS NOT RUN and
   has no verdict: the page the check is on says which page is gone
   (`ChecksView.problem`); it never runs without its rules unsaid. A case kept
-  before `case_read` goes by `case_pages`; the job kept as a test again fills
-  it in. A SEALED claim's page is never among them, nor its root, since both
-  are in the run's log: a sealed check on a page made since the job, which
-  nothing else names, finds its runs did not open it. A test's branch keeps
+  before `case_read` runs when every page in its `case_pages` was there at
+  the cut; else its sample is not run and the page says to keep the job as a
+  test again, which fills `case_read` in: that list holds what the job wrote
+  too. `read` in a case written by hand is taken at its word and may name any
+  page; only an admin, or a job with a budget, writes one. A SEALED claim's
+  page is never among them, nor its root, since both are in the run's log:
+  the verifier is handed the root instead (`verifyRun(…, { root })`), so a
+  sealed check with a `root` is judged whether or not its runs opened the
+  page, by that pass alone (a later one over the same run reads the log). With
+  no `root`, one on a page made since the job, which nothing else names,
+  finds its runs did not open it. A test's branch keeps
   the dates of the pages and links it copied (`copy`, src/branches.ts), so on
   it too the rest is of then.
   WHAT THE RUN WRITES is live and dated now, as any trial's writes are, so
@@ -635,7 +650,9 @@ index. A change in this area updates this file, not AGENTS.md.
   write one; of a thing deleted and written again more than once, only the
   last time it was gone is known; a page taken out of one place and put in
   another by two separate writes (not a move, a merge or a seed) is in
-  neither, and one moved under a page made since is reached only by its name;
+  neither, nor is one moved onto a parent that already listed it by a link
+  made since (that link stands, with its own date), and one moved under a
+  page made since is reached only by its name;
   a page the job's turn read from a FILE, on a server with no graph then, is
   not in `case_read`; app/list, the workflow reads and the controls of a run
   by its id (meta/resume-run, meta/verify-run), proposals, the ontology and
@@ -643,7 +660,11 @@ index. A change in this area updates this file, not AGENTS.md.
   GitHub and the web, and the files the person sent. A graph rebuilt or
   imported since the job carries the import's dates, so its nodes are not
   there, but for the pages above. A run launched under no job, by a sample
-  that has one, is taken for its own by any sample of the same case.
+  that has one, is taken for its own by any sample of the same case: only a
+  workflow of your own that calls run/launch does that, none strut ships. A
+  refused write is undone when its transaction ends with the refusal: a
+  step of your own that catches it inside its own `tx` and goes on keeps
+  what was written before it; no step strut ships does.
   A CHAT'S PAGE CHANGES are tested together (`test({ conversation })`,
   knowledge/test `conversation`; Jamie's "Test these changes" above a chat's
   reply box, which asks Jamie in the chat, or in the viewer's own copy of
@@ -802,7 +823,7 @@ index. A change in this area updates this file, not AGENTS.md.
   stamps BOTH `version` and `treeVersion` into `SourceContext` (`HAS_SOURCE.context`)
   plus read-only `remoteConcepts` (`"<peer>:<name>" -> "<version>"`) for any peer
   Concept accessed during the work (`graph/graph-get { peer }` propagates `version`
-  from `GET /graph/get`). `RunTrial.root` ensures `verifyWork` always observes the
+  from `GET /graph/get`). `RunTrial.root`, or the `root` a sealed claim's trial hands `verifyRun`, ensures `verifyWork` always observes the
   target Concept root at its active `(version, treeVersion)` even on a routing miss;
   custom Concept readers emitting `withAccessedNodes` are observed identically.
   `ClaimsReader` and `knowledge/compare` support `scope?: "node" | "tree"`

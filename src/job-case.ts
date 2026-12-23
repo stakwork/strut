@@ -56,10 +56,16 @@ export async function caseFromJob(
   // The pages that turn read: a change to another page cannot change it.
   const used = runConcepts(events).filter((c) => !c.peer);
   const pages = [...new Set(used.map((c) => c.name))];
-  // Those it was given or opened, by a name it can be read by: never one the
-  // job wrote before it read it, which was not there when it began.
-  const wrote = writtenFirst(events);
-  const read = [...new Set(used.filter((c) => c.uses.some((u) => u === "opened" || u === "injected") && !wrote.has(c.ref_id) && c.name !== c.ref_id.slice(0, 8)).map((c) => c.name))];
+  // The runs it started, and theirs: what they wrote is the job's work too.
+  const its = new Set([first.runId]);
+  const logs = [events];
+  for (const r of rec.runs ?? []) {
+    if (!r.parentRunId || !its.has(r.parentRunId)) continue;
+    its.add(r.runId);
+    logs.push(await deps.getRunEvents(r.workflow, r.runId).catch(() => [] as RunEvent[]));
+  }
+  // Those it was itself handed or opened, by a name each can be read by.
+  const read = pagesRead(events, pagesWritten(logs));
   return {
     workflow: first.workflow,
     input: Object.fromEntries(Object.entries(launched).filter(([k]) => !NOT_THE_REQUEST.has(k))),
@@ -69,20 +75,35 @@ export async function caseFromJob(
   };
 }
 
-/** The nodes a run's log first shows as something it wrote, by `ref_id`. */
-function writtenFirst(events: readonly RunEvent[]): Set<string> {
-  const seen = new Set<string>();
-  const wrote = new Set<string>();
-  for (const e of events) {
-    if (e.type !== "step.end" || !Array.isArray(e["nodes"])) continue;
-    const write = conceptUse(String(e["stepType"] ?? "")) === "proposed";
-    for (const n of e["nodes"] as Array<{ ref_id?: unknown }>) {
-      if (typeof n?.ref_id !== "string" || seen.has(n.ref_id)) continue;
-      seen.add(n.ref_id);
-      if (write) wrote.add(n.ref_id);
-    }
-  }
-  return wrote;
+/** The steps, and an agent's tools of the same names, that hand a turn a page
+ *  or open one. Any other that reports a page listed it, wrote it, or passes
+ *  on what a run it started touched (`meta/run-workflow`). */
+const PAGE_READS = new Set(["context_concept", "graph_graph_get", "graph_graph_get_batched"]);
+const readsPage = (stepType: string) => PAGE_READS.has(stepType.replace(/^tool:/, "").replace(/[/-]/g, "_"));
+
+/** Each node a log's steps reported, with the step's type. */
+const touched = (events: readonly RunEvent[]) =>
+  events.flatMap((e) =>
+    e.type === "step.end" && Array.isArray(e["nodes"])
+      ? (e["nodes"] as Array<{ ref_id?: unknown; node_type?: unknown; name?: unknown; peer?: unknown }>).map((n) => ({ ...n, by: String(e["stepType"] ?? "") }))
+      : [],
+  );
+
+/** What a turn (the first log) and the runs it started wrote, by `ref_id`.
+ *  Where one of those has no log left to say, all that the turn passed on from them. */
+function pagesWritten(logs: readonly RunEvent[][]): Set<unknown> {
+  const blind = logs.some((l) => !l.length);
+  const wrote = (stepType: string) => {
+    const use = conceptUse(stepType);
+    return use === "proposed" || (blind && use === "opened" && !readsPage(stepType));
+  };
+  return new Set(logs.flatMap(touched).filter((n) => wrote(n.by)).map((n) => n.ref_id));
+}
+
+/** The names of the pages a turn's own steps read, but for those in `wrote`. */
+function pagesRead(events: readonly RunEvent[], wrote: ReadonlySet<unknown>): string[] {
+  const read = touched(events).filter((n) => n.node_type === CONCEPT_TYPE && !n.peer && readsPage(n.by) && !wrote.has(n.ref_id));
+  return [...new Set(read.flatMap((n) => (typeof n.name === "string" && n.name.trim() ? [n.name.trim()] : [])))];
 }
 
 /** Whether something made at `createdAt` is past a run's cut: made then or

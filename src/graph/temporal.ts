@@ -47,7 +47,7 @@ import { writeNamespace } from "./ladybug/namespaces.js";
 import { recordFactEvidence } from "./ladybug/fact-claims.js";
 import { composeFact, createTemporalEdge, factRows, pairEdges, setTemporalEdge, slotEdges, syncEdgeRow, temporalEdgeById, temporalEdgeTypes, titlesOf, writeEdgeRow } from "./ladybug/temporal.js";
 import { asEngine } from "./neo4j-engine.js";
-import { boundsOf } from "./scope.js";
+import { boundsOf, cutOf, CutAssertRefused } from "./scope.js";
 import { GraphValidationError, type Embedder } from "./node-writer.js";
 import type { SchemaResolver } from "./schema-resolver.js";
 import { foldText, worldTime } from "./world-time.js";
@@ -180,6 +180,7 @@ export async function assertEdge(e: EngineLike, resolver: SchemaResolver, input:
   const engine = asEngine(e);
   const edge = String(input.edge ?? "").trim();
   if (engine.kind !== "ladybug") throw new GraphValidationError("WRONG_TYPE", edge || "?", "graph/assert works on a LadybugDB graph only: this graph is Neo4j, whose edges are not temporal");
+  if (cutOf(e)) throw new CutAssertRefused();
   if (!EDGE_TYPE.test(edge)) throw new GraphValidationError("UNKNOWN_TYPE", edge || "?", "edge type must match ^[A-Z][A-Z0-9_]*$");
   if (!input.source_ref_id || !input.target_ref_id) throw new GraphValidationError("MISSING_REQUIRED", edge, "source_ref_id and target_ref_id are required");
   const text = String(input.text ?? "").trim();

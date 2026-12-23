@@ -25,6 +25,7 @@ import { seedStrutDomain } from "./schema-seed.js";
 import { assertEdge } from "./temporal.js";
 import { seedConceptSchema, testBackends } from "./test-util.js";
 import concept from "../steps/lib/context/concept.js";
+import graphAssert from "../steps/lib/graph/assert.js";
 import graphCount from "../steps/lib/graph/count.js";
 import createNode from "../steps/lib/graph/create-node.js";
 import graphFind from "../steps/lib/graph/find.js";
@@ -415,5 +416,32 @@ for (const tb of testBackends()) describe(`a run with a cut reads the graph as i
     assert.equal(await pairs(was.services.graph), 0);
     const facts = async (g: GraphBackend) => (await g.reader.neighbors(bo, { trust: true } as never)).edges.length;
     assert.deepEqual([await facts(was.services.graph), await facts(b)], [1, 2]);
+  });
+
+  it("on a file: no fact is asserted, so none held since is told or ended, and nothing is made", { skip: tb.kind !== "ladybug" && "facts are a LadybugDB graph's" }, async () => {
+    await b.schemas.createEdgeSchema("Person", "RENTS_FROM", "Person", { temporal: true, cardinality: "one" });
+    const [cy, dee, eli] = (await b.nodes.writeMany(["Cy Vane", "Dee Holt", "Eli Marr"].map((name) => ({ type: "Person", data: { name } })))).map((n) => n.ref_id) as [string, string, string];
+    await tick();
+    const mid = new Date().toISOString();
+    await tick();
+    const text = "Cy rents from Dee since the spring.";
+    await assertEdge(b, b.schemas, { edge: "RENTS_FROM", source_ref_id: cy, target_ref_id: dee, text });
+    const was = ctxOf(withCut(b, graphCutOf({ cut: mid })));
+    const held = async () => JSON.stringify(await b.query("MATCH (:Node {ref_id: $id})-[r:RENTS_FROM]->(t) RETURN t.ref_id AS t, r.text AS text, r.expired_at AS ended, r.sources AS sources", { id: cy }));
+    const before = await held();
+    const fact = { source_ref_id: cy, edge_type: "RENTS_FROM", target_ref_id: eli, text: "Cy rents from Eli." };
+    for (const cfg of [
+      fact,
+      { ...fact, between: [{ text }] },
+      { source_type: "Person", source_data: { name: "Fay Reed" }, edge_type: "RENTS_FROM", target_ref_id: eli, text: "Fay rents from Eli." },
+      { facts: [fact] },
+    ]) {
+      const said = JSON.stringify(await run(graphAssert, graphAssert.input.parse(cfg), was));
+      assert.match(said, /asserting a fact is off in a test on a past job/);
+      assert.doesNotMatch(said, /spring|held_text|ref_id/);
+    }
+    assert.equal(await held(), before);
+    assert.equal((await run(graphFind, { type: "Person", where: { name: "Fay Reed" } }, now())).nodes?.length ?? 0, 0, "no end of it made either");
+    await assert.rejects(assertEdge(was.services.graph, b.schemas, { edge: "RENTS_FROM", source_ref_id: cy, target_ref_id: eli, text: "Cy rents from Eli." }), /past job/, "a step strut does not ship, too");
   });
 });

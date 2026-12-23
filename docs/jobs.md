@@ -637,7 +637,7 @@ the job INDEX (plans/job-index.md), the read side of jobs.ts: createJobIndex({ d
 
 ### `src/job-case.ts`
 
-a PAST JOB AS A CASE to test pages on (docs/knowledge.md "A PAST JOB IS A CASE too"): `caseFromJob` — its first turn's workflow and input, `cut` (when it was asked), `pages` (the Concepts that turn used, which later trial runs add to) and `read` (the ones it was given or opened, which a replay reads as they are now) — and what holds a run to the cut where the graph does not: `pastCut`, `jobsAsOf` (only jobs made before it, and the run's own), `conversationsAsOf`, `asOf` (Recent Work's dated items) and `conceptFilesAsOf` (a page the graph holds and the cut hides is not answered from the file strut ships). `bindTrial` (src/runner.ts) puts them on the run's services, with `runsAsOf` (src/runs.ts, docs/engine.md) for the run reads and a refusal for `peer`. Tests: `src/job-case.test.ts`
+a PAST JOB AS A CASE to test pages on (docs/knowledge.md "A PAST JOB IS A CASE too"): `caseFromJob` — its first turn's workflow and input, `cut` (when it was asked), `pages` (the Concepts that turn used, which later trial runs add to) and `read` (the ones its own steps handed it or opened, but for any the job wrote, which a replay reads as they are now) — and what holds a run to the cut where the graph does not: `pastCut`, `jobsAsOf` (only jobs made before it, and the run's own), `conversationsAsOf`, `asOf` (Recent Work's dated items) and `conceptFilesAsOf` (a page the graph holds and the cut hides is not answered from the file strut ships). `bindTrial` (src/runner.ts) puts them on the run's services, with `runsAsOf` (src/runs.ts, docs/engine.md) for the run reads and a refusal for `peer`. Tests: `src/job-case.test.ts`
 
 ### `src/job-subject.ts`
 

@@ -288,28 +288,35 @@ export function launchedAt(run: { runId: string; startedAt?: string | undefined 
 export type TrialCaller = Pick<RunCaller, "trial" | "trialJob">;
 
 /** Whether a run is of the asking trial's own sample: the same case, under the
- *  same job (a run that says no job is taken for its own). */
+ *  same job. One that says no job is taken for its own, so a run another
+ *  sample of the case launched under none (a custom workflow's `run/launch`)
+ *  is too. */
 export const ofSample = (run: { trial?: RunTrial | undefined; job?: string | undefined } | null | undefined, by: TrialCaller): boolean =>
   !!by.trial && run?.trial?.case === by.trial.case && (run.job ?? by.trialJob) === by.trialJob;
 
-/** Whether a trial may read a run: with a `cut`, one launched before it, and
- *  one of its own sample's, whatever its time. The run of the past job being
- *  tested, and its answer, are not there. With no cut, every run. */
-export async function runSeen(store: Pick<RunStore, "getRunStart">, by: TrialCaller | undefined, workflow: string, runId: string): Promise<boolean> {
+/** What a trial may read of a run. With a `cut`: of one launched before it,
+ *  what it had logged by `then`; of its own sample's, `all`, whatever its
+ *  time; of any other, nothing. The run of the past job being tested, and its
+ *  answer, are not there. With no cut, all of every run. */
+export async function runSeen(store: Pick<RunStore, "getRunStart">, by: TrialCaller | undefined, workflow: string, runId: string): Promise<"all" | "then" | false> {
   const cut = by?.trial?.cut;
-  if (!by || !cut) return true;
+  if (!by || !cut) return "all";
   const before = (at: number | undefined) => at === undefined || at < Date.parse(cut);
   const at = launchedAt({ runId });
-  if (at !== undefined && before(at)) return true;
+  if (at !== undefined && before(at)) return "then";
   // A run launched since is on this disk if it is the sample's own: no archived log is restored to ask.
   const start = await localRuns(store).getRunStart(workflow, runId).catch(() => null);
-  return ofSample(start, by) || (at === undefined && before(start?.ts ? Date.parse(start.ts) : undefined));
+  if (ofSample(start, by)) return "all";
+  return at === undefined && before(start?.ts ? Date.parse(start.ts) : undefined) ? "then" : false;
 }
 
 /** The runs of a store as a trial reads them (`runSeen`): one it may not is
- *  not there. The store itself with no cut. */
+ *  not there, and one still going at the cut has its events up to then and no
+ *  summary, as it had. The store itself with no cut. */
 export function runsAsOf(store: RunReads, by: TrialCaller | undefined): RunReads {
   if (!by?.trial?.cut) return store;
+  const cut = Date.parse(by.trial.cut);
+  const since = (at: string | undefined) => !!at && Date.parse(at) >= cut;
   const seen = (workflow: string, runId: string) => runSeen(store, by, workflow, runId);
   const view: RunReads & { local(): RunReads } = {
     async listRuns(workflow) {
@@ -318,8 +325,16 @@ export function runsAsOf(store: RunReads, by: TrialCaller | undefined): RunReads
       return out;
     },
     getRunStart: async (workflow, runId) => ((await seen(workflow, runId)) ? store.getRunStart(workflow, runId) : null),
-    getRunSummary: async (workflow, runId) => ((await seen(workflow, runId)) ? store.getRunSummary(workflow, runId) : null),
-    getRunEvents: async (workflow, runId) => ((await seen(workflow, runId)) ? store.getRunEvents(workflow, runId) : []),
+    async getRunSummary(workflow, runId) {
+      const what = await seen(workflow, runId);
+      const summary = what ? await store.getRunSummary(workflow, runId) : null;
+      return what === "then" && since(summary?.finishedAt) ? null : summary;
+    },
+    async getRunEvents(workflow, runId) {
+      const what = await seen(workflow, runId);
+      const events = what ? await store.getRunEvents(workflow, runId) : [];
+      return what === "then" ? events.filter((e) => !since(e.ts)) : events;
+    },
     local: () => runsAsOf(localRuns(store), by),
   };
   return view;

@@ -316,16 +316,15 @@ async function moveToNamespaces(read: Query, write: Query): Promise<void> {
 }
 
 /** When an edge that is back was gone (`deleted_from`, `deleted_until`), on
- *  every rel table an older build made, once per file (its `Migration`
- *  stamp): a new table has them from the DDL, the Node table's come from it
- *  like any generic column. */
-export const DELETED_SPAN_MIGRATION = "deleted_span_v1";
-
+ *  every rel table an older build made: a new table has them from the DDL,
+ *  the Node table's come from it like any generic column. Looked for at every
+ *  open, with no stamp: an older strut opens this file as it is, after a
+ *  rollback, and an edge type made there has a table without them. */
 async function addDeletedSpan(read: Query, write: Query): Promise<void> {
-  if (Number((await read("MATCH (m:Migration {migration_id: $id}) RETURN count(m) AS c", { id: DELETED_SPAN_MIGRATION }))[0]?.["c"]) > 0) return;
-  const { edges } = await readCatalog(read);
-  for (const e of edges) for (const k of ["deleted_from", "deleted_until"]) await write(`ALTER TABLE ${q(e)} ADD IF NOT EXISTS ${q(k)} INT64`);
-  await write("MERGE (m:Migration {migration_id: $id}) ON CREATE SET m.executed_at = $now", { id: DELETED_SPAN_MIGRATION, now: Date.now() });
+  for (const e of (await readCatalog(read)).edges) {
+    const has = new Set((await read(`CALL table_info('${e}') RETURN name`)).map((r) => String(r["name"])));
+    for (const k of ["deleted_from", "deleted_until"]) if (!has.has(k)) await write(`ALTER TABLE ${q(e)} ADD IF NOT EXISTS ${q(k)} INT64`);
+  }
 }
 
 /** The temporal edges' search rows (plans/graph-edge-search.md), once per

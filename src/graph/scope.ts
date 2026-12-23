@@ -401,6 +401,12 @@ export class CutRawQueryRefused extends ScopeRefused {
   }
 }
 
+export class CutAssertRefused extends ScopeRefused {
+  constructor() {
+    super("asserting a fact is off in a test on a past job: a fact is weighed against those held now, so its answer would tell what was learned since that job began, and it could end one of them. Say in your reply what you would have asserted");
+  }
+}
+
 /** Throw `RawQueryRefused` when the backend's list may not run raw queries
  *  (`readQuery` and every view's `query` call it), in a run with a cut
  *  (`withCut`), on a branch, or in an eval's run (`withEval`). */
@@ -598,7 +604,8 @@ function writesPast<B extends GraphBackend>(b: B, cut: CutSql, query: GraphBacke
     return holder && (await hides(run, [holder])) ? taken() : err;
   };
   const on = (tx: GraphTx): GraphBackend["query"] => (cypher, params) => tx.run(cypher, params);
-  // In a transaction of its own: refused, it is undone.
+  // In a transaction of its own: refused, it is undone. In the caller's, it is
+  // when they let the refusal end that; one who catches it there keeps the write.
   const writeMany: GraphBackend["nodes"]["writeMany"] = (inputs, mode, opts = {}) => {
     const go = async (tx: GraphTx) => {
       const out = await nodes.writeMany(inputs, mode, { ...opts, tx }).catch(async (err: unknown) => {

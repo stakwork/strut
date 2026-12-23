@@ -109,7 +109,7 @@ import { runStep, runSingleStep, cassettePath, RUN_STEP_FLOW } from "./run-step.
 import { applyScreenshots, screenshotsProblem, type ScreenshotEntry } from "./apps/screenshots.js";
 import { shotProblem } from "./steps/lib/app/look.js";
 import { buildProvenance } from "./provenance.js";
-import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, listEntryOf, matchesRunFilter, ofSample, runSeen, runsPage, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
+import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LIST_SCAN_MAX, capEvents, capTranscript, fileResult, launchedAt, listEntryOf, matchesRunFilter, ofSample, runSeen, runsAsOf, runsPage, sinceMs, type RunCaller, type RunLaunchBy, type RunListEntry, type RunTranscript, type RunsCapability } from "./runs.js";
 import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
 import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
@@ -4268,8 +4268,9 @@ export async function createStrut<TServices = unknown>(
     runId: string,
     path: string,
     full: boolean,
+    runs: Pick<RunStore, "getRunEvents"> = store,
   ): Promise<{ messages: unknown[]; full?: true } | { error: string }> => {
-    const events = await store.getRunEvents(workflow, runId);
+    const events = await runs.getRunEvents(workflow, runId);
     const end = events.filter((e) => e.type === "step.end" && e.path === path && e.messages).pop();
     if (!end) return { error: `No transcript at "${path}" in run "${runId}"` };
     const at = (end.output as { session?: { id?: unknown; offset?: unknown } } | null | undefined)?.session;
@@ -11642,8 +11643,12 @@ export async function createStrut<TServices = unknown>(
   const trialSees = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<boolean> => {
     if (!by?.trial?.cut) return true;
     const live = controllers.get(`${workflow}/${runId}`);
-    return ofSample(live && { trial: live.trial, job: live.job?.id }, by) || runSeen(store, by, workflow, runId);
+    return ofSample(live && { trial: live.trial, job: live.job?.id }, by) || !!(await runSeen(store, by, workflow, runId));
   };
+  /** The status of a run the asker sees no summary of: a test on a past job
+   *  sees none of a run that ended since, which was going then. */
+  const statusUnended = async (workflow: string, runId: string, by: RunCaller | undefined): Promise<string> =>
+    by?.trial?.cut && (await store.getRunSummary(workflow, runId)) ? "running" : liveStatus(workflow, runId);
   /** `openFlow` for one run: a scoped caller's own runs only, and in a test
    *  on a past job those of then — any other is not there, as a run that
    *  does not exist is not. */
@@ -11669,6 +11674,7 @@ export async function createStrut<TServices = unknown>(
     async list(q, by) {
       if (!q.workflow && !q.job) throw new Error("run/list needs `workflow`, or `job` for a job's runs");
       const scoped = q.workflow ? (await openFlow(q.workflow, by)).scoped : false;
+      const runs = runsAsOf(store, by);
       const limit = Math.min(RUN_LIST_MAX_LIMIT, Math.max(1, q.limit ?? RUN_LIST_DEFAULT_LIMIT));
       // One workflow's runs, or a job's across its workflows (its record).
       const all = q.workflow
@@ -11684,13 +11690,13 @@ export async function createStrut<TServices = unknown>(
         // A workflow's ids are newest first: the first launched before
         // `since` ends the list (a job's lines are in record order).
         if (q.workflow && from !== undefined && (launchedAt({ runId }) ?? from) < from) break;
-        const summary = await store.getRunSummary(workflow, runId);
+        const summary = await runs.getRunSummary(workflow, runId);
         const row: RunListEntry & { jobTitle?: string } = summary
           ? listEntryOf(summary)
           : ({
               runId,
               workflow,
-              status: liveStatus(workflow, runId),
+              status: await statusUnended(workflow, runId, by),
               ...liveJob(controllers.get(`${workflow}/${runId}`)),
               ...liveVisitor(controllers.get(`${workflow}/${runId}`)),
               ...(q.workflow ? {} : { job: q.job }),
@@ -11704,13 +11710,14 @@ export async function createStrut<TServices = unknown>(
     },
     async get(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) return null;
+      const runs = runsAsOf(store, by);
       const deadline = Date.now() + Math.min(RUN_GET_MAX_WAIT_MS, Math.max(0, q.wait ?? 0));
       // A run launched a moment ago may not have written `run.start` yet: a
       // read right after `run/launch` waits for it rather than answer that
       // the run does not exist.
       const firstEvent = Date.now() + RUN_FIRST_EVENT_WAIT_MS;
       for (;;) {
-        const summary = await store.getRunSummary(q.workflow, q.runId);
+        const summary = await runs.getRunSummary(q.workflow, q.runId);
         if (summary) {
           const artifacts = (await artifactRefs(q.runId, summary.output, summary.job).catch(() => undefined)) ?? [];
           return asReadBy(q.workflow, q.runId, by, { ...summary, artifacts });
@@ -11721,18 +11728,18 @@ export async function createStrut<TServices = unknown>(
           await new Promise((r) => setTimeout(r, 250));
           continue;
         }
-        const events = await store.getRunEvents(q.workflow, q.runId);
+        const events = await runs.getRunEvents(q.workflow, q.runId);
         if (!events.length && liveKey(q.workflow, q.runId) && Date.now() < firstEvent) {
           await new Promise((r) => setTimeout(r, 50));
           continue;
         }
-        const partial = summarizeFromEvents(q.workflow, q.runId, events, liveStatus(q.workflow, q.runId));
+        const partial = summarizeFromEvents(q.workflow, q.runId, events, await statusUnended(q.workflow, q.runId, by));
         return partial ? asReadBy(q.workflow, q.runId, by, { ...partial, partial: true }, events) : null;
       }
     },
     async events(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) return [];
-      const events = await store.getRunEvents(q.workflow, q.runId);
+      const events = await runsAsOf(store, by).getRunEvents(q.workflow, q.runId);
       return asReadBy(q.workflow, q.runId, by, capEvents(events.map((e) => withTranscriptLink(q.workflow, e)), q.skip), events);
     },
     async launch(q, by) {
@@ -11841,9 +11848,11 @@ export async function createStrut<TServices = unknown>(
     },
     async files(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) return null;
-      const summary = await store.getRunSummary(q.workflow, q.runId);
+      const summary = await runsAsOf(store, by).getRunSummary(q.workflow, q.runId);
       let job = summary?.job;
       if (!summary) {
+        // In a test on a past job, a run that ended since: a file has no time to tell which it had by then.
+        if (by?.trial?.cut && (await store.getRunSummary(q.workflow, q.runId))) return null;
         const events = await store.getRunEvents(q.workflow, q.runId);
         if (!events.length) return null;
         job = events.find((e) => e.type === "run.start")?.job;
@@ -11861,13 +11870,13 @@ export async function createStrut<TServices = unknown>(
     },
     async transcript(q, by) {
       if (!(await openRun(q.workflow, q.runId, by)).visible) throw new Error(`Run "${q.runId}" not found for workflow "${q.workflow}"`);
-      const t = await readTranscript(q.workflow, q.runId, q.path, !!q.full);
+      const t = await readTranscript(q.workflow, q.runId, q.path, !!q.full, runsAsOf(store, by));
       if ("error" in t) throw new Error(t.error);
       return asReadBy(q.workflow, q.runId, by, { path: q.path, ...capTranscript(t.messages as RunTranscript["messages"]), ...(t.full ? { full: true as const } : {}) });
     },
     async provenance({ workflow, runId, ...subject }, by) {
       if (!(await openRun(workflow, runId, by)).visible) return null;
-      const events = await store.getRunEvents(workflow, runId);
+      const events = await runsAsOf(store, by).getRunEvents(workflow, runId);
       return events.length ? asReadBy(workflow, runId, by, buildProvenance(events, subject), events) : null;
     },
   };

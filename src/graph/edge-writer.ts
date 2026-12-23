@@ -362,6 +362,8 @@ export class EdgeWriter {
         : { edge, source_ref_id: m.to_ref_id, target_ref_id: node, properties: props, ...kept };
       validateEdgeShape(input, this.engine.kind);
       const resolved = await this.validateEndpoints(tx, [input], old.edge_ref_id);
+      // Where the new parent already lists it, that edge stands with its own
+      // date: a run with a cut before it finds the node under neither.
       const [written] = await this.mergeEdges(tx, edge, resolved);
       // `to_ref_id` was an alias of where it already hangs.
       if (written!.ref_id === old.edge_ref_id) return unmoved;

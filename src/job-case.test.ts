@@ -187,6 +187,26 @@ describe("a run with a cut reads the runs of then and its own, and no other stru
     assert.equal(runsAsOf(store, { trial: { case: "c1", claims: [] } }), store, "a trial with no cut reads them all");
   });
 
+  it("one launched before the cut is as it was then: its events up to it, and no summary when it ended since", async () => {
+    const store = await filled();
+    const log = (runId: string, ts: string, more: object) => store.append("job", runId, { type: "step.end", path: "job/result", ts, ...more } as never);
+    const end = (runId: string, finishedAt: string) => store.finalize("job", runId, { runId, workflow: "job", status: "success", startedAt: finishedAt, finishedAt, durationMs: 1 } as never);
+    await log(old, "2026-01-31T23:59:59.999Z", { output: "before" });
+    await log(old, CUT, { output: "at the cut" });
+    await log(old, "2026-02-03T00:00:00.000Z", { output: "after" });
+    await end(old, "2026-02-03T00:00:00.000Z");
+    await log(mine, "2026-12-18T00:00:02.000Z", { output: "its own" });
+    await end(mine, "2026-12-18T00:00:03.000Z");
+    const done = at("2026-01-11T00:00:00.000Z");
+    await store.append("job", done, { type: "run.start", runId: done, workflow: "job", ts: "2026-01-11T00:00:00.000Z" } as never);
+    await end(done, "2026-01-12T00:00:00.000Z");
+    const held = runsAsOf(store, by);
+    const said = async (runId: string) => (await held.getRunEvents("job", runId)).map((e) => (e as { output?: unknown }).output ?? e.type);
+    assert.deepEqual([await said(old), await held.getRunSummary("job", old)], [["run.start", "before"], null]);
+    assert.deepEqual([await said(mine), !!(await held.getRunSummary("job", mine))], [["run.start", "its own"], true], "its own, whole");
+    assert.ok(await held.getRunSummary("job", done), "one that had ended by then");
+  });
+
   it("is what the runner hands a trial with a cut: the run reads asked as it, another strut's refused with the reason", async () => {
     const asked: unknown[] = [];
     const note = (name: string) => async (...args: unknown[]) => void asked.push([name, ...args]);
@@ -248,7 +268,7 @@ describe("a past job as a case", () => {
       { type: "run.start", ts: "2026-02-01T10:00:04.000Z", input: { prompt: "Plan a cake order form.", kind: "Plan", session: "plan-1", cwd: "/somewhere", repos: ["https://github.com/acme/shop"] } } as unknown as RunEvent,
       // Given the root, opened the kind's page twice, opened another strut's page: one each, never the peer's.
       ...[
-        ["job/context", "Job", {}],
+        ["context/concept", "Job", {}],
         ["tool:graph_graph_get", "Plan", {}],
         ["tool:graph_graph_get", "Plan", {}],
         ["tool:graph_graph_get", "Pricing", { peer: "acme" }],
@@ -269,6 +289,35 @@ describe("a past job as a case", () => {
       pages: ["Job", "Plan", "Brief", "Order Form", "c-"],
       read: ["Job", "Plan"],
     });
+  });
+
+  it("says as read only what the turn itself was handed or opened: nothing a run it started touched, and no page the job wrote", async () => {
+    let n = 0;
+    const end = (stepType: string, ...names: string[]) =>
+      ({ type: "step.end", path: `job/${n++}`, stepType, ts: "2026-02-01T10:00:06.000Z", nodes: names.map((name) => ({ ref_id: `c-${name}`, node_type: "Concept", name })) }) as unknown as RunEvent;
+    const keep = async (id: string, first: RunEvent[], started: Record<string, RunEvent[]> = {}) => {
+      const run = (runId: string, parentRunId?: string) => ({ workflow: parentRunId ? "helper" : "job", runId, at: "2026-02-01T10:00:05.000Z", ...(parentRunId ? { parentRunId } : {}) });
+      const ids = Object.keys(started);
+      await writeJob(id, { createdAt: "2026-02-01T10:00:05.000Z", runs: [run(`${id}-r`), ...ids.map((r, i) => run(r, i ? ids[i - 1]! : `${id}-r`))] });
+      events.set(`${id}-r`, [{ type: "run.start", ts: "2026-02-01T10:00:04.000Z", input: { prompt: "Plan it." } } as unknown as RunEvent, ...first]);
+      for (const [r, log] of Object.entries(started)) events.set(r, log);
+      const c = (await caseFromJob({ dataDir, getRunEvents }, id)) as { pages: string[]; read: string[] };
+      return { pages: c.pages, read: c.read };
+    };
+    // What a run it started touched comes on the launching step: read, written or listed there, none is the turn's own.
+    const started = end("tool:meta_run_workflow", "The Answer", "Opened There", "Rules");
+    assert.deepEqual(
+      await keep("starts", [end("context/concept", "Rules"), started, end("tool:graph_graph_get", "The Answer"), end("tool:graph_graph_get", "Opened There")], {
+        "helper-1": [end("graph/graph-get", "Opened There")],
+        // A run that run started, in turn.
+        "helper-2": [end("graph/create-node", "The Answer")],
+      }),
+      { pages: ["Rules", "The Answer", "Opened There"], read: ["Rules", "Opened There"] },
+    );
+    // Its log gone, what it wrote cannot be told: none it passed on is.
+    assert.deepEqual((await keep("gone", [end("context/concept", "Guide"), started, end("tool:graph_graph_get", "The Answer")], { "helper-3": [] })).read, ["Guide"]);
+    // Opened first and changed later is a page the job wrote too: today's words are its work.
+    assert.deepEqual((await keep("edits", [end("graph/graph-get-batched", "Rules", "Draft"), end("tool:graph_edit_node", "Draft")])).read, ["Rules"]);
   });
 
   it("is none for a job that is not there, never ran, or whose turn has no request", async () => {

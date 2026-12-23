@@ -229,7 +229,8 @@ export default defineStep({
       const { resolveNode } = await import("../../../graph/resolve.js");
       const { PRIVATE_NAMESPACE } = await import("../../../graph/ladybug/namespaces.js");
       const { edgeRule } = await import("../../../graph/ladybug/ontology.js");
-      const { boundsOf } = await import("../../../graph/scope.js");
+      const { boundsOf, cutOf, CutAssertRefused } = await import("../../../graph/scope.js");
+      if (cutOf(b)) throw new CutAssertRefused();
       const query = await oldMemory(path);
       const vocab = await vocabulary(query);
       const c: Ctx = {
