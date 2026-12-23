@@ -327,7 +327,9 @@ index. A change in this area updates this file, not AGENTS.md.
   and the lessons it finds (at most 60 turns read, 10 claims written); and
   `dream/turns` reads every person's conversations on the server, so with
   review off anyone the assistant talks to can change that tree. Neither a
-  cap nor a rule about whose words count is ruled. A dream
+  cap nor a rule about whose words count is ruled: on a server several people
+  use, one person's "keep your answers to two sentences" became a Concept under
+  `Organization` for everyone (seen 2026-12-23). A dream
   run on a Concept branch (an eval of the dream, or of a tree) keeps its
   own marks (`<dataDir>/dream/branch-<name>/<tree>.json`), starting where
   main's dream is: it never moves main's. No undo: a change is
@@ -501,11 +503,12 @@ index. A change in this area updates this file, not AGENTS.md.
   | nothing new | $0 | $0 |
   | one short turn | $0.03 | $0.03 |
   | 8 turns | $0.10–0.12 | $0.04 |
-  | 60 turns, the most one reads | $0.17–0.25 | $0.09–0.11 |
+  | 41 turns, with five lessons in them | $0.23–0.25 | $0.11 |
+  | 60 turns, the most one reads, with one lesson | $0.17–0.21 | $0.09 |
 
-  Sonnet's figures for one turn and for 8 are worked out for a cold prompt
-  cache, as an hour apart leaves it; minutes after another dream they measured
-  $0.005 and $0.013. The 8 turns themselves cost $0.51–0.54 and $0.13–0.39. A
+  Sonnet's figures are with a cold prompt cache, as an hour apart leaves it:
+  the first run's for the two long ones, and worked out for one turn and for 8,
+  which measured $0.005 and $0.013 minutes after another dream. The 8 turns themselves cost $0.51–0.54 and $0.13–0.39. A
   claim it writes also has a judge, one small call per version of the page for
   work that opened it: $0.01–0.03 each on Gemini and under $0.01 on Sonnet,
   three to five in the 8 turns after a dream that learned something. The first dreams of a server
