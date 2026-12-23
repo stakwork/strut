@@ -91,9 +91,15 @@ describe("who made a commit (madeAt)", () => {
       git(packed, "checkout", "-q", "--detach", "HEAD~2");
       git(packed, "cherry-pick", real);
       const picked = git(packed, "rev-parse", "HEAD");
-      assert.equal(new Set([mine, amended, nudge, merged, after, rebased, theirs, pushed, pushed2, bare, real, picked]).size, 12);
+      git(packed, "checkout", "-q", "main");
+      await commit(packed, "h");
+      git(packed, "checkout", "-q", "--detach", picked);
+      git(packed, "merge", "-q", "--no-ff", "--no-commit", "main");
+      git(packed, "commit", "-qm", "merged by hand, as one with conflicts is");
+      const byHand = git(packed, "rev-parse", "HEAD");
+      assert.equal(new Set([mine, amended, nudge, merged, after, rebased, theirs, pushed, pushed2, bare, real, picked, byHand]).size, 13);
       for (const sha of [mine, amended, after, real, picked]) assert.ok(Math.abs((await madeAt([join(dir, "nowhere"), job, packed], sha))! - Date.now() / 1000) < 60);
-      for (const sha of [theirs, pushed, pushed2, nudge, merged, rebased, bare, "f".repeat(40), "HEAD"]) assert.equal(await madeAt([job, packed], sha), undefined);
+      for (const sha of [theirs, pushed, pushed2, nudge, merged, rebased, bare, byHand, "f".repeat(40), "HEAD"]) assert.equal(await madeAt([job, packed], sha), undefined);
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

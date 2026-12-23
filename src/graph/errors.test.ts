@@ -388,6 +388,8 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       await noteUse(b, { name: "shop", version: "v1" }, T0, jobRef);
       await crash(store, "1", "v1", "no total", T0 + HOUR);
       assert.deepEqual(await links("CAUSED"), [["maker", "no total", "first version", T0 + HOUR]]);
+      // The page goes on calling: that says nothing of what crashed it.
+      await noteUse(b, { name: "shop", version: "v1" }, T0 + 2 * HOUR, jobRef);
       await publish("app", "shop", 2, T0 + 25 * HOUR, "fixer");
       for (const day of [0, 1, 2, 4, 5, 7]) await noteUse(b, { name: "shop", version: "v2" }, T0 + 25 * HOUR + day * DAY, jobRef);
       assert.deepEqual(await links("FIXED"), [], "six days of use are not seven");
@@ -425,20 +427,20 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
     });
   });
 
-  describe("what caused it: the first version", () => {
-    /** Another version of the step `shop/fetch`, and a workflow that uses it. */
-    const step = async (at: number, job?: string) => {
-      await ws.publishStep("shop/fetch", `export default { type: "shop/fetch", description: "at ${at}" };\n`, undefined, undefined, job ? { job, runId: "1" } : {});
-      const [row] = await b.query(`MATCH ${b.dialect.node("v", "StrutStepVersion", { step_type: "$t" })} WHERE v.description CONTAINS $at OR v.source CONTAINS $at RETURN v.ref_id AS ref`, { t: "shop/fetch", at: `at ${at}` });
-      await b.nodes.update(row!["ref"] as string, { set: { published_at: at } });
-    };
-    const using = async (name: string, at: number) => {
-      await ws.publishWorkflowByContent(name, `name: ${name}\nsteps:\n  - { id: a, type: shop/fetch, config: {} }\n`, undefined, undefined, undefined, { job: "maker", runId: "1" });
-      const [row] = await b.query(`MATCH ${b.dialect.node("v", "StrutWorkflowVersion", { name: "$n" })} RETURN v.ref_id AS ref, v.content_hash AS hash`, { n: name });
-      await b.nodes.update(row!["ref"] as string, { set: { published_at: at } });
-      return row!["hash"] as string;
-    };
+  /** Another version of the step `shop/fetch`, and version `v<n>` of a workflow that uses it. */
+  const step = async (at: number, job?: string) => {
+    await ws.publishStep("shop/fetch", `export default { type: "shop/fetch", description: "at ${at}" };\n`, undefined, undefined, job ? { job, runId: "1" } : {});
+    const [row] = await b.query(`MATCH ${b.dialect.node("v", "StrutStepVersion", { step_type: "$t" })} WHERE v.description CONTAINS $at OR v.source CONTAINS $at RETURN v.ref_id AS ref`, { t: "shop/fetch", at: `at ${at}` });
+    await b.nodes.update(row!["ref"] as string, { set: { published_at: at } });
+  };
+  const using = async (name: string, at: number, n = 1, job = "maker") => {
+    await ws.publishWorkflowByContent(name, `name: ${name}\nsteps:\n  - { id: a${n}, type: shop/fetch, config: {} }\n`, undefined, undefined, undefined, { job, runId: "1" });
+    const [row] = await b.query(`MATCH ${b.dialect.node("v", "StrutWorkflowVersion", { name: "$n", version_label: "$label" })} RETURN v.ref_id AS ref, v.content_hash AS hash`, { n: name, label: `v${n}` });
+    await b.nodes.update(row!["ref"] as string, { set: { published_at: at } });
+    return row!["hash"] as string;
+  };
 
+  describe("what caused it: the first version", () => {
     it("the first sighting ever, within a day of the version's first use; or the failure is that first use, the day it was published", async () => {
       const v1 = await publish("workflow", "orders", 1, T0);
       await ran("orders", v1, T0);
@@ -738,6 +740,19 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
         b.query = query;
       }
       assert.equal(reads, 2, "its version, and the open errors");
+    });
+
+    it("nothing: a step it uses changed too, by another job's hand, since the error was last seen", async () => {
+      await step(T0 - 20 * DAY, "maker");
+      for (const [name, at] of [["orders", T0], ["bills", T0 + 9 * DAY]] as const) {
+        const v1 = await using(name, at - 5 * DAY);
+        await ran(name, v1, at - 5 * DAY);
+        await ran(name, v1, at, "it broke");
+        const v2 = await using(name, at + 3 * HOUR, 2, "fixer");
+        if (name === "orders") await step(at + HOUR, "other");
+        await daily(name, v2, at + 3 * HOUR);
+      }
+      assert.deepEqual((await links("FIXED")).map((l) => [l[0], l[3]]), [["fixer", T0 + 9 * DAY + 3 * HOUR + 7 * DAY]], "the second time, it had changed long before");
     });
 
     it("nothing: a one-off error, long over when the next version came", async () => {
