@@ -41,6 +41,9 @@ export default defineStep({
         // line), so "the app that shows trials" can match too.
         what: `${[a.title, opened ? "you opened it" : mine ? "you made it" : "on this server", origin].filter(Boolean).join(", ")}${a.description ? `: ${a.description}` : ""}`,
         ...(opened ? { at: opened } : {}),
+        node: { type: "StrutApp", id: a.name },
+        ...(opened || origin ? { mark: [opened ? `you opened it ${opened.slice(0, 10)}` : "", origin].filter(Boolean).join(", ") } : {}),
+        ...(mine ? { mine } : {}),
       })),
     };
   },

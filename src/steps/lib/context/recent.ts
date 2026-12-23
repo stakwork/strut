@@ -23,6 +23,10 @@ import graphGet from "../graph/graph-get.js";
  * that copy: the step also answers the whole section as `carry`, which the
  * agent step puts after a compaction's summary and records on the line.
  *
+ * `context/memory` renders the same lists in the server's memory, read here
+ * (`readRecent`), when a workflow leaves this step without a name: an app's
+ * line there is the one it gives any app, and one's own work says whose.
+ *
  * Never fails a run: no root, a page whose step fails, is slow or is not a
  * read, each leaves that part out (one log line) and the rest renders.
  */
@@ -42,6 +46,9 @@ export interface RecentItem {
   what?: string;
   at?: string;
   link?: string;
+  node?: { type: string; id: string };
+  mark?: string;
+  mine?: boolean;
 }
 
 /** What a page's step answers: the person's own first, newest first, then
@@ -53,6 +60,9 @@ export const recentOutput = z.object({
       what: z.string().optional().describe("A few words, saying whose it is (you opened it, on this server)"),
       at: z.string().optional().describe("When, ISO"),
       link: z.string().optional().describe("Where to open it"),
+      node: z.object({ type: z.string(), id: z.string() }).optional().describe("Its record in the graph, by type and the name or id it is kept by: a server's memory says it once, and an app as it says any app"),
+      mark: z.string().optional().describe("What that line of an app adds: that you opened it, where it comes from"),
+      mine: z.boolean().optional().describe("Your own: a server's memory says whose, by name"),
     }),
   ),
 });
@@ -76,12 +86,16 @@ export function recentItems(output: unknown): RecentItem[] {
     const str = (k: string) => (typeof o[k] === "string" && (o[k] as string).trim() ? (o[k] as string).trim() : undefined);
     const name = str("name");
     if (!name) continue;
-    const what = str("what"), at = str("at"), link = str("link");
+    const what = str("what"), at = str("at"), link = str("link"), mark = str("mark");
+    const node = o["node"] as RecentItem["node"] | undefined;
     out.push({
       name: cut(name, RECENT.fieldMax),
       ...(what ? { what: cut(what, RECENT.fieldMax) } : {}),
       ...(at ? { at } : {}),
       ...(link ? { link: cut(link, 2 * RECENT.fieldMax) } : {}),
+      ...(typeof node?.type === "string" && typeof node.id === "string" ? { node: { type: node.type, id: node.id } } : {}),
+      ...(mark ? { mark: cut(mark, RECENT.fieldMax) } : {}),
+      ...(o["mine"] === true ? { mine: true } : {}),
     });
   }
   return out;
@@ -121,22 +135,22 @@ const dayOf = (at: string) => (Number.isNaN(Date.parse(at)) ? undefined : new Da
  *  sorts last. */
 export const newerDay = (a: string | undefined, b: string | undefined): number => ((b && dayOf(b)) || "").localeCompare((a && dayOf(a)) || "");
 
+/** Pure: an item's line, with whose it is when the caller says. */
+export function recentLine(i: RecentItem, whose?: string): string {
+  const about = [whose, i.at ? dayOf(i.at) : undefined].filter(Boolean).join(", ");
+  return `- ${i.name}${i.what ? `: ${i.what}` : ""}${about ? ` (${about})` : ""}${i.link ? ` ${i.link}` : ""}`;
+}
+
+/** Pure: the root's docs, then each page's docs and items, a line each. */
+export function recentLines(root: { docs?: string }, pages: RecentPage[], line: (i: RecentItem) => string = (i) => recentLine(i)): string[] {
+  const docs = (d: string | undefined) => [cut((d ?? "").trim(), RECENT.docsMax)].filter(Boolean);
+  return [...docs(root.docs), ...capRecent(pages).flatMap((p) => ["", `${p.name}:`, ...docs(p.docs), ...p.items.map(line)])];
+}
+
 /** Pure: the root and its pages → the section. "" with no page. */
 export function renderRecent(root: { name: string; docs?: string }, pages: RecentPage[]): string {
   if (!pages.length) return "";
-  const docs = (d: string | undefined) => cut((d ?? "").trim(), RECENT.docsMax);
-  const lines = [`[${root.name}: this server's notes on what the person most likely means, not their words]`];
-  if (docs(root.docs)) lines.push(docs(root.docs));
-  for (const page of capRecent(pages)) {
-    lines.push("", `${page.name}:`);
-    if (docs(page.docs)) lines.push(docs(page.docs));
-    for (const i of page.items) {
-      const day = i.at ? dayOf(i.at) : undefined;
-      lines.push(`- ${i.name}${i.what ? `: ${i.what}` : ""}${day ? ` (${day})` : ""}${i.link ? ` ${i.link}` : ""}`);
-    }
-  }
-  lines.push(`[end of ${root.name}]`);
-  return lines.join("\n");
+  return [`[${root.name}: this server's notes on what the person most likely means, not their words]`, ...recentLines(root, pages), `[end of ${root.name}]`].join("\n");
 }
 
 export const recentHash = (text: string) => (text ? createHash("sha256").update(text).digest("hex").slice(0, 16) : "");
@@ -243,6 +257,27 @@ async function read(lookup: Record<string, unknown>, ctx: StepContext<StrutCapab
   return out && typeof out !== "string" && out.ref_id ? out : undefined;
 }
 
+/** The root of that name and the pages under it, each with the items its step
+ *  lists as this run's person. Undefined with no root. */
+export async function readRecent(name: string, ctx: StepContext<StrutCapabilities>): Promise<{ root: { name: string; docs?: string }; pages: RecentPage[] } | undefined> {
+  // No wired graph: only a page strut ships, from its file (as context/concept).
+  if (!ctx?.services?.graph && !(await ctx?.services?.conceptFiles?.get(name).catch(() => undefined))) return undefined;
+  const root = await read({ node_type: "Concept", name, children: "PARENT_OF" }, ctx);
+  if (!root) return undefined;
+  const pages = await Promise.all(
+    (root.children ?? []).map(async (c): Promise<RecentPage | undefined> => {
+      const page = await read({ ref_id: c.ref_id }, ctx);
+      if (!page) return undefined;
+      const step = typeof page.properties?.["step"] === "string" ? (page.properties["step"] as string).trim() : "";
+      const docs = typeof page.properties?.["docs"] === "string" ? (page.properties["docs"] as string) : undefined;
+      const items = step ? asOf((await itemsOf(c.name, step, ctx)) ?? [], ctx.trial?.cut) : [];
+      return { name: page.name ?? c.name, ...(docs ? { docs } : {}), items };
+    }),
+  );
+  const docs = typeof root.properties?.["docs"] === "string" ? (root.properties["docs"] as string) : undefined;
+  return { root: { name: root.name ?? name, ...(docs ? { docs } : {}) }, pages: pages.filter((p): p is RecentPage => !!p) };
+}
+
 export default defineStep({
   type: "context/recent",
   description:
@@ -256,25 +291,10 @@ export default defineStep({
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     const none = { text: "", hash: "" };
     if (!cfg.name) return none;
-    // No wired graph: only a page strut ships, from its file (as context/concept).
-    if (!ctx?.services?.graph && !(await ctx?.services?.conceptFiles?.get(cfg.name).catch(() => undefined))) return none;
-    const root = await read({ node_type: "Concept", name: cfg.name, children: "PARENT_OF" }, ctx);
-    if (!root) return none;
-    const pages = (
-      await Promise.all(
-        (root.children ?? []).map(async (c): Promise<RecentPage | undefined> => {
-          const page = await read({ ref_id: c.ref_id }, ctx);
-          if (!page) return undefined;
-          const step = typeof page.properties?.["step"] === "string" ? (page.properties["step"] as string).trim() : "";
-          const docs = typeof page.properties?.["docs"] === "string" ? (page.properties["docs"] as string) : undefined;
-          const items = step ? asOf((await itemsOf(c.name, step, ctx)) ?? [], ctx.trial?.cut) : [];
-          return { name: page.name ?? c.name, ...(docs ? { docs } : {}), items };
-        }),
-      )
-    ).filter((p): p is RecentPage => !!p);
-    const docs = typeof root.properties?.["docs"] === "string" ? (root.properties["docs"] as string) : undefined;
+    const read = await readRecent(cfg.name, ctx);
+    if (!read) return none;
     // A prompt's head: a blank line after it, so the template puts it first as it is.
-    const section = renderRecent({ name: root.name ?? cfg.name, ...(docs ? { docs } : {}) }, pages);
+    const section = renderRecent(read.root, read.pages);
     const text = section ? `${section}\n\n` : "";
     const hash = recentHash(text);
     if (!hash) return none;

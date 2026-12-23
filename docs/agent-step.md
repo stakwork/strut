@@ -59,7 +59,7 @@ index. A change in this area updates this file, not AGENTS.md.
   else the whole text unless the prompt holds it). The turn's line keeps their tags as `carried`, read off the messages
   that were sent (docs/knowledge.md "A server's memory"). `tags` (small strings) are kept on the
   turn's line for a later step of the workflow to read back; the agent
-  never reads them (`context/recent` and `context/memory` keep their section's hash
+  never reads them (`context/recent` and `context/memory` keep their sections' hashes
   there, so an unchanged section is not sent again; `picked` holds the ids
   of the lines `context/memory` picked for the turn). Tools, output mode and `maxSteps` are the
   current step's. Whether calls are routed through the gateway is fixed

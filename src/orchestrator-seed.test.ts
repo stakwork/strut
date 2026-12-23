@@ -113,7 +113,7 @@ describe("the orchestrator workflow strut ships", () => {
     // This server's memory (plans/organization-memory.md) before it, the same way.
     assert.equal(message({}, undefined, { text: "RECENT\n\n", hash: "h" }, { text: "MEMORY\n\n", hash: "m" }), "MEMORY\n\nRECENT\n\nTue 17 Nov 11:34. make it public");
     const memoryCfg = flow.steps.find((st) => st.id === "memory")!.config as Record<string, unknown>;
-    assert.deepEqual(memoryCfg, { name: "{{ params.memoryConcept }}", session: "{{ input.session }}", message: "{{ input.prompt }}", have: ["{{ params.rules }}", "{{ params.concept }}", "{{ params.buildConcept }}", "{{ params.recentConcept }}"], picked: "{{ params.memoryPicked && !$prepared }}" });
+    assert.deepEqual(memoryCfg, { name: "{{ params.memoryConcept }}", lists: "{{ params.recentConcept ? '' : params.listsConcept }}", session: "{{ input.session }}", message: "{{ input.prompt }}", have: ["{{ params.rules }}", "{{ params.concept }}", "{{ params.buildConcept }}", "{{ params.recentConcept }}"], picked: "{{ params.memoryPicked && !$prepared }}" });
     assert.equal((yaml.load(text) as { params: { memoryPicked?: unknown } }).params.memoryPicked, true);
     // Off for a run that says so, and on a prepared turn, which calls no model.
     const picks = (memoryPicked: boolean, $prepared?: unknown) => resolveTemplate(memoryCfg["picked"] as string, { params: { memoryPicked }, $prepared });
@@ -121,9 +121,13 @@ describe("the orchestrator workflow strut ships", () => {
     // Neither needs anything before it, so they run beside the rest; the turn waits for both.
     for (const id of ["recent", "memory"]) assert.deepEqual(flow.steps.find((st) => st.id === id)!.depends, []);
     assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "memory", "scripted"]);
-    assert.deepEqual(turn["tags"], { memory: "{{ memory.hash }}", picked: "{{ memory.ids }}", recent: "{{ recent.hash }}" });
+    assert.deepEqual(turn["tags"], { memory: "{{ memory.hash }}", lists: "{{ memory.lists || '' }}", picked: "{{ memory.ids }}", recent: "{{ recent.hash }}" });
     assert.deepEqual(turn["carry"], ["{{ memory.carry }}", "{{ recent.carry }}"], "a compaction drops neither");
-    assert.equal((yaml.load(text) as { params: { recentConcept: string } }).params.recentConcept, "Recent Work");
+    // Recent Work's lists come from its own step, or from the memory when that one has no name.
+    const { recentConcept, listsConcept } = (yaml.load(text) as { params: { recentConcept: string; listsConcept: string } }).params;
+    assert.deepEqual([recentConcept, listsConcept], ["Recent Work", "Recent Work"]);
+    const lists = (params: object) => resolveTemplate(memoryCfg["lists"] as string, { params: { recentConcept, listsConcept, ...params } });
+    assert.deepEqual([lists({}), lists({ recentConcept: "" })], ["", "Recent Work"]);
     assert.match((await ruleUnder("Public View")).docs!, /approves it there — the person themself, when the line before their\s+message says they are an admin\./);
     assert.equal(turn["systemAtCompaction"], undefined, "a session keeps its first turn's prompt");
     assert.deepEqual(turn["toolFilter"], ["none"]);

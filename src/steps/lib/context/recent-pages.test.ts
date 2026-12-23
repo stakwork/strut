@@ -24,6 +24,7 @@ import workflowsRecent from "../meta/recent-workflows.js";
 const ctxOf = (services: unknown, actor?: string) => ({ runId: "r", path: "p", services, ...(actor ? { actor } : {}) }) as unknown as StepContext<StrutCapabilities>;
 
 describe("app/recent", () => {
+  const app = (id: string) => ({ type: "StrutApp", id });
   const apps = [
     { name: "strut/earnings", title: "Earnings", admin: true },
     { name: "strut/jamie", title: "Jamie" },
@@ -41,18 +42,18 @@ describe("app/recent", () => {
   it("a person with no history gets the server's apps, an admin's left out, so the Knowledge app is named by its title", async () => {
     const out = await appRecent.run({}, ctxOf(services, "bob"));
     assert.deepEqual(out.items, [
-      { name: "acme/board", what: "Board, on this server" },
-      { name: "strut/jamie", what: "Jamie, on this server" },
-      { name: "strut/knowledge", what: "Knowledge, on this server: Concepts, claims and their trials" },
+      { name: "acme/board", what: "Board, on this server", node: app("acme/board") },
+      { name: "strut/jamie", what: "Jamie, on this server", node: app("strut/jamie") },
+      { name: "strut/knowledge", what: "Knowledge, on this server: Concepts, claims and their trials", node: app("strut/knowledge") },
     ]);
   });
 
   it("the apps the person opened come first, then the ones they made, then the rest", async () => {
     const out = await appRecent.run({}, ctxOf(services, "ann"));
-    assert.deepEqual(out.items.map((i) => [i.name, i.what, i.at]), [
-      ["strut/jamie", "Jamie, you opened it", "2026-11-24T10:00:00.000Z"],
-      ["acme/board", "Board, you made it", undefined],
-      ["strut/knowledge", "Knowledge, on this server: Concepts, claims and their trials", undefined],
+    assert.deepEqual(out.items.map((i) => [i.name, i.what, i.at, i.mark, i.mine]), [
+      ["strut/jamie", "Jamie, you opened it", "2026-11-24T10:00:00.000Z", "you opened it 2026-11-24", undefined],
+      ["acme/board", "Board, you made it", undefined, undefined, true],
+      ["strut/knowledge", "Knowledge, on this server: Concepts, claims and their trials", undefined, undefined, undefined],
     ]);
   });
 
@@ -60,9 +61,9 @@ describe("app/recent", () => {
     const origins: Record<string, string> = { "strut/jamie": "strut's own, from github.com/stakwork/strut", "strut/knowledge": "strut's own, from github.com/stakwork/strut", "acme/board": "repo github.com/acme/board, opened here" };
     const out = await appRecent.run({}, ctxOf({ apps: { ...services.apps, origin: async (name: string) => origins[name] } }, "bob"));
     assert.deepEqual(out.items, [
-      { name: "acme/board", what: "Board, on this server, repo github.com/acme/board, opened here" },
-      { name: "strut/jamie", what: "Jamie, on this server, strut's own, from github.com/stakwork/strut" },
-      { name: "strut/knowledge", what: "Knowledge, on this server, strut's own, from github.com/stakwork/strut: Concepts, claims and their trials" },
+      { name: "acme/board", what: "Board, on this server, repo github.com/acme/board, opened here", node: app("acme/board"), mark: origins["acme/board"] },
+      { name: "strut/jamie", what: "Jamie, on this server, strut's own, from github.com/stakwork/strut", node: app("strut/jamie"), mark: origins["strut/jamie"] },
+      { name: "strut/knowledge", what: "Knowledge, on this server, strut's own, from github.com/stakwork/strut: Concepts, claims and their trials", node: app("strut/knowledge"), mark: origins["strut/knowledge"] },
     ]);
   });
 
@@ -98,11 +99,12 @@ describe("meta/recent-workflows", () => {
 
   it("the step says whose each is, and when it last ran", async () => {
     const authoring = { recentWorkflows: (actor: string | undefined, limit: number) => recentWorkflows(workspace, store, actor, limit) };
+    const workflow = (id: string) => ({ type: "StrutWorkflow", id });
     const out = await workflowsRecent.run({}, ctxOf({ authoring }, "bob"));
     assert.deepEqual(out.items, [
-      { name: "busy", what: "on this server, Runs a lot", at: "2026-11-24T09:00:00.000Z" },
-      { name: "old", what: "on this server", at: "2026-11-01T09:00:00.000Z" },
-      { name: "never", what: "on this server" },
+      { name: "busy", what: "on this server, Runs a lot", at: "2026-11-24T09:00:00.000Z", node: workflow("busy") },
+      { name: "old", what: "on this server", at: "2026-11-01T09:00:00.000Z", node: workflow("old") },
+      { name: "never", what: "on this server", node: workflow("never") },
     ]);
   });
 

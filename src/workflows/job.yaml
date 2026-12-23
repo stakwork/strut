@@ -86,12 +86,14 @@ steps:
   # the head of the turn's prompt when it changed since the
   # job's thread last saw it, as `recent` is. With it, what a decision model
   # picks from the graph for this message, a line each, only those the thread
-  # has not seen (`params.memoryPicked`). None named: nothing.
+  # has not seen (`params.memoryPicked`). None named: nothing. And the lists
+  # of `recent`, when that step is left without a name (`params.listsConcept`).
   - id: memory
     type: context/memory
     depends: []
     config:
       name: "{{ params.memoryConcept }}"
+      lists: "{{ params.recentConcept ? '' : params.listsConcept }}"
       session: "{{ input.session || $job }}"
       message: "{{ input.prompt }}"
       have: ["{{ params.concept }}", "{{ input.kind }}", "{{ params.recentConcept }}"]
@@ -132,6 +134,7 @@ steps:
       # turn's `memory` and `recent` read.
       tags:
         memory: "{{ memory.hash }}"
+        lists: "{{ memory.lists || '' }}"
         picked: "{{ memory.ids }}"
         recent: "{{ recent.hash }}"
       # Both sections whole: a compaction, at the open of the turn or in the
@@ -200,7 +203,10 @@ params:
   concept: Job
   # The root of what the person most likely means (the `recent` step): strut
   # seeds it (src/concepts/Recent Work.md); a package hangs pages under it.
+  # Empty, `memory` renders the same lists itself (`listsConcept`), and a turn
+  # has them once either way: how the two are compared.
   recentConcept: Recent Work
+  listsConcept: Recent Work
   # The root of this server's memory (the `memory` step), when a host keeps
   # one: createStrut names the one its `concepts` seeds.
   memoryConcept: ""

@@ -7,8 +7,8 @@ import { CONCEPT_TYPE } from "../../../graph/seed-types.js";
 import { graphCtx } from "../graph/_shared.js";
 import { isStrutsRoot } from "./_root.js";
 import { childLines, readConceptPage, type ConceptPage } from "./concept.js";
-import { lastSent, nothingSpent, PICKED, pickMemory, soon, startPick, type Picked, type PickRoot, type PickSpent } from "./_picked.js";
-import { alreadySent, recentHash } from "./recent.js";
+import { appsAsPicked, flat, lastSent, nameOf, nothingSpent, pickedLine, PICKED, pickMemory, recordKey, soon, startPick, type Picked, type PickedItem, type PickRoot, type PickSpent } from "./_picked.js";
+import { alreadySent, capRecent, readRecent, recentHash, recentLine, recentLines, type RecentItem } from "./recent.js";
 
 /**
  * This server's memory, put in front of an agent's turn
@@ -25,6 +25,16 @@ import { alreadySent, recentHash } from "./recent.js";
  * under a tag of its own: the agent step keeps `tags: { memory: <hash> }`
  * on each turn's line.
  *
+ * With it go the LISTS (`lists`: the Concept `Recent Work`), a filter's other
+ * half: a pick answers "which one", a list "which ones". They are Recent
+ * Work's own, read and capped by its code (`readRecent`): each Concept under
+ * that one with the items its read step lists as this run's person. An app's
+ * line is the one a pick gives it, and a person's own job says whose it is by
+ * name. They change more often than the root, so they are sent by a hash of
+ * their own (`tags: { lists }`), and they need no root: a server that keeps
+ * none has them too. A workflow whose `context/recent` renders them leaves
+ * `lists` out, so they are in a turn once; and what they list is not picked.
+ *
  * The part PICKED for this message is what a decision model keeps of the
  * rest, records and pages alike (`_picked.ts`): a line each, and the text of
  * the first few pages that fit whole, which the run opened too, one the root
@@ -39,7 +49,7 @@ import { alreadySent, recentHash } from "./recent.js";
  * `model` names one, and where `picked` is false.
  *
  * Never fails a run, and never holds one past `rootMs` for what it reads
- * first (the root, then what the pick starts from) and `maxMs` for
+ * first (the root and the lists, then what the pick starts from) and `maxMs` for
  * the pick, which so has all of that to decide in: a turn's opening steps
  * read the graph at once, and on a LadybugDB file they wait in one line. No
  * root, no graph or a read that throws or
@@ -48,8 +58,9 @@ import { alreadySent, recentHash } from "./recent.js";
  * its FILE is none too: nothing can have been written under it.
  */
 export const MEMORY = {
-  /** The tag the agent step keeps the always-loaded part's hash under. */
+  /** The tags the agent step keeps the root's hash and the lists' under. */
   tag: "memory",
+  listsTag: "lists",
   docsMax: 6000,
   /** The Concept under the root that lists what is under it newest first, so
    *  a new one shows and the hash moves; every other list is by name. */
@@ -81,6 +92,36 @@ export function renderRoot(page: ConceptPage): string {
     ...(docs ? ["", docs.length > MEMORY.docsMax ? `${docs.slice(0, MEMORY.docsMax)}…` : docs] : []),
     ...(page.children.length ? ["", `Under "${page.name}":`, ...childLines(page)] : []),
   ].join("\n");
+}
+
+/** Pure: an item of a list as the memory says it: an app as a pick says any
+ *  app, with what the list adds (that it was opened, where it comes from);
+ *  the person's own work with whose it is. */
+export function listedLine(i: RecentItem, apps: ReadonlyMap<string, PickedItem>, person: string | undefined): string {
+  const app = i.node?.type === "StrutApp" ? apps.get(i.node.id) : undefined;
+  const own = i.mine ? (person ? `${flat(person)}'s` : "the person's own") : undefined;
+  if (!app) return recentLine(i, own);
+  const whose = [i.mark, app.whose ?? own].filter(Boolean).join(", ");
+  return pickedLine({ ...app, ...(whose ? { whose } : {}) });
+}
+
+/** The lists under `name` as a section, and the records they say. */
+async function readLists(name: string, ctx: StepContext<StrutCapabilities>): Promise<{ section: string; has: Set<string> } | undefined> {
+  const read = await readRecent(name, ctx);
+  if (!read?.pages.length) return undefined;
+  const pages = capRecent(read.pages);
+  const items = pages.flatMap((p) => p.items);
+  const [apps, person] = await Promise.all([
+    appsAsPicked(ctx, items).catch((err) => {
+      console.warn(`[context/memory] the apps "${name}" lists were not read from the graph: ${reason(err)}`);
+      return new Map<string, PickedItem>();
+    }),
+    ctx.actor && items.some((i) => i.mine) ? nameOf(ctx, ctx.actor) : undefined,
+  ]);
+  return {
+    section: [`${read.root.name}:`, ...recentLines(read.root, pages, (i) => listedLine(i, apps, person))].join("\n"),
+    has: new Set(items.flatMap((i) => (i.node ? [recordKey(i.node)] : []))),
+  };
 }
 
 /** Whether the page read as the root is the one strut seeds under that name. */
@@ -122,18 +163,19 @@ const reason = (err: unknown) => (err instanceof Error ? err.message : String(er
 export default defineStep({
   type: "context/memory",
   description:
-    "Render this server's memory for an agent's turn: its root Concept (\"Personal\", \"Organization\"), with the name + description of each Concept under it and the names under those; and, given the turn's `message`, what a decision model picks for it from the graph (apps, jobs, Concepts, a package's records), a line each, with the text of the first few Concepts short enough to come whole. " +
-    "`{ text, hash, ids }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` and `ids` on the turn (the agent step's `tags: { memory, picked }`). With `session`, `text` holds only what is news to that thread; `carry` is all of it, for the agent step's `carry` (a compaction drops the thread's copy). " +
-    "The pick needs a decision model (Gemini Decision, or jev) or a named `model`; without one the root goes alone. Never fails the run, and holds it no longer than `rootMs` to read the root and what the pick starts from, and `maxMs` to pick.",
+    "Render this server's memory for an agent's turn: its root Concept (\"Personal\", \"Organization\"), with the name + description of each Concept under it and the names under those; the person's recent work and what else the server has, as `lists` names it; and, given the turn's `message`, what a decision model picks for it from the graph (apps, jobs, Concepts, a package's records), a line each, with the text of the first few Concepts short enough to come whole. " +
+    "`{ text, hash, lists, ids }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash`, `lists` and `ids` on the turn (the agent step's `tags: { memory, lists, picked }`). With `session`, `text` holds only what is news to that thread; `carry` is all of it, for the agent step's `carry` (a compaction drops the thread's copy). " +
+    "The pick needs a decision model (Gemini Decision, or jev) or a named `model`; without one the root goes alone. Never fails the run, and holds it no longer than `rootMs` to read the root, the lists and what the pick starts from, and `maxMs` to pick.",
   input: z.object({
     name: z.string().optional().describe('The root Concept, by name ("Organization"). None renders nothing.'),
+    lists: z.string().optional().describe('The Concept whose lists go with it, by name ("Recent Work"): each Concept under it with the items its `step` lists as this run\'s person. None when the workflow renders them itself (context/recent).'),
     session: z.string().optional().describe("The thread the agent continues: what its replayed turns were already sent is left out."),
     message: z.string().optional().describe("The turn's message: what the pick is for. None, and no file with the run: nothing is picked."),
     have: z.array(z.string().nullish()).optional().describe("Concepts the turn is given already, by name (its rules, its kind of work): never picked."),
-    picked: z.boolean().default(true).describe("false: the root alone, nothing picked for the message."),
+    picked: z.boolean().default(true).describe("false: the root and the lists alone, nothing picked for the message."),
     maxHops: z.number().int().positive().default(6).describe("Decision rounds of the pick, as graph/walk's."),
     maxNodes: z.number().int().positive().max(PICKED.linesMax).default(12).describe("The most lines picked."),
-    rootMs: z.number().int().positive().default(MEMORY.rootMs).describe("The most reading the root, and what the pick starts from, may take, in milliseconds: past it, the turn goes on without what was not read."),
+    rootMs: z.number().int().positive().default(MEMORY.rootMs).describe("The most reading the root, the lists and what the pick starts from may take, in milliseconds: past it, the turn goes on without what was not read."),
     maxMs: z.number().int().positive().default(3000).describe("The most the pick may take once it has what it starts from, in milliseconds: past it, the turn goes on with what was kept."),
     inline: z.number().int().min(0).default(3).describe("How many of the Concepts picked come with their text: the most relevant of those short enough to come whole."),
     attachments: z.union([z.boolean(), z.array(listedFileSchema)]).default(true).describe("Files the decision model sees beside the message, as graph/walk's `attachments`: `true` the files the run was launched with."),
@@ -143,6 +185,8 @@ export default defineStep({
   output: z.object({
     text: z.string(),
     hash: z.string(),
+    /** The lists' own hash, when it renders them. */
+    lists: z.string().optional(),
     ids: z.string(),
     carry: z.object({ text: z.string(), rest: z.string(), tags: z.record(z.string(), z.string()) }).optional(),
     /** The Concepts whose text is in `text`, by ref: the root when it is sent, and the pages picked whole. */
@@ -156,38 +200,49 @@ export default defineStep({
     cost: z.number().optional(),
   }),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
-    if (!cfg.name) return { text: "", hash: "", ids: "" };
+    if (!cfg.name && !cfg.lists) return { text: "", hash: "", ids: "" };
     const until = Date.now() + cfg.rootMs;
     const thread = cfg.session ? by(until, "the thread", (async () => ctx.services?.sessions?.turns(cfg.session!))()) : Promise.resolve(undefined);
     const reading = (async () => {
       const read = await by(until, `"${cfg.name}"`, readConceptPage(cfg.name, ctx, "context/memory"));
       return read?.opened.length && (await by(until, `where "${cfg.name}" comes from`, strutsOwn(read.page.name, ctx))) ? read : undefined;
     })();
-    const start = cfg.picked && ctx?.services?.graph ? startPick(cfg, ctx, thread, reading, until) : undefined;
+    const listing = cfg.lists ? by(until, `"${cfg.lists}"`, readLists(cfg.lists, ctx)) : undefined;
+    const always = Promise.all([reading, listing]).then(([root]) => root);
+    const start = cfg.picked && ctx?.services?.graph ? startPick({ ...cfg, have: [...(cfg.have ?? []), cfg.lists] }, ctx, thread, always, until) : undefined;
     start?.catch(() => {}); // said by `pick`, if it comes to one
-    const root = await reading;
-    if (!root) return { text: "", hash: "", ids: "" };
+    const [root, lists] = await Promise.all([reading, listing]);
+    if (!root && !lists) return { text: "", hash: "", ids: "" };
     const turns = (await thread) ?? [];
+    const listed = lists ? { hash: recentHash(lists.section), section: lists.section } : { hash: "", section: "" };
+    const listsNew = !alreadySent(turns, listed.hash, MEMORY.listsTag);
+    const listsTag: Record<string, string> = lists ? { [MEMORY.listsTag]: listed.hash } : {};
+    // A server that keeps no root: the lists alone, and nothing to pick from.
+    if (!root) {
+      const text = renderMemory([listed.section]);
+      return { text: listsNew ? text : "", hash: "", lists: listed.hash, ids: "", carry: { text, rest: listsNew ? "" : text, tags: listsTag }, sent: [] };
+    }
     const spent = nothingSpent();
     const { name, docs } = root.page;
     const node = { ref_id: root.opened[0]!.ref_id, node_type: CONCEPT_TYPE, properties: { name, ...(docs ? { docs } : {}) } };
     const [children, picked] = await Promise.all([
       Promise.all(root.page.children.map(async (c) => (c.name === MEMORY.events ? ((await by(until, `the order of "${c.name}"`, newestFirst(c, ctx))) ?? c) : c))),
-      start ? pick(cfg, ctx, until, start, { node, listed: root.page.children.map((c) => c.name) }, lastSent(turns), spent) : undefined,
+      start ? pick(cfg, ctx, until, start, { node, listed: root.page.children.map((c) => c.name), ...(lists ? { has: lists.has } : {}) }, lastSent(turns), spent) : undefined,
     ]);
     const section = renderRoot({ ...root.page, children });
     const hash = recentHash(section);
-    const always = !alreadySent(turns, hash, MEMORY.tag);
+    const rootNew = !alreadySent(turns, hash, MEMORY.tag);
     const out = {
-      text: renderMemory([always ? section : "", picked?.text ?? ""]),
+      text: renderMemory([rootNew ? section : "", listsNew ? listed.section : "", picked?.text ?? ""]),
       hash,
+      ...(lists ? { lists: listed.hash } : {}),
       ids: picked?.ids.join(" ") ?? "",
       carry: {
-        text: renderMemory([section, picked?.whole.text ?? ""]),
-        rest: renderMemory([always ? "" : section, picked?.rest ?? ""]),
-        tags: { [MEMORY.tag]: hash, [PICKED.tag]: picked?.whole.ids.join(" ") ?? "" },
+        text: renderMemory([section, listed.section, picked?.whole.text ?? ""]),
+        rest: renderMemory([rootNew ? "" : section, listsNew ? "" : listed.section, picked?.rest ?? ""]),
+        tags: { [MEMORY.tag]: hash, ...listsTag, [PICKED.tag]: picked?.whole.ids.join(" ") ?? "" },
       },
-      sent: [...(always ? [node.ref_id] : []), ...(picked?.inlined ?? [])],
+      sent: [...(rootNew ? [node.ref_id] : []), ...(picked?.inlined ?? [])],
       ...(picked ? { kept: picked.kept, stopped: picked.stopped, hops: picked.hops } : {}),
       ...(await costOf(spent)),
     };

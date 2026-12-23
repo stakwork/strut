@@ -5,9 +5,13 @@
  */
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { accessedNodesOf, usageOf, type StepContext } from "../core.js";
+import { copyFile, mkdtemp, readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { z } from "zod";
+import { accessedNodesOf, defineStep, usageOf, type StepContext } from "../core.js";
 import type { StrutCapabilities } from "../capabilities.js";
-import { MEMORY_CONCEPTS, ORGANIZATION_CONCEPTS, SHIPPED_CONCEPTS, seedConcepts } from "../concept-seed.js";
+import { MEMORY_CONCEPTS, ORGANIZATION_CONCEPTS, SHIPPED_CONCEPTS, seedConcepts, STRUT_CONCEPTS } from "../concept-seed.js";
 import { createConceptSources } from "../concept-sources.js";
 import type { GraphBackend } from "./backend.js";
 import { seedStrutDomain } from "./schema-seed.js";
@@ -15,7 +19,9 @@ import { nodeCount, testBackends } from "./test-util.js";
 import { exchangeOf, gist, MemorySessionStore, sessionsCapability, type NewTurn } from "../session-store.js";
 import { setEnv } from "../test-util/public-door.js";
 import { goalOf, kindWords, lastSent, PICKED, pickedId, pickedLine, queryOf, renderPicked, wasSent, wholeDocs, type PickedItem } from "../steps/lib/context/_picked.js";
-import memory, { MEMORY } from "../steps/lib/context/memory.js";
+import memory, { listedLine, MEMORY } from "../steps/lib/context/memory.js";
+import recent from "../steps/lib/context/recent.js";
+import { jobWorkflowYaml } from "../job-seed.js";
 import { orchestratorWorkflowYaml } from "../orchestrator-seed.js";
 import { runWorkflow } from "../runner.js";
 import { createRegistry } from "../steps/registry.js";
@@ -65,6 +71,17 @@ describe("the lines of what was picked (pure)", () => {
     assert.deepEqual(ids(turns), ["a", "b", "c"]);
     assert.deepEqual(ids([...turns, { offset: 12, replayFrom: 8, tags: { picked: "d" } }]), ["c", "d"]);
     assert.deepEqual(ids([]), []);
+  });
+
+  it("a list's app is said as any picked app, with what the list adds; the person's own work says whose, by name; the rest is the list's line", () => {
+    const apps = new Map([["store", store]]);
+    const item = { name: "store", what: "Store front, you opened it", at: "2026-12-22T10:00:00Z", node: { type: "StrutApp", id: "store" } };
+    assert.equal(listedLine(item, apps, "Ada Park"), pickedLine(store));
+    assert.equal(listedLine({ ...item, mark: "you opened it 2026-12-22, package acme/shop" }, apps, undefined), pickedLine({ ...store, whose: "you opened it 2026-12-22, package acme/shop, Ada Park's" }));
+    assert.equal(listedLine(item, new Map(), undefined), "- store: Store front, you opened it (2026-12-22)", "not in the graph");
+    const job = { name: "Tidy up", what: "job j1", at: "2026-12-21T10:00:00Z", link: "https://x.test/1", node: { type: "StrutJob", id: "j1" }, mine: true };
+    assert.equal(listedLine(job, apps, "Ada Park"), "- Tidy up: job j1 (Ada Park's, 2026-12-21) https://x.test/1");
+    assert.equal(listedLine(job, apps, undefined), "- Tidy up: job j1 (the person's own, 2026-12-21) https://x.test/1", "someone strut has no name for");
   });
 
   it("cuts a long message to its start and its end", () => {
@@ -367,6 +384,143 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
       assert.match(out.text, /- app "Checkout desk" \(checkout\): Where orders are paid\./, JSON.stringify([out.stopped, out.hops, reads]));
     } finally {
       if (engine) engine.query = query!;
+    }
+  });
+
+  describe("with the lists of Recent Work", () => {
+    const listed = [
+      { name: "checkout", title: "Checkout desk", description: "Where orders are paid", owner: "ada-c1" },
+      { name: "acme/ledger", title: "Ledger", description: "What the shop earned" },
+      { name: "strut/earnings", title: "Earnings", admin: true },
+    ];
+    let jobs: Array<{ job: string; title: string; usedAt: string }>;
+    const vials = defineStep({ type: "acme/vials", effect: "read", input: z.object({}), output: z.any(), run: async () => ({ items: [{ name: "Vial 7", what: "opened today" }] }) });
+    // A registry of its own: what a step answered is kept per registry.
+    const listing = async (extra: Record<string, unknown> = {}, more: Record<string, unknown> = {}) =>
+      ctxOf(
+        services({
+          apps: {
+            list: async () => listed,
+            calls: async (name: string) => ({ app: name, calls: name === "checkout" ? [{ at: "2026-12-20T10:00:00.000Z" }] : [] }),
+            origin: async (name: string) => (name === "acme/ledger" ? "package acme/ledger" : undefined),
+          },
+          jobs: { list: async () => ({ jobs }), get: async () => null, read: async () => null },
+          ...extra,
+        }),
+        { registry: await createRegistry([vials]), ...more },
+      );
+    const lists = { lists: "Recent Work" };
+    // Recent Work's pages as strut ships them, and no other of its thirty.
+    let pages: string;
+    before(async () => {
+      pages = await mkdtemp(join(tmpdir(), "recent-work-"));
+      for (const f of await readdir(STRUT_CONCEPTS.dir)) if (f.startsWith("Recent ")) await copyFile(join(STRUT_CONCEPTS.dir, f), join(pages, f));
+    });
+    after(() => rm(pages, { recursive: true, force: true }));
+
+    beforeEach(async () => {
+      jobs = [{ job: "j1", title: "Tidy the invoices", usedAt: "2026-12-21T10:00:00.000Z" }];
+      await seedConcepts(b, [{ dir: pages, prefix: STRUT_CONCEPTS.prefix }]);
+      const page = await b.nodes.write({ type: "Concept", data: { name: "Recent Vials", description: "The vials", docs: "Every vial: `acme/list`.", step: "acme/vials" } }, "create");
+      const root = await b.reader.getNodeByKey("Concept", "concept-recentwork");
+      await b.edges.write({ edge: "PARENT_OF", source_ref_id: root!.ref_id, target_ref_id: page.ref_id });
+      refs["ledger"] = (await b.nodes.write({ type: "StrutApp", data: { name: "acme/ledger", title: "Ledger", description: "What the shop earned" } })).ref_id;
+    });
+
+    it("says everything Recent Work's own step hands the person, a package's list too; without `lists`, none of it", async () => {
+      const ctx = await listing();
+      const theirs = (await recent.run(recent.input.parse({ name: "Recent Work" }), ctx)).text.split("\n").slice(1, -3);
+      const out = await run({ ...lists, picked: false }, ctx);
+      const lines = out.text.split("\n");
+      for (const line of theirs.filter((l) => l && !/^- (checkout|acme\/ledger|Tidy the invoices):/.test(l))) assert.ok(lines.includes(line), `${line}\n\n${out.text}`);
+      for (const name of ["Recent Work:", "Recent Apps:", "Recent Jobs:", "Recent Workflows:", "Recent Vials:"]) assert.equal(lines.filter((l) => l === name).length, 1, name);
+      assert.ok(lines.includes("- Vial 7: opened today"));
+      assert.match(out.text, new RegExp(`\n- app "Checkout desk" \\(checkout\\): Where orders are paid\\. \\(you opened it 2026-12-20, Ada Park's, [^\n]*ref ${refs["app"]}\\)\n`));
+      assert.match(out.text, new RegExp(`\n- app "Ledger" \\(acme/ledger\\): What the shop earned\\. \\(package acme/ledger, [^\n]*ref ${refs["ledger"]}\\)\n`));
+      assert.ok(lines.includes("- Tidy the invoices: job j1 (Ada Park's, 2026-12-21)"), out.text);
+      assert.ok(!out.text.includes("Earnings"), "an admin's app, as in the list itself");
+      assert.ok(out.text.indexOf('Under "Organization"') < out.text.indexOf("Recent Work:"), "after the root");
+      assert.match(out.lists!, /^[0-9a-f]{16}$/);
+
+      const without = await run({ picked: false }, ctx);
+      assert.ok(!/Recent (Work|Apps|Jobs|Vials):/.test(without.text) && without.lists === undefined, without.text);
+      assert.equal(without.hash, out.hash, "the root's hash says nothing of the lists");
+    });
+
+    it("an app's line in a list is the one a pick gives it, and what a list says is not picked too", async () => {
+      played = decisions({ relevant: ALL });
+      const picked = (await run({}, await listing())).text.split("\n").find((l) => l.startsWith('- app "Checkout desk"'))!;
+      played.restore();
+      played = decisions({ relevant: ALL, next: ["Organization", "Goals", "Sell online"] });
+      const out = await run(lists, await listing());
+      const said = out.text.split("\n").filter((l) => l.includes('"Checkout desk"') || l.includes("Tidy the invoices"));
+      assert.deepEqual(said, [picked.replace(" (Ada Park's", " (you opened it 2026-12-20, Ada Park's"), "- Tidy the invoices: job j1 (Ada Park's, 2026-12-21)"]);
+      assert.ok(out.text.includes('- Concept "Shipping"'), "the rest is picked as ever");
+      assert.ok(!out.text.includes('"Recent Jobs"'), "nor a list itself");
+    });
+
+    it("a server that keeps no root has the lists all the same", async () => {
+      for (const name of ["", "Nope"]) {
+        const out = await run({ ...lists, name }, await listing());
+        assert.ok(out.text.startsWith("[Memory:") && out.text.includes("- Vial 7: opened today") && out.text.endsWith("[end of Memory]\n\n"), out.text);
+        assert.deepEqual([out.hash, out.ids, out.sent, out.carry!.tags], ["", "", [], { lists: out.lists }]);
+      }
+    });
+
+    it("a new job sends the lists again and the root not; a compaction that carried them, neither", async () => {
+      const thread = new MemorySessionStore();
+      const sessions = sessionsCapability(thread);
+      const next = async () => run({ ...lists, picked: false, session: "s1" }, await listing({ sessions }));
+      const turn = async (out: Awaited<ReturnType<typeof next>>, more: Partial<NewTurn> = {}) => {
+        const record: NewTurn = { workflow: "orchestrator", runId: "r", path: "turn", provider: "anthropic", model: "anthropic/x", routed: false, tags: { memory: out.hash, lists: out.lists! }, ...more };
+        await thread.appendTurn("s1", { system: "sys", messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "ok" }], record });
+      };
+      const first = await next();
+      await turn(first);
+      const held = await next();
+      assert.deepEqual([held.text, held.lists, held.sent], ["", first.lists, []]);
+      assert.deepEqual(held.carry, { text: first.text, rest: first.text, tags: { memory: first.hash, lists: first.lists, picked: "" } });
+
+      jobs.push({ job: "j2", title: "Export the orders", usedAt: "2026-12-22T10:00:00.000Z" });
+      const changed = await next();
+      assert.ok(changed.text.includes("- Export the orders: job j2 (Ada Park's, 2026-12-22)") && !changed.text.includes('Under "Organization"'), changed.text);
+      assert.ok(changed.carry!.text.includes('Under "Organization"') && changed.carry!.rest.includes('Under "Organization"') && !changed.carry!.rest.includes("Export the orders"));
+      assert.equal(changed.hash, first.hash);
+      await turn(changed);
+      assert.equal((await next()).text, "");
+      await turn(changed, { replayFrom: 5 });
+      assert.equal((await next()).text, changed.carry!.text, "a compaction dropped both");
+      await turn(changed, { replayFrom: 6, carried: changed.carry!.tags });
+      assert.equal((await next()).text, "", "the summary's message has both");
+    });
+
+    it("in a past job's case, what came after that job is left out, as Recent Work leaves it out", async () => {
+      const trial = { case: "c", claims: [], cut: "2026-12-21T00:00:00Z" };
+      const out = await run({ ...lists, picked: false }, await listing({}, { trial }));
+      assert.ok(out.text.includes('- app "Checkout desk"'), "opened before it");
+      assert.ok(!out.text.includes("Tidy the invoices") && !out.text.includes('"Ledger"'), out.text);
+    });
+
+    // The switch both workflows have: which of the two steps renders them.
+    for (const [name, yaml] of [["orchestrator", orchestratorWorkflowYaml], ["job", jobWorkflowYaml]] as const) {
+      it(`a turn of ${name} has the lists once, whichever way \`recentConcept\` is set`, async () => {
+        const flow = flowFromYaml("opening", "v1", await yaml({ memoryConcept: "Organization" }));
+        const agent = flow.steps.find((s) => s.type === "agent")!.config as { prompt: string; tags: unknown };
+        assert.ok(agent.prompt.includes("{{ memory.text }}{{ recent.text }}"));
+        const steps = [...flow.steps.filter((s) => s.id === "recent" || s.id === "memory"), { id: "prompt", type: "pack", depends: ["recent", "memory"], config: { text: "{{ memory.text }}{{ recent.text }}", tags: agent.tags } }];
+        const prompt = async (recentConcept: string) => {
+          const ctx = await listing();
+          const events: any[] = [];
+          const res = await runWorkflow({ ...flow, steps: steps as never }, { prompt: "hello" }, ctx.registry as never, { services: ctx.services as never, actor: "ada-c1", params: { recentConcept, memoryPicked: false }, onEvent: (e: unknown) => void events.push(e) } as never);
+          assert.equal(res.status, "success", JSON.stringify(res.error));
+          return res.output as { text: string; tags: Record<string, string> };
+        };
+        const [set, empty] = [await prompt("Recent Work"), await prompt("")];
+        for (const { text } of [set, empty]) for (const once of ["Recent Apps:", "Recent Jobs:", "Vial 7", "Tidy the invoices", "Checkout desk", 'Under "Organization"']) assert.equal(text.split(once).length, 2, `${once}\n\n${text}`);
+        assert.ok(set.text.includes("[Recent Work:") && !empty.text.includes("[Recent Work:"));
+        assert.deepEqual([!!set.tags["recent"], set.tags["lists"], empty.tags["recent"], !!empty.tags["lists"]], [true, "", "", true]);
+        assert.equal(set.tags["memory"], empty.tags["memory"]);
+      });
     }
   });
 

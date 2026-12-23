@@ -76,6 +76,21 @@ describe("context/memory", () => {
     assert.ok((await memory.run(memory.input.parse({ name: "Organization", session: "s" }), ctxOf({ graph, conceptSources, sessions }))).text, "a thread that cannot be read is sent it");
   });
 
+  it("a server with no graph has Recent Work's lists from the files strut ships, and a list that cannot be read costs the root nothing", async (t) => {
+    const warned: string[] = [];
+    t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.join(" ")));
+    const { graph, conceptSources, sets } = memoryStandIn();
+    const run = (lists: string, services: object) => memory.run(memory.input.parse({ name: "Organization", lists }), ctxOf({ conceptSources, ...services }));
+    const alone = await run("Recent Work", { conceptFiles: conceptFiles(sets) });
+    assert.ok(alone.text.includes("\nRecent Work:\n") && alone.text.includes("\nRecent Jobs:\n") && !alone.text.includes("Under \"Organization\""), alone.text);
+    assert.deepEqual([alone.hash, alone.ids, alone.sent], ["", "", []]);
+    const root = await run("", { graph });
+    for (const lists of ["Nope", "Goals"]) {
+      const out = await run(lists, { graph, conceptFiles: { get: async () => { throw new Error("no such file"); } } });
+      assert.deepEqual([out.text.includes("Under \"Organization\""), out.hash], [true, root.hash], lists);
+    }
+  });
+
   it("renders the root strut seeds and no other of its name: a person's, a package's, or one whose source is not known", async (t) => {
     t.mock.method(console, "log", () => {});
     const { graph, conceptSources, pages } = memoryStandIn();

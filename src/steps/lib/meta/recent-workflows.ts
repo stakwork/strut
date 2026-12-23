@@ -28,6 +28,7 @@ export default defineStep({
         // change to it goes), then what it is.
         what: [w.mine ? "yours" : "on this server", w.origin, w.description].filter(Boolean).join(", "),
         ...(w.lastRunAt ? { at: new Date(w.lastRunAt).toISOString() } : {}),
+        node: { type: "StrutWorkflow", id: w.name },
       },
     }));
     rows.sort((x, y) => Number(y.mine) - Number(x.mine) || newerDay(x.item.at, y.item.at) || x.item.name.localeCompare(y.item.name));

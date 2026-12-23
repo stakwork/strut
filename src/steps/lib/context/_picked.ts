@@ -16,7 +16,7 @@ import { graphCtx } from "../graph/_shared.js";
 import { conceptVersion } from "../graph/graph-get.js";
 import { gist, type Exchange } from "../../../session-store.js";
 import { PROPERTY_MAX, runWalk, searchSeeds, type WalkOutput } from "../graph/walk.js";
-import { carriedOver, type ThreadLine } from "./recent.js";
+import { carriedOver, type RecentItem, type ThreadLine } from "./recent.js";
 
 /**
  * The part of a server's memory PICKED for one message (`context/memory`,
@@ -206,7 +206,13 @@ export interface PickInput {
 export interface PickRoot {
   node: NodeEnvelope;
   listed: readonly string[];
+  /** The records the turn's lists have a line for already (`recordKey`). */
+  has?: ReadonlySet<string>;
 }
+
+/** Which record a list's item, or a node, is. */
+export const recordKey = (n: { type: string; id: string }): string => `${n.type} ${n.id}`;
+const keyOf = (n: { node_type: string; properties: Record<string, unknown> }) => recordKey({ type: n.node_type, id: String((n.node_type === JOB_TYPE ? n.properties["job_id"] : n.properties["name"]) ?? "") });
 
 /** What a pick starts from (`startPick`). */
 export interface PickStart {
@@ -259,15 +265,15 @@ type Ctx = StepContext<StrutCapabilities>;
 const isPage = (n: { node_type?: string }) => n.node_type === CONCEPT_TYPE;
 
 /** Whether the turn has a page in full without the pick: one named in `have`,
- *  or one with a `step`, a list of Recent Work, which `context/recent` puts
- *  in the turn beside this. */
+ *  or one with a `step`, a list of Recent Work, which the turn has with its
+ *  items. */
 function hasAlready(n: { node_type?: string; properties: Record<string, unknown> }, have: PickInput["have"]): boolean {
   const name = string(n.properties["name"])?.trim().toLowerCase();
   return isPage(n) && (!!string(n.properties["step"]) || !!have?.some((h) => h?.trim().toLowerCase() === name));
 }
 
 /** The name strut knows an actor by, when it knows one. */
-async function nameOf(ctx: Ctx, actor: string): Promise<string | undefined> {
+export async function nameOf(ctx: Ctx, actor: string): Promise<string | undefined> {
   const people = (ctx.services as { people?: PeopleReader }).people;
   return string((await people?.names([actor]).catch(() => undefined))?.[actor]?.name);
 }
@@ -318,13 +324,20 @@ async function liveSince(b: GraphBackend, ref_id: string): Promise<number | unde
 /** A node as a line says it. Each read ends by `ms`; one that did not come
  *  leaves out what it was for, and the node keeps its line. */
 async function itemOf(b: GraphBackend, ctx: Ctx, n: WalkOutput["nodes"][number], ms: number): Promise<PickedItem> {
-  const p = n.properties;
-  const app = n.node_type === APP_TYPE;
   const [schema, whose, live] = await Promise.all([
     soon(b.schemas.schema(n.node_type), ms),
     soon(whoseIs(b, ctx, n), ms),
-    app ? soon(liveSince(b, n.ref_id), ms) : undefined,
+    n.node_type === APP_TYPE ? soon(liveSince(b, n.ref_id), ms) : undefined,
   ]);
+  return itemFrom(ctx, n, schema, whose, live);
+}
+
+type Said = Pick<WalkOutput["nodes"][number], "ref_id" | "node_type" | "name" | "properties" | "created_at" | "updated_at">;
+
+/** …from what was read of it. */
+function itemFrom(ctx: Ctx, n: Said, schema: { title_key?: string; description_key?: string } | null | undefined, whose: string | undefined, live: number | undefined): PickedItem {
+  const p = n.properties;
+  const app = n.node_type === APP_TYPE;
   const title = cut(flat(nodeTitle(p, schema?.title_key) || n.name || n.ref_id), PICKED.textMax);
   const name = string(p["name"]);
   const text = string(p[schema?.description_key || "description"]);
@@ -349,14 +362,41 @@ async function itemOf(b: GraphBackend, ctx: Ctx, n: WalkOutput["nodes"][number],
   };
 }
 
+/** The apps among a list's items, by name, each as the pick says any app: two
+ *  reads and the owners' names, however many there are. One the graph does
+ *  not have is left out, and keeps the list's own line. */
+export async function appsAsPicked(ctx: Ctx, items: readonly RecentItem[]): Promise<Map<string, PickedItem>> {
+  const names = items.flatMap((i) => (i.node?.type === APP_TYPE ? [i.node.id] : []));
+  if (!names.length || !ctx.services?.graph) return new Map();
+  const b = await graphCtx(ctx);
+  const { findNodes } = await import("../../../graph/find.js");
+  const { nodes } = await findNodes(b, { node_type: APP_TYPE, where: { name: { in: names } }, limit: names.length });
+  const hashes = nodes.flatMap((n) => string(n.properties["active_version"]) ?? []);
+  const owners = nodes.flatMap((n) => string(n.properties["owner"]) ?? []);
+  const [schema, live, people] = await Promise.all([
+    b.schemas.schema(APP_TYPE),
+    hashes.length ? findNodes(b, { node_type: "StrutAppVersion", where: { name: { in: names }, content_hash: { in: hashes } } }).then((r) => r.nodes) : [],
+    owners.length ? (ctx.services as { people?: PeopleReader }).people?.names([...new Set(owners)]).catch(() => undefined) : undefined,
+  ]);
+  return new Map(
+    nodes.map((n) => {
+      const p = n.properties;
+      const at = live.find((v) => v.properties["name"] === p["name"] && v.properties["content_hash"] === p["active_version"])?.properties["published_at"];
+      const owner = string(people?.[String(p["owner"])]?.name);
+      const made = typeof p["created_at"] === "number" ? { created_at: p["created_at"] } : {};
+      return [String(p["name"]), itemFrom(ctx, { name: "", ...n, ...made }, schema, owner && `${flat(owner)}'s`, typeof at === "number" ? at * 1000 : undefined)];
+    }),
+  );
+}
+
 /**
  * Reads what a pick starts from: the model, who asks, what the message's
  * words find and the files it came with. All of it is outside the pick's own
  * time: at a turn's start a dozen reads wait in line on a LadybugDB file's
  * one connection, and a pick that waited there would have no time left to
- * decide in. Its own reads of the graph join that line only once `root` is
- * read: before it they would hold up the turn's rules and the root itself,
- * which matter more than the pick. Undefined with
+ * decide in. Its own reads of the graph join that line only once `root`, the
+ * always-loaded part, is read: before it they would hold up the turn's rules
+ * and that part itself, which matter more than the pick. Undefined with
  * nothing to judge by: no message and no file, or no decision model in reach
  * and none named. Each graph read ends a little before `until`, and the
  * pick goes on without one that did not come. Throws what the caller logs.
@@ -414,7 +454,7 @@ export async function pickMemory(cfg: PickInput, ctx: Ctx, root: PickRoot, start
       ...(start.asker ? { asker: start.asker } : {}),
       exclude_node_type: NOT_OFFERED,
       maxHops: cfg.maxHops,
-      maxNodes: cfg.maxNodes + 1 + (cfg.have?.length ?? 0), // the root and what the turn has may be kept, and are no lines
+      maxNodes: cfg.maxNodes + 1 + (cfg.have?.length ?? 0) + (root.has?.size ?? 0), // the root and what the turn has may be kept, and are no lines
       threshold: 0.7,
       maxMs: Math.max(1, Math.floor(left() * PICKED.walkShare)),
     },
@@ -427,10 +467,11 @@ export async function pickMemory(cfg: PickInput, ctx: Ctx, root: PickRoot, start
   const read = new Map((accessedNodesOf(walked) ?? []).map((n) => [n.ref_id, n]));
   // The root lists the pages under it already: one is worth more only for
   // its text, and one strut or a package ships there says how to write under
-  // it. A page the turn has already is worth nothing more.
+  // it. A page the turn has already is worth nothing more, nor is a record
+  // its lists say.
   const listed = new Set(root.listed);
   const nodes = walked.nodes
-    .filter((n) => n.ref_id !== root.node.ref_id && !(read.get(n.ref_id)?.seeded && listed.has(n.name)) && !hasAlready(n, cfg.have))
+    .filter((n) => n.ref_id !== root.node.ref_id && !(read.get(n.ref_id)?.seeded && listed.has(n.name)) && !hasAlready(n, cfg.have) && !root.has?.has(keyOf(n)))
     .slice(0, cfg.maxNodes);
   // The text the walk judged is the text that comes: a page is never a bare
   // line because one more read of it was late. Its version is that read, and

@@ -33,6 +33,8 @@ export default defineStep({
             what: [`job ${j.job}`, j.repos?.length ? j.repos.join(", ") : "", j.busy ? "working now" : "", delivered].filter(Boolean).join("; "),
             at: j.usedAt,
             ...(link ? { link } : {}),
+            node: { type: "StrutJob", id: j.job },
+            mine: true,
           };
         })
         .sort((x, y) => newerDay(x.at, y.at) || x.name.localeCompare(y.name)),

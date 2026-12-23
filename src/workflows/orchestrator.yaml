@@ -151,12 +151,14 @@ steps:
   # lasts for days and the memory changes under it. With it, what a decision
   # model picks from the graph for this message, a line each, only those the
   # conversation has not seen (`params.memoryPicked`): never on a PREPARED
-  # turn (below), which calls no model. None named: nothing.
+  # turn (below), which calls no model. None named: nothing. And the lists of
+  # `recent`, when that step is left without a name (`params.listsConcept`).
   - id: memory
     type: context/memory
     depends: []
     config:
       name: "{{ params.memoryConcept }}"
+      lists: "{{ params.recentConcept ? '' : params.listsConcept }}"
       session: "{{ input.session }}"
       message: "{{ input.prompt }}"
       have: ["{{ params.rules }}", "{{ params.concept }}", "{{ params.buildConcept }}", "{{ params.recentConcept }}"]
@@ -242,6 +244,7 @@ steps:
       # the thread has them.
       tags:
         memory: "{{ memory.hash }}"
+        lists: "{{ memory.lists || '' }}"
         picked: "{{ memory.ids }}"
         recent: "{{ recent.hash }}"
       # Both sections whole: a compaction, at the open of the turn or in the
@@ -381,7 +384,10 @@ params:
   memoryPicked: true
   # The root of what the person most likely means (the `recent` step): strut
   # seeds it (src/concepts/Recent Work.md); a package hangs pages under it.
+  # Empty, `memory` renders the same lists itself (`listsConcept`), and a turn
+  # has them once either way: how the two are compared.
   recentConcept: Recent Work
+  listsConcept: Recent Work
   # THE evolvable surface: registry steps granted to the agent as tools. It
   # has no built-ins (toolFilter: [none]): no bash, no files, no web — work
   # that needs them is a job's. The job launchers (detached: the
