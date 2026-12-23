@@ -738,6 +738,23 @@ describe("step_run — the app door", () => {
     assert.equal((await strut.app.request("/apps/ghost/usage", { headers: auth })).status, 404);
   });
 
+  it("an app's week of use (src/usage.ts): on app/list and app/get, and over HTTP for an admin alone, since it says what the app earned", async () => {
+    const said = "2 people on 1 of the last 7 days; public, 3 visits, $4.00 earned";
+    await strut.workspace.setAppUsageWeek("strict", said);
+    const step = async (type: string, config: Record<string, unknown>) => (await runStep(type, registry, strut.services, { config, actor: "viewer" }, { store })).output as any;
+    assert.equal((await step("app/list", {})).apps.find((a: { name: string }) => a.name === "strict").usageWeek, said);
+    assert.equal((await step("app/get", { name: "strict" })).usageWeek, said);
+    const read = async (headers: Record<string, string>) => {
+      const list = (await (await strut.app.request("/apps", { headers })).json()) as { apps: Array<{ name: string; usageWeek?: string }> };
+      const one = (await (await strut.app.request("/apps/strict", { headers })).json()) as { name: string; usageWeek?: string };
+      assert.equal(one.name, "strict", JSON.stringify(one));
+      return [list.apps.find((a) => a.name === "strict")!.usageWeek, one.usageWeek];
+    };
+    assert.deepEqual(await read(auth), [said, said]);
+    assert.deepEqual(await read({ authorization: `Bearer ${personToken("tom-1")!.token}` }), [undefined, undefined]);
+    await strut.workspace.setAppUsageWeek("strict", null);
+  });
+
   it("every call is logged for its viewer (plans/app-calls.md): app/calls reads the run's own person's calls on an app, with strut's time before each step, and nobody else's", async () => {
     const since = new Date().toISOString();
     // Through the door, as the key's actor `viewer`: the door stamps when the request arrived.

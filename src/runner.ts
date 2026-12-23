@@ -10,6 +10,7 @@ import type {
   StepRegistry,
   RunEndInfo,
   RunEvent,
+  PublicVia,
   RunOrigin,
   RunResult,
   RunSummary,
@@ -263,6 +264,8 @@ export interface RunOptions<TServices = unknown> {
   /** A public run a visitor's app page launched: the visit's hash
    *  (plans/paid-runs.md §10), on `run.start` and the summary. */
   visitor?: string;
+  /** How a public run came in (`PublicVia`), on both too. */
+  via?: PublicVia;
   /** Why this run may not PARK (src/park.ts): `ctx.park` fails the step
    *  with it instead. A single-step run passes one (`runSingleStep`): it
    *  has nothing to resume. */
@@ -657,6 +660,7 @@ export function summaryFromLog(
     ...(start?.origin ? { origin: start.origin } : {}),
     ...(start?.app ? { app: start.app } : {}),
     ...(start?.visitor ? { visitor: start.visitor } : {}),
+    ...(start?.via ? { via: start.via } : {}),
     ...(workflowHash ? { workflowHash } : {}),
     stepCounts: countSteps(events),
     ...(totals.modelCalls || totals.cost ? { totals } : {}),
@@ -722,6 +726,7 @@ async function executeRun<TServices = unknown>(
     ...(opts?.origin ? { origin: opts.origin } : {}),
     ...(opts?.app ? { app: opts.app } : {}),
     ...(opts?.origin === "public" && opts.visitor ? { visitor: opts.visitor } : {}),
+    ...(opts?.origin === "public" && opts.via ? { via: opts.via } : {}),
     ...(opts?.workflowHash ? { workflowHash: opts.workflowHash } : {}),
   };
   // Default services to an empty object so steps can destructure freely.
@@ -908,6 +913,7 @@ async function executeRun<TServices = unknown>(
       ...(opts?.maxCostUsd !== undefined ? { maxCostUsd: opts.maxCostUsd } : {}),
       ...(opts?.credit ? { credit: opts.credit } : {}),
       ...(opts?.origin === "public" && opts.visitor ? { visitor: opts.visitor } : {}),
+      ...(opts?.origin === "public" && opts.via ? { via: opts.via } : {}),
       // Tree linkage on disk: a nested run names its parent so boot-time
       // auto-resume can tell roots from children (§5.3).
       ...(opts?.controller?.parent ? { parentRunId: opts.controller.parent.runId } : {}),

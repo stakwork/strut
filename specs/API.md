@@ -2745,7 +2745,10 @@ publish. `app/publish` stamps `publisher: "ai"` and applies the meta
 surface's rules. `app/get` (and `GET /apps/:name`) also carries `errors`:
 the app's latest client-side errors, newest first, at most 50 — the kept
 `step:app/report-error` runs stamped with the app (§14.1) — and `usage`:
-§14.6's report without its per-minute series.
+§14.6's report without its per-minute series. And `usageWeek`, as in
+`app/list` and `GET /apps`: the app's last seven days in one sentence
+(§14.6), absent for an app nobody used; over HTTP it is sent to full scope
+alone, since it says what the app earned.
 
 ### 14.1 The app door — `step_run` (plans/apps.md §5, §7.2, §9)
 
@@ -3173,6 +3176,24 @@ line written the moment a warning fires. Counts are written every 15 s and
 when the server shuts down cleanly, and read back the first time an app is
 asked about after a restart, so a crash loses the last few seconds of
 counts — never a warning. Deleting the app deletes its usage.
+
+Beside them, whose use it was: `{ "use": { "people": ["<actor>"], "opens":
+[members, visitors], "crashes": { "<message>": n } } }`, what is new since
+the last such line. A member is named once a day. `opens` counts the page
+being served (`dist/index.html` of a published version, a `304` included;
+`/public/apps/:name/document`). `crashes` are the ones VISITORS' pages
+reported, by message (500 characters, 50 different ones a day, the rest
+under `(other)`); nothing of a visitor but the count is written. A load
+test's calls, and strut's own browser looking at the app, are on minute lines
+of their own with `"use": false`.
+
+**The usage lines** (`src/usage.ts`, a graph workspace only). Each hour strut
+writes one `Usage` node per app and per workflow and UTC day, `ABOUT` it,
+summed from these files, the run summaries and the ledger; `Person -USED
+{ last_day, days }-> StrutApp` for each member; and the app's `usageWeek`:
+"14 people on 6 of the last 7 days; public, 212 visits, $18 earned". A line
+is kept 90 days. Its fields are in docs/graph.md.
+
 `GET /apps/:name/usage` reports the last day:
 
 ```json
@@ -6216,7 +6237,8 @@ can show:
 | the same on a workflow anyone may RUN (§17.4) whose runs are not public | the runs THIS VISIT launched (§17.6), as far as the item's `results` lets its launcher: `output` — `run/get` (the summary's run, status, input, output, totals, error message, declared artifacts), `run/list`, and `run/files` of the files its output declares; `run` — all of them. `run/workflow` is its name, description and `input:` block alone |
 | `run/launch` | a workflow anyone may run (`runnable`) that the app grants: through the public launcher (§17.6) |
 | `graph/graph-get`, `graph-get-batched`, `graph-search`, `graph-neighbors`, `graph-edges` | through a reader that sees only visible nodes (§17.2) |
-| `run/launch` of anything else, `run/cancel`, `job/*`, `app/*` (state and error reports included), any other `graph/*` | refused: a visitor starts only what a person made runnable, and keeps nothing |
+| `app/report-error` | counted, with its message alone (§14.6); no run is kept |
+| `run/launch` of anything else, `run/cancel`, `job/*`, `app/*` (state included), any other `graph/*` | refused: a visitor starts only what a person made runnable, and keeps nothing |
 | anything else granted | only when the app's `reads` name it |
 
 The step runs with NO actor and a bag of reads alone: `http`, `secrets`

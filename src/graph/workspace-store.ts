@@ -184,6 +184,8 @@ interface AppRow {
   live?: string;
   /** JSON `AppRelease[]`. */
   releases?: string;
+  /** `AppMetadata.usageWeek`. */
+  usage_week?: string;
 }
 
 interface AppVersionRow {
@@ -203,7 +205,7 @@ interface AppVersionRow {
   summary?: string;
 }
 
-const APP_FIELDS = ["ref_id", "name", "title", "description", "publisher", "owner", "pinned", "active_version", "live", "releases"] as const;
+const APP_FIELDS = ["ref_id", "name", "title", "description", "publisher", "owner", "pinned", "active_version", "live", "releases", "usage_week"] as const;
 const APP_VERSION_FIELDS = ["ref_id", "name", "content_hash", "version_label", "published_at", "manifest", "publisher", "version_source", "actor", "upstream", "summary", "created_at"] as const;
 
 /** A JSON attribute, or undefined when absent or unreadable. */
@@ -1220,6 +1222,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     const releases = parseJson<AppRelease[]>(app.releases);
     if (releases?.length) out.releases = releases;
     if (app.live) out.live = app.live;
+    if (app.usage_week) out.usageWeek = app.usage_week;
     return Object.keys(out.versions).length ? out : null;
   }
 
@@ -1407,13 +1410,21 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     if (!pinned && a.pinned != null) await this.backend.nodes.update(a.ref_id, { remove: ["pinned"] });
   }
 
+  async setAppUsageWeek(name: string, sentence: string | null): Promise<void> {
+    validateAppName(name);
+    const a = await this.appRow(name);
+    if (!a) throw new Error(`App "${name}" not found`);
+    if ((a.usage_week ?? null) === sentence) return;
+    await this.backend.nodes.update(a.ref_id, sentence ? { set: { usage_week: sentence } } : { remove: ["usage_week"] });
+  }
+
   /** Soft, like `deleteWorkflow`: the stamps that would ride along on a
    *  restore are cleared first, then the nodes are marked. */
   async deleteApp(name: string): Promise<boolean> {
     validateAppName(name);
     const a = await this.appRow(name);
     if (!a) return false;
-    const remove = (["owner", "publisher", "pinned", "title", "description", "active_version", "live", "releases"] as const).filter((k) => a[k] != null);
+    const remove = (["owner", "publisher", "pinned", "title", "description", "active_version", "live", "releases", "usage_week"] as const).filter((k) => a[k] != null);
     if (remove.length) await this.backend.nodes.update(a.ref_id, { remove: [...remove] });
     for (const v of await this.appVersionRows(name)) await this.backend.nodes.softDelete(v.ref_id);
     await this.backend.nodes.softDelete(a.ref_id);

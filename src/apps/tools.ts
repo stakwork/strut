@@ -423,6 +423,9 @@ export interface AppToolDeps {
   runStepDeps: RunStepDeps;
   /** Where every call is counted (./monitor.ts): what an app costs the server. */
   monitor?: Pick<AppMonitor, "record">;
+  /** Is this door's caller nobody using the app (`AppCall.use`)? A load
+   *  test's request, strut's own browser looking at the app (app/look). */
+  notUse?: boolean;
   /** When the request reached strut (`Date.now()`, before the gate): a
    *  call's `doorMs` in the monitor's log is the time from here to its step. */
   arrivedAt?: number;
@@ -764,6 +767,9 @@ export function buildAppTools(deps: AppToolDeps): ToolSet {
           // An anonymous visitor's call: no run is ever that visitor, so
           // none could read it back from the log.
           ...(deps.visitor && !deps.actor ? { log: false as const } : {}),
+          // Whose use of the app it is: a host's account is neither.
+          ...(deps.visitor ? { from: "visitor" as const } : deps.host ? {} : { from: "member" as const }),
+          ...(deps.notUse ? { use: false as const } : {}),
         });
         return call.out;
       },

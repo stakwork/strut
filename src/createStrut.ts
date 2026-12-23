@@ -113,7 +113,7 @@ import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LI
 import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
 import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
-import { isFirstParty, type AppRef, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
+import { isFirstParty, type AppRef, type PublicVia, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
 import { WAKE_MAX, artifactsOf, createWakes, parseWakeDoor, replyOf, unmarked, type WakeEnd, type WakeOutcome } from "./wake.js";
 import { createConversations, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
 import { createVerifier, type Verifier, type VerifyResult } from "./verify.js";
@@ -213,6 +213,7 @@ import { MergeConflict, MergeRefused } from "./branch-merge.js";
 import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSources } from "./concept-sources.js";
 import { graphFor, graphView, mayQueryRaw, sealedHeldBy, readerFor, listFor, type GraphReaders, type PrivateDomains } from "./graph/scope.js";
 import { isStrutType } from "./graph/strut-schemas.js";
+import { createUsagePass } from "./usage.js";
 import { backfillPeople, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
@@ -2277,6 +2278,10 @@ export async function createStrut<TServices = unknown>(
    *  from the test's own address? Then the per-address budgets skip it.
    *  Read live on every request: at `until` or DELETE they hold again. */
   const testPass = (c: Context) => tests.passes(c.req.header(TEST_HEADER), visitorAddress(c));
+  /** Is this request nobody using an app (src/apps/monitor.ts `use`)? A load
+   *  test's, by its token or its person, or strut's own browser looking at
+   *  the app (app/look, a journey), which asks in process. */
+  const nobodysUse = (c: Context, actor: string | undefined) => inProcessOf(c) !== undefined || testPass(c) || tests.isTestPerson(actor);
   // What a test person's calls create in the graph is noted as it is written
   // (src/graph/written.ts), so DELETE /tests/:id erases it on Neo4j too.
   const stopWatching = graph
@@ -4570,6 +4575,7 @@ export async function createStrut<TServices = unknown>(
         ...(p.runStart.maxCostUsd !== undefined ? { maxCostUsd: p.runStart.maxCostUsd } : {}),
         ...(p.runStart.origin === "public" && p.runStart.credit ? { credit: p.runStart.credit } : {}),
         ...(p.runStart.origin === "public" && p.runStart.visitor ? { visitor: p.runStart.visitor } : {}),
+        ...(p.runStart.origin === "public" && p.runStart.via ? { via: p.runStart.via } : {}),
         ...(p.runStart.startedBy ? { startedBy: p.runStart.startedBy } : {}),
         ...(p.runStart.wake ? { wake: p.runStart.wake } : {}),
         // A prepared turn stays one: still no model (plans/package-seams.md §7).
@@ -5543,6 +5549,9 @@ export async function createStrut<TServices = unknown>(
     serverName,
     brandStyles: async (appName?: string) => brandStylesFor(await readBrand(dataDir), appName),
     liveStatus,
+    opened: (name, c) => {
+      if (!nobodysUse(c, visitorOf(c)?.actor)) appMonitor.opened({ app: name, from: "visitor" });
+    },
     apps: {
       info: publicAppInfo,
       async document(name) {
@@ -5589,6 +5598,7 @@ export async function createStrut<TServices = unknown>(
           ...(o.maxCostUsd !== undefined ? { maxCostUsd: o.maxCostUsd } : {}),
           ...(o.credit ? { credit: o.credit } : {}),
           ...(o.visitor ? { visitor: o.visitor } : {}),
+          ...(o.via ? { via: o.via } : {}),
           // A signed-in visitor is who the run is for, never who pays
           // (launchDetached keeps a public run's principal off its actor).
           ...(o.actor ? { actor: o.actor } : {}),
@@ -5791,9 +5801,11 @@ export async function createStrut<TServices = unknown>(
     const listed = (await apps.list()).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
     // A person token minted for apps by name lists those alone.
     const named = namedAppsOf(personOf(c));
+    // An app's week of use says what it earned: an admin's here, as Earnings is.
+    const others = () => listed.filter((a) => !a.admin && (!named || named.includes(a.name))).map(({ usageWeek: _, ...a }) => a);
     // No Cache-Control: the UI reads the list again right after a publish,
     // set-live or pin, and a cached copy would hide the change.
-    return c.json({ apps: full ? listed : listed.filter((a) => !a.admin && (!named || named.includes(a.name))) });
+    return c.json({ apps: full ? listed : others() });
   });
   const adminAppRefusal = async (c: Context, name: string, version?: string): Promise<Response | null> => {
     if (version && isPreviewLabel(version)) return null;
@@ -5810,7 +5822,9 @@ export async function createStrut<TServices = unknown>(
     if (admin) return admin;
     const view = await apps.get(at.name, version);
     if (!view) return c.json({ error: version ? `App "${at.name}" has no version ${version}` : `App "${at.name}" not found` }, 404);
-    return c.json(view);
+    // As in the list: its week of use is an admin's.
+    const { usageWeek: _, ...rest } = view;
+    return c.json((await scopeOf(c)) === "full" ? view : rest);
   });
 
   // What the app's pages cost the server (src/apps/monitor.ts): calls,
@@ -5890,6 +5904,14 @@ export async function createStrut<TServices = unknown>(
     if (!bytes) return c.json({ error: `no file "${relPath}" in ${at.name}@${at.version}` }, 404);
     const tokenRead = carriesFileToken(c);
     if (relPath === DOCUMENT_FILE) {
+      // The page itself is asked for: an OPEN (src/apps/monitor.ts). Not a
+      // preview's, nor another strut's, which reads a page to copy it too
+      // (src/apps/peer-pages.ts); its people count by their calls.
+      const scope = await scopeOf(c);
+      const by = (await resolveActor(c)) ?? undefined;
+      if (!isPreviewLabel(at.version) && !isPeerScope(scope) && scope !== "visitor" && !nobodysUse(c, by)) {
+        appMonitor.opened({ app: at.name, from: "member", ...(by ? { viewer: by } : {}) });
+      }
       // The document: the app's IDENTITY goes in as it is served (§7.2;
       // `appIdentity`, auth.ts — the scope and its token, what `step_run`
       // reads the app off): under the token it was read with; on a strut
@@ -10659,6 +10681,8 @@ export async function createStrut<TServices = unknown>(
       /** A public run a visitor's app page launched (§10): the visit's
        *  hash, on `run.start` and the summary — its reads back. */
       visitor?: string;
+      /** How a public run came in: the page's app, a load test's token. */
+      via?: PublicVia;
       /** A peer's launch through a PERSON's credential (scope
        *  `peer:person`): the run may open its actor's own sessions. */
       peerPerson?: boolean;
@@ -10908,6 +10932,7 @@ export async function createStrut<TServices = unknown>(
         ...(extra?.maxCostUsd !== undefined ? { maxCostUsd: extra.maxCostUsd } : {}),
         ...(isPublic && extra?.credit ? { credit: extra.credit } : {}),
         ...(isPublic && extra?.visitor ? { visitor: extra.visitor } : {}),
+        ...(isPublic && extra?.via ? { via: extra.via } : {}),
         // Its end, recorded from the terminal event — before the summary is
         // written, so whoever sees the run done sees the conversation say so.
         ...(conversation ? { onEvent: (e: RunEvent) => conversationEnd(conversation, runId, e) } : {}),
@@ -12144,9 +12169,15 @@ export async function createStrut<TServices = unknown>(
     }
     return c.json({ actor, claimed, skipped });
   });
+  // The usage lines (src/usage.ts): each app's and workflow's day in the
+  // graph, summed from what is kept here, by a pass beside retention's.
+  const usagePass = graph
+    ? createUsagePass({ backend: graph, workspace, store, monitor: appMonitor, ledger: ledgerIfAny, isTestPerson: (actor) => tests.isTestPerson(actor), people })
+    : undefined;
   if (opts.scheduler === undefined ? bootEnv()["STRUT_SCHEDULER"] !== "0" : opts.scheduler) {
     automations.start();
     retention.start();
+    usagePass?.start();
     // Only when the server's own run files are the ones in use (a host's bag may bring its own).
     if (runFiles && artifacts === runFiles) runFiles.start();
   }
@@ -13695,6 +13726,7 @@ export async function createStrut<TServices = unknown>(
         peerPages,
         runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
         monitor: appMonitor,
+        notUse: nobodysUse(c, actor),
         arrivedAt: arrivedAt.get(c.req.raw),
       });
       return { appTools, appMeta: APP_TOOL_META };
@@ -13745,7 +13777,7 @@ export async function createStrut<TServices = unknown>(
             surface: () => publicSurface.get(),
             ...(visitor ? { visitor } : {}),
             ...(visitRefusal ? { visitRefusal } : {}),
-            launch: (workflow, body) =>
+            launch: (workflow, body, page) =>
               counted(
                 () =>
                   publicDoors.launch({
@@ -13756,6 +13788,7 @@ export async function createStrut<TServices = unknown>(
                     readBody: async () => ({ body }),
                     scope: visitor ? `visit:${visitor}` : who,
                     ...(visitor ? { visitor } : {}),
+                    ...(page ? { app: page } : {}),
                     // A signed-in visitor is who the run is for, as on the route.
                     ...(signedIn ? { actor: signedIn } : {}),
                   }),
@@ -13839,6 +13872,7 @@ export async function createStrut<TServices = unknown>(
         },
         runStepDeps: { store, workspace },
         monitor: appMonitor,
+        notUse: nobodysUse(c, signedIn),
         arrivedAt: arrivedAt.get(c.req.raw),
         visitor: {
           identity: publicAppOfIdentity,
@@ -14409,6 +14443,7 @@ export async function createStrut<TServices = unknown>(
     await history?.close();
     automations.stop();
     retention.stop();
+    await usagePass?.stop();
     runFiles?.stop();
     // Every feed read still waiting answers now (plans/live-feeds.md).
     graphChanges?.close();

@@ -242,11 +242,10 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
   //     `replaced`), and otherwise left exactly as it is (`foreign`): neither
   //     extended nor written, so nothing is half one type and half the
   //     other.
-  const vocabularyInput = (t: NodeSchema) => ({ ...seedTypeInput(t), ...(t.embed ? {} : { embed: false }) });
   for (const t of VOCABULARY_TYPES) {
     const hit = await src.schemaRow(t.type);
     if (!hit) {
-      await createNodeSchema(engine, resolver, vocabularyInput(t));
+      await createNodeSchema(engine, resolver, seedTypeInput(t));
       report.createdSchemas.push(t.type);
       continue;
     }
@@ -256,7 +255,7 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
     if (why && (await holdsNothing(engine, hit.type))) {
       await src.deleteSchema(hit.type);
       resolver.invalidate();
-      await createNodeSchema(engine, resolver, vocabularyInput(t));
+      await createNodeSchema(engine, resolver, seedTypeInput(t));
       report.replaced[t.type] = `${hit.type}: ${why}`;
       continue;
     }
@@ -356,6 +355,9 @@ function seedTypeInput(t: NodeSchema): NodeSchemaInput {
     ...(t.type_description ? { type_description: t.type_description } : {}),
     ...(t.role ? { role: t.role } : {}),
     ...(t.identifiers?.length ? { identifiers: [...t.identifiers] } : {}),
+    ...(t.embed ? {} : { embed: false }),
+    ...(t.untyped_search === false ? { untyped_search: false } : {}),
+    ...(t.erase_on_delete ? { erase_on_delete: true } : {}),
   };
 }
 

@@ -212,6 +212,8 @@ export const EDGE_TYPE_COLUMNS: Readonly<Record<string, Readonly<Record<string, 
   // `context`: who said a memory fact, its message and run (fact-claims.ts).
   EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" },
   HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" },
+  // A member's use of an app: the last UTC day, and on how many (src/usage.ts).
+  USED: { last_day: "STRING", days: "INT64" },
 };
 
 /** The columns of edge type `edge`'s rel table. */
@@ -341,6 +343,7 @@ function seedFlat(s: NodeSchema): Record<string, unknown> {
     ...(s.type_description ? { type_description: s.type_description } : {}),
     embed: s.embed,
     ...(s.untyped_search === false ? { untyped_search: false } : {}),
+    ...(s.erase_on_delete ? { erase_on_delete: true } : {}),
     ...(s.exact_key ? { exact_key: true } : {}),
     ...(s.role ? { role: s.role } : {}),
     ...(s.identifiers?.length ? { identifiers: [...s.identifiers] } : {}),

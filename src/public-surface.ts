@@ -361,7 +361,7 @@ export async function writeSurface(dataDir: string, s: PublicSurface): Promise<v
  *  (actors are deferred, plans/public-surface.md decision 18), the job and
  *  conversation it ran in (their ids name people), and where its callbacks
  *  and MCP servers are. */
-const PRIVATE_RUN_FIELDS = ["actor", "principal", "job", "startedBy", "peerPerson", "callback", "mcp", "credit", "visitor"] as const;
+const PRIVATE_RUN_FIELDS = ["actor", "principal", "job", "startedBy", "peerPerson", "callback", "mcp", "credit", "visitor", "via"] as const;
 
 /** A run event for a visitor: the private fields gone, an agent session
  *  replaced by `transcript`, a link under `/public` (the transcript route
@@ -848,7 +848,10 @@ export function visitorRefusal(
     return null;
   }
   if (VISITOR_GRAPH_READS.has(type)) return null;
-  if (type === "app/state" || type === "app/report-error") return "nothing is kept for a visitor: the page keeps its state for the visit";
+  // A crash its page reports is COUNTED, with its message and nothing of the
+  // visitor's (src/apps/monitor.ts): the call answers, and no run is kept.
+  if (type === "app/report-error") return null;
+  if (type === "app/state") return "nothing is kept for a visitor: the page keeps its state for the visit";
   if (type.startsWith("graph/")) return `"${type}" is not available in the public view (the graph reads are ${[...VISITOR_GRAPH_READS].join(", ")})`;
   if (type.startsWith("job/") || type.startsWith("app/")) return `"${type}" is not available in the public view`;
   // An app's own database (plans/apps.md §4.4) is its people's, not its visitors'.
@@ -985,8 +988,9 @@ export interface VisitorRunsOptions {
   visitRefusal?: string;
   /** A public launch through the one launcher (`PublicDoors.launch`,
    *  src/public-routes.ts): the address's budget, the drain, the body, the
-   *  caps, the price. Absent: nothing launches. */
-  launch?: (workflow: string, body: Record<string, unknown>) => Promise<PublicLaunchOutcome>;
+   *  caps, the price. `app`: the one whose page asked. Absent: nothing
+   *  launches. */
+  launch?: (workflow: string, body: Record<string, unknown>, app?: string) => Promise<PublicLaunchOutcome>;
   /** A SIGNED-IN visitor (plans/app-repos.md §5.1): a granted workflow that
    *  is neither public nor runnable — one that spends nothing, the refusal
    *  (src/visitors.ts `signedInRefusal`) has decided — launches as the
@@ -1121,7 +1125,7 @@ export function visitorRuns(inner: RunsReads, o?: VisitorRunsOptions): Record<st
           if (o.visitRefusal) throw new Error(o.visitRefusal);
           const { workflow, ...rest } = q;
           const body = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined));
-          return visitorLaunchResult(await o.launch!(workflow, body));
+          return visitorLaunchResult(await o.launch!(workflow, body, (by as { app?: { name?: string } } | undefined)?.app?.name));
         }
       : closed("starting a run"),
     cancel: closed("stopping a run"),

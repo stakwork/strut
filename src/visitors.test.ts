@@ -9,7 +9,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -656,6 +656,40 @@ describe("a signed-in visitor on a public app (plans/app-repos.md §5.1)", () =>
     assert.ok(runId, JSON.stringify(launched));
     const got = await call("run/get", { workflow: "mine", runId, wait: 10 }, bearer(a.got.token));
     assert.deepEqual((got.result as Record<string, unknown>)["output"], { actor: a.got.actor, app: "game", claimed: b.got.actor });
+  });
+
+  it("counted, never named: a page opened, a crash an anonymous visitor's page reports, and the app a public run came from", async () => {
+    const today = new Date().toISOString().slice(0, 10);
+    const day = async () => {
+      await strut.appMonitor.flush();
+      return (await strut.appMonitor.day("game", today)) ?? { opens: 0, visitorOpens: 0, visitorCrashes: 0, people: [], visitorErrors: [] };
+    };
+    const before = await day();
+    assert.equal((await req("/public/apps/game/document")).status, 200);
+    const kept = (await store.listRuns("step:app/report-error")).length;
+    const said = await call("app/report-error", { message: "x is undefined", stack: "at https://moon.game/#secret" });
+    assert.equal(said.error, undefined, said.error);
+    assert.equal((await store.listRuns("step:app/report-error")).length, kept, "no run is kept of it");
+    const after = await day();
+    assert.equal(after.visitorOpens - before.visitorOpens, 1);
+    assert.equal(after.opens, before.opens, "a visitor's is no member's");
+    assert.equal(after.visitorCrashes - before.visitorCrashes, 1);
+    assert.deepEqual(after.visitorErrors, [{ message: "x is undefined", count: 1 }]);
+    // Signed in, a visitor is still a number.
+    const a = await signIn(await p256Key());
+    await call("app/state", { set: { tab: "x" } }, bearer(a.got.token));
+    assert.deepEqual((await day()).people, []);
+    const file = await readFile(join(root, "apps", "game", ".usage", `${today}.jsonl`), "utf8").catch(async () => readFile(join(root, "ws", "apps", "game", ".usage", `${today}.jsonl`), "utf8"));
+    assert.ok(!file.includes(a.got.actor) && !file.includes(VISIT) && !file.includes("secret"), file);
+
+    // A public run says which app's page launched it, to its owner alone.
+    const launched = await call("run/launch", { workflow: "paid", input: {} });
+    const runId = (launched.result as { runId?: string } | undefined)?.runId;
+    assert.ok(runId, JSON.stringify(launched));
+    const got = await call("run/get", { workflow: "paid", runId, wait: 10 });
+    assert.ok(got.result && !("via" in got.result), JSON.stringify(got));
+    const summary = (await store.getRunSummary("paid", runId))!;
+    assert.deepEqual([summary.origin, summary.via], ["public", { app: "game" }]);
   });
 
   it("per-visitor limits from the public view, per actor, counted when they went", async () => {

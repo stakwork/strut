@@ -338,6 +338,71 @@ describe("app monitor — kept on disk", () => {
     assert.equal(b.report("dash").hour.calls, L.volume.minute + 10);
   });
 
+  it("whose use a day was: each member once, opens and crashes by member and visitor, a visitor's crash by its message alone; across a restart", async () => {
+    const root = await fresh();
+    const { monitor, call, tick, at } = setup({ root });
+    const day = "2026-10-23";
+    assert.equal(await monitor.day("dash", day), null, "an app nobody used");
+    for (let i = 0; i < 20; i++) call({ from: "member" });
+    call({ from: "member", viewer: "bob", type: "app/report-error", config: { message: "boom", stack: "at bob" } });
+    // Refused, so nothing was reported.
+    call({ from: "member", viewer: "bob", type: "app/report-error", status: "refused", bytes: 0 });
+    monitor.opened({ app: "dash", from: "member", viewer: "cat" });
+    monitor.opened({ app: "dash", from: "member", viewer: "ann" });
+    monitor.opened({ app: "dash", from: "visitor" });
+    tick(2 * 60_000);
+    // Visitors: one signed in, whose key is on the call, and two not.
+    call({ from: "visitor", viewer: "p256:visitorkey", log: false });
+    for (let i = 0; i < 2; i++) call({ from: "visitor", viewer: "p256:visitorkey", type: "app/report-error", config: { message: "x is undefined", stack: "at https://elsewhere/visit-7", page: "visit-7" } });
+    // A host's account and an open strut's page: calls, and nobody.
+    call({ viewer: "secp:host" });
+    call({ viewer: undefined });
+    // Nobody's use.
+    call({ from: "member", viewer: "load-1", use: false });
+    call({ from: "member", viewer: "load-1", use: false, type: "app/report-error", config: { message: "load" } });
+    await monitor.flush();
+    const want = {
+      calls: 27, failed: 1, minutes: 2, people: ["ann", "bob", "cat"], opens: 2, visitorOpens: 1,
+      crashes: 1, visitorCrashes: 2, visitorErrors: [{ message: "x is undefined", count: 2 }],
+    };
+    assert.deepEqual(await monitor.day("dash", day), want);
+    // What the file holds follows the minutes, and names no visitor.
+    const file = join(root, "dash", USAGE_DIR, `${day}.jsonl`);
+    const text = await readFile(file, "utf8");
+    assert.doesNotMatch(text, /visitorkey|visit-7|elsewhere|secp:host|load-1/);
+    assert.ok(text.trim().split("\n").length <= 4, text);
+    // Written again: nothing more to say.
+    await monitor.flush();
+    assert.equal(await readFile(file, "utf8"), text);
+    // After a restart a member already named that day is not named again.
+    const after = restart(root, at);
+    after.record({ app: "dash", version: "v1", type: "run/get", config: {}, viewer: "ann", from: "member", status: "ok", ms: 1, bytes: 1 });
+    after.opened({ app: "dash", from: "visitor" });
+    await after.flush();
+    assert.deepEqual(await after.day("dash", day), { ...want, calls: 28, visitorOpens: 2 });
+    assert.equal((await readFile(file, "utf8")).split('"ann"').length - 1, 1, "ann once in the day's file");
+    // The load test's calls are load all the same.
+    assert.equal(after.report("dash").day.calls, 30);
+    // The next day starts over.
+    tick(24 * 60 * 60_000);
+    after.opened({ app: "dash", from: "member", viewer: "ann" });
+    await after.flush();
+    assert.deepEqual((await after.day("dash", "2026-10-24"))?.people, ["ann"]);
+    assert.deepEqual((await after.day("dash", day))?.people, ["ann", "bob", "cat"]);
+  });
+
+  it("a visitor's page may make up messages: a day keeps so many, and the rest are counted together", async () => {
+    const root = await fresh();
+    const { monitor, call } = setup({ root });
+    for (let i = 0; i < 80; i++) call({ from: "visitor", viewer: undefined, type: "app/report-error", config: { message: `${i} ${"x".repeat(2000)}` } });
+    await monitor.flush();
+    const day = (await monitor.day("dash", "2026-10-23"))!;
+    assert.equal(day.visitorCrashes, 80);
+    assert.equal(day.visitorErrors.length, 51);
+    assert.equal(day.visitorErrors.find((e) => e.message === "(other)")?.count, 30);
+    assert.ok(day.visitorErrors.every((e) => e.message.length <= 501), "cut");
+  });
+
   it("one file per UTC day under the app's .usage, a minute's lines summed on read, 30 days kept, a forgotten app's files gone", async () => {
     const root = await fresh();
     const { monitor, call, tick, at } = setup({ root });

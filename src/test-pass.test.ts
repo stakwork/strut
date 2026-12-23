@@ -250,9 +250,19 @@ describe("the test pass: a test's people and the per-person caps", () => {
     const started = await strut.app.request("/tests", { method: "POST", headers: auth, body: JSON.stringify({ minutes: 5 }) });
     assert.equal(started.status, 201, await started.clone().text());
     const { token } = (await started.json()) as { token: string };
+    // What the day's use came to: a load test's opens and calls add nothing to it.
+    const used = async () => {
+      await strut.appMonitor.flush();
+      return strut.appMonitor.day("game", new Date().toISOString().slice(0, 10));
+    };
+    const before = await used();
+    assert.ok(before!.calls >= 2, JSON.stringify(before));
     const tested = await createReplay({ http, target: TARGET, testToken: token }).play(twoLaunches(TARGET), 2);
     assert.deepEqual(tested.errors, {}, JSON.stringify(tested.people));
     for (const p of tested.people) assert.deepEqual(p.calls.map((c) => c.end), ["ok", "ok"]);
+    assert.equal((await strut.app.request("/public/apps/game/document", { headers: { [TEST_HEADER]: token } })).status, 200);
+    assert.deepEqual(await used(), before, "nobody's use");
+    assert.ok(strut.appMonitor.report("game").day.calls > before!.calls, "load all the same");
   });
 });
 

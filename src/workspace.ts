@@ -486,6 +486,10 @@ export interface AppMetadata {
   /** The live release's id: the app is HELD, `active` is that release's
    *  version and a publish records a draft. Absent = following latest. */
   live?: string;
+  /** Who used it over the last seven days, as one plain sentence ("14 people
+   *  on 6 of the last 7 days"), written by the usage pass (src/usage.ts).
+   *  Absent = nobody, or no pass runs here (a workspace on plain files). */
+  usageWeek?: string;
 }
 
 /** The versions a release runs (plans/app-releases.md §2): every workflow
@@ -527,6 +531,8 @@ export interface AppListEntry {
   pinned?: boolean;
   /** The live release's id, only while the app is held. */
   live?: string;
+  /** Its last seven days of use, one sentence (`AppMetadata.usageWeek`). */
+  usageWeek?: string;
   /** Present (true) only when its manifest says `admin: true`: listed to full scope alone. */
   admin?: true;
 }
@@ -548,6 +554,8 @@ export interface AppRecord {
   /** The releases, oldest first (plans/app-releases.md §1). */
   releases?: AppRelease[];
   live?: string;
+  /** Its last seven days of use, one sentence (`AppMetadata.usageWeek`). */
+  usageWeek?: string;
 }
 
 export interface PublishAppOptions extends PublishByContentOptions {
@@ -813,6 +821,10 @@ export interface WorkspaceStore extends SubflowResolver {
   /** Pin the app as a tab, or unpin it (`AppMetadata.pinned`). Throws when
    *  the app does not exist. */
   setAppPinned(name: string, pinned: boolean): Promise<void>;
+  /** The app's last seven days of use, one sentence (`AppMetadata.usageWeek`),
+   *  or null when nobody used it. The same sentence again writes nothing.
+   *  Throws when the app does not exist. */
+  setAppUsageWeek(name: string, sentence: string | null): Promise<void>;
   /** Record a version's one-line `summary` (written after the publish). Throws
    *  when the app or version does not exist. */
   setAppVersionSummary(name: string, version: string, summary: string): Promise<void>;
@@ -1505,6 +1517,7 @@ export class FileWorkspaceStore implements WorkspaceStore {
       ...(meta?.pinned ? { pinned: true } : {}),
       ...(meta?.releases?.length ? { releases: meta.releases } : {}),
       ...(meta?.live ? { live: meta.live } : {}),
+      ...(meta?.usageWeek ? { usageWeek: meta.usageWeek } : {}),
     });
     return { version: vid, changed: true };
   }
@@ -1573,6 +1586,18 @@ export class FileWorkspaceStore implements WorkspaceStore {
     if (pinned) meta.pinned = true;
     else delete meta.pinned;
     await this.writeAppMetadata(name, meta);
+  }
+
+  setAppUsageWeek(name: string, sentence: string | null): Promise<void> {
+    return withLock(`app-meta:${name}`, async () => {
+      validateAppName(name);
+      const meta = await this.readAppMetadata(name);
+      if (!meta) throw new Error(`App "${name}" not found`);
+      if ((meta.usageWeek ?? null) === sentence) return;
+      if (sentence) meta.usageWeek = sentence;
+      else delete meta.usageWeek;
+      await this.writeAppMetadata(name, meta);
+    });
   }
 
   setAppVersionSummary(name: string, version: string, summary: string): Promise<void> {
@@ -1972,7 +1997,7 @@ export function newestVersion(labels: readonly string[]): string {
 
 /** An `AppListEntry` from a record and its active version — shared by the
  *  file and graph stores. */
-export function appListEntry(name: string, meta: Pick<AppMetadata, "active" | "versions" | "publisher" | "owner" | "pinned" | "live">, active: AppVersionInfo): AppListEntry {
+export function appListEntry(name: string, meta: Pick<AppMetadata, "active" | "versions" | "publisher" | "owner" | "pinned" | "live" | "usageWeek">, active: AppVersionInfo): AppListEntry {
   const m = active.manifest;
   return {
     name,
@@ -1986,6 +2011,7 @@ export function appListEntry(name: string, meta: Pick<AppMetadata, "active" | "v
     ...(meta.owner ? { owner: meta.owner } : {}),
     ...(meta.pinned ? { pinned: true } : {}),
     ...(meta.live ? { live: meta.live } : {}),
+    ...(meta.usageWeek ? { usageWeek: meta.usageWeek } : {}),
     ...(m.admin ? { admin: true as const } : {}),
   };
 }
@@ -2011,6 +2037,7 @@ export function appRecord(name: string, meta: AppMetadata, version: string, info
     ...(meta.pinned ? { pinned: true } : {}),
     ...(meta.releases?.length ? { releases: meta.releases } : {}),
     ...(meta.live ? { live: meta.live } : {}),
+    ...(meta.usageWeek ? { usageWeek: meta.usageWeek } : {}),
   };
 }
 
