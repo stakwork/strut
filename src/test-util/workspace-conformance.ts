@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import type { Automation } from "../automations.js";
-import type { WorkspaceStore } from "../workspace.js";
+import type { PublishOptions, WorkspaceStore } from "../workspace.js";
 import { contentHash } from "../version.js";
 import { manifestSchema } from "../apps/manifest.js";
 
@@ -666,6 +666,44 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       assert.equal(app.version, a2.version);
       assert.deepEqual(app.upstream, at("c2"));
       assert.equal(app.versions[a2.version]?.source, "repo");
+    });
+
+    it("a version records the job and the run that made it, which no later publish of its content changes", async () => {
+      const by = { source: "agent" as const, actor: "alice", job: "j1", runId: "r1" };
+      const later = { source: "repo" as const, actor: "bob", job: "j2", runId: "r2" };
+      const flow = (msg: string) => `name: made\nsteps:\n  - { id: a, type: log, config: { message: ${msg} } }\n`;
+      const kinds = {
+        workflow: {
+          publish: (n: string, opts?: PublishOptions) => ws.publishWorkflowByContent("made", flow(n), undefined, undefined, undefined, opts),
+          versions: async () => (await ws.getWorkflowMetadata("made"))!.versions,
+        },
+        step: {
+          publish: (n: string, opts?: PublishOptions) => ws.publishStep("made/step", STEP_SRC("made/step", n), undefined, undefined, opts),
+          versions: async () => (await ws.getStepMetadata("made/step"))!.versions,
+        },
+        app: {
+          publish: (n: string, opts?: PublishOptions) => ws.publishApp("made-app", `hash-${n}`, APP(n), opts),
+          versions: async () => (await ws.getApp("made-app"))!.versions,
+        },
+      };
+      for (const [kind, { publish, versions }] of Object.entries(kinds)) {
+        const madeBy = async (v: string) => {
+          const { source, actor, job, runId } = (await versions())[v]!;
+          return { source, actor, job, runId };
+        };
+        await publish("one", by);
+        assert.deepEqual(await madeBy("v1"), by, kind);
+        // No run: neither, and nothing carried over from the active version.
+        await publish("two", { source: "ui", actor: "bob" });
+        assert.deepEqual(await madeBy("v2"), { source: "ui", actor: "bob", job: undefined, runId: undefined }, kind);
+        // Known content is not a new version, stamped or not: its job made it.
+        assert.equal((await publish("one", later)).version, "v1", kind);
+        assert.deepEqual(await madeBy("v1"), by, kind);
+        await publish("one", { ...later, stamp: true });
+        assert.deepEqual(await madeBy("v1"), { ...by, source: "repo", actor: "bob" }, kind);
+        await publish("two", { ...later, stamp: true });
+        assert.deepEqual(await madeBy("v2"), { source: "repo", actor: "bob", job: undefined, runId: undefined }, kind);
+      }
     });
 
     it("a new name under an installed package's prefix is refused; the package's own install and an edit of its items are not", async () => {

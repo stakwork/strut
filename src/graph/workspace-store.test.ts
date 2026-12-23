@@ -63,6 +63,31 @@ for (const tb of testBackends()) {
           `${x["a"]}|${x["b"]}`.localeCompare(`${y["a"]}|${y["b"]}`),
         );
 
+      it("links the job and the person that published a version to it (PUBLISHED)", async () => {
+        const links = async () =>
+          (await backend.query(`MATCH ${anyNode(backend, "a")}-[:PUBLISHED]->${anyNode(backend, "v")} RETURN coalesce(a.job_id, a.actor) AS by, coalesce(v.name, v.step_type) AS name, v.version_label AS v`))
+            .map((r) => `${r["by"]} ${r["name"]} ${r["v"]}`)
+            .sort();
+        const by = { source: "agent" as const, actor: "ann", job: "j1", runId: "r1" };
+        // No job record and no node: the version still says it, and only the person is linked.
+        await ws.publishStep("s", STEP("s"), undefined, undefined, by);
+        assert.deepEqual(await links(), ["ann s v1"]);
+        assert.equal((await ws.getStepMetadata("s"))!.versions["v1"]!.job, "j1");
+
+        await backend.nodes.write({ type: "StrutJob", data: { job_id: "j1", title: "The job", started_at: 1 } });
+        const manifest = manifestSchema.parse({ title: "A", grants: { workflows: [] } });
+        await ws.publishWorkflow("wf", "v1", { steps: [{ id: "a", type: "log", config: { message: "x" } }] }, undefined, undefined, undefined, by);
+        await ws.publishApp("app", "h1", manifest, by);
+        // Neither: no link.
+        await ws.publishApp("app", "h2", manifest);
+        assert.deepEqual(await links(), ["ann app v1", "ann s v1", "ann wf v1", "j1 app v1", "j1 wf v1"]);
+
+        // Stamped as another person's release: they are linked too, their job is not.
+        await ws.publishApp("app", "h1", manifest, { source: "repo", actor: "bo", job: "j2", runId: "r2", stamp: true });
+        assert.deepEqual((await links()).filter((l) => l.includes(" app ")), ["ann app v1", "bo app v1", "j1 app v1"]);
+        assert.equal(await nodeCount(backend, "Person"), 2);
+      });
+
       it("writes nodes of the Strut types keyed on the exact name, with VERSION_OF / ACTIVE_VERSION edges", async () => {
         await ws.publishWorkflow("wf", "v1", { steps: [{ id: "a", type: "log", config: { message: "x" } }] }, "first");
         const rows = await backend.query(

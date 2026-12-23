@@ -31,7 +31,7 @@ import {
 } from "./chat-store.js";
 import { CHAT_RETAIN, cachedSystem, compactAtFromEnv, compactionMessage, overMark, resultCapChars, summarize } from "./compaction.js";
 import { createDrain, DrainingError, parseDrainBody } from "./drain.js";
-import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, readClaimsBlock, versionLabelOrder, type PublishOptions, type WorkspaceStore } from "./workspace.js";
+import { assertWorkflowEnabled, workflowDisabled, FileWorkspaceStore, claimsBlockOf, provenance, publishedBy, readClaimsBlock, versionLabelOrder, type PublishedBy, type PublishOptions, type WorkspaceStore } from "./workspace.js";
 import type { InputBlock } from "./input-block.js";
 import { buildRegistry, resolveStep } from "./steps/registry.js";
 import { GraphWorkspaceStore } from "./graph/workspace-store.js";
@@ -1755,6 +1755,10 @@ export async function createStrut<TServices = unknown>(
         if (self) await postCallback(self.hook, { event: "places" }, { tag: `[places] ${host} nudge` });
       })().catch((err) => console.error(`[places] ${host} was not nudged:`, err)),
   });
+  // The nodes a version's `PUBLISHED` links start from (src/graph/workspace-store.ts).
+  if (baseWorkspace instanceof GraphWorkspaceStore) {
+    baseWorkspace.setPublishers({ people, jobs: () => (services as Record<string, unknown>)["jobs"] as JobsCapability | undefined });
+  }
   // INBOX (src/inbox.ts): durable per-actor message store with persistent
   // sequence cursor and GET /rooms push. Opened lazily on first write; memory
   // where the run store is.
@@ -5127,8 +5131,7 @@ export async function createStrut<TServices = unknown>(
         version,
         createdAt: info.createdAt,
         description: info.description,
-        ...(info.source ? { source: info.source } : {}),
-        ...(info.actor ? { actor: info.actor } : {}),
+        ...provenance(info),
       }))
       // Newest first; two published in one millisecond, the later label first.
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || versionLabelOrder(b.version, a.version));
@@ -6992,7 +6995,7 @@ export async function createStrut<TServices = unknown>(
   // or installed, reaches this with a forged `ctx.proposal`; `applied` and
   // `failed` records do not open it again (a failed apply is accepted again
   // by the person, which puts it back to `accepted`).
-  packagesBag["install"] ??= async (ref: string, opts: { proposal: string; index?: string; digest?: string; url?: string; actor?: string }) => {
+  packagesBag["install"] ??= async (ref: string, opts: { proposal: string; index?: string; digest?: string; url?: string } & PublishedBy) => {
     const rec = typeof opts?.proposal === "string" ? await readProposal(proposalsDir, opts.proposal) : null;
     const asked = (rec?.input ?? {}) as { package?: unknown; digest?: unknown };
     if (!rec || rec.step !== "package/install" || rec.status !== "accepted" || asked.package !== ref || (asked.digest !== undefined && asked.digest !== opts.digest)) {
@@ -7210,7 +7213,7 @@ export async function createStrut<TServices = unknown>(
   // applies the result. Git merges; strut writes files and applies trees. A
   // person's act like install — behind the key, one write at a time — or an
   // accepted `package/commit` proposal (the door below).
-  const repoInstall = (ref: string, o: { digest: string; commit: string; actor?: string; adoptLocal?: boolean; takeOver?: boolean }) =>
+  const repoInstall = (ref: string, o: { digest: string; commit: string; adoptLocal?: boolean; takeOver?: boolean } & PublishedBy) =>
     installs.start({ ref, door: "repo", ...(o.actor ? { actor: o.actor } : {}) }, (progress) =>
       recorded(
         () =>
@@ -7221,7 +7224,7 @@ export async function createStrut<TServices = unknown>(
             busy: busyWorkflow,
             forget: forgetWorkflow,
             progress,
-            ...(o.actor ? { actor: o.actor } : {}),
+            ...publishedBy(o),
             ...(o.adoptLocal ? { adoptLocal: true } : {}),
             ...(o.takeOver ? { takeOver: true } : {}),
           }),
@@ -7522,7 +7525,7 @@ export async function createStrut<TServices = unknown>(
   };
   // `package/move-to-repo`'s door: a move only as the apply of an ACCEPTED
   // proposal of that step for this very package and repository.
-  packagesBag["moveToRepo"] ??= async (pkg: string, o: { proposal: string; url: string; ref?: string; path?: string; actor?: string }) => {
+  packagesBag["moveToRepo"] ??= async (pkg: string, o: { proposal: string; url: string; ref?: string; path?: string } & PublishedBy) => {
     const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
     const asked = (rec?.input ?? {}) as { package?: unknown; url?: unknown; ref?: unknown; path?: unknown };
     if (!rec || rec.step !== "package/move-to-repo" || rec.status !== "accepted" || asked.package !== pkg || asked.url !== o.url || asked.ref !== o.ref || asked.path !== o.path) {
@@ -7532,11 +7535,11 @@ export async function createStrut<TServices = unknown>(
       );
     }
     if (registryWasInjected) throw new Error("package_unsupported: moving a package to a repo is disabled when the registry is provided at construction time");
-    return oneAtATime(() => repos.adopt({ package: pkg, url: o.url, ...(o.ref ? { ref: o.ref } : {}), ...(o.path ? { path: o.path } : {}), ...(o.actor ? { actor: o.actor } : {}) }));
+    return oneAtATime(() => repos.adopt({ package: pkg, url: o.url, ...(o.ref ? { ref: o.ref } : {}), ...(o.path ? { path: o.path } : {}), ...publishedBy(o) }));
   };
   // `package/create-repo`'s door: a build and first push only as the apply of
   // an ACCEPTED proposal of that step with this very request.
-  packagesBag["createRepo"] ??= async (pkg: string, o: { proposal: string; request: Record<string, unknown>; actor?: string }) => {
+  packagesBag["createRepo"] ??= async (pkg: string, o: { proposal: string; request: Record<string, unknown> } & PublishedBy) => {
     const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
     const asked = (rec?.input ?? {}) as Record<string, unknown>;
     if (!rec || rec.step !== "package/create-repo" || rec.status !== "accepted" || asked["package"] !== pkg || JSON.stringify(asked) !== JSON.stringify(o.request)) {
@@ -7549,9 +7552,9 @@ export async function createStrut<TServices = unknown>(
     const { url, branch, path, ...rest } = o.request as { url: string; branch?: string; path?: string };
     const req = buildRequestOf(rest);
     if (typeof req === "string") throw new Error(`package_build_refused: ${req}`);
-    return oneAtATime(() => repos.create({ ...req, url, ...(branch ? { branch } : {}), ...(path ? { path } : {}), ...(o.actor ? { actor: o.actor } : {}) }));
+    return oneAtATime(() => repos.create({ ...req, url, ...(branch ? { branch } : {}), ...(path ? { path } : {}), ...publishedBy(o) }));
   };
-  packagesBag["commit"] ??= async (pkg: string, o: { proposal: string; message: string; branch?: string; pr?: boolean; actor?: string }) => {
+  packagesBag["commit"] ??= async (pkg: string, o: { proposal: string; message: string; branch?: string; pr?: boolean } & PublishedBy) => {
     const rec = typeof o?.proposal === "string" ? await readProposal(proposalsDir, o.proposal) : null;
     const asked = (rec?.input ?? {}) as { package?: unknown; message?: unknown; branch?: unknown; pr?: unknown };
     if (!rec || rec.step !== "package/commit" || rec.status !== "accepted" || asked.package !== pkg || asked.message !== o.message || asked.branch !== o.branch || asked.pr !== o.pr) {
@@ -7599,7 +7602,7 @@ export async function createStrut<TServices = unknown>(
     // (`commitBranch`) — the HTTP door's own default stays a new branch.
     const branch = opened ? commitBranch(o, opened) : o.branch;
     return oneAtATime(() =>
-      repos.commit(pkg, { message: o.message, ...(branch ? { branch } : {}), ...(o.pr !== undefined ? { pr: o.pr } : {}), ...(o.actor ? { actor: o.actor } : {}) }),
+      repos.commit(pkg, { message: o.message, ...(branch ? { branch } : {}), ...(o.pr !== undefined ? { pr: o.pr } : {}), ...publishedBy(o) }),
     );
   };
 
@@ -10410,7 +10413,9 @@ export async function createStrut<TServices = unknown>(
     const { type, version } = c.req.param();
     try {
       const src = await workspace.getStepVersionSource(type, version);
-      return c.json({ type, version, source: src });
+      // `source` is the code here, so of what published it: who, and from which run and job.
+      const info = (await workspace.getStepMetadata(type))?.versions[version];
+      return c.json({ type, version, source: src, ...publishedBy(info ?? {}) });
     } catch {
       return c.json(
         { error: `Version "${version}" of step "${type}" not found` },

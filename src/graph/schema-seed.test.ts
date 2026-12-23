@@ -14,7 +14,7 @@ describe("strut-schemas (pure)", () => {
   it("library is well-formed", () => {
     assertLibraryWellFormed();
     assert.equal(STRUT_SCHEMAS.length, 15);
-    assert.equal(STRUT_EDGES.length, 30, "30 since PUBLISHED_BY, which nothing wrote, went");
+    assert.equal(STRUT_EDGES.length, 33, "33 since a job's PUBLISHED, one per kind of version");
     assert.deepEqual(STRUT_EDGES.filter((e) => e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ["StrutRun-[ACCESSED]->Thing"]);
     const wfStep = STRUT_SCHEMAS.find((s) => s.type === "StrutWorkflowStep")!;
     assert.equal(wfStep.key_spec, "strutworkflowstep-workflow_name-content_hash-step_path");
@@ -77,11 +77,12 @@ describe("seedStrutDomain (live Neo4j)", { skip: cfg ? false : "STRUT_TEST_NEO4J
     // allow it, through the ancestor walk. 21 since an app's claims
     // (plans/journey-claims.md): ABOUT StrutApp, and ABOUT and HAS_SOURCE
     // StrutAppVersion; 23 since a Person's LAUNCHED and STARTED; 27 since a
-    // plan's IN_JOB, HAS_STEP and AFTER and a step's IN_JOB. A package
+    // plan's IN_JOB, HAS_STEP and AFTER and a step's IN_JOB; 33 since a
+    // Person's PUBLISHED, one per kind of version. A package
     // node's two rules are registered when its first claim is, never seeded
     // (plans/workspace-journey-claims.md). Last, a Jamie turn's speaker.
     const seedRows = SEED_EDGES.filter((e) => e.edge !== "CHILD_OF").map((e) => `${e.source}-[${e.edge}]->${e.target}`);
-    assert.equal(seedRows.length, 30);
+    assert.equal(seedRows.length, 33);
     assert.deepEqual(r1.createdEdgeSchemas, [...STRUT_EDGES.filter((e) => !e.ladybugOnly).map((e) => `${e.source}-[${e.edge}]->${e.target}`), ...seedRows, "Person-[SENT]->StrutAgentSession"]);
     assert.deepEqual(r1.foreign, {});
     assert.ok(!r1.createdEdgeSchemas.includes("StrutRun-[ACCESSED]->Thing"));

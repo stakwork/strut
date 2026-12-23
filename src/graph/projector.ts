@@ -501,6 +501,14 @@ export async function ensureJobNode(backend: GraphBackend, jobs: JobReader | und
   return (await upsertJob(backend, jobs, job))?.jobRef ?? null;
 }
 
+/** The ref_id of a job's node as the graph has it, else written from the
+ *  index (`ensureJobNode`): for a link to a job, which needs the node and
+ *  not its newest record. */
+export async function jobNodeRef(backend: GraphBackend, jobs: JobReader | undefined, job: string): Promise<string | null> {
+  const node = await backend.reader.getNodeByKey("StrutJob", composeNodeKey(getStrutSchema("StrutJob")!, { job_id: job })).catch(() => null);
+  return node?.ref_id ?? (await ensureJobNode(backend, jobs, job));
+}
+
 /** An assistant conversation as a `StrutChat` (`kind: assistant`), from the
  *  index's record: the builder chat's node, so a conversation is one type
  *  in the graph whoever held it. Who opened it is the first person who
@@ -653,10 +661,7 @@ async function projectPlan(backend: GraphBackend, jobs: JobReader | undefined, j
   const file = await jobs.read(job, PLAN_FILE);
   const plan = file?.text ? readPlanFile(file.text) : null;
   if (!plan || !(await holdsPlans(backend))) return false;
-  const jobSchema = getStrutSchema("StrutJob")!;
-  const jobRefOf = async (id: string): Promise<string | null> =>
-    (await backend.reader.getNodeByKey("StrutJob", composeNodeKey(jobSchema, { job_id: id })).catch(() => null))?.ref_id ?? (await ensureJobNode(backend, jobs, id));
-  await writePlan(backend, plan, { job, jobRef: up.jobRef, ...(up.title ? { title: up.title } : {}), jobRefOf });
+  await writePlan(backend, plan, { job, jobRef: up.jobRef, ...(up.title ? { title: up.title } : {}), jobRefOf: (id) => jobNodeRef(backend, jobs, id) });
   return true;
 }
 

@@ -70,7 +70,7 @@ import { formatStepLint, lintStepSource } from "../step-lint.js";
 import { baseType } from "../step-ref.js";
 import { stepFileType, stepLoadError, type StepSources } from "../steps/registry.js";
 import { contentHash, treeHash } from "../version.js";
-import { assertValidWorkflowYaml, ensureEsmScope, readClaimsBlock, type Upstream, type VersionSource } from "../workspace.js";
+import { assertValidWorkflowYaml, ensureEsmScope, provenance, publishedBy, readClaimsBlock, type Upstream, type VersionSource } from "../workspace.js";
 import { loadYaml } from "../yaml.js";
 import { fileRefPath, resolvePackage, type CachedPackage } from "./cache.js";
 import { gitHostOfRef } from "./git-source.js";
@@ -195,6 +195,10 @@ export interface InstallOptions {
   commit?: string;
   /** Recorded on every version written; owns the new workflows. */
   actor?: string;
+  /** The run that installs and its job (`PublishOptions.job`): an accepted
+   *  proposal's. */
+  job?: string;
+  runId?: string;
   /** Who writes it (`install` unless said): the distro's door applies a
    *  release with no ask and updates (§12). Code only: no route takes it. */
   door?: PackageDoor;
@@ -394,7 +398,7 @@ async function installSet(
       at,
     };
   };
-  const publish = { source: opts.door, ...(opts.actor ? { actor: opts.actor } : {}) };
+  const publish = provenance({ ...publishedBy(opts), source: opts.door });
   const reports = new Map(members.map((m) => [m.info.manifest.package, [] as PackageInstallReport["items"]]));
   const wrote: Wrote[] = [];
   const conceptsWritten = new Map<string, Array<{ name: string; file: string }>>(); // package → the pages it wrote

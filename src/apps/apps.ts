@@ -62,7 +62,7 @@ import { isSealedStep } from "../sealed.js";
 import { servicesPastVisitor, servicesPastWorker } from "../step-lint.js";
 import { treeHash } from "../version.js";
 import { packagePrefixOf } from "../package-lookup.js";
-import { newestVersion, versionLabelOrder, type AppListEntry, type AppRecord, type AppRelease, type AppReleaseSummary, type Upstream, type VersionSource, type WorkspaceStore } from "../workspace.js";
+import { newestVersion, provenance, versionLabelOrder, type AppListEntry, type AppRecord, type AppRelease, type AppReleaseSummary, type Upstream, type VersionSource, type WorkspaceStore } from "../workspace.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { buildApp, readBuildInfo, type BuildDeps, type BuildInfo, type BuildResult, type InstalledApp } from "./build.js";
 import { copyAppDir, isEmptyDir, isPreviewLabel, listAppFiles, reservedAppName, validateAppName } from "./files.js";
@@ -174,6 +174,9 @@ export interface AppPublishOptions {
   surface: PublishSurface;
   publisher?: string;
   actor?: string;
+  /** The run that publishes and its job (`PublishOptions.job`). */
+  job?: string;
+  runId?: string;
   /** Who pays for the version's summary (./summary.ts): a run's principal
    *  (`app/publish`). Default: `actor`. */
   principal?: string;
@@ -953,8 +956,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
       const publisher = opts.publisher ?? (opts.surface === "ai" ? "ai" : undefined);
       const r = await workspace.publishApp(name, built.hash, built.manifest, {
         ...(publisher !== undefined ? { publisher } : {}),
-        ...(opts.actor ? { actor: opts.actor } : {}),
-        ...(opts.source ? { source: opts.source } : {}),
+        ...provenance(opts),
         ...(opts.upstream !== undefined ? { upstream: opts.upstream } : {}),
         ...(opts.reactivateKnown !== undefined ? { reactivateKnown: opts.reactivateKnown } : {}),
         ...(opts.activate !== undefined ? { activate: opts.activate } : {}),

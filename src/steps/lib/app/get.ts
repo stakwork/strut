@@ -6,7 +6,7 @@ import { requireApps, resolveAppPath } from "./_shared.js";
 export default defineStep({
   type: "app/get",
   description:
-    "One published app at a version (the active one by default): its manifest (title, grants, data, csp), hash, versions, publisher, owner, upstream, `origin` (where it comes from, as app/list says it; absent: made here), the version's directory (`dir`) and files, " +
+    "One published app at a version (the active one by default): its manifest (title, grants, data, csp), hash, versions (each with who published it, and the `job` and `runId` that made it when one did), publisher, owner, upstream, `origin` (where it comes from, as app/list says it; absent: made here), the version's directory (`dir`) and files, " +
     "its build (`build`: the kit, builtAt, the hash it built from, the imported apps) and `stale` — true when the document is older than the sources or an imported kit moved, so a build is due — " +
     "`inertGrants`, granted workflows that no longer exist, and `errors`, the page's latest client-side errors. " +
     "With `path` instead of `name`: an app DIRECTORY you are working on (in your job's directory; `job` names another job's) — read back the same way: manifest, files, build, `stale`.",

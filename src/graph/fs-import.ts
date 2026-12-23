@@ -33,7 +33,7 @@
  * again at the next boot.
  */
 import { basename, join } from "node:path";
-import { FileWorkspaceStore, versionLabelOrder, type FileWorkspaceSnapshot } from "../workspace.js";
+import { FileWorkspaceStore, provenance, versionLabelOrder, type FileWorkspaceSnapshot } from "../workspace.js";
 import { contentHash } from "../version.js";
 import type { GraphWorkspaceStore } from "./workspace-store.js";
 
@@ -88,8 +88,7 @@ export async function importFileWorkspace(dataDir: string, target: GraphWorkspac
         try {
           await target.publishWorkflow(wf.name, v.label, v.yaml, v.info.description, wf.meta.category, wf.meta.publisher, {
             upstream: v.info.upstream ?? null,
-            ...(v.info.source ? { source: v.info.source } : {}),
-            ...(v.info.actor ? { actor: v.info.actor } : {}),
+            ...provenance(v.info),
           });
           report.workflowVersions++;
         } catch (err) {
@@ -107,8 +106,7 @@ export async function importFileWorkspace(dataDir: string, target: GraphWorkspac
       for (const v of step.versions) {
         const r = await target.publishStep(step.name, v.code, v.info.description, step.publisher, {
           upstream: v.info.upstream ?? null,
-          ...(v.info.source ? { source: v.info.source } : {}),
-          ...(v.info.actor ? { actor: v.info.actor } : {}),
+          ...provenance(v.info),
         });
         if (r.version !== v.label) {
           throw new Error(`fs_import_conflict: step "${step.name}" ${v.label} landed as ${r.version} — the graph already holds other versions of it`);
@@ -125,8 +123,7 @@ export async function importFileWorkspace(dataDir: string, target: GraphWorkspac
           publisher: app.meta.publisher ?? info.publisher,
           owner: app.meta.owner,
           upstream: info.upstream ?? null,
-          ...(info.source ? { source: info.source } : {}),
-          ...(info.actor ? { actor: info.actor } : {}),
+          ...provenance(info),
         });
         if (r.version !== label) {
           throw new Error(`fs_import_conflict: app "${app.name}" ${label} landed as ${r.version} — the graph already holds other versions of it`);

@@ -5,7 +5,8 @@
  * versions, steps, and step versions are nodes of strut's own types
  * (`StrutWorkflow`, `StrutWorkflowVersion`, `StrutStep`, `StrutStepVersion` —
  * the registry in `strut-schemas.ts`), linked by `VERSION_OF`,
- * `ACTIVE_VERSION`, `USES_STEP`, and `DEPENDS_ON` edges. Every write goes
+ * `ACTIVE_VERSION`, `USES_STEP`, and `DEPENDS_ON` edges, and to the job and
+ * the person who published a version by `PUBLISHED`. Every write goes
  * through the shared node/edge writers; every read is one of a dozen
  * pattern-level statements written with the backend's dialect helpers
  * (`engine.ts`), so one class serves both engines. The two list reads are
@@ -68,6 +69,7 @@ import {
   type PublishByContentOptions,
   type PublishOptions,
   type VersionSource,
+  type WorkflowVersionInfo,
   type WorkflowContent,
   type StepInfo,
   type StepListEntry,
@@ -84,6 +86,8 @@ import { contentHash, nextVersionLabel } from "../version.js";
 import { parseStepRef } from "../step-ref.js";
 import type { GraphBackend } from "./backend.js";
 import { WORKFLOW_USAGE_FIELDS } from "./strut-schemas.js";
+import { jobNodeRef, personNode, type JobReader } from "./projector.js";
+import type { PeopleReader } from "../people.js";
 
 export interface GraphWorkspaceStoreOptions {
   /** Where active custom steps are written for the module loader. Default:
@@ -142,6 +146,8 @@ interface VersionRow {
   /** `WorkflowVersionInfo.source` — `source` is the YAML here. */
   version_source?: VersionSource;
   actor?: string;
+  job?: string;
+  run_id?: string;
   /** JSON `Upstream`. */
   upstream?: string;
 }
@@ -167,6 +173,8 @@ interface StepVersionRow {
   publisher?: string;
   version_source?: VersionSource;
   actor?: string;
+  job?: string;
+  run_id?: string;
   /** JSON `Upstream`. */
   upstream?: string;
 }
@@ -198,13 +206,15 @@ interface AppVersionRow {
   publisher?: string;
   version_source?: VersionSource;
   actor?: string;
+  job?: string;
+  run_id?: string;
   /** JSON `Upstream`. */
   upstream?: string;
   summary?: string;
 }
 
 const APP_FIELDS = ["ref_id", "name", "title", "description", "publisher", "owner", "pinned", "active_version", "live", "releases"] as const;
-const APP_VERSION_FIELDS = ["ref_id", "name", "content_hash", "version_label", "published_at", "manifest", "publisher", "version_source", "actor", "upstream", "summary", "created_at"] as const;
+const APP_VERSION_FIELDS = ["ref_id", "name", "content_hash", "version_label", "published_at", "manifest", "publisher", "version_source", "actor", "job", "run_id", "upstream", "summary", "created_at"] as const;
 
 /** A JSON attribute, or undefined when absent or unreadable. */
 function parseJson<T>(text: string | undefined): T | undefined {
@@ -217,7 +227,7 @@ function parseJson<T>(text: string | undefined): T | undefined {
 }
 
 const WORKFLOW_FIELDS = ["ref_id", "name", "description", "category", "publisher", "active_version", "automations", "owner", "max_run_cost_usd", "disabled", ...WORKFLOW_USAGE_FIELDS] as const;
-const VERSION_FIELDS = ["ref_id", "name", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "upstream", "created_at"] as const;
+const VERSION_FIELDS = ["ref_id", "name", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "job", "run_id", "upstream", "created_at"] as const;
 const STEP_FIELDS = ["ref_id", "step_type", "tier", "description", "publisher", "active_version"] as const;
 /** Predicate selecting custom-tier `StrutStep` nodes (including legacy nodes
  *  written before `tier` existed, whose `tier` is NULL). */
@@ -225,7 +235,7 @@ const CUSTOM_STEP = "(s.tier IS NULL OR s.tier = 'custom')";
 /** The ledger stamp of the one-time step backfill (`backfillWorkflowSteps`),
  *  per namespace. */
 const STEPS_BACKFILL_MIGRATION_ID = "strut_workflow_steps_backfill_v1";
-const STEP_VERSION_FIELDS = ["ref_id", "step_type", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "upstream", "created_at"] as const;
+const STEP_VERSION_FIELDS = ["ref_id", "step_type", "content_hash", "version_label", "description", "published_at", "source", "publisher", "version_source", "actor", "job", "run_id", "upstream", "created_at"] as const;
 /** A version's fields for its metadata record: all but the source. */
 const META_VERSION_FIELDS = VERSION_FIELDS.filter((f) => f !== "source");
 const META_STEP_VERSION_FIELDS = STEP_VERSION_FIELDS.filter((f) => f !== "source");
@@ -249,15 +259,34 @@ function groupBy<T>(rows: T[], key: (row: T) => string): Map<string, T[]> {
   return out;
 }
 
+/** The fields a version row keeps of who and what published it: its door is
+ *  `version_source` here, since a row's `source` is the code. */
+type PublisherRow = Pick<VersionRow, "version_source" | "actor" | "job" | "run_id">;
+
+/** `provenance`, as a version row's fields. */
+function publisherRow(opts?: PublishOptions): PublisherRow {
+  const { source: version_source, actor, job, runId: run_id } = provenance(opts);
+  return { version_source, actor, job, run_id };
+}
+
+/** A row's publisher fields, as a version's info names them. */
+function publisherInfo(v: PublisherRow): Pick<WorkflowVersionInfo, "source" | "actor" | "job" | "runId"> {
+  return {
+    ...(v.version_source ? { source: v.version_source } : {}),
+    ...(v.actor ? { actor: v.actor } : {}),
+    ...(v.job ? { job: v.job } : {}),
+    ...(v.run_id ? { runId: v.run_id } : {}),
+  };
+}
+
 /** A version's entry in its metadata record (workflow or step). */
-function versionInfo(v: { published_at: number; description?: string; content_hash: string; version_source?: VersionSource; actor?: string; upstream?: string }) {
+function versionInfo(v: VersionRow | StepVersionRow) {
   const upstream = parseJson<Upstream>(v.upstream);
   return {
     createdAt: isoFromSeconds(v.published_at),
     ...(v.description !== undefined ? { description: v.description } : {}),
     hash: v.content_hash,
-    ...(v.version_source ? { source: v.version_source } : {}),
-    ...(v.actor ? { actor: v.actor } : {}),
+    ...publisherInfo(v),
     ...(upstream ? { upstream } : {}),
   };
 }
@@ -361,6 +390,13 @@ export class GraphWorkspaceStore implements WorkspaceStore {
 
   setOpenPackages(check: OpenPackages): void {
     this.openPackages = check;
+  }
+  /** Where the nodes a version's `PUBLISHED` links start from are read
+   *  (createStrut sets it: both are made after the workspace is). */
+  private publishers: { jobs?: () => JobReader | undefined; people?: PeopleReader } = {};
+
+  setPublishers(readers: { jobs?: () => JobReader | undefined; people?: PeopleReader }): void {
+    this.publishers = readers;
   }
   private readonly materializeDir: string;
   private readonly appsDir: string;
@@ -569,7 +605,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     opts?: PublishByContentOptions,
   ): Promise<VersionRow> {
     validateWorkflowName(name);
-    const { source: version_source, actor } = provenance(opts);
+    const by = publisherRow(opts);
     const hash = contentHash(yamlStr);
     const { nodes } = this.backend;
     const w = await this.workflowRow(name);
@@ -583,8 +619,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
       const patch = patchFor(existing as unknown as Record<string, unknown>, {
         version_label: label,
         ...(description !== undefined ? { description } : {}),
-        ...(version_source ? { version_source } : {}),
-        ...(actor ? { actor } : {}),
+        ...compact(by),
         upstream: upstream ? JSON.stringify(upstream) : undefined,
       });
       if (patch) await nodes.update(existing.ref_id, patch);
@@ -602,8 +637,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
           source: yamlStr,
           params_json: parsed["params"] != null ? JSON.stringify(parsed["params"]) : undefined,
           publisher,
-          version_source,
-          actor,
+          ...by,
           upstream: upstream ? JSON.stringify(upstream) : undefined,
         }),
       });
@@ -612,6 +646,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     await this.activate(name, { ref_id: versionRef, hash, description }, category, publisher, !w || opts?.activate !== false);
     await this.linkVersionDeps(versionRef, yamlStr);
     await this.writeVersionSteps(versionRef, name, hash, yamlStr);
+    await this.linkPublishers(versionRef, by);
     return (await this.versionRows(name)).find((v) => v.ref_id === versionRef)!;
   }
 
@@ -661,6 +696,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
       };
       const patch = patchFor(row as unknown as Record<string, unknown>, desired);
       if (patch) await this.backend.nodes.update(row.ref_id, patch);
+      await this.linkPublishers(row.ref_id, { actor: stamp.actor });
       return;
     }
     const door = missingProvenance({ source: row.version_source, actor: row.actor }, opts);
@@ -669,6 +705,28 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     // the desired state leaves undefined, and a recorded actor is kept.
     const patch = patchFor(row as unknown as Record<string, unknown>, { version_source: door.source, ...(door.actor ? { actor: door.actor } : {}) });
     if (patch) await this.backend.nodes.update(row.ref_id, patch);
+    await this.linkPublishers(row.ref_id, { actor: door.actor });
+  }
+
+  /** `PUBLISHED` → a version, from the job whose run made it and from the
+   *  person who published it: written with the version's own fields, which
+   *  are the record, so a link that fails is a warning and the publish
+   *  stands. The job's node is made from its record when no run of it has
+   *  ended yet (`jobNodeRef`). */
+  private async linkPublishers(versionRef: string, by: { job?: string; actor?: string }): Promise<void> {
+    const { job, actor } = by;
+    const sources = [
+      ...(job ? [() => jobNodeRef(this.backend, this.publishers.jobs?.(), job)] : []),
+      ...(actor ? [() => personNode(this.backend, actor, this.publishers.people)] : []),
+    ];
+    for (const source of sources) {
+      try {
+        const from = await source();
+        if (from) await this.backend.edges.write({ edge: "PUBLISHED", source_ref_id: from, target_ref_id: versionRef });
+      } catch (e) {
+        console.warn(`[workspace] PUBLISHED not written: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
   }
 
   /** Point a workflow, step or app at one version: its other ACTIVE_VERSION
@@ -1097,7 +1155,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
 
     const vid = nextVersionLabel(versions.map((v) => v.version_label));
     const upstream = upstreamFor(opts, parseJson<Upstream>(versions.find((v) => v.content_hash === existing?.active_version)?.upstream));
-    const { source: version_source, actor } = provenance(opts);
+    const by = publisherRow(opts);
     const v = await nodes.write({
       type: "StrutStepVersion",
       data: compact({
@@ -1108,8 +1166,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
         published_at: new Date().toISOString(),
         source: code,
         publisher: publisher ?? existing?.publisher,
-        version_source,
-        actor,
+        ...by,
         upstream: upstream ? JSON.stringify(upstream) : undefined,
       }),
     });
@@ -1132,6 +1189,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     }
     await this.backend.edges.write({ edge: "VERSION_OF", source_ref_id: v.ref_id, target_ref_id: stepRef });
     if (move) await this.swapActiveEdge("StrutStep", stepRef, "StrutStepVersion", v.ref_id);
+    await this.linkPublishers(v.ref_id, by);
     return { version: vid, changed: true };
   }
 
@@ -1206,8 +1264,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
         hash: v.content_hash,
         manifest,
         ...(v.publisher ? { publisher: v.publisher } : {}),
-        ...(v.version_source ? { source: v.version_source } : {}),
-        ...(v.actor ? { actor: v.actor } : {}),
+        ...publisherInfo(v),
         ...(upstream ? { upstream } : {}),
         ...(v.summary ? { summary: v.summary } : {}),
       };
@@ -1291,6 +1348,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
     const upstream = upstreamFor(opts, parseJson<Upstream>(versions.find((v) => v.content_hash === existing?.active_version)?.upstream));
     const vid = nextVersionLabel(versions.map((v) => v.version_label));
     const publisher = opts?.publisher ?? existing?.publisher;
+    const by = publisherRow(opts);
     const v = await nodes.write({
       type: "StrutAppVersion",
       data: compact({
@@ -1301,8 +1359,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
         published_at: new Date().toISOString(),
         manifest: JSON.stringify(manifest),
         publisher,
-        version_source: opts?.source,
-        actor: opts?.actor,
+        ...by,
         upstream: upstream ? JSON.stringify(upstream) : undefined,
       }),
     });
@@ -1334,6 +1391,7 @@ export class GraphWorkspaceStore implements WorkspaceStore {
       );
       for (const r of rows) await this.backend.edges.write({ edge: "USES_WORKFLOW", source_ref_id: v.ref_id, target_ref_id: r["ref_id"] as string });
     }
+    await this.linkPublishers(v.ref_id, by);
     return { version: vid, changed: true };
   }
 

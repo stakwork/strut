@@ -418,6 +418,10 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "LAUNCHED", source: PERSON_TYPE, target: "StrutRun" },
   // Who started a job: the actor of its first run, wherever it started.
   { edge: "STARTED", source: PERSON_TYPE, target: "StrutJob" },
+  // Who published a version: its `actor` (the workspace store).
+  { edge: "PUBLISHED", source: PERSON_TYPE, target: "StrutWorkflowVersion" },
+  { edge: "PUBLISHED", source: PERSON_TYPE, target: "StrutStepVersion" },
+  { edge: "PUBLISHED", source: PERSON_TYPE, target: "StrutAppVersion" },
   // A plan (plans/plan-nodes.md): the job that keeps it, its items, the item
   // each comes after, and the job each item was done in.
   { edge: "IN_JOB", source: PLAN_TYPE, target: "StrutJob" },

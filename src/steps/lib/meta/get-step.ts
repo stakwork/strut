@@ -5,7 +5,7 @@ import { peerField, requireAuthoring, requirePeers } from "./_shared.js";
 export default defineStep({
   type: "meta/get-step",
   description:
-    "Read a step type's docs: description (with a YAML example), input (JSON Schema of its config) and output (JSON Schema of its result; absent when untyped). Pass source: true to also get a lib/custom step's TypeScript source — only needed to edit or mirror it, not to wire it into a workflow.",
+    "Read a step type's docs: description (with a YAML example), input (JSON Schema of its config) and output (JSON Schema of its result; absent when untyped); for a custom step also its `version`, and the `actor`, `job` and `runId` that published it. Pass source: true to also get a lib/custom step's TypeScript source — only needed to edit or mirror it, not to wire it into a workflow.",
   input: z.object({
     type: z.string().describe("Step type, e.g. 'http' or 'github/fetch-pr'"),
     source: z

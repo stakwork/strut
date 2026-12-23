@@ -330,6 +330,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       /** Which door wrote the version (`WorkflowVersionInfo.source`). */
       version_source: "?string",
       actor: "?string",
+      /** The job and the run that made the version (`PublishOptions.job`). */
+      job: "?string",
+      run_id: "?string",
       /** `Upstream`, JSON-encoded (marketplace.md §3). */
       upstream: "?string",
     },
@@ -401,6 +404,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       /** Which door wrote the version (`StepVersionInfo.source`). */
       version_source: "?string",
       actor: "?string",
+      /** The job and the run that made the version (`PublishOptions.job`). */
+      job: "?string",
+      run_id: "?string",
       /** `Upstream`, JSON-encoded (marketplace.md §3). */
       upstream: "?string",
     },
@@ -454,6 +460,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       publisher: "?string",
       version_source: "?string",
       actor: "?string",
+      /** The job and the run that made the version (`PublishOptions.job`). */
+      job: "?string",
+      run_id: "?string",
       /** `Upstream`, JSON-encoded (marketplace.md §3). */
       upstream: "?string",
       /** The one-line change summary (`AppVersionInfo.summary`). */
@@ -772,6 +781,10 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   { edge: "VERSION_OF", source: "StrutAppVersion", target: "StrutApp" },
   { edge: "ACTIVE_VERSION", source: "StrutApp", target: "StrutAppVersion" },
   { edge: "USES_WORKFLOW", source: "StrutAppVersion", target: "StrutWorkflow" },
+  // The job whose run published a version (a Person's PUBLISHED is a seed rule, seed-types.ts).
+  { edge: "PUBLISHED", source: "StrutJob", target: "StrutWorkflowVersion" },
+  { edge: "PUBLISHED", source: "StrutJob", target: "StrutStepVersion" },
+  { edge: "PUBLISHED", source: "StrutJob", target: "StrutAppVersion" },
   { edge: "EXECUTED", source: "StrutRun", target: "StrutWorkflowVersion" },
   // Single-step runs (`run_step`), projected only when evidence attaches
   // (plans/claims.md §3).

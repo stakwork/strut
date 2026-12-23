@@ -6,7 +6,7 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import yaml from "js-yaml";
 import { z } from "zod";
 import type { Automation } from "./automations.js";
-import type { Flow, PeerOpen } from "./core.js";
+import type { Flow, PeerOpen, StepContext } from "./core.js";
 // Type-only: the graph backend stays a lazy, opt-in dependency.
 import type { GraphBackend } from "./graph/backend.js";
 import type { SubflowResolver } from "./runner.js";
@@ -224,6 +224,10 @@ export interface WorkflowVersionInfo {
   source?: VersionSource;
   /** Who published it, when the door knew (an opaque actor string). */
   actor?: string;
+  /** The run that made this version, and the job that run was part of
+   *  (`PublishOptions.job`). Absent when no run did. */
+  job?: string;
+  runId?: string;
   /** The package this version came from, or derives from (see `Upstream`). */
   upstream?: Upstream;
 }
@@ -315,6 +319,12 @@ export interface Upstream {
 export interface PublishOptions {
   source?: VersionSource;
   actor?: string;
+  /** The run that publishes, and the job it was launched under
+   *  (`publishedFrom`). Recorded on the version this publish MAKES and never
+   *  changed: known content keeps the job and run that first wrote it, a
+   *  `stamp` included, since they say where the content came from. */
+  job?: string;
+  runId?: string;
   /** This version's upstream; `null` clears what would be carried forward. */
   upstream?: Upstream | null;
   /** KNOWN content: record this publish's `source`, `actor` and `upstream`
@@ -345,12 +355,24 @@ export function upstreamFor(opts: PublishOptions | undefined, active: Upstream |
   return opts?.upstream === null ? undefined : (opts?.upstream ?? active);
 }
 
-/** The set fields of `opts`, to spread onto a version record. */
-export function provenance(opts?: PublishOptions): Pick<WorkflowVersionInfo, "source" | "actor"> {
-  return {
-    ...(opts?.source ? { source: opts.source } : {}),
-    ...(opts?.actor ? { actor: opts.actor } : {}),
-  };
+/** The set fields of `opts`, to spread onto a NEW version's record. */
+export function provenance(opts?: PublishOptions): Pick<WorkflowVersionInfo, "source" | "actor" | "job" | "runId"> {
+  return { ...(opts?.source ? { source: opts.source } : {}), ...publishedBy(opts ?? {}) };
+}
+
+/** Who publishes, and the run and job they publish from. */
+export type PublishedBy = Pick<PublishOptions, "actor" | "job" | "runId">;
+
+/** The set fields of a `PublishedBy`, picked out of anything that carries them. */
+export function publishedBy(o: PublishedBy): PublishedBy {
+  return { ...(o.actor ? { actor: o.actor } : {}), ...(o.job ? { job: o.job } : {}), ...(o.runId ? { runId: o.runId } : {}) };
+}
+
+/** What a STEP that publishes passes on: its run's person, its run, and the
+ *  job that run is part of. A publish a person approved applies outside any
+ *  run (src/proposals.ts), so it names the run that proposed it. */
+export function publishedFrom(ctx: Pick<StepContext, "actor" | "job" | "runId" | "proposal">): PublishedBy {
+  return publishedBy({ ...ctx, runId: ctx.proposal?.by.runId ?? ctx.runId });
 }
 
 /** The door a publish of KNOWN content fills in on that version, when the
@@ -413,6 +435,9 @@ export interface StepVersionInfo {
    *  install, marketplace.md §3), and who asked. */
   source?: VersionSource;
   actor?: string;
+  /** The run that made this version, and its job (see `WorkflowVersionInfo`). */
+  job?: string;
+  runId?: string;
   /** The package this version came from, or derives from (see `Upstream`). */
   upstream?: Upstream;
 }
@@ -451,7 +476,7 @@ export interface FileWorkspaceSnapshot {
 /** One app version: its tree hash (`treeHash`, src/version.ts) and the
  *  manifest as published — the pointer; the files are the directory
  *  `materializeAppVersion` names. */
-export interface AppVersionInfo extends Pick<WorkflowVersionInfo, "source" | "actor"> {
+export interface AppVersionInfo extends Pick<WorkflowVersionInfo, "source" | "actor" | "job" | "runId"> {
   createdAt: string;
   hash: string;
   manifest: AppManifest;

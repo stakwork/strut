@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { withoutSealed } from "./ledger.js";
 import { coerceJsonArg, foldAccessedNodes, withAccessedNodes, withUsage, type AccessedNode, type ModelUsage, type AnyStepDef, type Flow, type McpServer, type RunEvent, type RunResult, type RunSummary, type RunTrial, type StepRegistry } from "./core.js";
 import { buildRunView, type RunViewOptions } from "./run-view.js";
-import { claimsBlockOf, flowFromYaml, workflowDisabled, type WorkflowMetadata, type WorkspaceStore } from "./workspace.js";
+import { claimsBlockOf, flowFromYaml, provenance, publishedBy, workflowDisabled, type PublishedBy, type PublishOptions, type WorkflowMetadata, type WorkspaceStore } from "./workspace.js";
 import type { RunStore } from "./store.js";
 import { countUsage, generateRunId, localRuns, stepRunKey, stepTypeOfRunKey } from "./store.js";
 import { runWorkflow, type RunCaller } from "./runner.js";
@@ -21,7 +21,7 @@ import {
 } from "./claims-authoring.js";
 import { CLAIMS_OFF } from "./claims-schemas.js";
 import { loadErrorOf, resolveStep, stepLoadError } from "./steps/registry.js";
-import { baseType } from "./step-ref.js";
+import { baseType, parseStepRef } from "./step-ref.js";
 import type { CassetteMode } from "./cassette.js";
 import type { SecretInfo } from "./secret-store.js";
 import { lsSteps, searchSteps, readStepSource } from "./ai/stepHelpers.js";
@@ -200,8 +200,9 @@ export async function readWorkflow(
     versions,
     description: meta.versions[meta.active]?.description,
     ...(meta.publisher ? { publisher: meta.publisher } : {}),
-    // Which door wrote this version (`seed`, `agent`, `ui`, …), when recorded.
-    ...(meta.versions[resolved]?.source ? { source: meta.versions[resolved]!.source } : {}),
+    // Which door wrote this version (`seed`, `agent`, `ui`, …), who, and the
+    // run and job that made it, when recorded.
+    ...provenance(meta.versions[resolved]),
     yaml,
   };
 }
@@ -455,6 +456,7 @@ export async function publishNewStep(
   code: string,
   description?: string,
   publisher?: string,
+  opts?: PublishOptions,
 ): Promise<StepPublishResult> {
   if (deps.publishingEnabled === false) {
     return { error: "Step publishing is disabled (the registry was injected at construction)." };
@@ -470,7 +472,7 @@ export async function publishNewStep(
   if (leaks.length) return { error: `Nothing was published — the step reaches past ctx.services (src/step-lint.ts):\n${formatStepLint(leaks)}` };
   let result;
   try {
-    result = await deps.workspace.publishStep(name, code, description, publisher);
+    result = await deps.workspace.publishStep(name, code, description, publisher, opts);
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -486,6 +488,7 @@ export async function publishStepVersion(
   type: string,
   code: string,
   description?: string,
+  opts?: PublishOptions,
 ): Promise<StepPublishResult> {
   if (deps.publishingEnabled === false) {
     return { error: "Step publishing is disabled (the registry was injected at construction)." };
@@ -503,7 +506,7 @@ export async function publishStepVersion(
   if (leaks.length) return { error: `Nothing was published — the step reaches past ctx.services (src/step-lint.ts):\n${formatStepLint(leaks)}` };
   let result;
   try {
-    result = await deps.workspace.publishStep(type, code, description);
+    result = await deps.workspace.publishStep(type, code, description, undefined, opts);
   } catch (err) {
     return { error: err instanceof Error ? err.message : String(err) };
   }
@@ -565,11 +568,13 @@ export interface AuthoringCapability {
   getStep(type: string, opts?: { source?: boolean }): Promise<unknown>;
   /** `claims` (here and on `editStep` / `publishWorkflow`): the contract,
    *  authored with the code. Additive and idempotent by exact text; invalid
-   *  claims block the publish (plans/claims.md §2, door one). */
-  createStep(name: string, code: string, description?: string, claims?: ClaimSpecInput[]): Promise<StepPublishResult>;
+   *  claims block the publish (plans/claims.md §2, door one). `by` (the
+   *  same three): who publishes and the run and job they publish from
+   *  (`publishedFrom`), recorded on the version. */
+  createStep(name: string, code: string, description?: string, claims?: ClaimSpecInput[], by?: PublishedBy): Promise<StepPublishResult>;
   /** `code` is the full source, or `{ edits }` over the active version's
    *  (`applyEdits`). */
-  editStep(type: string, code: string | { edits: TextEdit[] }, description?: string, claims?: ClaimSpecInput[]): Promise<StepPublishResult>;
+  editStep(type: string, code: string | { edits: TextEdit[] }, description?: string, claims?: ClaimSpecInput[], by?: PublishedBy): Promise<StepPublishResult>;
   runStep(type: string, args?: RunStepArgs): Promise<RunStepResult | { error: string }>;
   /** Slim entries, `query`-filtered and cut at `limit` (default 100) with
    *  `total` + a `hint` when cut — `listWorkflowEntries`. */
@@ -588,8 +593,7 @@ export interface AuthoringCapability {
     description?: string,
     category?: string,
     claims?: ClaimSpecInput[],
-    /** Who is publishing (the calling run's actor), recorded on the version. */
-    actor?: string,
+    by?: PublishedBy,
   ): Promise<unknown>;
   /** `publishWorkflow` of the active version's YAML with `edits` applied
    *  (`applyEdits`): a small change without resending the whole YAML. */
@@ -599,7 +603,7 @@ export interface AuthoringCapability {
     description?: string,
     category?: string,
     claims?: ClaimSpecInput[],
-    actor?: string,
+    by?: PublishedBy,
   ): Promise<unknown>;
   /** ROLLBACK: make an existing version the active one; nothing is
    *  published. A workflow's target version is held to what a publish of it
@@ -830,8 +834,14 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       }
       if (!def) return { error: `Step type "${type}" not found` };
       const recentRuns = (await store.listRuns(stepRunKey(baseType(type)))).length;
+      // A custom step's version, and what published it.
+      const ref = parseStepRef(type);
+      const custom = await workspace.getStepMetadata(ref.type).catch(() => null);
+      const version = ref.version ?? custom?.active;
+      const info = version ? custom?.versions[version] : undefined;
       return {
         type,
+        ...(info ? { version, ...publishedBy(info) } : {}),
         description: def.description,
         ...stepSchemas(def),
         ...(opts?.source ? { source: (await readStepSource(type, d)) ?? null } : {}),
@@ -839,12 +849,12 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       };
     },
 
-    async createStep(name, code, description, contract) {
+    async createStep(name, code, description, contract, by) {
       if (deps.reach) return { error: noStepCode(name) };
       if (isSealedStep(name)) return { error: `"${name}" is in a sealed namespace (a grader's) — author candidates under another name.` };
       const invalid = await claimsGate(contract);
       if (invalid) return { error: `Nothing was published — fix the claims first. ${invalid}` };
-      const published = await publishNewStep(deps, name, code, description, AI_PUBLISHER);
+      const published = await publishNewStep(deps, name, code, description, AI_PUBLISHER, { source: "agent", ...by });
       const result = published.ok && claims ? { ...published, claims: await claims.applyClaimsArg({ kind: "step", name }, contract, actor), ...(await publishChecks("step", name)) } : published;
       // For the in-workflow author a broken publish is a FAILURE, not a
       // warning — §5.3.4: hand the import error back loudly.
@@ -858,7 +868,7 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       return result;
     },
 
-    async editStep(type, given, description, contract) {
+    async editStep(type, given, description, contract, by) {
       if (deps.reach) return { error: noStepCode(type) };
       let code: string;
       if (typeof given === "string") code = given;
@@ -873,7 +883,7 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
       if (invalid) return { error: `Nothing was published — fix the claims first. ${invalid}` };
       // A grader is sealed on its def: editing it could unseal it.
       if (isSealedStep(type, await deps.getRegistry())) return { error: sealedStep(type, "edit it") };
-      const published = await publishStepVersion(deps, type, code, description);
+      const published = await publishStepVersion(deps, type, code, description, { source: "agent", ...by });
       const result = published.ok && claims ? { ...published, claims: await claims.applyClaimsArg({ kind: "step", name: type }, contract, actor), ...(await publishChecks("step", type)) } : published;
       if (result.ok && result.loaded === false) {
         return {
@@ -1033,14 +1043,14 @@ export function buildAuthoringCapability(deps: AuthoringDeps): AuthoringCapabili
           description,
           category,
           AI_PUBLISHER,
-          { source: "agent", ...(by ? { actor: by } : {}) },
+          { source: "agent", ...by },
         );
         // A workflow with no owner is adopted by the first actor who
         // publishes it, as the HTTP routes and the chat builder do: its runs
         // (a standing type's, an automation's) then have someone to bill.
-        if (by) {
+        if (by?.actor) {
           const meta = await workspace.getWorkflowMetadata(name).catch(() => null);
-          if (meta && !meta.owner) await workspace.setWorkflowOwner(name, by).catch(() => {});
+          if (meta && !meta.owner) await workspace.setWorkflowOwner(name, by.actor).catch(() => {});
         }
         return {
           ok: true,
