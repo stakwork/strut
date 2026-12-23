@@ -321,6 +321,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       description: "?string",
       /** When the version was published (epoch seconds, from disk). */
       published_at: "datetime",
+      /** Its first use since strut kept it: a top-level run's start, or a
+       *  page's call; never a test's (errors.ts). */
+      first_used_at: "?datetime",
       /** Full workflow source — deliberately NOT indexed. */
       source: "?string",
       input_schema: "?string",
@@ -455,6 +458,9 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       description: "?string",
       /** When the version was published (epoch seconds, from disk). */
       published_at: "datetime",
+      /** Its first use since strut kept it: a top-level run's start, or a
+       *  page's call; never a test's (errors.ts). */
+      first_used_at: "?datetime",
       /** The manifest (`app.yaml`), JSON-encoded. */
       manifest: "?string",
       publisher: "?string",
@@ -810,6 +816,11 @@ export const STRUT_EDGES: readonly StrutEdgeDef[] = [
   // record, so a card on any package's board reaches the jobs about it, and a
   // job's Plan reaches the card through its job (projector `writeJobAbout`).
   { edge: "ABOUT", source: "StrutJob", target: "Thing", note: "any node" },
+  // What caused an error and what fixed it (errors.ts), each with `how` and
+  // `at`. `Error` is a type both engines seed (seed-types.ts).
+  { edge: "CAUSED", source: "StrutJob", target: "Error", note: "a seed type" },
+  { edge: "CAUSED", source: "StrutArtifact", target: "Error", note: "a seed type" },
+  { edge: "FIXED", source: "StrutJob", target: "Error", note: "a seed type" },
   // Proposals (plans/proposals.md §2): the run that made one, and each node
   // its apply wrote (`result.nodes`, what the step reported).
   { edge: "IN_RUN", source: "StrutProposal", target: "StrutRun" },

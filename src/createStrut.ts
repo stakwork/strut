@@ -213,7 +213,8 @@ import { MergeConflict, MergeRefused } from "./branch-merge.js";
 import { createConceptSources, DEV_CONCEPTS_ENV, devConcepts, type ConceptSources } from "./concept-sources.js";
 import { graphFor, graphView, mayQueryRaw, sealedHeldBy, readerFor, listFor, type GraphReaders, type PrivateDomains } from "./graph/scope.js";
 import { isStrutType } from "./graph/strut-schemas.js";
-import { backfillPeople, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
+import { CRASH_KEY, noteChecks, noteCrash, noteUse, type ChecksRead } from "./graph/errors.js";
+import { backfillPeople, jobNodeRef, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
 import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
@@ -1876,6 +1877,12 @@ export async function createStrut<TServices = unknown>(
       ...(start.trial ? { trial: true as const } : {}),
     };
   };
+  // What goes wrong is kept in the workspace's graph (src/graph/errors.ts):
+  // beside the runs the projector writes, a page's crash and use (below) and
+  // a pull request's checks. Detached and best effort, as the projector is.
+  const errorGraph = baseWorkspace.graph;
+  const errorJob = (job: string) => jobNodeRef(errorGraph!, jobIndex, job);
+  const errorNotKept = (what: string) => (err: unknown) => console.warn(`[errors] ${what}:`, err instanceof Error ? err.message : err);
   /** A run of the job is in flight: what `job/start` refuses on. */
   const jobBusy = (job: string) => [...controllers.values()].some((c) => c.job?.id === job);
   /** A job turn's `input` with each of the job's `CARRIED_INPUTS` it leaves
@@ -1941,6 +1948,7 @@ export async function createStrut<TServices = unknown>(
     },
     busy: jobBusy,
     launch: launchJobTurn,
+    ...(errorGraph ? { note: (r: ChecksRead) => noteChecks(errorGraph, r, errorJob) } : {}),
   });
   // A step says "look again later" (src/follow-ups.ts,
   // plans/job-follow-ups.md): strut runs its look as the asking run's
@@ -2607,7 +2615,27 @@ export async function createStrut<TServices = unknown>(
   // so a restart loses only the last few seconds.
   // A worker's step (`task/*`, plans/human-steps.md §5.2) is counted per
   // viewer by the volume rules: a worker app's calls grow with its workers.
-  const appMonitor = createAppMonitor({ root: appsRoot(dataDir), perViewer: (type) => registry[type]?.worker === true });
+  const callCounts = createAppMonitor({ root: appsRoot(dataDir), perViewer: (type) => registry[type]?.worker === true });
+  // A call that worked is also a use of the app's version, which may say an
+  // error of its is over (src/graph/errors.ts): told once an hour a version,
+  // since a page may poll every 2 s.
+  const appUsedAt = new Map<string, number>();
+  const appMonitor: AppMonitor = {
+    ...callCounts,
+    record(call) {
+      callCounts.record(call);
+      const [key, now] = [`${call.app}@${call.version}`, Date.now()];
+      if (!errorGraph || call.status !== "ok" || `step:${call.type}` === CRASH_KEY || now - (appUsedAt.get(key) ?? 0) < 60 * 60_000) return;
+      appUsedAt.set(key, now);
+      void noteUse(errorGraph, { name: call.app, version: call.version }, Math.floor(now / 1000), errorJob).catch(errorNotKept(`app ${key}: its use was not kept`));
+    },
+  };
+  /** A single-step run was kept: its checks are due, and a page's crash
+   *  report is an error of its app. */
+  const stepKept = (key: string, runId: string): void => {
+    verifier?.schedule(key, runId);
+    if (errorGraph && key === CRASH_KEY) void noteCrash(errorGraph, store, runId, errorJob).catch(errorNotKept(`crash ${runId} was not kept as an error`));
+  };
   // A person's grants of sealed workflows to an app — the assistant for an
   // app's own chat (src/apps/grants.ts): read by the publish and by the run
   // doors below (`openFlow`), on every backend under dataDir.
@@ -10520,7 +10548,7 @@ export async function createStrut<TServices = unknown>(
           ? { cassette: { mode, path: cassettePath(dataDir, body.cassetteName ?? type) } }
           : {}),
       },
-      { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
+      { store, workspace, claims, onKept: stepKept },
     );
     return c.json(result);
   });
@@ -13698,7 +13726,7 @@ export async function createStrut<TServices = unknown>(
         ...workerServicesOf(actor, undefined),
         // A linked box's page copied here: its own calls go to that box.
         peerPages,
-        runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
+        runStepDeps: { store, workspace, claims, onKept: stepKept },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),
       });
@@ -14005,7 +14033,7 @@ export async function createStrut<TServices = unknown>(
               }
             : hostAppName,
         },
-        runStepDeps: { store, workspace, claims, onKept: (key, runId) => verifier?.schedule(key, runId) },
+        runStepDeps: { store, workspace, claims, onKept: stepKept },
         monitor: appMonitor,
         arrivedAt: arrivedAt.get(c.req.raw),
       });

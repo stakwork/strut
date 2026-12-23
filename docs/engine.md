@@ -293,6 +293,14 @@ edited and run again in real sandboxes, as uid 1000).
   real vs fake LLM) without touching workflows or the registry. Threaded
   through `createStrut({ services })` / `strut.run(wf, input, { services })`
   / `runWorkflow(flow, input, registry, { services })`.
+  - **A run's error is kept** (`src/graph/errors.ts`, docs/graph.md): when a
+    top-level run ends in an error, the projector writes its deepest failing
+    step's type and message as an `Error` of its workflow, one per distinct
+    error with a count, and the job whose new version caused it. A run that
+    ends well stamps its version's first use, and names what fixed an error
+    not seen in a week of use. A trial, a check's run, a run another run
+    started and a cancelled run do neither, and a run projected again counts
+    nothing twice.
   - **`services.onRunEnd(runId)`** — an OPTIONAL generic per-run teardown
     hook the runner calls in a `finally` around `executeFlow` in
     `runWorkflow` (so it fires on success AND error, for every run path,

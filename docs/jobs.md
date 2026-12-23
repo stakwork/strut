@@ -685,6 +685,7 @@ A JOB'S PULL REQUEST FAILS ITS CHECKS (plans/pr-checks.md), Hive's `check-failur
 - **Never beside a live turn:** a job with a run in flight (createStrut's `jobBusy`, what `job/start` checks) is passed over without taking anything, and the next pass is the retry. The launch checks again with nothing awaited before it (`launchJobTurn`), so a turn that started meanwhile refuses it and the mark is given back.
 - **One pass at a time:** a call while a pass runs gets that pass's result.
 - A refused read (no token for the person, a host no forge step serves) is warned once per process, not every pass.
+- **What it read is kept** (`deps.note`, src/graph/errors.ts `noteChecks`, docs/graph.md): each failed check is an `Error` of the pull request's artifact, `CAUSED` by the pull request and by its job (`how: check`); read again it is the same failure, and one on another commit, or finished later, is counted. Checks green on another commit after a turn told to fix them (strut's own, or a person's Fix) are `FIXED` by the job. Only what the pass reads is known: nothing more of a pull request past `PR_FIXES_MAX`, of a job not used in a week, or of one with no conversation; a trial's is not kept. A note that fails is warned once and the pass goes on.
 
 ### `src/follow-ups.ts`
 

@@ -280,7 +280,7 @@ export async function seedStrutDomain(e: EngineLike): Promise<SeedReport> {
   await ddl(`CREATE CONSTRAINT IF NOT EXISTS FOR (n:Data_Bank) REQUIRE n.ref_id IS UNIQUE`);
 
   // 6. Edge schemas — one relationship per registry row between Schema nodes.
-  for (const e of STRUT_EDGES.filter((e) => !e.ladybugOnly)) {
+  for (const e of STRUT_EDGES.filter((e) => !e.ladybugOnly && !notOurs.has(e.target))) {
     if (await seedEdgeSchema(src, e)) report.createdEdgeSchemas.push(`${e.source}-[${e.edge}]->${e.target}`);
   }
   //    The seed types' edge rules, and a Jamie turn's speaker (a Ladybug

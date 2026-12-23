@@ -92,7 +92,7 @@ describe("pull request checks: a pass", () => {
    *  each pull request's state is `states[url]`, read as anyone (`read`
    *  stands in for one that throws). `launch` records each turn, or throws
    *  while `refuse` is set. */
-  async function harness(o: { prs?: string[]; reporter?: PrChecksDeps["reporter"]; read?: PrChecksDeps["read"]; now?: () => number } = {}) {
+  async function harness(o: { prs?: string[]; reporter?: PrChecksDeps["reporter"]; read?: PrChecksDeps["read"]; note?: PrChecksDeps["note"]; now?: () => number } = {}) {
     await jobsCapability(dir).recordRun("j-1", { workflow: "job", runId: "r-1", actor: "alice" });
     const states: Record<string, PrStatus> = {};
     const reads: string[] = [];
@@ -101,7 +101,7 @@ describe("pull request checks: a pass", () => {
     const flags = { busy: false, refuse: false };
     const checks = createPrChecks({
       dataDir: dir,
-      artifacts: async () => (o.prs ?? [PR]).map((url) => ({ kind: "pull_request", url, runId: "r-1" })),
+      artifacts: async () => (o.prs ?? [PR]).map((url, i) => ({ id: `pr-${i + 1}`, kind: "pull_request", url, runId: "r-1" })),
       reporter: o.reporter ?? (async () => ({ conversation: "alice/c-1", actor: "alice", principal: "alice", model: "claude-sonnet-5-5" })),
       read: async (pr, who) => {
         reads.push(pr.url);
@@ -114,6 +114,7 @@ describe("pull request checks: a pass", () => {
         return `fix-${launches.length}`;
       },
       ...(o.now ? { now: o.now } : {}),
+      ...(o.note ? { note: o.note } : {}),
       warn: (m) => void warnings.push(m),
     });
     const fixes = async () => (await readJobRecord(jobRoot(dir, "j-1")))?.prFixes;
@@ -281,6 +282,53 @@ describe("pull request checks: a pass", () => {
     await h.checks.check({ url: `${PR2}/checks` });
     assert.deepEqual(h.reads, [PR2]);
     await assert.rejects(h.checks.check({ url: "https://example.com/pr/1" }), /not a pull request's URL/);
+  });
+
+  it("each read is told to `note`: the job, the artifact, what was read, and when the newest turn told to fix it started", async () => {
+    const prompts: Record<string, string> = {};
+    const notes: Array<{ job: string; artifact: string; url: string; fixTurn?: number }> = [];
+    const h = await harness({
+      prs: [PR, PR2],
+      reporter: async (_rec, runId) => ({ conversation: "alice/c-1", actor: "alice", principal: "alice", ...(prompts[runId] ? { prompt: prompts[runId] } : {}) }),
+      note: async (r) => {
+        const at = await r.fixTurn();
+        notes.push({ job: r.job, artifact: r.artifact, url: r.status.url, ...(at ? { fixTurn: at } : {}) });
+      },
+    });
+    h.states[PR] = prStatus(PR, [["build", "passed"]]);
+    h.states[PR2] = prStatus(PR2, [["build", "failed"]]);
+    const before = Date.now();
+    await h.checks.check();
+    assert.deepEqual(notes, [{ job: "j-1", artifact: "pr-1", url: PR }, { job: "j-1", artifact: "pr-2", url: PR2 }], "read before strut sent its own");
+
+    // Strut's own fix turn for the second; a person's Fix for the first, whose other checks failed then.
+    prompts["click"] = fixPrompt(prStatus(PR, [["lint", "failed"]]));
+    await h.turn("click");
+    notes.length = 0;
+    await h.checks.check();
+    assert.deepEqual(notes.map((n) => [n.url, n.fixTurn! >= before]), [[PR, true], [PR2, true]]);
+  });
+
+  it("a trial's pull request is not noted; a note that fails is warned once and the pass goes on", async () => {
+    let notes = 0;
+    const note = async () => {
+      notes++;
+      throw new Error("the graph is away");
+    };
+    const h = await harness({ note });
+    h.states[PR] = prStatus(PR, [["build", "running"]]);
+    await h.checks.check();
+    await h.checks.check();
+    assert.equal(notes, 2);
+    assert.equal(h.warnings.length, 1);
+    assert.match(h.warnings[0]!, /the checks of .* were not kept: the graph is away/);
+    h.states[PR] = prStatus(PR, [["build", "failed"]]);
+    assert.deepEqual(await h.checks.check(), { jobs: 1, sent: 1 });
+
+    const trial = await harness({ note, reporter: async () => ({ conversation: "alice/c-1", actor: "alice", principal: "alice", trial: true }) });
+    trial.states[PR] = prStatus(PR, [["build", "failed"]]);
+    await trial.checks.check();
+    assert.equal(notes, 3, "the trial's is not told");
   });
 
   it("a call while a pass runs gets that pass and starts nothing", async () => {

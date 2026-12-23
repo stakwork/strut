@@ -9,7 +9,8 @@
  * strut once shared with jarvis keep their ids and keys; they declare
  * exactly the attributes strut writes and reads (`claims.ts`'s field lists, `concept-seed.ts`), and `Person`, whom
  * the projector links to the runs they launch, and `Plan` / `PlanStep`, a
- * job's plan and its items (plans/plan-nodes.md). Beside them, dictation's
+ * job's plan and its items (plans/plan-nodes.md), and `Error`, what went
+ * wrong (errors.ts). Beside them, dictation's
  * vocabulary (`VOCABULARY_TYPES`: `Lingo`, `Mishearing`), strut's own names.
  * And the types where different writers meet, so every graph defines them
  * once: `Content` with its kinds of media, `Account` and `Topic`. A type for one
@@ -41,6 +42,9 @@ export const PERSON_TYPE = "Person";
  *  items. Written by the projector from the file's items block (plans.ts). */
 export const PLAN_TYPE = "Plan";
 export const PLAN_STEP_TYPE = "PlanStep";
+/** One distinct error of a workflow, an app's page or a pull request's
+ *  checks (errors.ts). */
+export const ERROR_TYPE = "Error";
 /** External reference material (videos, articles, posts, pages, text, images). */
 export const CONTENT_TYPE = "Content";
 export const VIDEO_TYPE = "Video";
@@ -81,7 +85,7 @@ export const seedType = (
   ...rules,
 });
 
-/** Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep. */
+/** Claim, Check, Evidence, TestCase, Concept, Person, Plan, PlanStep, Error. */
 export const SEED_TYPES: readonly NodeSchema[] = [
   seedType(CLAIM_TYPE, "claim-id", ["name", "claim_text", "speaker_name"], "name", "claim_text", {
     id: "string",
@@ -186,6 +190,34 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     state: "string",
     position: "?int",
   }),
+  // One DISTINCT error, never one per occurrence: the same place and the
+  // same message once numbers, ids, paths and quoted values are out of it
+  // (errors.ts `stripMessage`). `ABOUT` where it happened; `CAUSED` and
+  // `FIXED` point at it. Most names are its own: a Ladybug file holds one
+  // column type per name, and an app may declare the plain ones.
+  seedType(ERROR_TYPE, "error-error_key", ["error_message", "error_place"], "title", "error_message", {
+    /** A hash of its kind, place, step type and stripped message. */
+    error_key: "string",
+    title: "string",
+    /** `run`, `page` (an app's page crashed) or `check` (a pull request's). */
+    error_kind: "string",
+    /** `workflow:<name>`, `app:<name>`, or the pull request's URL. */
+    error_place: "string",
+    /** A run's: the type of the deepest step that failed. */
+    step_type: "?string",
+    /** The message, stripped. */
+    error_message: "string",
+    /** One occurrence as it was, cut; and its run's log, when it has one. */
+    error_sample: "?string",
+    log_ref: "?string",
+    first_seen_at: "datetime",
+    last_seen_at: "datetime",
+    seen_count: "int",
+    /** The version it was first and last seen in: the workflow's or the
+     *  app's, or the pull request's commit. */
+    first_version: "?string",
+    last_version: "?string",
+  }, { type_description: "One distinct error of a workflow, an app's page or a pull request's checks: how often it was seen, when, and in which versions" }),
   // Content and its kinds of media (parents before children): external
   // reference material, keyed by ref_id. A type for one platform (a YouTube
   // video, an X post) is a package's, under the kind it is. `url` is a plain
@@ -356,6 +388,7 @@ export const SEED_DOMAINS: Readonly<Record<string, string>> = {
   [PERSON_TYPE]: "Entity",
   [PLAN_TYPE]: "General",
   [PLAN_STEP_TYPE]: "General",
+  [ERROR_TYPE]: "General",
   [CONTENT_TYPE]: "Content",
   [VIDEO_TYPE]: "Content",
   [ARTICLE_TYPE]: "Content",
@@ -428,6 +461,11 @@ export const SEED_EDGES: readonly SeedEdgeDef[] = [
   { edge: "HAS_STEP", source: PLAN_TYPE, target: PLAN_STEP_TYPE },
   { edge: "AFTER", source: PLAN_STEP_TYPE, target: PLAN_STEP_TYPE },
   { edge: "IN_JOB", source: PLAN_STEP_TYPE, target: "StrutJob" },
+  // Where an error happened: a run's workflow, a page's app, the job's
+  // record of a pull request (errors.ts).
+  { edge: "ABOUT", source: ERROR_TYPE, target: "StrutWorkflow" },
+  { edge: "ABOUT", source: ERROR_TYPE, target: "StrutApp" },
+  { edge: "ABOUT", source: ERROR_TYPE, target: "StrutArtifact" },
   // Content attribution, account ownership, and topic links (inherited by all Content and Account subtypes).
   { edge: "AUTHORED_BY", source: CONTENT_TYPE, target: ACCOUNT_TYPE },
   { edge: "HAS_ACCOUNT", source: PERSON_TYPE, target: ACCOUNT_TYPE },

@@ -106,7 +106,9 @@ index. A change in this area updates this file, not AGENTS.md.
   from its job and from its person when it is published, by the workspace
   store and not the projector (`linkPublishers`; `createStrut()` hands it
   the job index and the names, `setPublishers`), best effort: a link that
-  fails is logged and the publish stands. A graph whose `Person` is not strut's (a box's own, keyed by
+  fails is logged and the publish stands. A failed run's `Error`, and what
+  caused and fixed it, are written there too, once per run
+  (`src/graph/errors.ts`, docs/graph.md). A graph whose `Person` is not strut's (a box's own, keyed by
   its name, with no `actor`) gets none. `people.db` stays the record of who
   someone is (docs/security.md "People"). What the graph held before
   these links gets them ONCE PER GRAPH at boot (`backfillPeople`,

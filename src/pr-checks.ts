@@ -25,7 +25,12 @@
  * - **One turn per job:** two failing pull requests are named in one turn.
  * - **Never beside a live turn:** a job with a run in flight is passed
  *   over, and the next pass is the retry.
- * - Merged, closed, still running or all passed: nothing.
+ * - Merged, closed, still running or all passed: no turn.
+ *
+ * What it read is also told to `note`, which keeps a failed check as an
+ * error of the pull request, and the fix turn that turned it green
+ * (src/graph/errors.ts). Only what the pass reads: a pull request past
+ * `PR_FIXES_MAX`, or on a job not used in a week, tells nothing more.
  *
  * Strut's half is what acts as a person. When to look is a caller's: the
  * `job/pr-checks` step, which strut-github's schedule runs (later its
@@ -34,6 +39,7 @@
  */
 
 import { pullRequestAt } from "./git-hosts.js";
+import type { ChecksRead } from "./graph/errors.js";
 import { editPrFixes, jobRoot, jobsByUse, turnOf, type JobRecord, type PrFix } from "./jobs.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 
@@ -102,10 +108,13 @@ const fixesIn = (fix: PrFix | undefined) => (fix ? (fix.count ?? 1) : 0);
  *  has no time, as a mark from before failures did). */
 const fixedSince = (fix: PrFix | undefined, since: number | undefined) => !!fix && (since === undefined || Date.parse(fix.at) >= since);
 
+/** How a fix turn's words for this pull request begin, whichever checks failed. */
+const fixWords = (s: Pick<PrStatus, "repo" | "number">) => `The checks on ${s.repo}#${s.number} failed: `;
+
 /** The fix turn's words for one pull request: the Jamie card's `fixPrompt`. */
 export function checksFixPrompt(s: Pick<PrStatus, "repo" | "number" | "head" | "checks">): string {
   const failed = s.checks.filter((c) => c.status === "failed").map((c) => c.name);
-  return `The checks on ${s.repo}#${s.number} failed: ${failed.join(", ")}. Find out why, fix it, and push the fix to ${s.head} — the same pull request.`;
+  return `${fixWords(s)}${failed.join(", ")}. Find out why, fix it, and push the fix to ${s.head} — the same pull request.`;
 }
 
 /** Who ran a turn and where its end went: its `run.start`. */
@@ -126,7 +135,7 @@ export interface PrChecksDeps {
   dataDir: string;
   /** The job's current deliverables, each with the run that last reported
    *  it (`JobView.artifacts`). */
-  artifacts(job: string): Promise<ReadonlyArray<{ kind?: string; url?: string; content?: unknown; runId: string }>>;
+  artifacts(job: string): Promise<ReadonlyArray<{ id?: string; kind?: string; url?: string; content?: unknown; runId: string }>>;
   /** The `run.start` of one of the job's runs. */
   reporter(rec: JobRecord, runId: string): Promise<Reporter | undefined>;
   /** Read a pull request as the person whose turn delivered it:
@@ -136,6 +145,9 @@ export interface PrChecksDeps {
   busy(job: string): boolean;
   /** Launch the job's next turn, naming the conversation; its run id. */
   launch(o: { job: string; workflow: string; prompt: string; conversation: string; actor?: string; principal?: string; model?: string }): Promise<string>;
+  /** Keep what a read found: its failed checks, and what fixed them
+   *  (src/graph/errors.ts `noteChecks`). Absent without a graph. */
+  note?(read: ChecksRead): Promise<void>;
   now?(): number;
   warn?(message: string): void;
 }
@@ -167,11 +179,11 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
   async function checkJob(rec: JobRecord, only?: string): Promise<{ read: boolean; sent: boolean }> {
     const job = rec.name;
     const fixed = rec.prFixes ?? {};
-    const prs: Array<{ pr: PrRef; runId: string }> = [];
+    const prs: Array<{ pr: PrRef; id?: string; runId: string }> = [];
     for (const a of await deps.artifacts(job)) {
       const pr = prOf(a);
       if (!pr || fixesIn(fixed[pr.url]) >= PR_FIXES_MAX || (only && pr.url !== only) || prs.some((p) => p.pr.url === pr.url)) continue;
-      prs.push({ pr, runId: a.runId });
+      prs.push({ pr, runId: a.runId, ...(a.id ? { id: a.id } : {}) });
     }
 
     /** A turn of the job started since the failure was done, told to fix
@@ -187,9 +199,19 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
       return false;
     };
 
+    /** When the newest turn told to fix this pull request started: strut's
+     *  own, or a person's Fix on the card. */
+    const fixTurn = async (url: string, status: PrStatus): Promise<number | undefined> => {
+      const at = fixed[url] ? [Date.parse(fixed[url].at)] : [];
+      for (const r of rec.runs ?? []) {
+        if (!r.parentRunId && (await deps.reporter(rec, r.runId))?.prompt?.includes(fixWords(status))) at.push(Date.parse(r.at));
+      }
+      return at.length ? Math.max(...at) : undefined;
+    };
+
     let didRead = false;
     const failed: Array<{ status: PrStatus; url: string; since: number | undefined; who: Reporter & { conversation: string } }> = [];
-    for (const { pr, runId } of prs) {
+    for (const { pr, id, runId } of prs) {
       const who = await deps.reporter(rec, runId);
       // Nowhere for the reply to land: the person fixes it from the card.
       if (!who?.conversation) continue;
@@ -201,6 +223,9 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
         continue;
       }
       didRead = true;
+      if (id && !who.trial) {
+        await deps.note?.({ job, artifact: id, status, fixTurn: () => fixTurn(pr.url, status) }).catch((err) => warnOnce(`note ${job} ${pr.url}`, `[pr-checks] job ${job}: the checks of ${pr.url} were not kept: ${err instanceof Error ? err.message : String(err)}`));
+      }
       if (outcomeOf(status) !== "failed") continue;
       const since = failedAt(status);
       if (!(await inHand(status, since))) failed.push({ status, url: pr.url, since, who: { ...who, conversation: who.conversation } });
