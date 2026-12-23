@@ -684,11 +684,14 @@ for any other scope, and a 404 on a strut with no graph workspace.
 | POST   | `/branches/:name/merge` | `{ dryRun?: boolean }` | 200 `MergeResult` |
 
 `ConceptBranch` is `{ name, namespace, createdAt, createdBy?, from, pages,
-links }`: `from: "main"` (the default) copies every live Concept of the
+links, fork? }`: `from: "main"` (the default) copies every live Concept of the
 graph's own namespace and the `PARENT_OF` edges among them — `pages` and
 `links` count them — and `"empty"` copies nothing. A copy carries the
 page's attributes and docs, never its source stamp (`unique_source_id`):
-nothing reads it as a seeded or a package's page. `name` is lowercase
+nothing reads it as a seeded or a package's page. `fork` is the commit its
+git branch started with, its `concepts/` the pages as copied: what a merge
+reads from (absent when the history was off, and on a branch made before it
+was kept). `name` is lowercase
 letters, digits, `-` and `_`, a letter first, at most 56, and never `main`,
 the history's own branch (400 otherwise); a name in use is a 409. `DELETE`
 removes the branch's pages and its record (`pages`: how many); 409 while a
@@ -740,7 +743,7 @@ the branch changed since its fork onto main — `base..<name>` under
 `PARENT_OF` links (a page's `parents`) — then drops the branch as `DELETE`
 does. A person's act: made at once. `MergeResult` is `{ branch, base, head,
 main, landed, proposed, skipped, notes?, commit?, dryRun?, dropped? }`:
-`base` the fork point, `head` the branch's last commit, `main` main's commit
+`base` the fork point (the branch's `fork`), `head` the branch's last commit, `main` main's commit
 the merge read; `landed` the ordinary pages, each `{ name, path, change:
 "added" | "edited" | "removed" }`, on main at once as ONE commit (`merge
 <name>`, `commit`); a page whose text comes FROM GIT (main's node carries a

@@ -11,7 +11,7 @@
  * points strut's own sets at it (their `dir`), never at this repository's
  * `src/concepts/`.
  */
-import { after, afterEach, before, beforeEach, describe, it } from "node:test";
+import { after, afterEach, before, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -407,6 +407,93 @@ for (const tb of testBackends()) describe(`merging a Concept branch, on ${tb.nam
     const ctx = { services: { graph: backend } } as never;
     assert.match(String(await editNode.answerGated!({ ref_id: style.ref_id, edits: [{ old: "nope", new: "x" }] }, ctx)), /is not in docs/);
     assert.equal(await editNode.answerGated!({ ref_id: style.ref_id, edits: [{ old: "Notes are casual.", new: "Notes are casual!" }] }, ctx), undefined);
+  });
+
+  /** `POST /branches`, with `between` run once the pages are copied and before the branch's git branch is made. */
+  const branchWith = async (strut: Strut, name: string, between: () => Promise<void> | void) => {
+    const history = strut.history!;
+    const branched = history.branched;
+    history.branched = async (...args) => {
+      history.branched = branched;
+      assert.equal((await pagesIn(`branch-${name}`)).length, (await pagesIn(backend.namespace)).length, "the pages are copied");
+      await between();
+      return branched(...args);
+    };
+    await post(strut, "/branches", { name });
+  };
+
+  it("(vii) a branch made while main's commit is slow merges: the time that commit took is not read as the history having been off", async () => {
+    const strut = await boot();
+    // Not heard by the history: what the create has to commit first.
+    await tree();
+    // The create up to the copy is ten seconds ago; main's commit is dated now.
+    mock.timers.enable({ apis: ["Date"], now: Date.now() - 10_000 });
+    try {
+      await branchWith(strut, "try", () => mock.timers.reset());
+    } finally {
+      mock.timers.reset();
+    }
+    await edit(strut, "Guide", { docs: "BRANCH guide docs." }, "try");
+    const merged = await post(strut, "/branches/try/merge");
+    assert.deepEqual(merged["landed"].map((p: any) => `${p.name}:${p.change}`), ["Guide:edited"]);
+    assert.equal((await pageOf("Guide"))?.docs, "BRANCH guide docs.");
+  });
+
+  it("(viii) a page main changes while a branch is being made, after its copy: a merge never puts the old text back, and names it when the branch changed it too", async () => {
+    const strut = await boot();
+    await tree();
+    // A branch nobody touched has nothing to land: not the old text, nor the lack of a page made since.
+    await branchWith(strut, "idle", async () => {
+      await edit(strut, "Guide", { docs: "MAIN guide, meanwhile." });
+      await step(strut, "graph/create-triplet", { source_ref_id: (await pageOf("Guide"))!.ref_id, edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Lists", description: "when to use a list", docs: "MAIN lists docs." } });
+    });
+    assert.equal((await pageOf("Guide", "branch-idle"))?.docs, "MAIN guide docs.", "the copy is from before");
+    const idle = await post(strut, "/branches/idle/merge");
+    assert.equal((await pageOf("Guide"))?.docs, "MAIN guide, meanwhile.");
+    assert.equal((await pageOf("Lists"))?.docs, "MAIN lists docs.");
+    assert.deepEqual(idle["landed"], []);
+
+    // One that changed another page lands that page alone.
+    await branchWith(strut, "other", () => edit(strut, "Guide", { docs: "MAIN guide, again." }));
+    await edit(strut, "Tone", { docs: "BRANCH tone docs." }, "other");
+    const other = await post(strut, "/branches/other/merge");
+    assert.deepEqual(other["landed"].map((p: any) => `${p.name}:${p.change}`), ["Tone:edited"]);
+    assert.equal((await pageOf("Guide"))?.docs, "MAIN guide, again.");
+
+    // One that changed the same page is a conflict.
+    await branchWith(strut, "same", () => edit(strut, "Guide", { docs: "MAIN guide, last." }));
+    await edit(strut, "Guide", { docs: "BRANCH guide docs." }, "same");
+    const r = await req(strut, "/branches/same/merge", send("POST", {}));
+    assert.equal(r.status, 409);
+    assert.deepEqual(((await r.json()) as Record<string, any>)["conflicts"], ["Guide"]);
+    assert.equal((await pageOf("Guide"))?.docs, "MAIN guide, last.");
+  });
+
+  it("(ix) a record with no fork (made with the history off, or before it was kept) is read from where its git branch leaves main, refused when that is later than the branch; a fork the history lacks is refused", async () => {
+    const strut = await boot();
+    await tree();
+    const { fork, createdAt } = await post(strut, "/branches", { name: "try" });
+    await edit(strut, "Guide", { docs: "BRANCH guide docs." }, "try");
+    const file = join(dir, "branches", "try.json");
+    /** The branch's record with `set` over it (undefined: without the field), then what a merge would do. */
+    const planned = async (set: Record<string, unknown>) => {
+      await writeFile(file, JSON.stringify({ ...JSON.parse(await readFile(file, "utf-8")), ...set }));
+      const r = await req(strut, "/branches/try/merge", send("POST", { dryRun: true }));
+      return { status: r.status, body: (await r.json()) as Record<string, any> };
+    };
+    const old = await planned({ fork: undefined });
+    assert.equal(old.status, 200, JSON.stringify(old.body));
+    assert.deepEqual([old.body["base"], old.body["landed"].map((p: any) => p.name)], [fork, ["Guide"]]);
+    const later = await planned({ createdAt: new Date(Date.parse(createdAt) - 60_000).toISOString() });
+    assert.equal(later.status, 409);
+    assert.match(later.body["error"], /merge_needs_history: branch "try"'s git branch was made after it/);
+    const lost = await planned({ fork: "1".repeat(40) });
+    assert.equal(lost.status, 409);
+    assert.match(lost.body["error"], /merge_needs_history: the commit branch "try" started with is not in the history/);
+    // The fork alone says where it started: the times are not read.
+    const known = await planned({ fork });
+    assert.equal(known.status, 200, JSON.stringify(known.body));
+    assert.deepEqual(known.body["landed"].map((p: any) => p.name), ["Guide"]);
   });
 
   it("(vi) a package's page by its home: from a repository it is skipped and names the repository; kept on a strut (here or the team's) it is an ordinary page", async () => {
