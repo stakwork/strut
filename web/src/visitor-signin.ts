@@ -26,6 +26,14 @@
 // (ruled 4) — always, for another server's.
 import { API_BASE } from "./api";
 import type { SignInAsk, SignInAnswerOf } from "./native-pay";
+import {
+  PeelUpgradeApiError,
+  peelUpgradeCancelMessage,
+  peelUpgradeMessage,
+  type PeelUpgradeCancelResult,
+  type PeelUpgradeCreated,
+  type PeelUpgradeStatus,
+} from "./peel-upgrade";
 
 export type SignInMethod = "key" | "ticket" | "lnurl" | "nostr" | "sphinx";
 
@@ -128,9 +136,13 @@ async function postSession(body: string, headers: Record<string, string> = {}, f
     body,
     cache: "no-store",
   });
-  const got = (await res.json().catch(() => null)) as (VisitorSession & { pending?: true; error?: string }) | null;
+  const got = (await res.json().catch(() => null)) as (VisitorSession & { pending?: true; error?: string; code?: string }) | null;
   if (res.status === 202 && got?.pending) return got as { pending: true };
-  if (!res.ok || !got?.token) throw new Error(got?.error ?? `${res.status} ${res.statusText}`);
+  if (!res.ok || !got?.token) {
+    const msg = sentenceOf(got?.error) ?? got?.error ?? `${res.status} ${res.statusText}`;
+    if (got?.code) throw new PeelUpgradeApiError(got.code, msg);
+    throw new Error(got?.error ?? `${res.status} ${res.statusText}`);
+  }
   const session = { actor: got.actor, token: got.token, exp: got.exp };
   setVisitorSession(session, from);
   return session;
@@ -255,6 +267,64 @@ export function savePayoutAddress(address: string, from?: string): void {
   } catch {}
 }
 
+// ── Self-serve web-to-Peel upgrade (src/payments/peel-upgrade.ts) ─────────
+
+/** Read Peel upgrade availability, minimum balance, link status, and any
+ *  currently active upgrade invite. Returns null if unauthorized or missing. */
+export async function fetchPeelUpgradeStatus(from?: string): Promise<PeelUpgradeStatus | null> {
+  const res = await fetch(`${sellerBase(from)}/visitors/upgrade-to-peel`, {
+    ...fetchInit(from),
+    headers: visitorAuth(false, from),
+    cache: "no-store",
+  });
+  if (!res.ok) return null;
+  return (await res.json().catch(() => null)) as PeelUpgradeStatus | null;
+}
+
+/** Sign `strut-peel-upgrade:<challenge>:<app>:<msat>` with this browser's
+ *  P-256 key and mint (or resume) a self-serve Peel upgrade invite. */
+export async function createPeelUpgrade(app: string, msat: number, from?: string): Promise<PeelUpgradeCreated> {
+  const key = await browserKey(false);
+  if (!key) throw new PeelUpgradeApiError("no_browser_key", "this browser no longer holds the key you signed in with");
+  const c = await challenge(from);
+  const pub = await crypto.subtle.exportKey("raw", key.publicKey);
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, new TextEncoder().encode(peelUpgradeMessage(c, app, msat)));
+  const res = await fetch(`${sellerBase(from)}/visitors/upgrade-to-peel`, {
+    ...fetchInit(from),
+    method: "POST",
+    headers: { "content-type": "application/json", ...visitorAuth(false, from) },
+    body: JSON.stringify({ challenge: c, key: hex(pub), sig: hex(sig), app, msat }),
+    cache: "no-store",
+  });
+  const got = (await res.json().catch(() => null)) as (PeelUpgradeCreated & { error?: string; code?: string }) | null;
+  if (!res.ok || !got?.code) {
+    throw new PeelUpgradeApiError(got?.code, sentenceOf(got?.error) ?? `${res.status} ${res.statusText}`);
+  }
+  return got;
+}
+
+/** Sign `strut-peel-upgrade-cancel:<challenge>:<code>` with this browser's
+ *  P-256 key and cancel an unredeemed Peel upgrade invite, returning sats. */
+export async function cancelPeelUpgrade(code: string, from?: string): Promise<PeelUpgradeCancelResult> {
+  const key = await browserKey(false);
+  if (!key) throw new PeelUpgradeApiError("no_browser_key", "this browser no longer holds the key you signed in with");
+  const c = await challenge(from);
+  const pub = await crypto.subtle.exportKey("raw", key.publicKey);
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, key.privateKey, new TextEncoder().encode(peelUpgradeCancelMessage(c, code)));
+  const res = await fetch(`${sellerBase(from)}/visitors/upgrade-to-peel`, {
+    ...fetchInit(from),
+    method: "DELETE",
+    headers: { "content-type": "application/json", ...visitorAuth(false, from) },
+    body: JSON.stringify({ challenge: c, key: hex(pub), sig: hex(sig), code }),
+    cache: "no-store",
+  });
+  const got = (await res.json().catch(() => null)) as (PeelUpgradeCancelResult & { error?: string; code?: string }) | null;
+  if (!res.ok || !got?.code) {
+    throw new PeelUpgradeApiError(got?.code, sentenceOf(got?.error) ?? `${res.status} ${res.statusText}`);
+  }
+  return got;
+}
+
 // ── `sphinx`: the person's Sphinx account, through the native wallet ─────
 
 /** How a Sphinx sign-in ended: the session, or the wallet's refusal (the
@@ -264,12 +334,24 @@ export function savePayoutAddress(address: string, from?: string): void {
 export type SphinxSignIn = { outcome: "signed"; session: VisitorSession } | Extract<SignInAnswerOf, { outcome: "refused" }>;
 
 /** One `sign_in` of a fresh challenge of the seller's, then the session. */
-export async function signInWithSphinx(ask: SignInAsk, from?: string): Promise<SphinxSignIn> {
+export async function signInWithSphinx(ask: SignInAsk, from?: string, upgradeToken?: string): Promise<SphinxSignIn> {
   const c = await challenge(from);
   const r = await ask.sign(c);
   if (r.outcome !== "signed") return r;
   // The account's alias goes as the visitor's own name (plans/people-and-hosts.md §1).
-  const session = (await postSession(JSON.stringify({ challenge: c, method: "sphinx", key: r.key, sig: r.sig, ...(r.address ? { address: r.address } : {}), ...(r.alias ? { name: r.alias } : {}) }), {}, from)) as VisitorSession;
+  const session = (await postSession(
+    JSON.stringify({
+      challenge: c,
+      method: "sphinx",
+      key: r.key,
+      sig: r.sig,
+      ...(r.address ? { address: r.address } : {}),
+      ...(r.alias ? { name: r.alias } : {}),
+      ...(upgradeToken ? { upgradeToken } : {}),
+    }),
+    {},
+    from,
+  )) as VisitorSession;
   return { outcome: "signed", session };
 }
 
@@ -280,9 +362,18 @@ export async function signInWithSphinx(ask: SignInAsk, from?: string): Promise<S
  *  a sheet. No strut sheet, no browser key made, no other method: null
  *  unless signed. A refusal, or a server that would not take the signature,
  *  is null too: the page's own button asks plainly. */
-export async function signInSilently(methods: readonly SignInMethod[], sphinx: SignInAsk | undefined, from?: string): Promise<VisitorSession | null> {
+export async function signInSilently(
+  methods: readonly SignInMethod[],
+  sphinx: SignInAsk | undefined,
+  from?: string,
+  upgradeToken?: string,
+  onError?: (err: unknown) => void,
+): Promise<VisitorSession | null> {
   if (!sphinx || !methods.includes("sphinx")) return null;
-  const r = await signInWithSphinx(sphinx, from).catch(() => null);
+  const r = await signInWithSphinx(sphinx, from, upgradeToken).catch((err) => {
+    onError?.(err);
+    return null;
+  });
   return r?.outcome === "signed" ? r.session : null;
 }
 

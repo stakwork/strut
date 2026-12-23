@@ -6,13 +6,16 @@ import { nativeWalletOf } from "@strut/kit/wallet";
 import { appToolInput, artifactDownload, isPreviewVersion, namesApp, peerAppLink, uiBaseAddress } from "../app-links";
 import { APP_UPDATE_MIN_GAP_MS, APP_UPDATE_POLL_MS, buildStamp, detectAppUpdate, updateKey, type AppUpdate } from "../app-update";
 import { frameAttributes, strangerFrameAttributes } from "../frame-permissions";
-import { nativeWalletApp, signInNote, type SignInAsk, type WalletAsk } from "../native-pay";
+import { nativeWalletApp, signInAsk, signInNote, type SignInAsk, type WalletAsk } from "../native-pay";
 import { strangerDocument } from "../remote-app";
 import type { ClaimEnd, PaymentRequired, PayOutcome } from "../visitor-pay";
 import { AccountWidget } from "./AccountWidget";
 import { LinkSafetyCard } from "./LinkSafetyCard";
+import { PeelUpgradeSheet } from "./PeelUpgradeSheet";
 import { appIdentityOf, createPlacementController, drawsAccount, initialState, serverNameOf, workerPackageOf, type PlacementController } from "../account-widget";
 import { dismissLinkSafety, inviteCodeOf, shouldShowLinkSafety } from "../link-safety";
+import { PeelUpgradeApiError, peelUpgradeErrorText, readUpgradeToken, stripUpgradeToken, type PeelUpgradeStatus } from "../peel-upgrade";
+import type { FiatRate } from "@strut/kit/folds";
 import { PaymentSheet } from "./PaymentSheet";
 import { CameraSheet } from "./CameraSheet";
 import { LiveVideoLayer } from "./LiveVideoLayer";
@@ -194,6 +197,16 @@ export function AppHost(props: {
   const [visitorActor, setVisitorActor] = useState<string | undefined>(undefined);
   const [hostWalletName, setHostWalletName] = useState<string | null | undefined>(undefined);
   const [linkSafetyDismissed, setLinkSafetyDismissed] = useState(false);
+  /** Self-serve Move-to-Peel sheet opened from the Account panel. */
+  const [peelUpgrade, setPeelUpgrade] = useState<{ status: PeelUpgradeStatus; rate?: FiatRate } | null>(null);
+  /** `?upgrade_token=` captured when Peel opens an upgrade invite's app URL.
+   *  Cleared and stripped from the URL once `POST /visitors/session` links it. */
+  const upgradeTokenRef = useRef<string | undefined>(readUpgradeToken());
+  const autoUpgradeAttemptedRef = useRef(false);
+  const consumeUpgradeToken = () => {
+    upgradeTokenRef.current = undefined;
+    stripUpgradeToken();
+  };
   const handlers = useRef({ onMessage: props.onMessage, onNavigate: props.onNavigate, onReady: props.onReady });
   handlers.current = { onMessage: props.onMessage, onNavigate: props.onNavigate, onReady: props.onReady };
   const inputKey = props.toolInput ? JSON.stringify(props.toolInput) : "";
@@ -348,7 +361,23 @@ export function AppHost(props: {
                     // in only what it already lets this page (Peel's grant);
                     // with no tap behind it, it asks nobody, so a refusal is
                     // the page's own button, not a sheet.
-                    if (o?.silent) return signInSilently(methods, sphinx, from);
+                    const upgradeToken = upgradeTokenRef.current;
+                    if (o?.silent) {
+                      let upgradeErr: PeelUpgradeApiError | undefined;
+                      const session = await signInSilently(methods, sphinx, from, upgradeToken, (err) => {
+                        if (err instanceof PeelUpgradeApiError) upgradeErr = err;
+                      });
+                      if (session && upgradeToken) consumeUpgradeToken();
+                      if (upgradeErr && upgradeToken) {
+                        consumeUpgradeToken();
+                        setSignIn({
+                          methods: [],
+                          note: peelUpgradeErrorText(upgradeErr, words),
+                          done: () => setSignIn(null),
+                        });
+                      }
+                      return session;
+                    }
                     // Nothing this browser can do (a server that signs in
                     // with the Sphinx app alone, opened outside Peel): the
                     // sheet says so, in place of a button that does nothing.
@@ -369,13 +398,21 @@ export function AppHost(props: {
                     let note: string | undefined;
                     if (sphinx && methods.includes("sphinx")) {
                       try {
-                        const r = await signInWithSphinx(sphinx, from);
-                        if (r.outcome === "signed") return r.session;
+                        const r = await signInWithSphinx(sphinx, from, upgradeToken);
+                        if (r.outcome === "signed") {
+                          if (upgradeToken) consumeUpgradeToken();
+                          return r.session;
+                        }
                         // Declined, with nothing else to offer: not signed in.
                         if (r.declined && methods.length === 1) return null;
                         note = signInNote(r, sphinx.name, words);
                       } catch (err) {
-                        note = err instanceof Error ? err.message : String(err);
+                        if (err instanceof PeelUpgradeApiError) {
+                          if (err.code === "already_linked" || err.code === "account_has_history") consumeUpgradeToken();
+                          note = peelUpgradeErrorText(err, words);
+                        } else {
+                          note = err instanceof Error ? err.message : String(err);
+                        }
                       }
                     } else if (methods.length === 1 && methods[0] === "key") return signInWithKey(from);
                     return new Promise<VisitorSession | null>((resolve) => {
@@ -586,6 +623,40 @@ export function AppHost(props: {
     setLinkSafetyDismissed(false);
   }, [visitorActor, app.name]);
 
+  // If a returning Peel user lands with `?upgrade_token=` while already
+  // holding a visitor session, the app won't re-run `signIn`, so link here.
+  useEffect(() => {
+    const token = upgradeTokenRef.current;
+    if (!visitor || !token || hostWalletName !== "Peel" || !visitorActor || autoUpgradeAttemptedRef.current) return;
+    autoUpgradeAttemptedRef.current = true;
+    let alive = true;
+    void (async () => {
+      try {
+        const sphinx = signInAsk({ wallet: await hostWallet(window), seller: sellerOf(from), app: { name: app.name, version: app.version, title: app.name } });
+        if (!sphinx || !alive) return;
+        const r = await signInWithSphinx(sphinx, from, token);
+        if (!alive) return;
+        if (r.outcome === "signed") {
+          consumeUpgradeToken();
+          setRestart((n) => n + 1);
+        }
+      } catch (err) {
+        if (!alive) return;
+        if (err instanceof PeelUpgradeApiError) {
+          consumeUpgradeToken();
+          setSignIn({
+            methods: [],
+            note: peelUpgradeErrorText(err, words),
+            done: () => setSignIn(null),
+          });
+        }
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [visitor, hostWalletName, visitorActor, from, app.name]);
+
   const inviteCode = visitor && !from ? inviteCodeOf(app.name) : undefined;
   const linkSafetyMode =
     visitor && state.status === "ready" && hostWalletName !== undefined && !linkSafetyDismissed
@@ -638,6 +709,17 @@ export function AppHost(props: {
           api={account.api}
           tick={sessionTick}
           onSession={() => setRestart((n) => n + 1)}
+          onMoveToPeel={(status, rate) => setPeelUpgrade({ status, ...(rate ? { rate } : {}) })}
+          {...(from ? { from } : {})}
+        />
+      )}
+      {peelUpgrade && (
+        <PeelUpgradeSheet
+          appName={app.name}
+          status={peelUpgrade.status}
+          onClose={() => setPeelUpgrade(null)}
+          onChanged={() => setSessionTick((n) => n + 1)}
+          {...(peelUpgrade.rate ? { rate: peelUpgrade.rate } : {})}
           {...(from ? { from } : {})}
         />
       )}
@@ -685,6 +767,7 @@ export function AppHost(props: {
           {...(signIn.sphinx ? { sphinx: signIn.sphinx } : {})}
           {...(signIn.note ? { note: signIn.note } : {})}
           {...(signIn.peel ? { peel: true } : {})}
+          {...(upgradeTokenRef.current ? { upgradeToken: upgradeTokenRef.current, onUpgradeLinked: consumeUpgradeToken } : {})}
           {...(from ? { from, seller: hostOf(from) } : {})}
         />
       )}
