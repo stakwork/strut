@@ -85,16 +85,18 @@ const PRESERVED = new Set(["ref_id", "key", "namespace", "node_type", "created_a
  *  (`updated_at` it moves itself). */
 const EDGE_STAMPS = new Set(["ref_id", "edge_key", "created_at", "namespace", "created_by", "updated_at", "deleted_at", "deleted_from", "deleted_until"]);
 
-/** The SET that brings a deleted edge back. One that takes another's place
- *  (`moved`) was there as long as that one was, and is never one that was
- *  gone: `since` is that one's date. */
-const edgeBack = (moved: boolean, since: string) =>
+/** The SET that brings a deleted edge back, `added` its row's date: now, or,
+ *  for one that takes another's place (`moved`), that one's. A moved one was
+ *  there as long as that one was, and is never one that was gone. */
+const edgeBack = (moved: boolean, added: string) =>
   [
     ...(moved
-      ? [`r.created_at = CASE WHEN r.created_at < CAST(${since} AS INT64) THEN r.created_at ELSE CAST(${since} AS INT64) END`, "r.deleted_from = NULL", "r.deleted_until = NULL", "r.deleted_at = NULL"]
-      : [backFrom("r", "$now")]),
-    "r.updated_at = CAST($now AS INT64)",
+      ? [`r.created_at = CASE WHEN r.created_at < CAST(${added} AS INT64) THEN r.created_at ELSE CAST(${added} AS INT64) END`, "r.deleted_from = NULL", "r.deleted_until = NULL", "r.deleted_at = NULL"]
+      : [backFrom("r", added)]),
+    `r.updated_at = CAST(${writtenAt(moved, added)} AS INT64)`,
   ].join(", ");
+/** When an edge was written: its own date, but for a moved one, dated as the one it replaces. */
+const writtenAt = (moved: boolean, added: string) => (moved ? "$now" : added);
 
 export class LadybugEngine implements GraphEngine {
   readonly kind = "ladybug" as const;
@@ -551,8 +553,8 @@ class LadybugEdges implements EdgeEngine {
       }
       const { e: first, extra: firstExtra } = group[0]!;
       const cols = Object.keys(firstExtra).sort();
-      const sets = ["r.ref_id = e.ref_id", "r.weight = e.weight", "r.created_at = CAST(e.added AS INT64)", "r.updated_at = CAST($now AS INT64)"];
-      const now = Date.now();
+      const sets = ["r.ref_id = e.ref_id", "r.weight = e.weight", "r.created_at = CAST(e.added AS INT64)", `r.updated_at = CAST(${writtenAt(!!first.moved, "e.added")} AS INT64)`];
+      const now = first.moved ? { now: Date.now() } : {};
       if (first.namespace !== undefined) sets.push("r.namespace = e.ns");
       if (first.created_by !== undefined) sets.push("r.created_by = e.by");
       cols.forEach((c, i) => sets.push(`r.${q(c)} = e.p${i}`));
@@ -575,7 +577,7 @@ class LadybugEdges implements EdgeEngine {
             `UNWIND $rows AS e
              MATCH (s:Node {ref_id: e.src})-[r:${q(edge)} {edge_key: e.edge_key}]->(t:Node {ref_id: e.tgt}) WHERE r.deleted_at IS NOT NULL
              SET ${edgeBack(!!first.moved, "e.added")} RETURN e.k AS k`,
-            { rows: params, now },
+            { rows: params, ...now },
           )
         ).map((r) => Number(r["k"])),
       );
@@ -585,7 +587,7 @@ class LadybugEdges implements EdgeEngine {
          MERGE (s)-[r:${q(edge)} {edge_key: e.edge_key}]->(t)
          ON CREATE SET ${sets.join(", ")}
          RETURN e.k AS k, r.ref_id AS ref_id, r.ref_id = e.ref_id AS created, s.ref_id AS source_ref_id, t.ref_id AS target_ref_id`,
-        { rows: params, now },
+        { rows: params, ...now },
       );
       for (const r of merged) {
         const k = Number(r["k"]);
@@ -600,8 +602,8 @@ class LadybugEdges implements EdgeEngine {
   /** One row: the revive, then the MERGE. */
   private async mergeRow(tx: GraphTx, edge: string, e: EdgeMergeRow): Promise<EdgeMergeResult> {
     const extra = edgeColumns(edge, e.props);
-    const params: Params = { src: e.src, tgt: e.tgt, edge_key: e.edge_key, ref_id: e.ref_id, weight: e.weight, added: e.created_at, now: Date.now() };
-    const sets = ["r.ref_id = $ref_id", "r.weight = $weight", "r.created_at = CAST($added AS INT64)", "r.updated_at = CAST($now AS INT64)"];
+    const params: Params = { src: e.src, tgt: e.tgt, edge_key: e.edge_key, ref_id: e.ref_id, weight: e.weight, added: e.created_at, ...(e.moved ? { now: Date.now() } : {}) };
+    const sets = ["r.ref_id = $ref_id", "r.weight = $weight", "r.created_at = CAST($added AS INT64)", `r.updated_at = CAST(${writtenAt(!!e.moved, "$added")} AS INT64)`];
     if (e.namespace !== undefined) {
       params["ns"] = e.namespace;
       sets.push("r.namespace = $ns");
@@ -619,7 +621,7 @@ class LadybugEdges implements EdgeEngine {
     const revived = await tx.run(
       `MATCH (s:Node {ref_id: $src})-[r:${q(edge)} {edge_key: $edge_key}]->(t:Node {ref_id: $tgt}) WHERE r.deleted_at IS NOT NULL
        SET ${edgeBack(!!e.moved, "$added")} RETURN r.ref_id AS ref_id`,
-      { src: e.src, tgt: e.tgt, edge_key: e.edge_key, now: params["now"], ...(e.moved ? { added: e.created_at } : {}) },
+      { src: e.src, tgt: e.tgt, edge_key: e.edge_key, added: e.created_at, ...(e.moved ? { now: params["now"] } : {}) },
     );
     const r = await tx.run(
       `MATCH (s:Node {ref_id: $src}), (t:Node {ref_id: $tgt})
