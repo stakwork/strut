@@ -963,7 +963,9 @@ index. A change in this area updates this file, not AGENTS.md.
 
   **What is picked for the message** (`src/steps/lib/context/_picked.ts`).
   With the root always loaded, the same step walks the graph for this one
-  message (`runWalk`, docs/graph.md): from the root, the Person of the run's
+  message (`runWalk`, docs/graph.md): from the Concepts under the root and
+  those under `Goals` and `Recent Events` (the newest 20 of each; every pick
+  opened these first, a decision each), the Person of the run's
   actor (looked up, never made), the 12 nodes the message's words find and
   the 4 apps they find, judged
   against the message and the name of who is asking (never the actor's id),
@@ -1005,7 +1007,7 @@ index. A change in this area updates this file, not AGENTS.md.
 
   *What it waits for.* A turn's opening steps read the graph at once, and a
   LadybugDB file answers its reads one at a time. So what the pick starts
-  from (the person, the two searches) is read all at once as soon as the root
+  from (the Concepts under the root, the person, the two searches) is read all at once as soon as the root
   and the lists are, within `rootMs`; `maxMs` is counted only from the walk's first
   decision. Until 2026-12-23 those reads were on the pick's own time, which
   was gone before the first decision in most real turns. They wait for the
@@ -1014,9 +1016,15 @@ index. A change in this area updates this file, not AGENTS.md.
   server the pick is what gives way (measured on a small server with every
   read slowed: at 40 ms a read both come; at 80 ms the root comes and the
   pick does not, where before neither did; at 150 ms the root is lost with
-  the pick switched off too). The step now ends up to a second after the turn's other opening
-  steps: up to six decisions at 0.2 to 0.3 s each, one after another, and the
-  reads between them.
+  the pick switched off too).
+
+  *Why it is quick.* A decision takes about as long over 60 candidates as over
+  20 (0.15 s, 0.4 at most, measured on Gemini Decision), so the pick judges
+  many at once and hops little: the first decision sees all it starts from,
+  and each hop opens the three best together (`width`). It is one to three
+  decisions a turn, where it was up to six. On a LadybugDB file most of the
+  wait was the two searches, half of it reading the index for words like "the"
+  and "what", which it holds for no row (`STOP_WORDS`, docs/graph.md).
 
   *The lists go with the root.* A pick answers "which one", a list "which
   ones". Asked which apps are for finance, the pick kept the best match
@@ -1042,8 +1050,8 @@ index. A change in this area updates this file, not AGENTS.md.
   `context/memory` does (`params.listsConcept`). A turn has them once either
   way.
 
-  Defaults, each an input of the step: `maxHops` 6, `maxNodes` 12 lines (30
-  at most), `maxMs` 3000, `inline` 3.
+  Defaults, each an input of the step: `maxHops` 3, `maxNodes` 12 lines (30
+  at most), `maxMs` 1500, `inline` 3.
 
   *Only what is news to the thread.* A line's id is sixteen hex characters:
   a hash of its ref, then one of its text, so a line whose words, date or use

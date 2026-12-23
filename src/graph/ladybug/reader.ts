@@ -188,6 +188,19 @@ export function ftsTerms(qstr: string): string {
   return qstr.replace(/"/g, " ").trim().replace(/\s+/g, " ");
 }
 
+/** The commonest words the FTS index holds for no row (some of its own stop
+ *  words, which no query lists). A search reads the index one word at a time
+ *  on the file's one connection, and one of these costs a read or more to
+ *  find nothing: most of the time of a search for a whole sentence. */
+export const STOP_WORDS: ReadonlySet<string> = new Set(
+  (
+    "a about after again all also am an and any are as at be because been before being both but by could d did do does doing done during each " +
+    "for from get go going got had has have having he her here him his how i if into is it its just like me more most my no not now " +
+    "of off on or other our out over please s same say she should so some still such than thank thanks that the their them then there " +
+    "these they this those through to too try trying up us use used very was way we were what when where which while who why will with would you your"
+  ).split(" "),
+);
+
 /** A scope as query text: a clause per node or edge alias (each with its
  *  leading AND, empty when unscoped) and the parameters they read. */
 interface ScopeSql {
@@ -755,7 +768,7 @@ export class LadybugReader implements GraphReader {
    */
   private async keyword(tq: TextQuery, reads: KeywordReads, sc: ScopeSql): Promise<{ nodes: Hit[]; facts: Hit[] }> {
     const { nodes, facts } = reads;
-    const byWord = async (w: string) => ({ n: await nodes(w), f: facts ? await facts(w) : [] });
+    const byWord = async (w: string) => (STOP_WORDS.has(w) ? { n: [], f: [] } : { n: await nodes(w), f: facts ? await facts(w) : [] });
     const scores = new Map<string, { hit: Hit; fact: boolean; score: number }>();
     const add = (hits: Hit[], fact: boolean, weight: number, floor = 0) => {
       // A word counts once per row: its best meaning.

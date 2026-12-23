@@ -191,13 +191,13 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
   const run = (cfg: Record<string, unknown> = {}, ctx = ctxOf()) => memory.run(memory.input.parse({ name: "Organization", message: "the checkout is broken", maxMs: 30_000, ...cfg }), ctx);
   const openedBy = (out: unknown) => (accessedNodesOf(out as object) ?? []).map((n) => [n.name, !!n.version]);
 
-  it("starts from the root, the person and what the message finds, judged for that person; each thing kept is a line, the top pages come whole", async () => {
-    played = decisions({ relevant: ALL, next: ["Organization", "Goals", "Sell online", "Ada Park"] });
+  it("starts from what is under the root, the person and what the message finds, judged for that person; each thing kept is a line, the top pages come whole", async () => {
+    played = decisions({ relevant: ALL, next: ["Sell online", "Ada Park"] });
     const people = await nodeCount(b, "Person");
     const out = await run({ inline: 1 });
     const [first] = played.asked;
     const seeds = first!.state.candidates.map((c: any) => c.name);
-    assert.deepEqual(seeds.slice(0, 2), ["Organization", "Ada Park"]);
+    assert.deepEqual([seeds[0], seeds.includes("Sell online"), seeds.includes("Organization"), seeds.includes("Goals")], ["Ada Park", true, false, false], "what is under the root and its goals, read already: neither is opened again");
     assert.ok(seeds.includes("checkout"), seeds.join(", "));
     assert.equal(first!.state.goal, "the checkout is broken");
     assert.equal(first!.state.asked_by, "Ada Park", "the name, never the actor's id");
@@ -211,7 +211,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     assert.ok(out.text.includes("REFUND DOCS") && !out.text.includes("SHIPPING DOCS") && !out.text.includes("GOAL DOCS"), "the most relevant page whole, the others a line");
     assert.deepEqual(openedBy(out), [["Organization", true], ["Refunds", true]], "opened at a version: the pages whose text it put in the prompt, and no other");
     assert.equal(out.ids.split(" ").length, 5);
-    assert.ok(out.kept!.length >= 5 && out.hops! >= 4, JSON.stringify(out.kept));
+    assert.ok(out.kept!.length >= 5 && out.hops! <= 3, JSON.stringify(out.kept));
     assert.equal(await nodeCount(b, "Person"), people, "no one is made by a read");
   });
 
@@ -229,6 +229,13 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     assert.ok(after.text.includes("under it: Event 13, Event 12,") && after.hash !== before.hash, after.text);
   });
 
+  it("starts from the root itself when what is under it did not come", async () => {
+    played = decisions({ relevant: ALL });
+    const reader = new Proxy(b.reader, { get: (r: any, k) => (k === "neighbors" ? (ref: string, p: any) => (p?.include_edge_counts && p.edge_types?.[0] === "PARENT_OF" ? Promise.reject(new Error("down")) : r.neighbors(ref, p)) : typeof r[k] === "function" ? r[k].bind(r) : r[k]) });
+    await run({}, ctxOf(services({ graph: new Proxy(b, { get: (g: any, k) => (k === "reader" ? reader : typeof g[k] === "function" ? g[k].bind(g) : g[k]) }) })));
+    assert.equal(played.asked[0]!.state.candidates[0].name, "Organization");
+  });
+
   it("renders nothing of a page a person has under the root's name", async (t) => {
     t.mock.method(console, "log", () => {});
     await tb.wipe(b);
@@ -240,7 +247,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
   });
 
   it("what its decisions spent is the step's", async () => {
-    played = decisions({ relevant: ALL, next: ["Organization"] });
+    played = decisions({ relevant: ALL, next: ["Sell online"] });
     const out = await run();
     const spent = usageOf(out as object)!;
     assert.deepEqual([spent.modelCalls, spent.usage.inputTokens], [2, 2000]);
@@ -251,7 +258,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
   it("only what the thread has not seen, across turns and after a compaction; a line that changed is sent again", async () => {
     const thread = new MemorySessionStore();
     const s = services({ sessions: sessionsCapability(thread) });
-    const next = ["Organization", "Goals", "Sell online"];
+    const next = ["Sell online"];
     const go = async (relevant: Record<string, number>, cfg: Record<string, unknown> = {}) => {
       played?.restore();
       played = decisions({ relevant, next });
@@ -299,7 +306,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
   it("holds a turn no longer than its time, with what was kept by then", async (t) => {
     const warned: string[] = [];
     t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.join(" ")));
-    played = decisions({ relevant: ALL, next: ["Organization", "Goals"], delayMs: 4000 });
+    played = decisions({ relevant: ALL, next: ["Sell online"], delayMs: 4000 });
     // The played endpoint ignores the abort, as a slow one would.
     const started = Date.now();
     const out = await run({ maxMs: 400 });
@@ -325,7 +332,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     ] as const;
     for (const [what, graph, holds, versioned] of cases) {
       played?.restore();
-      played = decisions({ relevant: ALL, next: ["Organization", "Goals", "Sell online", "Ada Park"] });
+      played = decisions({ relevant: ALL, next: ["Sell online", "Ada Park"] });
       const started = Date.now();
       const out = await run({ maxMs: 4000, inline: 1 }, ctxOf(services({ graph })));
       assert.ok(Date.now() - started < 6000, what);
@@ -451,7 +458,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
       played = decisions({ relevant: ALL });
       const picked = (await run({}, await listing())).text.split("\n").find((l) => l.startsWith('- app "Checkout desk"'))!;
       played.restore();
-      played = decisions({ relevant: ALL, next: ["Organization", "Goals", "Sell online"] });
+      played = decisions({ relevant: ALL, next: ["Sell online"] });
       const out = await run(lists, await listing());
       const said = out.text.split("\n").filter((l) => l.includes('"Checkout desk"') || l.includes("Tidy the invoices"));
       assert.deepEqual(said, [picked.replace(" (Ada Park's", " (you opened it 2026-12-20, Ada Park's"), "- Tidy the invoices: job j1 (Ada Park's, 2026-12-21)"]);
@@ -528,7 +535,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     await b.nodes.write({ type: "Concept", data: { name: "House style", description: "How we write", docs: `STYLE DOCS: ${"word ".repeat(1000)}` } }, "create").then((n) => (refs["style"] = n.ref_id));
     await b.nodes.write({ type: "Concept", data: { name: "Opening hours", description: "When we answer", docs: "HOURS DOCS: nine to five." } }, "create").then((n) => (refs["hours"] = n.ref_id));
     for (const page of ["style", "hours"]) await b.edges.write({ edge: "PARENT_OF", source_ref_id: refs["Organization"]!, target_ref_id: refs[page]! });
-    played = decisions({ relevant: { "Sell online": 0.95, "House style": 0.94, "Opening hours": 0.93, "Goals": 0.92 }, next: ["Organization", "Goals"] });
+    played = decisions({ relevant: { "Sell online": 0.95, "House style": 0.94, "Opening hours": 0.93, "Goals": 0.92 }, next: ["Sell online"] });
     const out = await run();
     const [root, picked] = out.text.split("Picked for this message") as [string, string];
     assert.ok(root.includes("under it: Sell online") && root.includes("- House style") && root.includes("- Opening hours"), root);
@@ -630,7 +637,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
 
   it("a page too long to come whole is a line, and not opened", async () => {
     await b.nodes.update(refs["refunds"]!, { set: { docs: `REFUND DOCS: ${"word ".repeat(1000)} and the rule at its end.` } });
-    played = decisions({ relevant: ALL, next: ["Organization", "Goals", "Sell online"] });
+    played = decisions({ relevant: ALL, next: ["Sell online"] });
     const out = await run({ inline: 1 });
     assert.ok(out.text.includes('- Concept "Refunds": How refunds work. (') && !out.text.includes("REFUND DOCS"), out.text);
     assert.ok(out.text.includes("GOAL DOCS"), "the next that fits comes whole");
@@ -638,7 +645,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
   });
 
   it("a page the turn has already is not picked", async () => {
-    played = decisions({ relevant: ALL, next: ["Organization", "Goals", "Sell online"] });
+    played = decisions({ relevant: ALL, next: ["Sell online"] });
     await b.nodes.update(refs["goal"]!, { set: { step: "job/recent" } }); // a list of Recent Work, in the turn beside this
     const out = await run({ have: ["refunds", "", null] });
     assert.ok(!out.text.includes('"Refunds"') && !out.text.includes("GOAL DOCS") && out.text.includes('"Shipping"'), out.text);

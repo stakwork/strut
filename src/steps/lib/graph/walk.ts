@@ -46,6 +46,8 @@ const NEIGHBOR_CAP = 50;
 const SEED_LIMIT = 5;
 /** Options offered to `next` per hop: this hop's candidates, then the best of the frontier. */
 const OPTIONS_CAP = 60;
+/** With `width`: how probable an option must be as `next` to be expanded beside the one chosen. */
+const BESIDE_AT = 0.05;
 /** `sufficient` probability at which the walk stops. */
 const SUFFICIENT_AT = 0.8;
 /**
@@ -104,6 +106,11 @@ export interface WalkConfig {
   /** Deleted nodes and edges too (`NeighborsParams`). */
   include_deleted?: boolean;
   maxHops: number;
+  /** How many nodes one hop expands, at once: the one chosen and the next
+   *  best. A decision over their neighbors together takes about as long as
+   *  one over a single node's, so a wide walk sees as much in fewer hops.
+   *  Default: 1. */
+  width?: number;
   maxNodes: number;
   threshold: number;
   /** The most the walk may take. Default: no limit. */
@@ -156,6 +163,8 @@ export interface HopRecord {
   hop: number;
   /** The node whose neighbors this hop judged; absent on hop 0 (the seeds). */
   expanded?: Brief;
+  /** …and those expanded beside it (`width`). */
+  beside?: Brief[];
   candidates: number;
   /** ref_ids kept this hop. */
   kept: string[];
@@ -260,10 +269,13 @@ function edgeProperties(p: Record<string, unknown> | undefined): Record<string, 
   return Object.keys(out).length ? out : undefined;
 }
 
-function viaText(v: Via): string {
+/** An edge as the decider reads it, `from` which node when a hop expanded several. */
+function viaText(v: Via, from?: string): string {
   const props = v.properties ? ` ${JSON.stringify(v.properties)}` : "";
-  return `${v.edge_type} (${v.direction})${props}`;
+  return `${v.edge_type} (${v.direction})${from ? ` from "${from}"` : ""}${props}`;
 }
+
+const shownAs = (c: Candidate) => ({ type: c.node_type, name: c.name, snippet: c.snippet });
 
 /**
  * Evidence reads as its RESULT, not its claim. The verifier names every
@@ -390,6 +402,25 @@ async function neighborsOf(reader: WalkReader, current: Candidate, filters: Neig
 /** What a wait past the walk's time throws, inside `runWalk` alone. */
 const OUT_OF_TIME = Symbol("out of time");
 
+/** What a hop's options are expanded in, the one chosen first: then the most
+ *  probable as `next`, where the decider says, and the most relevant. */
+function toExpand(next: Candidate, options: Map<string, Candidate>, answer: EvalAnswer | undefined, cfg: WalkConfig): Candidate[] {
+  const p = (answer?.type === "choice" && answer.probabilities) || {};
+  const beside = [...options]
+    .filter(([k, c]) => c !== next && ((p[k] ?? 0) >= BESIDE_AT || (c.relevance ?? 0) >= cfg.threshold))
+    .sort(([j, a], [k, b]) => (p[k] ?? 0) - (p[j] ?? 0) || byPriority(a, b))
+    .map(([, c]) => c);
+  return [next, ...beside].slice(0, cfg.width ?? 1);
+}
+
+/** Several lists as one, a node once, a turn each so that a long list does
+ *  not crowd out the others. */
+function interleave(lists: Candidate[][]): Candidate[] {
+  const out = new Map<string, Candidate>();
+  for (let i = 0; lists.some((l) => i < l.length); i++) for (const l of lists) if (l[i] && !out.has(l[i]!.ref_id)) out.set(l[i]!.ref_id, l[i]!);
+  return [...out.values()];
+}
+
 /** Holds each wait to one deadline. What is still running past it is left:
  *  its result, or its failure, goes nowhere. */
 function clock(maxMs: number | undefined): { within<T>(p: () => Promise<T>): Promise<T>; stop(): void } {
@@ -448,7 +479,8 @@ async function walkWithin(cfg: WalkConfig, deps: WalkDeps, within: <T>(p: () => 
   };
   let candidates: Candidate[] = [];
   let folded: Array<[Candidate, Candidate]> = [];
-  let current: Candidate | undefined;
+  let current: Candidate[] = []; // what this hop's candidates are the neighbors of
+  const from = () => (current.length ? { expanded: brief(current[0]!), ...(current.length > 1 ? { beside: current.slice(1).map(brief) } : {}) } : {});
   let stopped: WalkOutput["stopped"] | undefined;
   let flatHops = 0; // consecutive hops that kept nothing at PLATEAU_AT
   try {
@@ -481,7 +513,8 @@ async function walkWithin(cfg: WalkConfig, deps: WalkDeps, within: <T>(p: () => 
       iteration: hop,
       input: {
         hop,
-        expanded: current ? brief(current) : null,
+        expanded: null,
+        ...from(),
         candidates: [
           ...candidates.map((c) => ({ ...brief(c), ...(c.via ? { via: c.via } : {}) })),
           ...folded.map(([m, g]) => ({ ...brief(m), ...(m.via ? { via: m.via } : {}), merged_into: g.ref_id })),
@@ -494,12 +527,12 @@ async function walkWithin(cfg: WalkConfig, deps: WalkDeps, within: <T>(p: () => 
         goal: cfg.goal,
         ...(asker ? { asked_by: asker } : {}),
         gathered: [...kept.values()].sort(byPriority).map((k) => ({ type: k.node_type, name: k.name, snippet: k.snippet, ...similar(k) })),
-        expanded: current ? { type: current.node_type, name: current.name, snippet: current.snippet } : null,
+        expanded: current.length > 1 ? current.map(shownAs) : current[0] ? shownAs(current[0]) : null,
         candidates: candidates.map((c, i) => ({
           id: `c${i}`,
           type: c.node_type,
           name: c.name,
-          via: c.via ? viaText(c.via) : "seed",
+          via: c.via ? viaText(c.via, current.length > 1 ? current.find((e) => e.ref_id === c.via!.from)?.name : undefined) : "seed",
           connections: c.edges,
           snippet: c.snippet,
           ...similar(c),
@@ -553,7 +586,7 @@ async function walkWithin(cfg: WalkConfig, deps: WalkDeps, within: <T>(p: () => 
       const keptSet = new Set(keptNow);
       const record: HopRecord = {
         hop,
-        ...(current ? { expanded: brief(current) } : {}),
+        ...from(),
         candidates: candidates.length,
         kept: keptNow,
         verdicts: [
@@ -576,7 +609,7 @@ async function walkWithin(cfg: WalkConfig, deps: WalkDeps, within: <T>(p: () => 
         // Provenance: the node this hop expanded and what it KEPT. A
         // candidate it judged and dropped was shown, not chosen.
         nodes: [
-          ...(current ? [brief(current)] : []),
+          ...current.map(brief),
           ...candidates.filter((c) => keptSet.has(c.ref_id)).map(brief),
           ...folded.filter(([, g]) => kept.has(g.ref_id)).map(([m]) => brief(m)),
         ],
@@ -603,18 +636,19 @@ async function walkWithin(cfg: WalkConfig, deps: WalkDeps, within: <T>(p: () => 
         stopped = "hops";
         break;
       }
-      frontier.delete(next.ref_id);
-      expanded.push(next);
-      current = next;
-      ({ cands: candidates, folded } = await within(async () => discover((await neighborsOf(reader, next, filters, hop + 1)).filter((c) => !seen.has(c.ref_id)))));
+      current = toExpand(next, options, nextAnswer, cfg);
+      for (const c of current) frontier.delete(c.ref_id);
+      expanded.push(...current);
+      const found = await within(() => Promise.all(current.map((c) => neighborsOf(reader, c, filters, hop + 1))));
+      ({ cands: candidates, folded } = await within(() => discover(interleave(found.map((l) => l.filter((c) => !seen.has(c.ref_id)))).slice(0, NEIGHBOR_CAP))));
     } catch (e) {
       if (e === OUT_OF_TIME) {
         stopped = "time";
         // A hop that started and was not judged still ends: nothing kept.
         if (judged) break;
-        const record: HopRecord = { hop, ...(current ? { expanded: brief(current) } : {}), candidates: candidates.length, kept: [], verdicts: [], sufficient: 0, cut: true };
+        const record: HopRecord = { hop, ...from(), candidates: candidates.length, kept: [], verdicts: [], sufficient: 0, cut: true };
         hops.push(record);
-        await emit?.({ type: "step.end", path, stepType: "walk:hop", iteration: hop, output: record, durationMs: Date.now() - startedAt, nodes: current ? [brief(current)] : [] });
+        await emit?.({ type: "step.end", path, stepType: "walk:hop", iteration: hop, output: record, durationMs: Date.now() - startedAt, nodes: current.map(brief) });
         break;
       }
       await emit?.({ type: "step.error", path, stepType: "walk:hop", iteration: hop, error: { message: (e as Error).message } });

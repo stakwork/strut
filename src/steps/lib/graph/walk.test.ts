@@ -262,6 +262,20 @@ describe("graph/walk: runWalk (offline)", () => {
     await assert.rejects(runWalk({ ...BASE, start: ["wf"], maxMs: 5000 }, { reader: fakeReader().reader, evaluate }), /decider down/);
   });
 
+  it("a wide walk expands the one chosen and the next best together, and one decision judges all they are linked to", async () => {
+    const { reader, calls: reads } = fakeReader();
+    const { evaluate, calls } = scripted((hop) => (hop === 0 ? { next: "c0", nextProbabilities: { c0: 0.6, c1: 0.02, c2: 0.3, none: 0.08 }, relevant: (c) => (c.id === "c1" ? 0.1 : 0.9) } : { next: "none" }));
+    const { ctx, events } = ctxWithEvents();
+    const out = await runWalk({ ...BASE, start: ["wf", "st", "v2"], width: 3, maxHops: 2 }, { reader, evaluate, ctx });
+    assert.deepEqual(reads.neighbors.map(([ref]) => ref), ["wf", "v2"], "the step is neither probable nor relevant");
+    assert.deepEqual([out.hops.length, out.hops[1]!.expanded?.ref_id, out.hops[1]!.beside?.map((b) => b.ref_id)], [2, "wf", ["v2"]]);
+    const { expanded, candidates } = calls[1]!.state;
+    assert.deepEqual(expanded.map((e: any) => e.name), ["deliver", "deliver@2"]);
+    assert.ok(candidates.length > 0 && candidates.every((c: any) => / from "deliver(@2)?"/.test(c.via)), JSON.stringify(candidates.map((c: any) => c.via)));
+    assert.equal(new Set(candidates.map((c: any) => c.name)).size, candidates.length, "each offered once");
+    assert.deepEqual(events.filter((e) => e.type === "step.end")[1].nodes.slice(0, 2).map((n: any) => n.ref_id), ["wf", "v2"]);
+  });
+
   it("fetches neighbors with the traversal filters, offers each node once, and stops at maxHops", async () => {
     const { reader, calls } = fakeReader();
     const { evaluate, calls: decisions } = scripted(() => ({}));

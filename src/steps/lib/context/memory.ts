@@ -173,10 +173,10 @@ export default defineStep({
     message: z.string().optional().describe("The turn's message: what the pick is for. None, and no file with the run: nothing is picked."),
     have: z.array(z.string().nullish()).optional().describe("Concepts the turn is given already, by name (its rules, its kind of work): never picked."),
     picked: z.boolean().default(true).describe("false: the root and the lists alone, nothing picked for the message."),
-    maxHops: z.number().int().positive().default(6).describe("Decision rounds of the pick, as graph/walk's."),
+    maxHops: z.number().int().positive().default(3).describe("Decision rounds of the pick, as graph/walk's; each expands up to three nodes at once."),
     maxNodes: z.number().int().positive().max(PICKED.linesMax).default(12).describe("The most lines picked."),
     rootMs: z.number().int().positive().default(MEMORY.rootMs).describe("The most reading the root, the lists and what the pick starts from may take, in milliseconds: past it, the turn goes on without what was not read."),
-    maxMs: z.number().int().positive().default(3000).describe("The most the pick may take once it has what it starts from, in milliseconds: past it, the turn goes on with what was kept."),
+    maxMs: z.number().int().positive().default(1500).describe("The most the pick may take once it has what it starts from, in milliseconds: past it, the turn goes on with what was kept."),
     inline: z.number().int().min(0).default(3).describe("How many of the Concepts picked come with their text: the most relevant of those short enough to come whole."),
     attachments: z.union([z.boolean(), z.array(listedFileSchema)]).default(true).describe("Files the decision model sees beside the message, as graph/walk's `attachments`: `true` the files the run was launched with."),
     model: z.string().optional().describe("The pick's decision model, as graph/walk's `model`. Named, it may be a language model. Default: Gemini Decision or jev, whichever is in reach; with neither, nothing is picked."),
@@ -208,7 +208,7 @@ export default defineStep({
       return read?.opened.length && (await by(until, `where "${cfg.name}" comes from`, strutsOwn(read.page.name, ctx))) ? read : undefined;
     })();
     const listing = cfg.lists ? by(until, `"${cfg.lists}"`, readLists(cfg.lists, ctx)) : undefined;
-    const always = Promise.all([reading, listing]).then(([root]) => root);
+    const always = Promise.all([reading, listing]).then(([root]) => root && { ...root.page, ref_id: root.opened[0]!.ref_id });
     const start = cfg.picked && ctx?.services?.graph ? startPick({ ...cfg, have: [...(cfg.have ?? []), cfg.lists] }, ctx, thread, always, until) : undefined;
     start?.catch(() => {}); // said by `pick`, if it comes to one
     const [root, lists] = await Promise.all([reading, listing]);

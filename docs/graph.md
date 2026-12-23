@@ -263,7 +263,10 @@ pages" came back as tests and a function named `page`.
   word's index once where the word is in fewer rows than that read asks for:
   the rows the filter leaves out come back empty, so the read says whether
   there were more (`overfetch`'s `full`). Until 2026-12-23 it widened up to
-  three times per word, one after another: about 50 queries for a sentence.
+  three times per word, one after another: about 50 queries for a sentence. It asks nothing for the
+  commonest words the index holds for no row (`STOP_WORDS`, reader.ts; a test
+  asks the index for each): "the" or "what" took 15 to 80 ms to find nothing,
+  about half the time of a sentence's search.
 - **`exclude_types`** (`SearchParams`) leaves out more types for one search,
   the same way, beside whatever it names in `type` or `domains`: graph/walk's
   `exclude_node_type`. Its keyword half reads up to 50,000 rows past them

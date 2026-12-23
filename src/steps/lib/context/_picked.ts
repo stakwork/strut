@@ -15,6 +15,7 @@ import { nodeTitle } from "../../../graph/title.js";
 import { graphCtx } from "../graph/_shared.js";
 import { conceptVersion } from "../graph/graph-get.js";
 import { gist, type Exchange } from "../../../session-store.js";
+import type { ConceptPage } from "./concept.js";
 import { PROPERTY_MAX, runWalk, searchSeeds, type WalkOutput } from "../graph/walk.js";
 import { carriedOver, type RecentItem, type ThreadLine } from "./recent.js";
 
@@ -45,6 +46,13 @@ export const PICKED = {
    *  one word is about the app, and strut's own Concepts match the others. */
   seedsMax: 12,
   appsMax: 4,
+  /** The Concepts under the root whose own are read with it, and of each
+   *  such list the most the walk starts from: the newest. */
+  under: ["Goals", "Recent Events"] as readonly string[],
+  underMax: 20,
+  /** How many nodes one hop expands at once. A decision over eighty
+   *  candidates takes about as long as two over ten, and a turn waits. */
+  width: 3,
   /** The share of the time every wait here ends by, so what was kept is
    *  answered before the caller stops waiting. */
   waitShare: 0.95,
@@ -221,8 +229,10 @@ export interface PickStart {
   goal: string;
   /** Who asks, by the name they go by. */
   asker?: string;
-  /** Their Person node, and what the message's words find. */
+  /** What is under the root, their Person node, and what the message's words find. */
   seeds: NodeEnvelope[];
+  /** Whether what is under the root came: the walk need not open it then. */
+  opened: boolean;
   parts: Awaited<ReturnType<typeof decisionParts>>["parts"];
 }
 
@@ -288,6 +298,19 @@ async function asking(b: GraphBackend, ctx: Ctx): Promise<{ node?: NodeEnvelope;
   const inGraph = string(person?.properties["name"]);
   const called = name ?? (inGraph !== actor ? inGraph : undefined);
   return { ...(person ? { node: person } : {}), ...(called ? { name: called } : {}) };
+}
+
+/** The Concepts under the root, and those under `Goals` and `Recent Events`:
+ *  every pick would open these first, one decision each. */
+async function underRoot(b: GraphBackend, root: ConceptPage & { ref_id: string }): Promise<NodeEnvelope[]> {
+  const holds = root.children.flatMap((c) => (c.ref_id && c.children?.length && PICKED.under.includes(c.name) ? [c.ref_id] : []));
+  const read = async (ref: string) => {
+    const { nodes } = await b.reader.neighbors(ref, { edge_types: ["PARENT_OF"], direction: "forward", include_edge_counts: true });
+    return nodes.filter((n) => n.ref_id !== ref).sort((x, y) => Number(y.created_at ?? 0) - Number(x.created_at ?? 0)).slice(0, PICKED.underMax);
+  };
+  const opened = new Set(holds);
+  const others = root.children.some((c) => !PICKED.under.includes(c.name));
+  return (await Promise.all([...(others ? [root.ref_id] : []), ...holds].map(read))).flat().filter((n) => !opened.has(n.ref_id));
 }
 
 /** Whose a node is, when the graph says: its `owner`, else the person its own
@@ -401,7 +424,7 @@ export async function appsAsPicked(ctx: Ctx, items: readonly RecentItem[]): Prom
  * and none named. Each graph read ends a little before `until`, and the
  * pick goes on without one that did not come. Throws what the caller logs.
  */
-export async function startPick(cfg: PickInput, ctx: Ctx, thread: Promise<readonly { exchange?: Exchange }[] | undefined>, root: Promise<unknown>, until: number): Promise<PickStart | undefined> {
+export async function startPick(cfg: PickInput, ctx: Ctx, thread: Promise<readonly { exchange?: Exchange }[] | undefined>, root: Promise<(ConceptPage & { ref_id: string }) | undefined>, until: number): Promise<PickStart | undefined> {
   const message = cfg.message?.trim() ?? "";
   const files = Array.isArray(cfg.attachments) ? cfg.attachments.length : cfg.attachments && !ctx.agentTool ? (ctx.attachments?.length ?? 0) : 0;
   if (!message && !files) return undefined;
@@ -414,18 +437,20 @@ export async function startPick(cfg: PickInput, ctx: Ctx, thread: Promise<readon
 
   const b = await graphCtx(ctx);
   const before = (await thread)?.at(-1)?.exchange;
-  if (!(await root)) return undefined;
+  const page = await root;
+  if (!page) return undefined;
   const ms = (until - Date.now()) * PICKED.waitShare;
   const query = message ? queryOf(message, before) : undefined;
-  const [who, found, apps, shown] = await Promise.all([
+  const [who, under, found, apps, shown] = await Promise.all([
     soon(asking(b, ctx), ms),
+    soon(underRoot(b, page), ms),
     soon(searchSeeds({ query, exclude_node_type: [...NOT_OFFERED, STEP_TYPE] }, b.reader, PICKED.seedsMax), ms),
     // Leaving types out reads further: a busy app's runs all match its name.
     soon(searchSeeds({ query, node_type: [APP_TYPE], exclude_node_type: NOT_OFFERED }, b.reader, PICKED.appsMax), ms),
     attachedFiles(ctx.services.artifacts, ctx.runId, cfg.attachments, ctx.agentTool ? [] : ctx.attachments).then((f) => decisionParts(f, model.media)),
   ]);
   if (!found || !apps) console.warn("[context/memory] a search for what the message's words find failed, or was late: the pick starts without it");
-  return { model, b, goal: goalOf(message, before), ...(who?.name ? { asker: who.name } : {}), seeds: [...(who?.node ? [who.node] : []), ...(found ?? []).filter((n) => !hasAlready(n, cfg.have)), ...(apps ?? [])], parts: shown.parts };
+  return { model, b, goal: goalOf(message, before), ...(who?.name ? { asker: who.name } : {}), seeds: [...(who?.node ? [who.node] : []), ...(under ?? []), ...(found ?? []).filter((n) => !hasAlready(n, cfg.have)), ...(apps ?? [])], opened: !!under, parts: shown.parts };
 }
 
 /**
@@ -454,6 +479,7 @@ export async function pickMemory(cfg: PickInput, ctx: Ctx, root: PickRoot, start
       ...(start.asker ? { asker: start.asker } : {}),
       exclude_node_type: NOT_OFFERED,
       maxHops: cfg.maxHops,
+      width: PICKED.width,
       maxNodes: cfg.maxNodes + 1 + (cfg.have?.length ?? 0) + (root.has?.size ?? 0), // the root and what the turn has may be kept, and are no lines
       threshold: 0.7,
       maxMs: Math.max(1, Math.floor(left() * PICKED.walkShare)),
@@ -461,7 +487,7 @@ export async function pickMemory(cfg: PickInput, ctx: Ctx, root: PickRoot, start
     // Its hops are not run events here: a node a hop kept is listed, not
     // opened. Nor do they wait at the run's pause: the step answers by its
     // time, and a walk it left behind must not count as work paused.
-    { reader: b.reader, evaluate, seeds: [root.node, ...start.seeds], ctx: { ...ctx, emit: undefined, control: undefined } as unknown as StepContext },
+    { reader: b.reader, evaluate, seeds: [...(start.opened ? [] : [root.node]), ...start.seeds], ctx: { ...ctx, emit: undefined, control: undefined } as unknown as StepContext },
   ).finally(() => stop.abort());
 
   const read = new Map((accessedNodesOf(walked) ?? []).map((n) => [n.ref_id, n]));
