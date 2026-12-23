@@ -637,6 +637,7 @@ for (const tb of testBackends()) {
         // The pages are main's: the git branch is main's commit, nothing committed.
         assert.equal(await tip(s, "refs/heads/try"), fork);
         assert.equal(await tip(s, "refs/heads/main"), fork);
+        assert.equal(made["fork"], fork, "and its record says where it started");
         const listed = await read(s, { action: "branches" });
         assert.deepEqual(listed.branches.map((b: Record<string, string>) => [b.name, b.head, b.base]), [["main", fork, undefined], ["try", fork, fork]]);
         assert.deepEqual(listed.dropped, []);

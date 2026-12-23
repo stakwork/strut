@@ -39,8 +39,10 @@
  * CONCEPT BRANCHES (src/branches.ts, plans/concept-evals.md item c; ruling 2:
  * a git branch plus a graph namespace): each is a git branch of the same
  * name in this repository. Made (`branched`), it starts at main's commit
- * then — main is snapshotted first, so the fork point is the live tree —
- * and commits its own pages when they differ (none for `from: "empty"`). A
+ * then — main is snapshotted first, so that is the live tree — and commits
+ * its own pages when they differ (none for `from: "empty"`; a page main
+ * changed while they were copied). Where it is then, its FORK, holds the
+ * pages exactly as copied: what a merge reads the branch's changes from. A
  * write a run on it makes (or a proposal applied on it) touches it, never
  * main (`HistoryTouch.branch`); a type or a claim a run on it writes is the
  * live graph's and touches main (src/graph-writes.ts). A branch's commit is
@@ -150,8 +152,10 @@ export interface History extends HistoryCapability {
   /** A Concept branch was made (its pages copied): its git branch, of the
    *  same name, from main's commit now (main snapshotted first), its pages
    *  committed on it under `t` where they differ. A git branch of that name
-   *  already there is put aside first, as a drop keeps one. */
-  branched(name: string, t: Omit<HistoryTouch, "branch" | "run">): Promise<void>;
+   *  already there is put aside first, as a drop keeps one. Answers its fork:
+   *  the commit it is at then, whose pages are the branch's as copied;
+   *  nothing when they were not recorded. */
+  branched(name: string, t: Omit<HistoryTouch, "branch" | "run">): Promise<string | undefined>;
   /** A Concept branch is going (before its pages are removed): what it
    *  waits to commit is committed, and its git branch moved to
    *  `refs/dropped/<name>/<time>`; its touches from now on are dropped.
@@ -659,7 +663,7 @@ export function createHistory(deps: HistoryDeps): History {
     async branched(name, t) {
       gone.delete(name);
       await flushViews();
-      // The fork point is main's commit of the live tree.
+      // It starts at main's commit of the live tree.
       if (started && !closed) {
         add({ cause: "sync", actor: t.actor ?? HISTORY_ACTOR });
         await drain(MAIN);
@@ -671,7 +675,10 @@ export function createHistory(deps: HistoryDeps): History {
         if (kept) console.log(`[history] branch ${name}: an earlier git branch of that name is kept as ${kept.ref}`);
       }).catch((err: unknown) => console.warn(`[history] branch ${name}: ${err instanceof Error ? err.message : String(err)}`));
       add({ ...t, branch: name });
-      if (started && !closed) await drain(name);
+      if (!started || closed) return undefined;
+      await drain(name);
+      // A snapshot that failed left no memo.
+      return state.branches.get(name)?.head ?? undefined;
     },
     async dropBranch(name) {
       // What its runs wrote is in its record before it goes.

@@ -12,7 +12,9 @@
  *     nothing (`from: "empty"`). A copy is the page's attributes and docs
  *     with no source stamp (`unique_source_id`): nothing reads it as a
  *     seeded or a package's page. Its identity is its key in the branch's
- *     namespace, the same key as the page it was copied from.
+ *     namespace, the same key as the page it was copied from. Main may be
+ *     written meanwhile: the record keeps the commit that holds the pages as
+ *     copied (`fork`), and a merge reads both sides' changes from it.
  *   - A RUN on a branch (`RunOptions.branch`, the launch's `branch`) reads and
  *     writes Concepts there and nowhere else; the rest of the graph is live
  *     (`bindBranch`, src/graph/branch.ts). A run it starts is on it too, and
@@ -62,6 +64,10 @@ export interface ConceptBranch {
   /** What the copy wrote: pages and `PARENT_OF` links. */
   pages: number;
   links: number;
+  /** The commit its git branch started with, its pages as copied (src/history.ts
+   *  `branched`): what a merge reads the branch's changes, and main's, from.
+   *  Absent when the history was off then, and on a branch made before it was kept. */
+  fork?: string;
 }
 
 /** `ctx.services.branches`, which `createStrut` sets on a graph workspace. */
@@ -262,6 +268,13 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
           await mark().catch(() => {});
           throw err;
         }
+        // Its git branch, from main's commit now (item c): before the record,
+        // so no run is on the branch until its git branch is there, and the
+        // fork holds the pages as copied, whatever main did since.
+        const fork = await deps.history?.branched(name, { cause: `branch ${name} from ${from}`, ...(by ? { actor: by } : {}) }).catch((err: unknown) => {
+          console.warn(`[branches] ${name}: the history did not record it: ${err instanceof Error ? err.message : String(err)}`);
+          return undefined;
+        });
         const branch: ConceptBranch = {
           name,
           namespace,
@@ -269,12 +282,8 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
           ...(by ? { createdBy: by } : {}),
           from,
           ...made,
+          ...(fork ? { fork } : {}),
         };
-        // Its git branch, from main's commit now (item c): before the record,
-        // so no run is on the branch until its git branch is there.
-        await deps.history?.branched(name, { cause: `branch ${name} from ${from}`, ...(by ? { actor: by } : {}) }).catch((err: unknown) => {
-          console.warn(`[branches] ${name}: the history did not record it: ${err instanceof Error ? err.message : String(err)}`);
-        });
         await mkdir(dir, { recursive: true });
         await writeFile(`${fileOf(name)}.tmp`, JSON.stringify(branch, null, 2) + "\n", "utf-8");
         await rename(`${fileOf(name)}.tmp`, fileOf(name));
