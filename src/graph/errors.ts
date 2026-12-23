@@ -583,11 +583,12 @@ export function noteUse(b: GraphBackend, app: { name: string; version: string },
 export const CRASH_KEY = "step:app/report-error";
 
 /** A kept crash report: an error of the app whose page sent it. None of a
- *  trial's, a check's or a load test's person's (`isTest`). */
+ *  trial's, a check's or a load test's person's (`isTest`), nor of a page
+ *  strut's own browser opened (`app.use`). */
 export async function noteCrash(b: GraphBackend, store: Pick<RunStore, "getRunSummary" | "listRuns">, runId: string, jobRef: JobRefOf, isTest: (actor: string) => boolean = () => false): Promise<void> {
   const s = await store.getRunSummary(CRASH_KEY, runId);
   const out = (s?.output ?? {}) as { message?: unknown; stack?: unknown };
-  if (!s?.app || isPreviewLabel(s.app.version) || s.trial || s.origin === "verify" || (s.actor && isTest(s.actor)) || typeof out.message !== "string" || !out.message.trim()) return;
+  if (!s?.app || isPreviewLabel(s.app.version) || s.trial || s.app.use === false || s.origin === "verify" || (s.actor && isTest(s.actor)) || typeof out.message !== "string" || !out.message.trim()) return;
   const { message, stack } = out;
   const at = Math.floor(Date.parse(s.startedAt) / 1000);
   const sample = typeof stack === "string" && stack.includes(message) ? stack : [message, stack].filter((x) => typeof x === "string" && x).join("\n");

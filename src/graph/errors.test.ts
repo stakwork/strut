@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { manifestSchema } from "../apps/manifest.js";
 import { STEP_RUN_TOOL } from "../apps/tools.js";
-import { appIdentity } from "../auth.js";
+import { appIdentity, lookRequest } from "../auth.js";
 import type { RunEvent, RunSummary } from "../core.js";
 import { createStrut, type Strut } from "../createStrut.js";
 import type { JobView } from "../job-index.js";
@@ -347,16 +347,17 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       assert.deepEqual((await errors()).map((x) => x["seen_count"]), [1], "a run from before errors were kept makes none");
     });
 
-    it("a trial, a check's run, a run another run started and a cancelled one make none, and are no use", async () => {
+    it("a trial, a check's run, a run another run started, a cancelled one and one that is nobody's use of its app make none, and are no use", async () => {
       await publish("workflow", "orders", 1, T0);
       const store = new MemoryRunStore();
       await finished(store, "1", { trial: { case: "c", claims: [] } });
       await finished(store, "2", { origin: "verify" });
       await finished(store, "3", { parentRunId: "0" });
       await finished(store, "4", {}, { status: "cancelled", error: undefined } as Partial<RunSummary>);
-      for (const id of ["1", "2", "3", "4"]) await projectRunOnce(b, store, "orders", id);
+      await finished(store, "5", { origin: "app", app: { name: "shop", version: "v1", use: false } });
+      for (const id of ["1", "2", "3", "4", "5"]) await projectRunOnce(b, store, "orders", id);
       assert.equal(await nodeCount(b, "Error"), 0);
-      assert.equal(await nodeCount(b, "StrutRun"), 4, "each is projected as before");
+      assert.equal(await nodeCount(b, "StrutRun"), 5, "each is projected as before");
     });
   });
 
@@ -374,6 +375,9 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       await crash(store, "3", "preview-0123456789ab", "half a page");
       await store.finalize(CRASH_KEY, "4", { ...(await store.getRunSummary(CRASH_KEY, "1"))!, runId: "4", trial: { case: "c", claims: [] } } as RunSummary);
       await noteCrash(b, store, "4", jobRef);
+      // Nobody's use: strut's own look at the page.
+      await store.finalize(CRASH_KEY, "5", { ...(await store.getRunSummary(CRASH_KEY, "1"))!, runId: "5", app: { name: "shop", version: "v1", use: false } } as RunSummary);
+      await noteCrash(b, store, "5", jobRef);
       await noteCrash(b, store, "1", jobRef, (actor) => actor === "ada");
       await noteCrash(b, store, "no-such-run", jobRef);
       const [e, ...rest] = await errors();
@@ -1094,12 +1098,14 @@ for (const tb of testBackends()) describe(`errors through a whole strut, on ${tb
       headers: { ...auth, "x-strut-actor": actor, "x-strut-ui": "1", accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: STEP_RUN_TOOL, arguments: { type, config, app: appIdentity("shop", "v1") } } }),
     });
-  const call = async (type: string, config: unknown, actor?: string) => {
-    const res = await strut.app.fetch(pageCall(type, config, actor));
+  const sent = async (req: Request) => {
+    const res = await strut.app.fetch(req);
     assert.equal(res.status, 200);
     const text = await res.text();
     assert.ok(!text.includes('"isError":true'), text);
+    return text;
   };
+  const call = (type: string, config: unknown, actor?: string) => sent(pageCall(type, config, actor));
 
   /** GitHub's API, answered here: what #7 is now. */
   let pr = { sha: "", conclusion: "failure", at: "" };
@@ -1180,7 +1186,7 @@ for (const tb of testBackends()) describe(`errors through a whole strut, on ${tb
   });
 
   it("a page's crash, sent through the page's own door", async () => {
-    const app = await strut.app.request("/apps", { method: "POST", headers: auth, body: JSON.stringify({ name: "shop", files: { "app.yaml": "title: Shop\n", "src/App.tsx": 'export default function App() { return <p className="p-2">hi</p>; }\n' } }) });
+    const app = await strut.app.request("/apps", { method: "POST", headers: auth, body: JSON.stringify({ name: "shop", files: { "app.yaml": "title: Shop\ngrants:\n  workflows: [broken]\n", "src/App.tsx": 'export default function App() { return <p className="p-2">hi</p>; }\n' } }) });
     assert.equal(app.status, 201, await app.clone().text());
     await call("app/report-error", { message: "cart 9 has no total", stack: "Error: cart 9 has no total" });
     const e = await until(async () => (await errors()).find((x) => x["error_place"] === "app:shop"), "the crash as an error");
@@ -1202,6 +1208,22 @@ for (const tb of testBackends()) describe(`errors through a whole strut, on ${tb
     }
     await projectionsSettled(b);
     assert.deepEqual(await errors(), before);
+  });
+
+  it("strut's own browser looking at the page, in a test on a past job or not: no use, and neither its crash nor a run it starts is an error", async () => {
+    const version = async () => (await b.query(`MATCH ${b.dialect.node("v", "StrutAppVersion", { name: "$n" })} RETURN v.first_used_at AS at, v.used_days AS days`, { n: "shop" }))[0]!;
+    const before = [await errors(), await version()];
+    for (const replay of [undefined, true]) {
+      const look = (type: string, config: unknown) => sent(lookRequest(pageCall(type, config), "ada", undefined, replay));
+      await look("app/report-error", { message: "cart 9 has no total" });
+      await look("app/state", {});
+      const runId = /runId\W+([\w-]+)/.exec(await look("run/launch", { workflow: "broken", input: {} }))![1]!;
+      assert.equal((await until(async () => (await strut.store.getRunSummary("broken", runId)) ?? undefined, "the run's end")).status, "error");
+      await until(async () => ((await nodeOf(runId)) ? true : undefined), `run ${runId} in the graph`);
+      await projectionsSettled(b);
+      await errorsSettled(b);
+      assert.deepEqual([await errors(), await version()], before, replay ? "in a replay" : "in a look");
+    }
   });
 
   it("a page's call is a use of its version; a load test's person's, or one marked nobody's use, is not, nor is their crash an error", async () => {

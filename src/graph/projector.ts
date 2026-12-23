@@ -475,10 +475,10 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
   const workflowHash = executedWorkflowHash(events);
   const seconds = (iso: string) => Math.floor(Date.parse(iso) / 1000);
   const error = failed?.error ?? summary?.error ?? lastError;
-  // A load test's public run is no use either: `via.test`, from stakwork/strut#1457.
-  const loadTest = (start as { via?: { test?: true } } | undefined)?.via?.test;
+  // Nobody's use (src/usage.ts): a load test's public run, and one started by a page strut's own browser opened.
+  const notUse = start?.via?.test || start?.app?.use === false;
   const ended: EndedRun | undefined =
-    !start || start.parentRunId || start.trial || loadTest || start.verify || start.origin === "verify" || stepTypeOfRunKey(workflow) || !isTerminalStatus(status)
+    !start || start.parentRunId || start.trial || notUse || start.verify || start.origin === "verify" || stepTypeOfRunKey(workflow) || !isTerminalStatus(status)
       ? undefined
       : {
           workflow,
