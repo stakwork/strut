@@ -223,7 +223,20 @@ index. A change in this area updates this file, not AGENTS.md.
   AI when an agent called the package's step as a tool; whatever the stamp,
   its checks are held as the AI's (`ClaimActor.checksAsAi`: a closure that
   resolves, reaching no sealed grader) unless a sealed caller writes them,
-  since a step's checks may be what its launcher passed in. The node keeps no version node:
+  since a step's checks may be what its launcher passed in. Behind the
+  same fence a package keeps what it wrote: `node/claims { node }` reads the
+  node's claims (`ClaimListing`s, each with its checks and status),
+  `node/attach-claim { node, claim }` shares an existing claim with the node
+  too (one claim, each node its own status), and `node/remove-claim { node,
+  claim }` takes one off: detached where it is about another subject too,
+  retired where it is about nothing else (`retired`). Every call names the
+  node and changes only which claims are about IT, so nothing a package
+  does here reaches another subject's claims; a claim is reached only
+  through the node, as its caller sees it (a sealed one is not there), and
+  an agent that calls the package's step as a tool takes off only the
+  claims the AI wrote (fixed point 1). A custom step holds all five as
+  `ctx.services.nodeClaims` (`addClaim`, `verify`, `list`, `attach`,
+  `remove`), bound to its own context. The node keeps no version node:
   evidence is ABOUT the node and the version rides on its source, the
   verifying `StrutRun`, as a Concept's (`SourceContext.version`). Strut
   cannot read the version of what a package runs, so a node's ACTIVE version

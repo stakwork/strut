@@ -556,6 +556,20 @@ for (const tb of testBackends()) describe(`sealed claims on ${tb.name}`, { skip:
     assert.equal(sealedEvidence.length, 3, "every verify ran the sealed claim's check, whoever asked");
     // A verify no run surrounds is kept as a run of its own: the evidence names a run on record.
     for (const e of sealedEvidence) assert.ok(e.source?.run_id && (await store.getRunSummary(e.source.run_key ?? "", e.source.run_id)), "its source run is on record");
+
+    // Reading, sharing and taking off: to anyone but a sealed caller the sealed claim is not there.
+    await backend.nodes.write({ type: "EnvTask", data: { name: "t2" } }, "upsert");
+    const sealedId = (sealedClaim as { id: string }).id;
+    const plainList = await nodeClaims.list({ node }, plainCtx);
+    assert.ok("ok" in plainList, JSON.stringify(plainList));
+    assert.deepEqual(plainList.claims.map((c) => c.id), [(openClaim as { id: string }).id]);
+    const harnessList = await nodeClaims.list({ node }, harnessCtx);
+    assert.ok("ok" in harnessList && harnessList.claims.some((c) => c.id === sealedId && c.sealed), "a sealed harness reads it");
+    const plainAttach = await nodeClaims.attach({ node: "EnvTask/t2", claim: sealedId }, plainCtx);
+    assert.ok("error" in plainAttach && /not found/.test(plainAttach.error), JSON.stringify(plainAttach));
+    const plainRemove = await nodeClaims.remove({ node, claim: sealedId }, plainCtx);
+    assert.ok("error" in plainRemove && /is not on EnvTask\/t1/.test(plainRemove.error), JSON.stringify(plainRemove));
+    assert.ok(await claims.reader.getClaim(sealedId, { includeSealed: true }), "and it stands");
   });
 
   it("regular users pay nothing: a person's edit reads nothing extra, sealed claims live only in sealed things, and the reserved namespace is checked at boot", async () => {
