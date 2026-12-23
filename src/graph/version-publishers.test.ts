@@ -10,6 +10,7 @@ import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { z } from "zod";
 import { createStrut, type Strut } from "../createStrut.js";
 import type { AuthoringCapability } from "../authoring.js";
 import { jobRoot } from "../jobs.js";
@@ -19,6 +20,7 @@ import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import type { GraphBackend } from "./backend.js";
 import { anyNode, testBackends } from "./test-util.js";
+import { errorsSettled } from "./errors.js";
 import { seedStrutDomain } from "./schema-seed.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 
@@ -277,6 +279,86 @@ for (const tb of testBackends()) {
       // Not a test: its job is named.
       await strut.run("nested", { name: "for-real" }, { job: "job-1", actor: "ada" });
       assert.equal((await madeBy("for-real"))![2], "job-1");
+    });
+
+    it("a test on a past job publishes nothing, and its runs are neither an error nor a use; it reads what made a version and an error from before", async () => {
+      await ws.publishWorkflow("fragile-maker", "v1", { steps: [{ id: "flow", type: "meta/publish-workflow", config: { name: "fragile", yaml: `name: fragile\nsteps:\n  - id: gate\n    type: exec\n    config: { cmd: test, args: ["!", "-e", ${JSON.stringify(join(root, "broken"))}] }\n` } }] });
+      await run("fragile-maker", "job-1", "ada");
+      /** Every error, its links, and the use kept on `fragile`'s version. */
+      const kept = async () => {
+        const d = backend.dialect;
+        const errors = await backend.query(`MATCH ${d.node("e", "Error")} WHERE e.log_ref STARTS WITH 'fragile/' RETURN e.ref_id AS ref, e.seen_count AS seen`);
+        const links = await backend.query(`MATCH ${anyNode(backend, "a")}-[r]->${anyNode(backend, "e")} WHERE e.ref_id IN $refs RETURN ${d.kind === "ladybug" ? "label" : "type"}(r) AS edge, a.job_id AS job ORDER BY edge`, { refs: errors.map((e) => e["ref"]) });
+        const [use] = await backend.query(`MATCH ${d.node("v", "StrutWorkflowVersion", { name: "$n" })} RETURN v.first_used_at AS at, v.used_days AS days`, { n: "fragile" });
+        return { errors, links: links.map((l) => [l["edge"], l["job"]]), used: [use!["at"] ?? null, use!["days"] ?? null] };
+      };
+      /** Asks until `there`: a run's end is projected after it. */
+      const until = async (there: (k: Awaited<ReturnType<typeof kept>>) => boolean) => {
+        for (let i = 0; i < 400; i++) {
+          const k = await kept();
+          if (there(k)) return k;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        throw new Error(`never there: ${JSON.stringify(await kept())}`);
+      };
+      const projected = async (runId: string) => {
+        for (let i = 0; i < 400; i++) {
+          const [n] = await backend.query(`MATCH ${backend.dialect.node("r", "StrutRun", { run_id: "$runId" })} RETURN r.status AS status`, { runId });
+          if (n && n["status"] !== "running") return;
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        throw new Error(`${runId} was never projected`);
+      };
+
+      const began = new Date().toISOString();
+      await new Promise((r) => setTimeout(r, 5));
+      await writeFile(join(root, "broken"), "");
+      const broke = await strut.run("fragile", {}, { actor: "ada" });
+      const before = await until((k) => k.links.length > 0);
+      assert.deepEqual([before.errors.length, before.links, before.used], [1, [["CAUSED", "job-1"]], [null, null]]);
+      await new Promise((r) => setTimeout(r, 5));
+
+      // What the past job's run would do: break, work, publish.
+      const replay = { trial: { case: "c", claims: [], cut: new Date().toISOString() }, job: "replay-1", actor: "ada" };
+      assert.equal((await strut.run("fragile", {}, { ...replay, runId: "replay-broke" })).status, "error");
+      await rm(join(root, "broken"));
+      assert.equal((await strut.run("fragile", {}, { ...replay, runId: "replay-worked" })).status, "success");
+      const made = await strut.run("nested", { name: "in-replay" }, { ...replay, runId: "replay-made" });
+      assert.match(JSON.stringify(made), /this run is a test of a past job, so nothing is written or published/);
+      for (const id of ["replay-broke", "replay-worked", "replay-made"]) await projected(id);
+      await errorsSettled(backend);
+      assert.deepEqual(await kept(), before);
+      assert.equal(await ws.getWorkflowMetadata("in-replay"), null);
+      assert.deepEqual((await published()).filter((l) => /replay/.test(l)), []);
+
+      // What it reads: the job a version records, the error, and what caused it.
+      const ref_id = before.errors[0]!["ref"] as string;
+      const step = (id: string, type: string, config: object) => ({ id, type, config });
+      const lookBack = {
+        name: "look-back",
+        input: z.any(),
+        steps: [
+          step("version", "meta/get-workflow", { name: "fragile" }),
+          step("error", "graph/graph-get", { ref_id }),
+          step("cause", "graph/graph-neighbors", { ref_id, edge_type: ["CAUSED"] }),
+          step("all", "pack", { version: "{{ version }}", error: "{{ error }}", cause: "{{ cause }}" }),
+        ],
+      };
+      const read = async (cut: string) => {
+        const r = await strut.run(lookBack as never, {}, { ...replay, trial: { ...replay.trial, cut } });
+        assert.equal(r.status, "success", JSON.stringify(r.error));
+        return r.output as any;
+      };
+      const seen = await read(replay.trial.cut);
+      assert.deepEqual([seen.version.job, seen.error.properties.log_ref, seen.cause.map((n: any) => [n.edge_type, n.name])], ["job-1", `fragile/${broke.runId}`, [["CAUSED", "job-1"]]]);
+      // One that began before the error does not know of it.
+      const then = await read(began);
+      assert.equal(typeof then.error, "string", JSON.stringify(then.error));
+      assert.doesNotMatch(JSON.stringify(then.cause), /CAUSED/);
+
+      // The same run in no test is a use.
+      await strut.run("fragile", {}, { actor: "ada" });
+      await until((k) => k.used[0] !== null);
     });
 
     it("a workflow a job made, deleted, and published again by a person is that person's alone", async () => {
