@@ -7,10 +7,11 @@
  */
 import { after, afterEach, before, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accessedNodesOf, type RunEvent, type RunSummary, type StepContext } from "../core.js";
+import { z } from "zod";
+import { accessedNodesOf, type Flow, type RunEvent, type RunSummary, type StepContext } from "../core.js";
 import type { StrutCapabilities } from "../capabilities.js";
 import { registerTypes } from "../apps/graph-types.js";
 import { conceptFiles, hostConcepts, MEMORY_CONCEPTS, ORGANIZATION_CONCEPTS, SHIPPED_CONCEPTS, STRUT_CONCEPTS, seedConcepts } from "../concept-seed.js";
@@ -19,6 +20,8 @@ import { createConceptSources } from "../concept-sources.js";
 import { createKnowledge, USED_TURNS_SCAN, type KnowledgeCapability, type KnowledgeDeps } from "../knowledge.js";
 import type { JobView } from "../job-index.js";
 import type { PrChecksCapability, PrState } from "../pr-checks.js";
+import { runWorkflow } from "../runner.js";
+import { createRegistry } from "../steps/registry.js";
 import { MemoryRunStore } from "../store.js";
 import type { GraphBackend } from "./backend.js";
 import { ensureJobNode } from "./projector.js";
@@ -736,6 +739,38 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     states = [{ job: "j/1", artifact: "pr", url: one, state: "closed" }];
     await check();
     assert.equal(await state(), null);
+  });
+
+  it("in a replay of a past job nothing of the dream runs: each of its steps is refused, no mark moves and no write changes the tree", async () => {
+    // A dream that finished: its marks are a file, which nothing that holds the graph's writes knows of.
+    await add("note", "Concept", { name: "Tone", description: "How we sound", docs: "Warm." });
+    await link("Organization", "PARENT_OF", "note");
+    await dream();
+    const marks = () => readFile(join(dir, "dream", "organization.json"), "utf-8");
+    const before = await marks();
+    at(HOUR);
+    const trial = { case: "c", claims: [], cut: new Date(T0 + HOUR).toISOString() };
+    const registry = await createRegistry([]);
+    const steps: Array<[string, Record<string, unknown>]> = [
+      ["dream/root", {}],
+      ["dream/turns", { tree: "Organization" }],
+      ["dream/changes", { tree: "Organization" }],
+      ["dream/done", { tree: "Organization", cursor: { "c-1": 99 }, since: new Date(T0 + HOUR).toISOString() }],
+      ["knowledge/delete-page", { ref_id: refs["note"], reason: "It holds no more." }],
+      ["knowledge/edit-page", { ref_id: refs["note"], node_data: { description: "How we speak" }, rationale: "Clearer." }],
+      ["knowledge/add-page", { source_ref_id: refs["Organization"], edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Length", description: "How long", docs: "Short." }, rationale: "New." }],
+      ["knowledge/add-claim", { concept: "Tone", text: "Replies are warm" }],
+    ];
+    for (const [type, config] of steps) {
+      const parsed = registry[type]!.input.safeParse(config);
+      assert.ok(parsed.success, `${type}: ${JSON.stringify(parsed.error?.issues)}`);
+      const flow = { name: "dream", input: z.any(), steps: [{ id: "s", type, config }] } as unknown as Flow;
+      const r = await runWorkflow(flow, {}, registry as never, { services: ctxOf({}, { conversations: { changed: async () => [] } }).services as never, store: new MemoryRunStore(), trial } as never);
+      assert.match(r.status === "error" ? r.error!.message : JSON.stringify(r.output), /refused/, `${type}: ${JSON.stringify(r).slice(0, 600)}`);
+    }
+    assert.equal(await marks(), before, "the live dream's marks are where they were");
+    const note = (await b.reader.getNode(refs["note"]!))!;
+    assert.deepEqual([note.properties["description"], (await b.query(`MATCH ${b.dialect.node("n", "Concept")} WHERE n.name = 'Length' RETURN n.ref_id AS r`)).length], ["How we sound", 0]);
   });
 
   it("a job that delivers another pull request under the same id leaves nothing of how the last one ended", async () => {

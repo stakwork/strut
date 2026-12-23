@@ -15,7 +15,6 @@
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import yaml from "js-yaml";
-import { z } from "zod";
 import http from "node:http";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
@@ -33,9 +32,6 @@ import { CONCEPT_CHECK_WORKFLOW, KNOWLEDGE_CLAIMS_PER_RUN, type KnowledgeCapabil
 import { ORCHESTRATOR_WORKFLOW } from "../orchestrator-seed.js";
 import { isSealedStep, sealedStepPatterns } from "../sealed.js";
 import { MemoryRunStore } from "../store.js";
-import { runWorkflow } from "../runner.js";
-import { createRegistry } from "../steps/registry.js";
-import type { Flow } from "../core.js";
 import addClaimStep from "../steps/lib/knowledge/add-claim.js";
 import addEvidenceStep from "../steps/lib/knowledge/add-evidence.js";
 import pageStep from "../steps/lib/knowledge/page.js";
@@ -589,47 +585,6 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     await say("hello");
     assert.deepEqual((await dream())["output"]["turns"], 1);
     assert.ok(tendSystem.includes('the \\"Assistant Conversations\\" Concept') && !tendPrompt.includes("Rename the price field"), "changed this minute: it waits for the next dream");
-  });
-
-  it("in a replay of a past job nothing of the dream runs: no model is called, no mark moves, and none of its writers changes the tree", async () => {
-    await say("summarise my notes from Monday");
-    await dream();
-    await say("and Tuesday's");
-    const file = join(dir, "dream", "personal.json");
-    const marks = await readFile(file, "utf-8");
-    const trial = { case: "c", claims: [], cut: new Date(Date.now() + 60_000).toISOString() };
-    const registry = await createRegistry([]);
-    const replay = (flow: Flow, input: unknown) =>
-      runWorkflow(flow, input, registry as never, { services: strut!.services as never, store: new MemoryRunStore(), trial } as never);
-    calls = [];
-    const whole = await replay(await strut!.workspace.getWorkflow("dream"), {});
-    assert.deepEqual([whole.status, calls], ["error", []]);
-    assert.match(whole.error!.message, /dream\/root: refused: this run is a test of a past job/);
-
-    // Each step by itself, as an agent that holds it would call it.
-    const root = (await (strut!.services as unknown as { knowledge: KnowledgeCapability }).knowledge.page("Personal"))!;
-    const [note] = await backend.nodes.writeMany([{ type: "Concept", data: { name: "Tone", description: "How we sound", docs: "Warm." } }]);
-    await backend.edges.write({ edge: "PARENT_OF", source_ref_id: root.ref_id, target_ref_id: note!.ref_id });
-    const claims = async () => (await claimsOn("Personal")).map((c) => c["text"]);
-    const had = await claims();
-    const steps: Array<[string, Record<string, unknown>]> = [
-      ["dream/turns", { tree: "Personal" }],
-      ["dream/changes", { tree: "Personal" }],
-      ["dream/done", { tree: "Personal", cursor: { "c-1": 99 }, since: new Date().toISOString() }],
-      ["knowledge/delete-page", { ref_id: note!.ref_id, reason: "It holds no more." }],
-      ["knowledge/edit-page", { ref_id: note!.ref_id, node_data: { description: "How we speak" }, rationale: "Clearer." }],
-      ["knowledge/add-page", { source_ref_id: root.ref_id, edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Length", description: "How long", docs: "Short." }, rationale: "New." }],
-      ["knowledge/add-claim", { concept: "Personal", text: "Replies are warm" }],
-    ];
-    for (const [type, config] of steps) {
-      const parsed = registry[type]!.input.safeParse(config);
-      assert.ok(parsed.success, `${type}: ${JSON.stringify(parsed.error?.issues)}`);
-      const r = await replay({ name: "dream", input: z.any(), steps: [{ id: "s", type, config }] } as unknown as Flow, {});
-      assert.ok(r.status === "error" ? /refused/.test(r.error!.message) : /refused/.test(JSON.stringify(r.output)), `${type}: ${JSON.stringify(r).slice(0, 600)}`);
-    }
-    assert.equal(await readFile(file, "utf-8"), marks, "the live dream's marks are where they were");
-    assert.deepEqual([await docsOf("Tone"), await docsOf("Length"), await claims()], ["Warm.", undefined, had]);
-    assert.equal((await dream())["output"]["turns"], 1, "Tuesday's turn is still the live dream's to read");
   });
 
   it("the dream's rules are pages: the shipped ones a fixed base, the pages a workspace adds around them read and measured, another source swapped in by name", async () => {

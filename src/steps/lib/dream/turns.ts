@@ -79,6 +79,7 @@ export default defineStep({
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext) {
+    const dir = dataDirOf(ctx, "dream/turns");
     const services = ctx?.services as { conversations?: ConversationsCapability; knowledge?: KnowledgeCapability } | undefined;
     const conversations = services?.conversations;
     if (!conversations) throw new Error("dream/turns needs the conversation index (ctx.services.conversations). The standard strut server provides it.");
@@ -88,7 +89,7 @@ export default defineStep({
     if (!(await knowledge.page(cfg.tree))) throw new Error(`dream/turns: there is no Concept "${cfg.tree}" to tend: the dream's \`root\` names the tree's root Concept`);
 
     // A dream on a Concept branch reads by marks of its own (_state.ts).
-    const state = await readState(dataDirOf(ctx, "dream/turns"), cfg.tree, await branchOfDream(ctx));
+    const state = await readState(dir, cfg.tree, await branchOfDream(ctx));
     // Before anything is read: a conversation written from now on is the next dream's.
     const now = new Date(Date.now() - WRITE_SLACK_MS).toISOString();
     const floor = state ? 0 : Date.now() - cfg.days * 86_400_000;

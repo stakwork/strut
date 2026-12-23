@@ -102,11 +102,12 @@ export default defineStep({
   }),
   output: z.any(),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
+    const dir = dataDirOf(ctx, "dream/changes");
     const knowledge = requireKnowledge(ctx, "dream/changes");
     const { changedOf } = await import("./_records.js");
     const b = await graphCtx(ctx);
     const now = new Date();
-    const state = await readState(dataDirOf(ctx, "dream/changes"), cfg.tree, await branchOfDream(ctx));
+    const state = await readState(dir, cfg.tree, await branchOfDream(ctx));
     const first = { at: new Date(now.getTime() - cfg.days * 86_400_000).toISOString() };
 
     const found: Array<Changed & { source: string; node_type: string }> = [];
