@@ -123,11 +123,11 @@ describe("the orchestrator workflow strut ships", () => {
     assert.deepEqual(flow.steps.find((st) => st.id === "turn")!.depends, ["standing", "recent", "memory", "scripted"]);
     assert.deepEqual(turn["tags"], { memory: "{{ memory.hash }}", lists: "{{ memory.lists || '' }}", picked: "{{ memory.ids }}", recent: "{{ recent.hash }}" });
     assert.deepEqual(turn["carry"], ["{{ memory.carry }}", "{{ recent.carry }}"], "a compaction drops neither");
-    // Recent Work's lists come from its own step, or from the memory when that one has no name.
+    // Recent Work's lists come from the memory, or from their own step when that one is given its name.
     const { recentConcept, listsConcept } = (yaml.load(text) as { params: { recentConcept: string; listsConcept: string } }).params;
-    assert.deepEqual([recentConcept, listsConcept], ["Recent Work", "Recent Work"]);
+    assert.deepEqual([recentConcept, listsConcept], ["", "Recent Work"]);
     const lists = (params: object) => resolveTemplate(memoryCfg["lists"] as string, { params: { recentConcept, listsConcept, ...params } });
-    assert.deepEqual([lists({}), lists({ recentConcept: "" })], ["", "Recent Work"]);
+    assert.deepEqual([lists({}), lists({ recentConcept: "Recent Work" })], ["Recent Work", ""]);
     assert.match((await ruleUnder("Public View")).docs!, /approves it there — the person themself, when the line before their\s+message says they are an admin\./);
     assert.equal(turn["systemAtCompaction"], undefined, "a session keeps its first turn's prompt");
     assert.deepEqual(turn["toolFilter"], ["none"]);

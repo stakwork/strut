@@ -128,15 +128,12 @@ steps:
   - id: standing
     type: proposal/standing
     config: {}
-  # What the person most likely means (plans/recent-work.md): the pages under
-  # the `Recent Work` Concept, each listing the top few as this run's person
-  # (their apps, workflows and jobs, a package's workspaces), theirs first,
-  # then what else the server has. At the head of THIS turn's prompt, and
-  # only when it changed since this conversation last saw it: the turn keeps
-  # its hash (`tags`), and the step reads the last one back. Read every turn,
-  # since a shared conversation has several people. It needs nothing above,
-  # so it runs beside them: its page steps (2 s each) add nothing to a turn
-  # the steps above take as long.
+  # The lists of what the person most likely means as a section of their own
+  # (plans/recent-work.md). OFF: `params.recentConcept` is empty, so this
+  # renders nothing and `memory` below has the lists. Named, it is as it was
+  # before: at the head of THIS turn's prompt, only when it changed since this
+  # conversation last saw it (`tags` keeps its hash), read every turn, since a
+  # shared conversation has several people, and beside the steps above.
   - id: recent
     type: context/recent
     depends: []
@@ -151,8 +148,10 @@ steps:
   # lasts for days and the memory changes under it. With it, what a decision
   # model picks from the graph for this message, a line each, only those the
   # conversation has not seen (`params.memoryPicked`): never on a PREPARED
-  # turn (below), which calls no model. None named: nothing. And the lists of
-  # `recent`, when that step is left without a name (`params.listsConcept`).
+  # turn (below), which calls no model. And the LISTS (`params.listsConcept`):
+  # each Concept under `Recent Work` with what its step lists as this run's
+  # person (their apps, workflows and jobs, a package's workspaces), theirs
+  # first, then what else the server has. No root named: the lists alone.
   - id: memory
     type: context/memory
     depends: []
@@ -382,12 +381,14 @@ params:
   # Whether `memory` also picks from the graph for each message. Off, a turn
   # has the root alone: how one is compared with and without.
   memoryPicked: true
-  # The root of what the person most likely means (the `recent` step): strut
-  # seeds it (src/concepts/Recent Work.md); a package hangs pages under it.
-  # Empty, `memory` renders the same lists itself (`listsConcept`), and a turn
-  # has them once either way: how the two are compared.
-  recentConcept: Recent Work
+  # The root of what the person most likely means, whose lists `memory`
+  # renders: strut seeds it (src/concepts/Recent Work.md); a package hangs
+  # pages under it.
   listsConcept: Recent Work
+  # `Recent Work` here gives those lists to the `recent` step instead, as
+  # before 2026-12-23: a turn has them once either way, so the two can be
+  # compared, and a server can go back.
+  recentConcept: ""
   # THE evolvable surface: registry steps granted to the agent as tools. It
   # has no built-ins (toolFilter: [none]): no bash, no files, no web — work
   # that needs them is a job's. The job launchers (detached: the

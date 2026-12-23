@@ -572,21 +572,35 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
       assert.ok(!out.text.includes("Tidy the invoices") && !out.text.includes('"Ledger"'), out.text);
     });
 
-    // The switch both workflows have: which of the two steps renders them.
     for (const [name, yaml] of [["orchestrator", orchestratorWorkflowYaml], ["job", jobWorkflowYaml]] as const) {
-      it(`a turn of ${name} has the lists once, whichever way \`recentConcept\` is set`, async () => {
-        const flow = flowFromYaml("opening", "v1", await yaml({ memoryConcept: "Organization" }));
+      /** What the two steps put at the head of a turn's prompt, and its tags. */
+      const opening = async (memoryConcept: string | undefined, params: Record<string, unknown>, prompt: string) => {
+        const flow = flowFromYaml("opening", "v1", await yaml(memoryConcept ? { memoryConcept } : {}));
         const agent = flow.steps.find((s) => s.type === "agent")!.config as { prompt: string; tags: unknown };
         assert.ok(agent.prompt.includes("{{ memory.text }}{{ recent.text }}"));
         const steps = [...flow.steps.filter((s) => s.id === "recent" || s.id === "memory"), { id: "prompt", type: "pack", depends: ["recent", "memory"], config: { text: "{{ memory.text }}{{ recent.text }}", tags: agent.tags } }];
-        const prompt = async (recentConcept: string) => {
-          const ctx = await listing();
-          const events: any[] = [];
-          const res = await runWorkflow({ ...flow, steps: steps as never }, { prompt: "hello" }, ctx.registry as never, { services: ctx.services as never, actor: "ada-c1", params: { recentConcept, memoryPicked: false }, onEvent: (e: unknown) => void events.push(e) } as never);
-          assert.equal(res.status, "success", JSON.stringify(res.error));
-          return res.output as { text: string; tags: Record<string, string> };
-        };
-        const [set, empty] = [await prompt("Recent Work"), await prompt("")];
+        const ctx = await listing();
+        const res = await runWorkflow({ ...flow, steps: steps as never }, { prompt }, ctx.registry as never, { services: ctx.services as never, actor: "ada-c1", params } as never);
+        assert.equal(res.status, "success", JSON.stringify(res.error));
+        return res.output as { text: string; tags: Record<string, string> };
+      };
+
+      it(`a turn of ${name} on a server that names no root has the lists as shipped, from the memory, with no root and nothing picked`, async (t) => {
+        const warned = t.mock.method(console, "warn", () => {});
+        played = decisions({ relevant: { "checkout": 0.9, "Sell online": 0.9 } });
+        const { text, tags } = await opening(undefined, {}, "the orders thing is acting up again");
+        assert.ok(text.startsWith("[Memory:") && text.endsWith("[end of Memory]\n\n"), text);
+        for (const once of ["\nRecent Work:", "\nRecent Apps", "\nRecent Jobs", "Vial 7", "Tidy the invoices", "Checkout desk"]) assert.equal(text.split(once).length, 2, `${once}\n\n${text}`);
+        for (const none of ["[Recent Work:", 'Under "', "Picked for this message", "working toward"]) assert.ok(!text.includes(none), `${none}\n\n${text}`);
+        assert.deepEqual([tags["memory"], tags["picked"], tags["recent"], !!tags["lists"]], ["", "", "", true]);
+        assert.equal(played.asked.length, 0, "no decision model is asked");
+        assert.deepEqual(warned.mock.calls.map((c) => String(c.arguments[0])).filter((m) => m.includes("[context/memory]")), [], "a server with no root is no fault");
+      });
+
+      // The switch both workflows have: which of the two steps renders them.
+      it(`a turn of ${name} has the lists once, whichever way \`recentConcept\` is set`, async () => {
+        const prompt = (params: Record<string, unknown>) => opening("Organization", { ...params, memoryPicked: false }, "hello");
+        const [set, empty] = [await prompt({ recentConcept: "Recent Work" }), await prompt({})];
         for (const { text } of [set, empty]) for (const once of ["\nRecent Apps", "\nRecent Jobs", "Vial 7", "Tidy the invoices", "Checkout desk", 'Under "Organization"']) assert.equal(text.split(once).length, 2, `${once}\n\n${text}`);
         assert.ok(set.text.includes("[Recent Work:") && !empty.text.includes("[Recent Work:"));
         assert.deepEqual([!!set.tags["recent"], set.tags["lists"], empty.tags["recent"], !!empty.tags["lists"]], [true, "", "", true]);

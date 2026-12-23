@@ -863,7 +863,10 @@ index. A change in this area updates this file, not AGENTS.md.
   claim or deleting a test from the Knowledge app UI.
 
 - **Recent Work — what the person most likely means, in every turn**
-  (plans/recent-work.md, 2026-11-24). Strut seeds a root Concept, `Recent
+  (plans/recent-work.md, 2026-11-24). Since 2026-12-23 its lists reach a turn
+  in the server's memory (below), and its own step, `context/recent`, is off
+  in both workflows (`params.recentConcept` is empty); the pages are what the
+  lists are made from either way. Strut seeds a root Concept, `Recent
   Work`, and three pages under it, each naming a READ step in its `step`
   attribute: `Recent Apps` (`app/recent`), `Recent Workflows`
   (`meta/recent-workflows`), `Recent Jobs` (`job/recent`). A package adds a
@@ -883,7 +886,7 @@ index. A change in this area updates this file, not AGENTS.md.
   that moves within a day (an app page calling every minute, a schedule
   every few) changes nothing and the section is not sent again. The step
   runs beside the workflow's earlier steps (`depends: []`), and the agent
-  waits for it. The orchestrator and the job put the section at the head
+  waits for it. When it is on, the orchestrator and the job put the section at the head
   of the TURN's prompt, and only when it changed: the agent step keeps its
   hash on the turn's line (`tags: { recent }`), and the step answers `text:
   ""` while the thread's last line has the same hash and the turn that sent
@@ -927,8 +930,8 @@ index. A change in this area updates this file, not AGENTS.md.
   those, in words of its own: `context/concept`'s speak of kinds of request;
   the names under `Recent Events` are its ten newest, newest first, so a new
   event shows and moves the hash, where every other list is by name)
-  at the head of the TURN's prompt, before
-  Recent Work and only when it changed (`tags: { memory }`), never in the
+  at the head of the TURN's prompt, and
+  only when it changed (`tags: { memory }`), never in the
   system prompt: a conversation lasts for days, and until 2026-12-22 it kept
   the `Personal` its first turn read. So a lesson for almost every turn is a
   Concept directly under the root, whose line is always there. The run
@@ -1064,11 +1067,15 @@ index. A change in this area updates this file, not AGENTS.md.
   not made; an admin's app, which the list leaves out, is not picked for
   anyone else then either. With more than 50, the rest are found as ever.
 
-  *Which step renders them* is one param of both workflows, so the two ways
-  can be compared: with `params.recentConcept` set (the default),
-  `context/recent` does and the memory leaves them out; with it empty,
-  `context/memory` does (`params.listsConcept`). A turn has them once either
-  way.
+  *Which step renders them* is one param of both workflows. With
+  `params.recentConcept` empty (the default since 2026-12-23),
+  `context/memory` does (`params.listsConcept`) and `context/recent` renders
+  nothing; with it set to `Recent Work`, `context/recent` does, as before, and
+  the memory leaves them out. A turn has them once either way, so the two can
+  be compared and a server can go back. The default changed on a measurement:
+  over 26 questions asked twice on one made-up server (LadybugDB, keyword
+  search), the memory alone scored 94 of 100, Recent Work's step alone 76,
+  both together 93, and the memory without its pick 87.
 
   Defaults, each an input of the step: `maxHops` 3, `maxNodes` 12 lines (30
   at most), `maxMs` 1500, `inline` 3.

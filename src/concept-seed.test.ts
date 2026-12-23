@@ -1175,7 +1175,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     assert.ok(!system!.includes("open the `Job` Concept: graph/graph-get"), "no tool call to make for the list");
   });
 
-  it("with a root, the assistant's turn and a job's open with it and the Concepts under it, in the prompt and never the system prompt; without one, nothing of it", async () => {
+  it("with a root, the assistant's turn and a job's open with it and the Concepts under it, in the prompt and never the system prompt; without one, Recent Work's lists alone", async () => {
     const { default: agent } = await import("./steps/core/agent.js");
     type Carry = { text: string; tags: Record<string, string> } | undefined;
     type Turn = { system: string; prompt: string; tags?: Record<string, string>; carry?: Carry[] };
@@ -1215,18 +1215,19 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
         assert.ok(turn.prompt.endsWith("send hive a test"), "the message last");
         assert.ok(!turn.system.includes("What the people here are working toward"), "never in the system prompt, which a thread keeps from its first turn");
         assert.match(turn.tags!["memory"]!, /^[0-9a-f]{16}$/, "kept on the turn: what the next one's step reads back");
-        // What a compaction of this turn carries over: both sections, as the real step takes them.
+        // What a compaction of this turn carries over: the whole section, as the real step takes it.
         const carry = (agent.input as z.ZodType<{ carry?: Carry[] }>).parse(turn).carry!;
-        assert.deepEqual(carry.map((c) => c?.tags), [{ memory: turn.tags!["memory"]!, picked: "" }, { recent: turn.tags!["recent"]! }]);
-        for (const c of carry) assert.ok(turn.prompt.includes(c!.text));
+        assert.deepEqual(carry.filter((c) => c?.text).map((c) => c!.tags), [{ memory: turn.tags!["memory"]!, lists: turn.tags!["lists"]!, picked: "" }]);
+        assert.ok(section.includes("\nRecent Work:\n") && turn.prompt.includes(carry[0]!.text), section);
       }
     }
 
     for (const turn of await both(await make({ registry }))) {
-      assert.ok(!turn.prompt.includes("[Memory:") && !turn.system.includes("What the people here are working toward"), "a host that asks for no root: nothing, even with the page in the graph");
-      assert.equal(turn.tags!["memory"], "");
-      const [none, recent] = (agent.input as z.ZodType<{ carry?: Carry[] }>).parse(turn).carry!;
-      assert.ok(!none?.text && recent!.text, "Recent Work alone is carried over");
+      assert.ok(turn.prompt.startsWith("[Memory: this server's notes, not the person's words]\nRecent Work:\n") && turn.prompt.endsWith("send hive a test"), turn.prompt.slice(0, 200));
+      assert.ok(!/What the people here are working toward|Under "/.test(turn.prompt + turn.system), "a host that asks for no root: nothing of one, even with the page in the graph");
+      assert.deepEqual([turn.tags!["memory"], turn.tags!["picked"], turn.tags!["recent"]], ["", "", ""]);
+      const carry = (agent.input as z.ZodType<{ carry?: Carry[] }>).parse(turn).carry!;
+      assert.deepEqual(carry.filter((c) => c?.text).map((c) => c!.tags), [{ lists: turn.tags!["lists"]! }], "the lists alone are carried over");
     }
     await assert.rejects(make({ concepts: { personal: true, organization: true } }), /a server has one root/);
   });

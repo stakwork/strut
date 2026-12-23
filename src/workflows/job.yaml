@@ -69,12 +69,11 @@ steps:
     type: context/concept
     config:
       name: "{{ input.kind }}"
-  # What the person most likely means (plans/recent-work.md): the pages under
-  # the `Recent Work` Concept, each listing the top few as the job's person,
-  # at the head of the turn's prompt, and only when it changed since the
-  # job's thread last saw it (the turn keeps its hash in `tags`). It needs
-  # nothing above, so it runs beside them (a checkout takes longer than its
-  # page steps' 2 s); `work` waits for both.
+  # The lists of what the person most likely means as a section of their own
+  # (plans/recent-work.md). OFF: `params.recentConcept` is empty, so this
+  # renders nothing and `memory` below has the lists. Named, it is as it was
+  # before: at the head of the turn's prompt, only when it changed since the
+  # job's thread last saw it (`tags` keeps its hash), beside the steps above.
   - id: recent
     type: context/recent
     depends: []
@@ -86,8 +85,9 @@ steps:
   # the head of the turn's prompt when it changed since the
   # job's thread last saw it, as `recent` is. With it, what a decision model
   # picks from the graph for this message, a line each, only those the thread
-  # has not seen (`params.memoryPicked`). None named: nothing. And the lists
-  # of `recent`, when that step is left without a name (`params.listsConcept`).
+  # has not seen (`params.memoryPicked`). And the LISTS (`params.listsConcept`):
+  # each Concept under `Recent Work` with the top few its step lists as the
+  # job's person. No root named: the lists alone.
   - id: memory
     type: context/memory
     depends: []
@@ -201,12 +201,14 @@ params:
   # it close the agent's system prompt: strut seeds `Job`
   # (src/concepts/Job.md), and each deployment grows the tree under it.
   concept: Job
-  # The root of what the person most likely means (the `recent` step): strut
-  # seeds it (src/concepts/Recent Work.md); a package hangs pages under it.
-  # Empty, `memory` renders the same lists itself (`listsConcept`), and a turn
-  # has them once either way: how the two are compared.
-  recentConcept: Recent Work
+  # The root of what the person most likely means, whose lists `memory`
+  # renders: strut seeds it (src/concepts/Recent Work.md); a package hangs
+  # pages under it.
   listsConcept: Recent Work
+  # `Recent Work` here gives those lists to the `recent` step instead, as
+  # before 2026-12-23: a turn has them once either way, so the two can be
+  # compared, and a server can go back.
+  recentConcept: ""
   # The root of this server's memory (the `memory` step), when a host keeps
   # one: createStrut names the one its `concepts` seeds.
   memoryConcept: ""

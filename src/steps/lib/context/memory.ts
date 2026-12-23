@@ -196,7 +196,7 @@ export default defineStep({
     "`{ text, hash, lists, ids }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash`, `lists` and `ids` on the turn (the agent step's `tags: { memory, lists, picked }`). With `session`, `text` holds only what is news to that thread; `carry` is all of it, for the agent step's `carry` (a compaction drops the thread's copy). " +
     "The pick needs a decision model (Gemini Decision, or jev) or a named `model`; without one the root goes alone. Never fails the run, and holds it no longer than `rootMs` to read the root, the lists and what the pick starts from, and `maxMs` to pick.",
   input: z.object({
-    name: z.string().optional().describe('The root Concept, by name ("Organization"). None renders nothing.'),
+    name: z.string().optional().describe('The root Concept, by name ("Organization"). None: the lists alone, and nothing is picked.'),
     lists: z.string().optional().describe('The Concept whose lists go with it, by name ("Recent Work"): each Concept under it with the items its `step` lists as this run\'s person. None when the workflow renders them itself (context/recent).'),
     session: z.string().optional().describe("The thread the agent continues: what its replayed turns were already sent is left out."),
     message: z.string().optional().describe("The turn's message: what the pick is for. None, and no file with the run: nothing is picked."),
