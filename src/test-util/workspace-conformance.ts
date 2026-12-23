@@ -799,8 +799,8 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
       await run("1", 1_796_000_000);
       await run("2", 1_796_000_100);
       await publish("two", 1_796_000_200);
-      for (let day = 0; day < 7; day++) await noteRun(b, { workflow: "breaks", runId: `ok-${day}`, version: await hash("v2"), success: true, startedAt: 1_796_000_200 + day * 86_400 }, async () => job);
-      const fields = Object.keys((await b.schemas.schema("Error"))!.attributes).filter((k) => /^(error_|first_|last_|newest_|open_|caused_|fixed_)|^(title|step_type|log_ref|seen_count)$/.test(k));
+      for (let day = 0; day < 8; day++) await noteRun(b, { workflow: "breaks", runId: `ok-${day}`, version: await hash("v2"), success: true, startedAt: 1_796_000_200 + day * 86_400 }, async () => job);
+      const fields = Object.keys((await b.schemas.schema("Error"))!.attributes).filter((k) => /^(error_|first_|last_|newest_|open_|longest_|caused_|fixed_)|^(title|step_type|log_ref|seen_count)$/.test(k));
       const rows = await b.query(`MATCH ${b.dialect.node("e", "Error")}-[:ABOUT]->${b.dialect.node("w", "StrutWorkflow", { name: "$name" })} RETURN ${b.dialect.project("e", fields)} AS e`, { name: "breaks" });
       assert.equal(rows.length, 1);
       const { error_key, ...e } = rows[0]!["e"] as Record<string, unknown>;
@@ -820,8 +820,9 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
         last_version: "v1",
         newest_version: "v1",
         open_seen_at: 1_796_000_100,
+        longest_gap: 100,
         caused_at: 1_796_000_005,
-        fixed_at: 1_796_000_200 + 6 * 86_400,
+        fixed_at: 1_796_000_200 + 7 * 86_400,
       });
     });
 

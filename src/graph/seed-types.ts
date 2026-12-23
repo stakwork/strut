@@ -221,6 +221,8 @@ export const SEED_TYPES: readonly NodeSchema[] = [
      *  was last seen with nothing newer in use: what a fix is told by. */
     newest_version: "?string",
     open_seen_at: "?datetime",
+    /** The longest it stayed away before it came back, in seconds. */
+    longest_gap: "?int",
     /** When its `CAUSED` and its `FIXED` were written; none, no date. */
     caused_at: "?datetime",
     fixed_at: "?datetime",

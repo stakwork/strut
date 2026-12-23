@@ -1297,11 +1297,18 @@ export async function createStrut<TServices = unknown>(
   // written through this store, whoever writes it — the apps capability, a
   // seed, a package install.
   const appVersions = appManifests();
+  // When a use of each app version was last told (`appMonitor`, below).
+  const appUsedAt = new Map<string, number>();
+  const appWritten = (name: string): void => {
+    appVersions.forget(name);
+    // Another version may be live: the next use of any says which people are on.
+    for (const key of appUsedAt.keys()) if (key.startsWith(`${name}@`)) appUsedAt.delete(key);
+  };
   /** Before a person's write to an item of a package followed on Released:
    *  the move to its latest (package-homes Decided 24). Set with the
    *  subscriptions, below. */
   let beforeEdit: BeforeEdit | undefined;
-  const workspace: WorkspaceStore = latestFirst(watchAppWrites(history ? history.watch(baseWorkspace) : baseWorkspace, appVersions.forget), () => beforeEdit);
+  const workspace: WorkspaceStore = latestFirst(watchAppWrites(history ? history.watch(baseWorkspace) : baseWorkspace, appWritten), () => beforeEdit);
   /** `fn` as one commit under its own cause (an install, an uninstall). */
   const recorded = <T,>(fn: () => Promise<T>, touchOf: (r: T | undefined) => HistoryTouch): Promise<T> => (history ? history.hold(fn, touchOf) : fn());
   const store: RunStore = opts.store ?? (fileBacked ? new FileRunStore(dataDir) : new MemoryRunStore());
@@ -2619,7 +2626,6 @@ export async function createStrut<TServices = unknown>(
   // A call that worked is also a use of the app's version, which may say an
   // error of its is over (src/graph/errors.ts): told once an hour a version,
   // since a page may poll every 2 s. Never a load test's person's call.
-  const appUsedAt = new Map<string, number>();
   const appMonitor: AppMonitor = {
     ...callCounts,
     record(call) {

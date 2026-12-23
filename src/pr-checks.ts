@@ -40,8 +40,9 @@
  * text, so a caller can only make strut look sooner.
  */
 
-import { readFile } from "node:fs/promises";
+import { access, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { inflateSync } from "node:zlib";
 import { pullRequestAt } from "./git-hosts.js";
 import type { ChecksRead } from "./graph/errors.js";
 import { editPrFixes, jobRoot, jobsByUse, readJobRecord, turnOf, type JobRecord, type PrFix } from "./jobs.js";
@@ -122,20 +123,43 @@ export function checksFixPrompt(s: Pick<PrStatus, "repo" | "number" | "head" | "
 }
 
 /** What git's own log says of a commit made here: `commit`, `commit (amend)`,
- *  a merge that was not a fast-forward, one picked or rebased. Fetched,
- *  pulled, checked out or reset to, it was made somewhere else. */
-const MADE = /^(?:(?:commit|cherry-pick(?!: fast-forward)|revert|am)\b|[^:]*\((?:pick|squash|fixup|reword)\):|[^:]*: Merge made)/;
+ *  one picked. Fetched, pulled, checked out or reset to, it was made
+ *  somewhere else; rebased, it is an old change on what others made. */
+const MADE = /^(?:commit|cherry-pick(?!: fast-forward)|revert|am)\b/;
 
-/** When one of these checkouts made a commit (epoch seconds): the line its
- *  log of HEAD has for it. Undefined when none did, or the log is gone. */
+/** Does this commit change something of its own? Not an empty one (it only
+ *  runs the checks again), nor a merge: what came in with it may be what
+ *  broke the checks, or mended them. Read from the objects git wrote for it
+ *  in this repository, no process started: a job's checkout, its git config
+ *  too, is an agent's to write. */
+async function changes(objects: string, sha: string): Promise<boolean> {
+  const path = (id: string) => join(objects, id.slice(0, 2), id.slice(2));
+  const commit = async (id: string) => {
+    const text = await readFile(path(id)).then((raw) => inflateSync(raw, { maxOutputLength: 1 << 20 }).toString("latin1")).catch(() => "");
+    const tree = /^commit \d+\0tree ([0-9a-f]+)\n/.exec(text)?.[1];
+    return tree ? { tree, parents: [...text.split("\n\n")[0]!.matchAll(/^parent ([0-9a-f]+)$/gm)].map((m) => m[1]!) } : undefined;
+  };
+  const made = await commit(sha);
+  if (made?.parents.length !== 1) return false;
+  const before = await commit(made.parents[0]!);
+  // One that came with the checkout is in a pack, and so is its tree: a tree written since is another.
+  return before ? before.tree !== made.tree : access(path(made.tree)).then(() => true, () => false);
+}
+
+/** When one of these checkouts made a commit that changes something (epoch
+ *  seconds): the line its log of HEAD has for it. Undefined when none did, or
+ *  the log is gone. */
 export async function madeAt(dirs: readonly string[], sha: string): Promise<number | undefined> {
+  if (!/^[0-9a-f]{40,64}$/.test(sha)) return undefined;
   const read = (file: string) => readFile(file, "utf8").catch(() => "");
   for (const dir of dirs) {
-    // A worktree's `.git` is a file that names its git directory.
-    const git = /^gitdir: (.+)$/m.exec(await read(join(dir, ".git")))?.[1] ?? ".git";
-    for (const line of (await read(join(resolve(dir, git), "logs", "HEAD"))).split("\n")) {
+    // A worktree's `.git` is a file that names its git directory, whose `commondir` holds the objects.
+    const git = resolve(dir, /^gitdir: (.+)$/m.exec(await read(join(dir, ".git")))?.[1] ?? ".git");
+    for (const line of (await read(join(git, "logs", "HEAD"))).split("\n")) {
       const [, to, at, did] = /^\S+ (\S+) .*> (\d+) \S+\t(.*)$/.exec(line) ?? [];
-      if (to === sha && MADE.test(did!)) return Number(at);
+      if (to !== sha || !MADE.test(did!)) continue;
+      const common = (await read(join(git, "commondir"))).trim();
+      return (await changes(join(resolve(git, common), "objects"), sha)) ? Number(at) : undefined;
     }
   }
   return undefined;

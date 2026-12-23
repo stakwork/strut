@@ -295,12 +295,15 @@ edited and run again in real sandboxes, as uid 1000).
   / `runWorkflow(flow, input, registry, { services })`.
   - **A run's error is kept** (`src/graph/errors.ts`, docs/graph.md): when a
     top-level run ends in an error, the projector writes its deepest failing
-    step's message as an `Error` of its workflow, one per distinct first
-    line with a count, and the job whose new version caused it, when nobody
-    else's could have. A run that ends well is a use of its version: it
+    step's message as an `Error` of its workflow, one per distinct message
+    with a count, and the job whose new version caused it, when it came
+    within a day of that version's first use, no run from before the version
+    failed the same way, and nobody else's change could have done it. A run that ends well is a use of its version: it
     keeps the version's first use and the days it was used on, and names the
     job whose version ended an error, once a later version was used on seven
-    days without it. A trial, a check's run, a run another run started and a
+    days, over seven full days and longer than the error ever stayed away,
+    without it. The version that failed running well again says the error
+    stopped by itself, and names nobody. A trial, a check's run, a run another run started and a
     cancelled run do neither, and a run projected again counts nothing twice.
   - **`services.onRunEnd(runId)`** — an OPTIONAL generic per-run teardown
     hook the runner calls in a `finally` around `executeFlow` in
