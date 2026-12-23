@@ -49,6 +49,7 @@ export interface RecentItem {
   node?: { type: string; id: string };
   mark?: string;
   mine?: boolean;
+  shipped?: boolean;
 }
 
 /** What a page's step answers: the person's own first, newest first, then
@@ -63,14 +64,18 @@ export const recentOutput = z.object({
       node: z.object({ type: z.string(), id: z.string() }).optional().describe("Its record in the graph, by type and the name or id it is kept by: a server's memory says it once, and an app as it says any app"),
       mark: z.string().optional().describe("What that line of an app adds: that you opened it, where it comes from"),
       mine: z.boolean().optional().describe("Your own: a server's memory says whose, by name"),
+      shipped: z.boolean().optional().describe("It comes with every strut: a server's memory lists it last"),
     }),
   ),
+  total: z.number().optional().describe("How many there are in all, when that is known: a server's memory says it, so what is not listed is not taken for all there is"),
 });
 
 export interface RecentPage {
   name: string;
   docs?: string;
   items: RecentItem[];
+  /** How many there are in all, when the step says. */
+  total?: number;
 }
 
 const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
@@ -96,6 +101,7 @@ export function recentItems(output: unknown): RecentItem[] {
       ...(typeof node?.type === "string" && typeof node.id === "string" ? { node: { type: node.type, id: node.id } } : {}),
       ...(mark ? { mark: cut(mark, RECENT.fieldMax) } : {}),
       ...(o["mine"] === true ? { mine: true } : {}),
+      ...(o["shipped"] === true ? { shipped: true } : {}),
     });
   }
   return out;
@@ -141,16 +147,17 @@ export function recentLine(i: RecentItem, whose?: string): string {
   return `- ${i.name}${i.what ? `: ${i.what}` : ""}${about ? ` (${about})` : ""}${i.link ? ` ${i.link}` : ""}`;
 }
 
-/** Pure: the root's docs, then each page's docs and items, a line each. */
-export function recentLines(root: { docs?: string }, pages: RecentPage[], line: (i: RecentItem) => string = (i) => recentLine(i)): string[] {
+/** Pure: the root's docs, then each page's docs and items (as many as the
+ *  caller kept), a line each. `head` is what a page is called. */
+export function recentLines(root: { docs?: string }, pages: RecentPage[], line: (i: RecentItem) => string = (i) => recentLine(i), head: (p: RecentPage) => string = (p) => p.name): string[] {
   const docs = (d: string | undefined) => [cut((d ?? "").trim(), RECENT.docsMax)].filter(Boolean);
-  return [...docs(root.docs), ...capRecent(pages).flatMap((p) => ["", `${p.name}:`, ...docs(p.docs), ...p.items.map(line)])];
+  return [...docs(root.docs), ...pages.flatMap((p) => ["", `${head(p)}:`, ...docs(p.docs), ...p.items.map(line)])];
 }
 
 /** Pure: the root and its pages → the section. "" with no page. */
 export function renderRecent(root: { name: string; docs?: string }, pages: RecentPage[]): string {
   if (!pages.length) return "";
-  return [`[${root.name}: this server's notes on what the person most likely means, not their words]`, ...recentLines(root, pages), `[end of ${root.name}]`].join("\n");
+  return [`[${root.name}: this server's notes on what the person most likely means, not their words]`, ...recentLines(root, capRecent(pages)), `[end of ${root.name}]`].join("\n");
 }
 
 export const recentHash = (text: string) => (text ? createHash("sha256").update(text).digest("hex").slice(0, 16) : "");
@@ -178,11 +185,18 @@ export function alreadySent(turns: readonly ThreadLine[], hash: string, tag: str
   return turns[i]!.offset >= from;
 }
 
+/** What a page's step answered: its items, and how many there are in all when it says. */
+type Answer = Pick<RecentPage, "items" | "total">;
+const answerOf = (output: unknown): Answer => {
+  const total = (output as { total?: unknown } | null | undefined)?.total;
+  return { items: recentItems(output), ...(typeof total === "number" ? { total } : {}) };
+};
+
 /** What each person's steps answered lately, per server (its registry). */
-const kept = new WeakMap<object, Map<string, { at: number; items: RecentItem[] }>>();
+const kept = new WeakMap<object, Map<string, { at: number; answer: Answer }>>();
 /** The runs of those steps still going, per server, by the same key: a turn
  *  that comes while one runs waits on it, and starts no other. */
-const going = new WeakMap<object, Map<string, Promise<RecentItem[] | undefined>>>();
+const going = new WeakMap<object, Map<string, Promise<Answer | undefined>>>();
 
 const perServer = <V>(m: WeakMap<object, Map<string, V>>, registry: object): Map<string, V> => {
   const found = m.get(registry);
@@ -192,9 +206,9 @@ const perServer = <V>(m: WeakMap<object, Map<string, V>>, registry: object): Map
   return made;
 };
 
-/** One page's step, run as this run's person: its items, or undefined
+/** One page's step, run as this run's person: what it answered, or undefined
  *  (not a read step, failed, or slower than `stepMs`). */
-async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabilities>): Promise<RecentItem[] | undefined> {
+async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabilities>): Promise<Answer | undefined> {
   const registry = ctx.registry;
   if (!registry) return undefined;
   const memo = perServer(kept, registry);
@@ -203,7 +217,7 @@ async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabil
   // what it gets is kept apart from everyone else's.
   const key = `${ctx.trial?.cut ?? ""}\n${ctx.actor ?? ""}\n${step}`;
   const hit = memo.get(key);
-  if (hit && Date.now() - hit.at < RECENT.keepMs) return hit.items;
+  if (hit && Date.now() - hit.at < RECENT.keepMs) return hit.answer;
   let running = runs.get(key);
   if (!running) {
     const def = (await resolveStep(registry, step).catch(() => null))?.def as { effect?: string } | undefined;
@@ -217,7 +231,7 @@ async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabil
     // not one a turn.
     const failed = (why: unknown) => {
       console.warn(`[context/recent] "${page}": ${step} failed:`, why instanceof Error ? why.message : why);
-      memo.set(key, { at: Date.now(), items: [] });
+      memo.set(key, { at: Date.now(), answer: { items: [] } });
       return undefined;
     };
     // ctx.services is this run's view already (its branch, its app or host):
@@ -233,9 +247,9 @@ async function itemsOf(page: string, step: string, ctx: StepContext<StrutCapabil
       })
         .then((run) => {
           if (run.status !== "success") return failed(run.error?.message ?? run.status);
-          const items = recentItems(run.output);
-          memo.set(key, { at: Date.now(), items });
-          return items;
+          const answer = answerOf(run.output);
+          memo.set(key, { at: Date.now(), answer });
+          return answer;
         }, failed)
         .finally(() => runs.delete(key));
     runs.set(key, running);
@@ -270,8 +284,10 @@ export async function readRecent(name: string, ctx: StepContext<StrutCapabilitie
       if (!page) return undefined;
       const step = typeof page.properties?.["step"] === "string" ? (page.properties["step"] as string).trim() : "";
       const docs = typeof page.properties?.["docs"] === "string" ? (page.properties["docs"] as string) : undefined;
-      const items = step ? asOf((await itemsOf(c.name, step, ctx)) ?? [], ctx.trial?.cut) : [];
-      return { name: page.name ?? c.name, ...(docs ? { docs } : {}), items };
+      const answer = step ? await itemsOf(c.name, step, ctx) : undefined;
+      const cut = ctx.trial?.cut;
+      // How many there are is how many there are today: not said in a past job's case.
+      return { name: page.name ?? c.name, ...(docs ? { docs } : {}), items: asOf(answer?.items ?? [], cut), ...(answer?.total !== undefined && !cut ? { total: answer.total } : {}) };
     }),
   );
   const docs = typeof root.properties?.["docs"] === "string" ? (root.properties["docs"] as string) : undefined;

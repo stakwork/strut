@@ -214,13 +214,22 @@ export interface PickInput {
 export interface PickRoot {
   node: NodeEnvelope;
   listed: readonly string[];
-  /** The records the turn's lists have a line for already (`recordKey`). */
-  has?: ReadonlySet<string>;
 }
+
+/** What the turn's lists say already: no pick offers it again. */
+export interface Told {
+  /** The records with a line there (`recordKey`). */
+  has: ReadonlySet<string>;
+  /** Whether every app is one of them, so there is none to find. */
+  apps: boolean;
+}
+/** With every app listed, one that is not there (an admin's) is not this
+ *  person's to be told of: no app at all. */
+const notOffered = (told: Told | undefined) => (told?.apps ? [...NOT_OFFERED, APP_TYPE] : NOT_OFFERED);
 
 /** Which record a list's item, or a node, is. */
 export const recordKey = (n: { type: string; id: string }): string => `${n.type} ${n.id}`;
-const keyOf = (n: { node_type: string; properties: Record<string, unknown> }) => recordKey({ type: n.node_type, id: String((n.node_type === JOB_TYPE ? n.properties["job_id"] : n.properties["name"]) ?? "") });
+const keyOf = (n: { node_type?: string; properties: Record<string, unknown> }) => recordKey({ type: n.node_type ?? "", id: String((n.node_type === JOB_TYPE ? n.properties["job_id"] : n.properties["name"]) ?? "") });
 
 /** What a pick starts from (`startPick`). */
 export interface PickStart {
@@ -233,6 +242,7 @@ export interface PickStart {
   seeds: NodeEnvelope[];
   /** Whether what is under the root came: the walk need not open it then. */
   opened: boolean;
+  told?: Told;
   parts: Awaited<ReturnType<typeof decisionParts>>["parts"];
 }
 
@@ -424,7 +434,7 @@ export async function appsAsPicked(ctx: Ctx, items: readonly RecentItem[]): Prom
  * and none named. Each graph read ends a little before `until`, and the
  * pick goes on without one that did not come. Throws what the caller logs.
  */
-export async function startPick(cfg: PickInput, ctx: Ctx, thread: Promise<readonly { exchange?: Exchange }[] | undefined>, root: Promise<(ConceptPage & { ref_id: string }) | undefined>, until: number): Promise<PickStart | undefined> {
+export async function startPick(cfg: PickInput, ctx: Ctx, thread: Promise<readonly { exchange?: Exchange }[] | undefined>, root: Promise<(ConceptPage & { ref_id: string; told?: Told }) | undefined>, until: number): Promise<PickStart | undefined> {
   const message = cfg.message?.trim() ?? "";
   const files = Array.isArray(cfg.attachments) ? cfg.attachments.length : cfg.attachments && !ctx.agentTool ? (ctx.attachments?.length ?? 0) : 0;
   if (!message && !files) return undefined;
@@ -444,13 +454,13 @@ export async function startPick(cfg: PickInput, ctx: Ctx, thread: Promise<readon
   const [who, under, found, apps, shown] = await Promise.all([
     soon(asking(b, ctx), ms),
     soon(underRoot(b, page), ms),
-    soon(searchSeeds({ query, exclude_node_type: [...NOT_OFFERED, STEP_TYPE] }, b.reader, PICKED.seedsMax), ms),
+    soon(searchSeeds({ query, exclude_node_type: [...notOffered(page.told), STEP_TYPE] }, b.reader, PICKED.seedsMax), ms),
     // Leaving types out reads further: a busy app's runs all match its name.
-    soon(searchSeeds({ query, node_type: [APP_TYPE], exclude_node_type: NOT_OFFERED }, b.reader, PICKED.appsMax), ms),
+    page.told?.apps ? [] : soon(searchSeeds({ query, node_type: [APP_TYPE], exclude_node_type: NOT_OFFERED }, b.reader, PICKED.appsMax), ms),
     attachedFiles(ctx.services.artifacts, ctx.runId, cfg.attachments, ctx.agentTool ? [] : ctx.attachments).then((f) => decisionParts(f, model.media)),
   ]);
   if (!found || !apps) console.warn("[context/memory] a search for what the message's words find failed, or was late: the pick starts without it");
-  return { model, b, goal: goalOf(message, before), ...(who?.name ? { asker: who.name } : {}), seeds: [...(who?.node ? [who.node] : []), ...(under ?? []), ...(found ?? []).filter((n) => !hasAlready(n, cfg.have)), ...(apps ?? [])], opened: !!under, parts: shown.parts };
+  return { model, b, goal: goalOf(message, before), ...(who?.name ? { asker: who.name } : {}), seeds: [...(who?.node ? [who.node] : []), ...(under ?? []), ...(found ?? []).filter((n) => !hasAlready(n, cfg.have)), ...(apps ?? [])], opened: !!under, ...(page.told ? { told: page.told } : {}), parts: shown.parts };
 }
 
 /**
@@ -477,27 +487,26 @@ export async function pickMemory(cfg: PickInput, ctx: Ctx, root: PickRoot, start
     {
       goal: start.goal,
       ...(start.asker ? { asker: start.asker } : {}),
-      exclude_node_type: NOT_OFFERED,
+      exclude_node_type: notOffered(start.told),
       maxHops: cfg.maxHops,
       width: PICKED.width,
-      maxNodes: cfg.maxNodes + 1 + (cfg.have?.length ?? 0) + (root.has?.size ?? 0), // the root and what the turn has may be kept, and are no lines
+      maxNodes: cfg.maxNodes + 1 + (cfg.have?.length ?? 0), // the root and what the turn has may be kept, and are no lines
       threshold: 0.7,
       maxMs: Math.max(1, Math.floor(left() * PICKED.walkShare)),
     },
     // Its hops are not run events here: a node a hop kept is listed, not
     // opened. Nor do they wait at the run's pause: the step answers by its
     // time, and a walk it left behind must not count as work paused.
-    { reader: b.reader, evaluate, seeds: [...(start.opened ? [] : [root.node]), ...start.seeds], ctx: { ...ctx, emit: undefined, control: undefined } as unknown as StepContext },
+    { reader: b.reader, evaluate, seeds: [...(start.opened ? [] : [root.node]), ...start.seeds], ...(start.told ? { skip: (n) => start.told!.has.has(keyOf(n)) } : {}), ctx: { ...ctx, emit: undefined, control: undefined } as unknown as StepContext },
   ).finally(() => stop.abort());
 
   const read = new Map((accessedNodesOf(walked) ?? []).map((n) => [n.ref_id, n]));
   // The root lists the pages under it already: one is worth more only for
   // its text, and one strut or a package ships there says how to write under
-  // it. A page the turn has already is worth nothing more, nor is a record
-  // its lists say.
+  // it. A page the turn has already is worth nothing more.
   const listed = new Set(root.listed);
   const nodes = walked.nodes
-    .filter((n) => n.ref_id !== root.node.ref_id && !(read.get(n.ref_id)?.seeded && listed.has(n.name)) && !hasAlready(n, cfg.have) && !root.has?.has(keyOf(n)))
+    .filter((n) => n.ref_id !== root.node.ref_id && !(read.get(n.ref_id)?.seeded && listed.has(n.name)) && !hasAlready(n, cfg.have))
     .slice(0, cfg.maxNodes);
   // The text the walk judged is the text that comes: a page is never a bare
   // line because one more read of it was late. Its version is that read, and

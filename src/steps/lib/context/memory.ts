@@ -7,8 +7,8 @@ import { CONCEPT_TYPE } from "../../../graph/seed-types.js";
 import { graphCtx } from "../graph/_shared.js";
 import { isStrutsRoot } from "./_root.js";
 import { childLines, readConceptPage, type ConceptPage } from "./concept.js";
-import { appsAsPicked, flat, lastSent, nameOf, nothingSpent, pickedLine, PICKED, pickMemory, recordKey, soon, startPick, type Picked, type PickedItem, type PickRoot, type PickSpent } from "./_picked.js";
-import { alreadySent, capRecent, readRecent, recentHash, recentLine, recentLines, type RecentItem } from "./recent.js";
+import { appsAsPicked, flat, lastSent, nameOf, nothingSpent, pickedLine, PICKED, pickMemory, recordKey, soon, startPick, type Picked, type PickedItem, type PickRoot, type PickSpent, type Told } from "./_picked.js";
+import { alreadySent, capRecent, readRecent, recentHash, recentLine, recentLines, type RecentItem, type RecentPage } from "./recent.js";
 
 /**
  * This server's memory, put in front of an agent's turn
@@ -66,6 +66,8 @@ export const MEMORY = {
    *  a new one shows and the hash moves; every other list is by name. */
   events: "Recent Events",
   eventsMax: 10,
+  /** The most apps listed. Every other list keeps Recent Work's caps. */
+  appsMax: 50,
   /** The most its reads may take, together: past it the turn goes on without
    *  what was not read. For a read that is stuck, not a slow one: at a turn's
    *  start a dozen reads wait in line on a LadybugDB file, the turn's own
@@ -105,12 +107,37 @@ export function listedLine(i: RecentItem, apps: ReadonlyMap<string, PickedItem>,
   return pickedLine({ ...app, ...(whose ? { whose } : {}) });
 }
 
+const isApp = (i: RecentItem) => i.node?.type === "StrutApp";
+const isApps = (p: RecentPage) => p.items.length > 0 && p.items.every(isApp);
+
+/** Pure: every app, the person's own first (opened lately, or made by them),
+ *  then the newest changed, strut's own last. The graph keeps no last use of
+ *  an app: when its live version was made stands in for it. */
+export function appsInOrder(items: readonly RecentItem[], apps: ReadonlyMap<string, PickedItem>): RecentItem[] {
+  const rank = (i: RecentItem) => (i.shipped ? 2 : i.at || i.mine ? 0 : 1);
+  const day = (i: RecentItem) => Math.floor((apps.get(i.node?.id ?? "")?.at ?? 0) / 86_400_000);
+  return [...items].sort((a, b) => rank(a) - rank(b) || (rank(a) === 1 ? day(b) - day(a) : 0));
+}
+
+/** Pure: what a list is called, with how many there are when its step says,
+ *  so that "how many" and "which of them" are answered from it, and a list
+ *  that is not all of them is not taken for it. `given`: before any cap. */
+export function listHead(p: RecentPage, given: RecentPage): string {
+  const { total } = given;
+  if (total === undefined) return p.name;
+  if (!total) return `${p.name} (none)`;
+  if (p.items.length < given.items.length || given.items.length < total) return `${p.name} (${total} in all, the first few here)`;
+  const shipped = p.items.filter((i) => i.shipped).length;
+  return `${p.name} (all ${total}${shipped ? `, the last ${shipped} strut's own` : ""})`;
+}
+
 /** The lists under `name` as a section, and the records they say. */
-async function readLists(name: string, ctx: StepContext<StrutCapabilities>): Promise<{ section: string; has: Set<string> } | undefined> {
+async function readLists(name: string, ctx: StepContext<StrutCapabilities>): Promise<{ section: string; told: Told } | undefined> {
   const read = await readRecent(name, ctx);
   if (!read?.pages.length) return undefined;
-  const pages = capRecent(read.pages);
-  const items = pages.flatMap((p) => p.items);
+  const capped = capRecent(read.pages.map((p) => (isApps(p) ? { ...p, items: [] } : p)));
+  const given = read.pages;
+  const items = given.flatMap((p, k) => (isApps(p) ? p.items : capped[k]!.items));
   const [apps, person] = await Promise.all([
     appsAsPicked(ctx, items).catch((err) => {
       console.warn(`[context/memory] the apps "${name}" lists were not read from the graph: ${reason(err)}`);
@@ -118,9 +145,11 @@ async function readLists(name: string, ctx: StepContext<StrutCapabilities>): Pro
     }),
     ctx.actor && items.some((i) => i.mine) ? nameOf(ctx, ctx.actor) : undefined,
   ]);
+  const pages = given.map((p, k) => (isApps(p) ? { ...p, items: appsInOrder(p.items, apps).slice(0, MEMORY.appsMax) } : capped[k]!));
+  const has = new Set(pages.flatMap((p) => p.items.flatMap((i) => (i.node ? [recordKey(i.node)] : []))));
   return {
-    section: [`${read.root.name}:`, ...recentLines(read.root, pages, (i) => listedLine(i, apps, person))].join("\n"),
-    has: new Set(items.flatMap((i) => (i.node ? [recordKey(i.node)] : []))),
+    section: [`${read.root.name}:`, ...recentLines(read.root, pages, (i) => listedLine(i, apps, person), (p) => listHead(p, given[pages.indexOf(p)]!))].join("\n"),
+    told: { has, apps: given.some((p, k) => isApps(p) && p.total === pages[k]!.items.length) },
   };
 }
 
@@ -208,7 +237,7 @@ export default defineStep({
       return read?.opened.length && (await by(until, `where "${cfg.name}" comes from`, strutsOwn(read.page.name, ctx))) ? read : undefined;
     })();
     const listing = cfg.lists ? by(until, `"${cfg.lists}"`, readLists(cfg.lists, ctx)) : undefined;
-    const always = Promise.all([reading, listing]).then(([root]) => root && { ...root.page, ref_id: root.opened[0]!.ref_id });
+    const always = Promise.all([reading, listing]).then(([root, lists]) => root && { ...root.page, ref_id: root.opened[0]!.ref_id, ...(lists ? { told: lists.told } : {}) });
     const start = cfg.picked && ctx?.services?.graph ? startPick({ ...cfg, have: [...(cfg.have ?? []), cfg.lists] }, ctx, thread, always, until) : undefined;
     start?.catch(() => {}); // said by `pick`, if it comes to one
     const [root, lists] = await Promise.all([reading, listing]);
@@ -227,7 +256,7 @@ export default defineStep({
     const node = { ref_id: root.opened[0]!.ref_id, node_type: CONCEPT_TYPE, properties: { name, ...(docs ? { docs } : {}) } };
     const [children, picked] = await Promise.all([
       Promise.all(root.page.children.map(async (c) => (c.name === MEMORY.events ? ((await by(until, `the order of "${c.name}"`, newestFirst(c, ctx))) ?? c) : c))),
-      start ? pick(cfg, ctx, until, start, { node, listed: root.page.children.map((c) => c.name), ...(lists ? { has: lists.has } : {}) }, lastSent(turns), spent) : undefined,
+      start ? pick(cfg, ctx, until, start, { node, listed: root.page.children.map((c) => c.name) }, lastSent(turns), spent) : undefined,
     ]);
     const section = renderRoot({ ...root.page, children });
     const hash = recentHash(section);

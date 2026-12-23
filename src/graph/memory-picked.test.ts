@@ -19,7 +19,7 @@ import { nodeCount, testBackends } from "./test-util.js";
 import { exchangeOf, gist, MemorySessionStore, sessionsCapability, type NewTurn } from "../session-store.js";
 import { setEnv } from "../test-util/public-door.js";
 import { goalOf, kindWords, lastSent, PICKED, pickedId, pickedLine, queryOf, renderPicked, wasSent, wholeDocs, type PickedItem } from "../steps/lib/context/_picked.js";
-import memory, { listedLine, MEMORY } from "../steps/lib/context/memory.js";
+import memory, { appsInOrder, listedLine, listHead, MEMORY } from "../steps/lib/context/memory.js";
 import recent from "../steps/lib/context/recent.js";
 import { jobWorkflowYaml } from "../job-seed.js";
 import { orchestratorWorkflowYaml } from "../orchestrator-seed.js";
@@ -82,6 +82,27 @@ describe("the lines of what was picked (pure)", () => {
     const job = { name: "Tidy up", what: "job j1", at: "2026-12-21T10:00:00Z", link: "https://x.test/1", node: { type: "StrutJob", id: "j1" }, mine: true };
     assert.equal(listedLine(job, apps, "Ada Park"), "- Tidy up: job j1 (Ada Park's, 2026-12-21) https://x.test/1");
     assert.equal(listedLine(job, apps, undefined), "- Tidy up: job j1 (the person's own, 2026-12-21) https://x.test/1", "someone strut has no name for");
+  });
+
+  it("a list says how many there are, when its step does", () => {
+    const page = (shown: number, total?: number, shipped = 0) => ({ name: "Recent Apps", items: Array.from({ length: shown }, (_, i) => ({ name: `a${i}`, ...(i >= shown - shipped ? { shipped: true } : {}) })), ...(total !== undefined ? { total } : {}) });
+    const head = (shown: number, given: number, total?: number, shipped?: number) => listHead(page(shown, total, shipped), page(given, total, shipped));
+    assert.deepEqual([head(24, 24, 24), head(24, 24, 24, 4), head(50, 63, 63), head(8, 8, 31), head(8, 8), head(0, 0, 0), head(13, 13, 12)], [
+      "Recent Apps (all 24)",
+      "Recent Apps (all 24, the last 4 strut's own)",
+      "Recent Apps (63 in all, the first few here)",
+      "Recent Apps (31 in all, the first few here)",
+      "Recent Apps",
+      "Recent Apps (none)",
+      "Recent Apps (all 12)", // a line of a package's list that is none of them
+    ]);
+  });
+
+  it("the apps in order: the person's own as their step has them, then the newest changed, strut's own last", () => {
+    const app = (name: string, more: object = {}) => ({ name, node: { type: "StrutApp", id: name }, ...more });
+    const at = (name: string, day: number) => [name, { ...store, at: Date.UTC(2026, 11, day) }] as const;
+    const items = [app("opened", { at: "2026-12-20T10:00:00Z" }), app("shipped", { shipped: true, at: "2026-12-20T09:00:00Z" }), app("mine", { mine: true }), app("a-old"), app("b-new"), app("c-new")];
+    assert.deepEqual(appsInOrder(items, new Map([at("a-old", 1), at("b-new", 9), at("c-new", 9), at("mine", 30)])).map((i) => i.name), ["opened", "mine", "b-new", "c-new", "a-old", "shipped"]);
   });
 
   it("cuts a long message to its start and its end", () => {
@@ -395,7 +416,8 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
   });
 
   describe("with the lists of Recent Work", () => {
-    const listed = [
+    let listed: Array<Record<string, unknown> & { name: string }>;
+    const shop = [
       { name: "checkout", title: "Checkout desk", description: "Where orders are paid", owner: "ada-c1" },
       { name: "acme/ledger", title: "Ledger", description: "What the shop earned" },
       { name: "strut/earnings", title: "Earnings", admin: true },
@@ -411,7 +433,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
             calls: async (name: string) => ({ app: name, calls: name === "checkout" ? [{ at: "2026-12-20T10:00:00.000Z" }] : [] }),
             origin: async (name: string) => (name === "acme/ledger" ? "package acme/ledger" : undefined),
           },
-          jobs: { list: async () => ({ jobs }), get: async () => null, read: async () => null },
+          jobs: { list: async () => ({ jobs, total: jobs.length + 30 }), get: async () => null, read: async () => null },
           ...extra,
         }),
         { registry: await createRegistry([vials]), ...more },
@@ -426,6 +448,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     after(() => rm(pages, { recursive: true, force: true }));
 
     beforeEach(async () => {
+      listed = [...shop];
       jobs = [{ job: "j1", title: "Tidy the invoices", usedAt: "2026-12-21T10:00:00.000Z" }];
       await seedConcepts(b, [{ dir: pages, prefix: STRUT_CONCEPTS.prefix }]);
       const page = await b.nodes.write({ type: "Concept", data: { name: "Recent Vials", description: "The vials", docs: "Every vial: `acme/list`.", step: "acme/vials" } }, "create");
@@ -439,8 +462,8 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
       const theirs = (await recent.run(recent.input.parse({ name: "Recent Work" }), ctx)).text.split("\n").slice(1, -3);
       const out = await run({ ...lists, picked: false }, ctx);
       const lines = out.text.split("\n");
-      for (const line of theirs.filter((l) => l && !/^- (checkout|acme\/ledger|Tidy the invoices):/.test(l))) assert.ok(lines.includes(line), `${line}\n\n${out.text}`);
-      for (const name of ["Recent Work:", "Recent Apps:", "Recent Jobs:", "Recent Workflows:", "Recent Vials:"]) assert.equal(lines.filter((l) => l === name).length, 1, name);
+      for (const line of theirs.filter((l) => l && !/^(- (checkout|acme\/ledger|Tidy the invoices)|Recent (Apps|Jobs)):/.test(l))) assert.ok(lines.includes(line), `${line}\n\n${out.text}`);
+      for (const name of ["Recent Work:", "Recent Apps (all 2):", "Recent Jobs (31 in all, the first few here):", "Recent Workflows:", "Recent Vials:"]) assert.equal(lines.filter((l) => l === name).length, 1, name);
       assert.ok(lines.includes("- Vial 7: opened today"));
       assert.match(out.text, new RegExp(`\n- app "Checkout desk" \\(checkout\\): Where orders are paid\\. \\(you opened it 2026-12-20, Ada Park's, [^\n]*ref ${refs["app"]}\\)\n`));
       assert.match(out.text, new RegExp(`\n- app "Ledger" \\(acme/ledger\\): What the shop earned\\. \\(package acme/ledger, [^\n]*ref ${refs["ledger"]}\\)\n`));
@@ -450,8 +473,49 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
       assert.match(out.lists!, /^[0-9a-f]{16}$/);
 
       const without = await run({ picked: false }, ctx);
-      assert.ok(!/Recent (Work|Apps|Jobs|Vials):/.test(without.text) && without.lists === undefined, without.text);
+      assert.ok(!/Recent (Work|Apps|Jobs|Vials)\b/.test(without.text) && without.lists === undefined, without.text);
       assert.equal(without.hash, out.hash, "the root's hash says nothing of the lists");
+    });
+
+    it("every app is listed, the person's own first and strut's own last, with how many there are; every other list keeps its caps and says so too", async () => {
+      const more = Array.from({ length: 20 }, (_, i) => ({ name: `tool-${String(i).padStart(2, "0")}`, title: `Tool ${i}`, description: `Does the ${i}th thing` }));
+      await b.nodes.writeMany([...more, { name: "strut/knowledge", title: "Knowledge", description: "What this server knows" }].map((data) => ({ type: "StrutApp", data })));
+      listed = [{ name: "strut/knowledge", title: "Knowledge" }, ...more, ...shop];
+      const origin = async (name: string) => (name.startsWith("strut/") ? "strut's own, from github.com/acme/strut" : undefined);
+      const calls = async (name: string) => ({ app: name, calls: name === "strut/knowledge" ? [{ at: "2026-12-20T10:00:00.000Z" }] : [] });
+      jobs = Array.from({ length: 8 }, (_, i) => ({ job: `j${i}`, title: `Job ${i}`, usedAt: "2026-12-21T10:00:00.000Z" }));
+      const vials = defineStep({ type: "acme/vials", effect: "read", input: z.object({}), output: z.any(), run: async () => ({ items: Array.from({ length: 12 }, (_, i) => ({ name: `Vial ${i}` })), total: 12 }) });
+      const out = await run({ ...lists, picked: false }, await listing({ apps: { list: async () => listed, calls, origin } }, { registry: await createRegistry([vials]) }));
+      const lines = out.text.split("\n");
+      const apps = lines.filter((l) => l.startsWith("- app "));
+      assert.ok(lines.includes("Recent Apps (all 23, the last 1 strut's own):"), out.text);
+      assert.equal(apps.length, 23);
+      assert.match(apps[0]!, /^- app "Checkout desk" \(checkout\): .*Ada Park's/, "theirs");
+      assert.match(apps[22]!, /^- app "Knowledge" \(strut\/knowledge\): .*you opened it 2026-12-20, strut's own/, "last, though they opened it");
+      assert.ok(lines.includes("Recent Jobs (38 in all, the first few here):") && lines.includes("Recent Vials (12 in all, the first few here):"), out.text);
+      assert.equal(lines.filter((l) => /^- (Job|Vial) \d/.test(l)).length, 16, "the apps take no other list's room");
+      assert.ok(out.text.length < 12_000, String(out.text.length));
+    });
+
+    it("the pick is offered nothing a list says, and no app at all when every one is listed", async () => {
+      jobs = [{ job: "j1", title: "Tidy the invoices", usedAt: "2026-12-21T10:00:00.000Z" }];
+      await b.nodes.write({ type: "StrutApp", data: { name: "strut/selling", title: "Checkout prices", description: "What a checkout costs" } });
+      const searched: unknown[] = [];
+      const reader = new Proxy(b.reader, { get: (r: any, k) => (k === "search" ? (p: any) => (searched.push(p.types), r.search(p)) : typeof r[k] === "function" ? r[k].bind(r) : r[k]) });
+      const graph = new Proxy(b, { get: (g: any, k) => (k === "reader" ? reader : typeof g[k] === "function" ? g[k].bind(g) : g[k]) });
+      const offered = async () => {
+        played?.restore();
+        played = decisions({ relevant: ALL, next: ["Sell online", "Ada Park"] });
+        searched.length = 0;
+        await run({ ...lists, message: "how many checkout apps are there?" }, await listing({ graph }));
+        return played.asked.flatMap((a) => a.state.candidates.map((c: any) => (c.type === "StrutApp" || c.type === "StrutJob" ? c.name : "")).filter(Boolean));
+      };
+      assert.deepEqual([await offered(), searched], [[], [undefined]], "one search, of no kind in particular");
+      // More than a list holds: the rest are found as ever.
+      listed = [...shop, ...Array.from({ length: MEMORY.appsMax }, (_, i) => ({ name: `tool-${i}`, title: `Tool ${i}` }))];
+      const rest = await offered();
+      assert.ok(rest.includes("strut/selling") && !rest.includes("checkout") && !rest.includes("Tidy the invoices"), rest.join(", "));
+      assert.deepEqual(searched, [undefined, ["StrutApp"]]);
     });
 
     it("an app's line in a list is the one a pick gives it, and what a list says is not picked too", async () => {
@@ -523,7 +587,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
           return res.output as { text: string; tags: Record<string, string> };
         };
         const [set, empty] = [await prompt("Recent Work"), await prompt("")];
-        for (const { text } of [set, empty]) for (const once of ["Recent Apps:", "Recent Jobs:", "Vial 7", "Tidy the invoices", "Checkout desk", 'Under "Organization"']) assert.equal(text.split(once).length, 2, `${once}\n\n${text}`);
+        for (const { text } of [set, empty]) for (const once of ["\nRecent Apps", "\nRecent Jobs", "Vial 7", "Tidy the invoices", "Checkout desk", 'Under "Organization"']) assert.equal(text.split(once).length, 2, `${once}\n\n${text}`);
         assert.ok(set.text.includes("[Recent Work:") && !empty.text.includes("[Recent Work:"));
         assert.deepEqual([!!set.tags["recent"], set.tags["lists"], empty.tags["recent"], !!empty.tags["lists"]], [true, "", "", true]);
         assert.equal(set.tags["memory"], empty.tags["memory"]);

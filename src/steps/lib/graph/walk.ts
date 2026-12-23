@@ -125,6 +125,8 @@ export interface WalkDeps {
    *  and `query` are not read then, and the walk's time is all decisions
    *  and hops. */
   seeds?: NodeEnvelope[];
+  /** What is never offered, whatever leads to it: what the caller has already. */
+  skip?: (n: Pick<NodeEnvelope, "node_type" | "properties">) => boolean;
 }
 
 interface Via {
@@ -472,7 +474,8 @@ async function walkWithin(cfg: WalkConfig, deps: WalkDeps, within: <T>(p: () => 
   let usage = emptyUsage();
 
   /** Label, mark seen, and fold repeated Evidence: what's left is this hop's to judge. */
-  const discover = async (found: Candidate[]) => {
+  const discover = async (all: Candidate[]) => {
+    const found = deps.skip ? all.filter((c) => !deps.skip!(c)) : all;
     await labelEvidence(reader, found);
     for (const c of found) seen.add(c.ref_id);
     return mergeEvidence(found, evidenceGroups);

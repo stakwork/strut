@@ -12,15 +12,17 @@ import { requireAuthoring } from "./_shared.js";
 export default defineStep({
   type: "meta/recent-workflows",
   description:
-    "The workflows you most likely mean: { items: [{ name, what (whose: yours or on this server; where it comes from when not made here — package <name>; package <name>, followed from <address>; repo <address>, opened here; its description), at (its newest run) }] }, yours first, then the rest, newest run first (by the day, then by name). meta/get-workflow for one.",
+    "The workflows you most likely mean: { items: [{ name, what (whose: yours or on this server; where it comes from when not made here — package <name>; package <name>, followed from <address>; repo <address>, opened here; its description), at (its newest run) }], total }, yours first, then the rest, newest run first (by the day, then by name). meta/get-workflow for one.",
   effect: "read",
   input: z.object({}),
   output: recentOutput,
   async run(_cfg, ctx) {
-    // Which ones: the newest runs (`recentWorkflows`). Their order: yours
-    // first, then by the day each last ran and by name (`newerDay`), so a
-    // schedule running every few minutes moves nothing up.
-    const rows = (await requireAuthoring(ctx.services).recentWorkflows(ctx.actor, RECENT.pageItems)).map((w) => ({
+    // Which ones: the newest runs (`recentWorkflows`, which reads them all
+    // whatever it is asked for). Their order: yours first, then by the day
+    // each last ran and by name (`newerDay`), so a schedule running every few
+    // minutes moves nothing up.
+    const all = await requireAuthoring(ctx.services).recentWorkflows(ctx.actor, Infinity);
+    const rows = all.slice(0, RECENT.pageItems).map((w) => ({
       mine: w.mine,
       item: {
         name: w.name,
@@ -32,6 +34,6 @@ export default defineStep({
       },
     }));
     rows.sort((x, y) => Number(y.mine) - Number(x.mine) || newerDay(x.item.at, y.item.at) || x.item.name.localeCompare(y.item.name));
-    return { items: rows.map((r) => r.item) };
+    return { total: all.length, items: rows.map((r) => r.item) };
   },
 });

@@ -276,6 +276,14 @@ describe("graph/walk: runWalk (offline)", () => {
     assert.deepEqual(events.filter((e) => e.type === "step.end")[1].nodes.slice(0, 2).map((n: any) => n.ref_id), ["wf", "v2"]);
   });
 
+  it("never offers what the caller has already, a seed or a neighbor", async () => {
+    const { reader } = fakeReader();
+    const { evaluate, calls } = scripted(() => ({}));
+    const out = await runWalk({ ...BASE, start: ["wf", "run"], maxHops: 4 }, { reader, evaluate, skip: (n) => n.node_type === "StrutRun" || n.properties["name"] === "deliver@2" });
+    assert.deepEqual(new Set(calls.flatMap((c) => c.state.candidates.map((x: any) => x.name))), new Set(["deliver", "deliver@1", "harvey/fetch-docs"]));
+    assert.ok(out.nodes.every((n) => n.node_type !== "StrutRun"));
+  });
+
   it("fetches neighbors with the traversal filters, offers each node once, and stops at maxHops", async () => {
     const { reader, calls } = fakeReader();
     const { evaluate, calls: decisions } = scripted(() => ({}));

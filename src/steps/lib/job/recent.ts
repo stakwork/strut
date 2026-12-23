@@ -15,14 +15,15 @@ import { requireJobIndex } from "./_shared.js";
 export default defineStep({
   type: "job/recent",
   description:
-    "YOUR recent jobs here, newest used first (by the day, then by name): { items: [{ name (its title), what (its id, its repositories, whether it is working now, what it delivered: its pull request with the state the job last reported, else its newest deliverable), at, link (the pull request) }] }. Never another person's. job/get for one.",
+    "YOUR recent jobs here, newest used first (by the day, then by name): { items: [{ name (its title), what (its id, its repositories, whether it is working now, what it delivered: its pull request with the state the job last reported, else its newest deliverable), at, link (the pull request) }], total (how many are yours, when that is quick to count) }. Never another person's. job/get for one.",
   effect: "read",
   input: z.object({}),
   output: recentOutput,
   async run(_cfg, ctx) {
     if (!ctx.actor) return { items: [] };
-    const { jobs } = await requireJobIndex(ctx.services).list({ actor: ctx.actor, limit: RECENT.pageItems, artifacts: true });
+    const { jobs, total } = await requireJobIndex(ctx.services).list({ actor: ctx.actor, limit: RECENT.pageItems, artifacts: true, count: true });
     return {
+      ...(total !== undefined ? { total } : {}),
       // The newest used (the index's order), shown by the day each was used,
       // then by name (`newerDay`): moving between two jobs moves neither.
       items: jobs
