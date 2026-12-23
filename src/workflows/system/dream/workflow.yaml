@@ -109,9 +109,9 @@ params:
     - knowledge_add_evidence records a person's words against a claim,
       naming the run their words were about as the material names it.
     - knowledge_edit_page, knowledge_add_page and knowledge_delete_page
-      change the tree, once per change. Where a person reviews this tree, the
-      answer says the change waits for their yes: go on, and never make the
-      same call again.
+      change the tree, once per change.
+      Where a person reviews this tree, the answer says the change waits for
+      their yes: go on, and never make the same call again.
       knowledge_edit_page takes the Concept's ref_id from knowledge_page and
       changes its docs with `edits`: each quotes the text as it is now
       (`old`, exactly as knowledge_page shows it, found once) and what it
