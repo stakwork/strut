@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { conceptFiles, hostConcepts } from "./concept-seed.js";
+import { conceptFiles, hostConcepts, MEMORY_ROOTS } from "./concept-seed.js";
 import type { RunEvent, RunSummary } from "./core.js";
 import type { ConversationEntry, ConversationTurn, ConversationView } from "./conversations.js";
 import { conceptsUsedIn, cycleOf } from "./knowledge.js";
@@ -178,6 +178,23 @@ describe("dream/turns", () => {
     await mark(capped);
     assert.deepEqual((await read({ limit: 2 })).turns.map((t) => t.turn), [2]);
 
+    // The text has a cap of its own: what does not fit waits, and one too long for all of it goes alone.
+    await rm(dir, { recursive: true, force: true });
+    dir = await mkdtemp(join(tmpdir(), "strut-dream-turns-"));
+    const all = await read();
+    const short = await read({ chars: all.text.length - 1 });
+    assert.deepEqual([short.count, short.more], [all.count - 1, true]);
+    assert.ok(short.text.length < all.text.length);
+    const alone = await read({ chars: 1 });
+    assert.deepEqual([alone.count, alone.more], [1, true]);
+    let left = 0;
+    for (let i = 0; i < all.count; i++) {
+      const next = await read({ chars: 1 });
+      left += next.count;
+      await mark(next);
+    }
+    assert.deepEqual([left, (await read()).count], [all.count, 0], "one a dream, each once");
+
     await rm(dir, { recursive: true, force: true });
     dir = await mkdtemp(join(tmpdir(), "strut-dream-turns-"));
     convs = { old: [turn(0, { at: new Date(NOW - 30 * 86_400_000).toISOString() }), turn(1, { at: at(5), prompt: "recent" })] };
@@ -191,16 +208,25 @@ describe("dream/turns", () => {
 });
 
 describe("dream/root: the tree a dream tends", () => {
-  const rootOf = async (cfg: { root?: string }, concepts?: Parameters<typeof hostConcepts>[0]) =>
-    ((await dreamRoot.run(dreamRoot.input.parse(cfg), { services: { conceptFiles: conceptFiles(hostConcepts(concepts).sets) } } as never)) as { name: string }).name;
+  /** A server that seeded `concepts`, and holds every root under the set `stampedAs` says. */
+  const rootOf = async (cfg: { root?: string }, concepts?: Parameters<typeof hostConcepts>[0], stampedAs: (name: string) => string | undefined = (name) => MEMORY_ROOTS[name]?.prefix) => {
+    const fromGit = async (names: string[]) => new Map(names.flatMap((name) => (stampedAs(name) ? [[name, { set: stampedAs(name) }]] : [])));
+    const services = { conceptFiles: conceptFiles(hostConcepts(concepts).sets), conceptSources: { fromGit } };
+    return ((await dreamRoot.run(dreamRoot.input.parse(cfg), { services } as never)) as { name: string }).name;
+  };
 
-  it("is the root this server seeded; `Personal` where it seeded none, as before; one it is given wins", async () => {
+  it("is the root this server seeded; one it is given wins", async () => {
     assert.equal(await rootOf({}, { personal: true }), "Personal");
     assert.equal(await rootOf({}, { organization: true }), "Organization");
-    assert.equal(await rootOf({}, {}), "Personal", "a server with no root: dream/turns says there is none, as it did");
     assert.equal(await rootOf({ root: "Job" }, { organization: true }), "Job");
     assert.equal(await rootOf({ root: "  " }, { organization: true }), "Organization", "an empty one is none");
-    assert.deepEqual(await dreamRoot.run({}, { services: {} } as never), { name: "Personal" }, "no Concepts at all");
+  });
+
+  it("is never a Concept made here that merely has a root's name, and a server with none has no tree to tend", async () => {
+    await assert.rejects(rootOf({}, { organization: true }, () => undefined), /there is no tree to tend/);
+    await assert.rejects(rootOf({}, { organization: true }, () => "pkg/acme/things/"), /there is no tree to tend/, "nor a package's");
+    await assert.rejects(rootOf({}, {}), /there is no tree to tend/);
+    await assert.rejects(async () => dreamRoot.run({}, { services: {} } as never), /there is no tree to tend/, "no Concepts at all");
   });
 });
 
@@ -211,25 +237,34 @@ describe("dream/done keeps how far the graph was read, beside the turns", () => 
   const ctxOn = (branch?: string) => ({ services: { dataDir: dir, branches: { get: async () => ({ createdAt: "2026-12-01T00:00:00.000Z" }) } }, ...(branch ? { branch } : {}) }) as never;
   const mark = (cfg: Record<string, unknown>, ctx = ctxOn()) => done.run(done.input.parse({ cursor: {}, ...cfg }), ctx);
   const state = (branch?: string) => readState(dir, "Personal", branch ? { name: branch, createdAt: "2026-12-01T00:00:00.000Z" } : undefined);
-  const [monday, tuesday, sunday] = ["2026-12-07T10:00:00.000Z", "2026-12-08T10:00:00.000Z", "2026-12-06T10:00:00.000Z"];
-  const use = (at: string) => ({ at, last: { Refunds: at } });
+  const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const [monday, tuesday, sunday] = [ago(2), ago(1), ago(3)];
+  const changes = (at: string, more: Record<string, unknown> = {}) => ({ points: { StrutJob: { at } }, seen: {}, ...more });
 
-  it("moves forward only, each mark on its own, and one left out stays where it was", async () => {
-    await mark({ cursor: { "c-1": 3 }, changes: { at: monday, use: use(monday) } });
-    assert.deepEqual([(await state())!.marks, (await state())!.changes, (await state())!.use], [{ "c-1": 3 }, monday, use(monday)]);
+  it("moves forward only, each mark and each type on its own, and one left out stays where it was", async () => {
+    await mark({ cursor: { "c-1": 3 }, changes: { points: { StrutJob: { at: monday, ref: "b" }, StrutArtifact: { at: monday } }, seen: {}, use: monday } });
+    assert.deepEqual([(await state())!.marks, (await state())!.changes, (await state())!.use], [{ "c-1": 3 }, { StrutJob: { at: monday, ref: "b" }, StrutArtifact: { at: monday } }, monday]);
     // An hour's dream that said nothing of the tree's use, and one whose caller gave no mark at all.
-    await mark({ changes: { at: tuesday } });
+    await mark({ changes: changes(tuesday) });
     await mark({ cursor: { "c-1": 4 } });
-    assert.deepEqual([(await state())!.marks, (await state())!.changes, (await state())!.use], [{ "c-1": 4 }, tuesday, use(monday)]);
-    await mark({ changes: { at: sunday, use: use(sunday) } });
-    assert.deepEqual([(await state())!.changes, (await state())!.use], [tuesday, use(monday)], "never back");
+    assert.deepEqual([(await state())!.marks, (await state())!.changes, (await state())!.use], [{ "c-1": 4 }, { StrutJob: { at: tuesday }, StrutArtifact: { at: monday } }, monday]);
+    await mark({ changes: { points: { StrutJob: { at: sunday }, StrutArtifact: { at: monday, ref: "a" } }, seen: {}, use: sunday } });
+    assert.deepEqual([(await state())!.changes, (await state())!.use], [{ StrutJob: { at: tuesday }, StrutArtifact: { at: monday, ref: "a" } }, monday], "never back, and among records of one moment by their ref");
+  });
+
+  it("what was read of each record is remembered for a week, the latest of it", async () => {
+    const seen = (at: string, stamp: number) => ({ at, read: { stamp, words: "w", all: "a" } });
+    await mark({ changes: changes(sunday, { seen: { a: seen(sunday, 1), old: seen(ago(8), 1) } }) });
+    assert.deepEqual((await state())!.seen, { a: seen(sunday, 1) });
+    await mark({ changes: changes(monday, { seen: { a: seen(monday, 2), b: { at: monday } } }) });
+    assert.deepEqual((await state())!.seen, { a: seen(monday, 2), b: { at: monday } });
   });
 
   it("a dream on a Concept branch starts from main's marks and never moves them", async () => {
-    await mark({ cursor: { "c-1": 1 }, changes: { at: monday, use: use(monday) } });
-    assert.deepEqual([(await state("try"))!.changes, (await state("try"))!.use], [monday, use(monday)]);
-    await mark({ changes: { at: tuesday } }, ctxOn("try"));
-    assert.deepEqual([(await state("try"))!.changes, (await state())!.changes], [tuesday, monday]);
+    await mark({ cursor: { "c-1": 1 }, changes: changes(monday, { use: monday }) });
+    assert.deepEqual([(await state("try"))!.changes, (await state("try"))!.use], [{ StrutJob: { at: monday } }, monday]);
+    await mark({ changes: changes(tuesday) }, ctxOn("try"));
+    assert.deepEqual([(await state("try"))!.changes, (await state())!.changes], [{ StrutJob: { at: tuesday } }, { StrutJob: { at: monday } }]);
   });
 });
 
@@ -240,11 +275,11 @@ describe("what a run used, and what a dream did, off the run store", () => {
     nodes: opened.map((name) => ({ ref_id: name, node_type: "Concept", name, version: "v" })),
   });
 
-  it("conceptsUsedIn: the Concepts picked for the turn and those it opened, once each; null when nothing was picked", () => {
+  it("conceptsUsedIn: the Concepts picked for the turn and those it opened, once each, whether or not anything was picked", () => {
     assert.deepEqual(conceptsUsedIn([memory([{ node_type: "Concept", name: "Refunds" }, { node_type: "StrutApp", name: "store" }], ["Organization", "Refunds"])]), ["Refunds", "Organization"]);
     assert.deepEqual(conceptsUsedIn([memory([])]), [], "asked, and nothing bore on the message");
-    assert.equal(conceptsUsedIn([memory(undefined, ["Organization"])]), null, "no decision model, or a pick that failed: it says nothing about the tree");
-    assert.equal(conceptsUsedIn([]), null);
+assert.deepEqual(conceptsUsedIn([memory(undefined, ["Organization"])]), ["Organization"], "no decision model, or a pick that failed: what the turn opened was used all the same");
+    assert.equal(conceptsUsedIn([]), null, "a run with no log says nothing");
   });
 
   it("cycleOf: a dream that read turns or records is a cycle, with a lesson nobody said by what happened; one that read neither is none", () => {

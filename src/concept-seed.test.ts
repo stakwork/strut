@@ -395,9 +395,11 @@ describe("concept files (pure)", () => {
     // Pages the dream writes, only where the tree has a place for them (any other tree is tended as before).
     assert.match(docs, /Where the tree has a `Recent Events` Concept/);
     assert.match(docs, /Where the tree has a `Goals`\s+Concept/);
-    assert.match(docs, /A goal with no live work under\s+it\s+is merged into the goal it served, or dropped/);
-    assert.match(docs, /used on almost every turn belongs\s+directly under the root/);
-    assert.match(docs, /which none has for a month/);
+    assert.match(docs, /A goal with no live work under it says so\s+on its own Concept, or is folded into the goal it served/);
+    assert.match(docs, /used on almost every turn belongs\s+directly under the\s+root/);
+    // It takes nothing out of a tree: it has no tool that does, and no Concept it reads asks for it.
+    const memory = await Promise.all(["Goals.md", "Recent Events.md"].map((f) => readFile(join(MEMORY_CONCEPTS.dir, f), "utf-8")));
+    for (const text of [docs, ...memory]) assert.doesNotMatch(text, /\bdrop(ped|s)?\b|\bdelet|\bunused\b|\bprune|no longer changes anything goes/i);
     assert.ok(docs.length < 6000, "a page read whole on every dream");
   });
 

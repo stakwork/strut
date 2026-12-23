@@ -11,8 +11,7 @@ point at the apps, plans, jobs and pull requests under it, apps first.
 
 A goal says why pieces of work belong together. A single job or pull
 request is found without one, so there are a handful of goals, never a list
-of everything under way. Two that turn out to be the same become one, and
-one nobody is working toward any more goes.
+of everything under way. One nobody is working toward any more says so.
 
 This Concept itself is strut's and is put back on every start: write under
 it, never on it.

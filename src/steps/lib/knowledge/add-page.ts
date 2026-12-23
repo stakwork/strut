@@ -3,8 +3,8 @@ import { defineStep, type CardField, type ProposalDescription, type StepContext 
 import createTriplet from "../graph/create-triplet.js";
 import { describeNodes, namesOf } from "../graph/_shared.js";
 import { graphFor } from "../../../graph/scope.js";
-import { aboutField, aboutInput, withAbout } from "./_about.js";
-import { requireTree } from "./_shared.js";
+import { aboutField, aboutInput, aboutRefused, withAbout } from "./_about.js";
+import { requireTree, stampRefused } from "./_shared.js";
 
 /**
  * The way to ADD a page to the Concept tree — the dream's, which tends it,
@@ -49,6 +49,8 @@ async function notAPage(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<
     note: `Nothing written: knowledge_add_page adds a Concept under a Concept by PARENT_OF, and ${what}. Other nodes and links go in through a workflow's graph/* steps.`,
   };
 }
+
+const stamped = (cfg: Cfg) => stampRefused([cfg.source_data, cfg.target_data].flatMap((d) => Object.keys(d ?? {})));
 
 /** The refusal for a triplet that would change a page from git, or undefined. */
 async function touchesGit(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<Record<string, unknown> | undefined> {
@@ -121,11 +123,11 @@ export default defineStep({
   },
   async answerGated(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/add-page");
-    return (await notAPage(cfg, ctx)) ?? touchesGit(cfg, ctx);
+    return stamped(cfg) ?? (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx)) ?? aboutRefused(cfg.about, cfg.target_ref_id, ctx);
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/add-page");
-    const no = (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx));
+    const no = stamped(cfg) ?? (await notAPage(cfg, ctx)) ?? (await touchesGit(cfg, ctx));
     if (no) return no;
     const out = await createTriplet.run(cfg, ctx);
     return withAbout(out, (out as { target_ref_id?: string } | undefined)?.target_ref_id, cfg.about, ctx);

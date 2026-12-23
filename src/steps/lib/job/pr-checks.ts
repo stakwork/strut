@@ -1,19 +1,23 @@
 import { z } from "zod";
 import { defineStep } from "../../../core.js";
 import type { GraphBackend } from "../../../graph/backend.js";
-import type { PrChecksCapability, PrOver } from "../../../pr-checks.js";
+import { pullRequestAt } from "../../../git-hosts.js";
+import type { PrChecksCapability, PrState } from "../../../pr-checks.js";
 
-/** Each pull request that is over, on its artifact's node (`pr_state`), once:
- *  a pass reads it again for a week. A graph with no such node is left as it
- *  is, and nothing here fails the pass. */
-async function keepOver(graph: GraphBackend, over: readonly PrOver[]): Promise<void> {
+/** How each pull request ended, on its artifact's node (`pr_state`), once: a
+ *  pass reads it again for a week. One that is open has none, and an artifact
+ *  that is another pull request by now is left alone. A graph with no such
+ *  node is left as it is, and nothing here fails the pass. */
+async function keepStates(graph: GraphBackend, states: readonly PrState[]): Promise<void> {
   const { composeNodeKey } = await import("../../../graph/node-writer.js");
   const { getStrutSchema } = await import("../../../graph/strut-schemas.js");
   const schema = getStrutSchema("StrutArtifact")!;
-  for (const { job, artifact, state } of over) {
+  for (const { job, artifact, url, state } of states) {
     try {
       const node = await graph.reader.getNodeByKey("StrutArtifact", composeNodeKey(schema, { job_id: job, artifact_id: artifact }));
-      if (node && node.properties["pr_state"] !== state) await graph.nodes.update(node.ref_id, { set: { pr_state: state } });
+      const at = typeof node?.properties["url"] === "string" ? pullRequestAt(node.properties["url"]) : null;
+      if (!node || (at && at.url !== url) || (node.properties["pr_state"] ?? "open") === state) continue;
+      await graph.nodes.update(node.ref_id, state === "open" ? { remove: ["pr_state"] } : { set: { pr_state: state } });
     } catch (err) {
       console.warn(`[pr-checks] job ${job}: ${artifact} is ${state}, not kept: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -47,9 +51,9 @@ export default defineStep({
   async run(cfg, ctx) {
     const cap = (ctx?.services as { prChecks?: PrChecksCapability } | undefined)?.prChecks;
     if (!cap) throw new Error("job/pr-checks needs the server's pull request checks (ctx.services.prChecks), which the standard strut server provides");
-    const { over, ...out } = await cap.check(cfg.url ? { url: cfg.url } : {});
+    const { states, ...out } = await cap.check(cfg.url ? { url: cfg.url } : {});
     const graph = (ctx?.services as { graph?: GraphBackend } | undefined)?.graph;
-    if (graph && over) await keepOver(graph, over);
+    if (graph && states) await keepStates(graph, states);
     return out;
   },
 });

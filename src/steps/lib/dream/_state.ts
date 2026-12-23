@@ -1,7 +1,7 @@
 /**
  * Where the dream left off (`dream/turns`, `dream/changes`, `dream/done`):
- * per tree, the last turn of each conversation it has read, how far into the
- * graph's changes it has read, and when each page of the tree was last used.
+ * per tree, the last turn of each conversation it has read, how far into each
+ * type's changes in the graph it has read, and which records it read lately.
  * Each tree has its own marks, as each is tended by its own dream over what
  * may be the same conversations. Bookkeeping, so a file under the data
  * directory (`<dataDir>/dream/<tree>.json`) and never the graph: memory is
@@ -23,32 +23,46 @@ export interface DreamState {
    *  this time can hold a turn past the marks (`conversations.changed`). A
    *  state from before it has none: that dream reads every conversation. */
   since?: string;
-  /** What changed in the graph up to here was read (`dream/changes`). */
-  changes?: string;
-  /** What the turns used of the tree, as far as it was last read (_use.ts). */
-  use?: UseMark;
+  /** Node type → how far what changed of it was read (`dream/changes`). */
+  changes?: Record<string, ChangePoint>;
+  /** Records it was handed lately, or found still changing, by ref_id. */
+  seen?: Record<string, SeenRecord>;
+  /** When it was last told how its tree was used (_use.ts). */
+  use?: string;
   /** When a dream last finished. */
   at?: string;
   /** A branch's file: the branch it was written for. */
   branch?: DreamBranch;
 }
 
-/** What turns used of a tree's pages, kept here since the runs' logs go
- *  before a month does. */
-export interface UseMark {
-  /** Every turn that started before this was read. */
+/** A place in a type's records, in the order they last changed: everything up
+ *  to `at` was read, and of those that changed at that very moment (one write
+ *  stamps all its records alike), the ones up to `ref`. */
+export interface ChangePoint {
   at: string;
-  /** The first turn read that was picked for: before it, nothing is known. */
-  from?: string;
-  /** A page's name → when the last turn that used it started. */
-  last: Record<string, string>;
+  ref?: string;
 }
 
-/** What `dream/changes` read up to, as `dream/done` is given it. */
-export interface ChangesMark {
+/** What the dream remembers of one record. */
+export interface SeenRecord {
+  /** When it was handed over, or first found still changing. */
   at: string;
-  use?: UseMark;
+  /** Handed over: its own stamp then, and what it said (`printsOf`), its
+   *  words and links alone and with every count and time. */
+  read?: { stamp: number; words: string; all: string };
 }
+
+/** What `dream/changes` read, as `dream/done` is given it: how far into each
+ *  type, and the records it handed over or left still changing. */
+export interface ChangesMark {
+  points: Record<string, ChangePoint>;
+  seen: Record<string, SeenRecord>;
+  /** The use of the tree was in it. */
+  use?: string;
+}
+
+/** How long a record is remembered: past every wait `dream/changes` makes one take. */
+const SEEN_MS = 7 * 86_400_000;
 
 /** The Concept branch a dream runs on: its name, and when it was made. */
 export interface DreamBranch {
@@ -66,8 +80,9 @@ async function readAt(file: string): Promise<DreamState | null> {
     return {
       marks: s.marks && typeof s.marks === "object" ? s.marks : {},
       ...(typeof s.since === "string" ? { since: s.since } : {}),
-      ...(typeof s.changes === "string" ? { changes: s.changes } : {}),
-      ...(s.use && typeof s.use.at === "string" && s.use.last && typeof s.use.last === "object" ? { use: s.use } : {}),
+      ...(s.changes && typeof s.changes === "object" ? { changes: s.changes } : {}),
+      ...(s.seen && typeof s.seen === "object" ? { seen: s.seen } : {}),
+      ...(typeof s.use === "string" ? { use: s.use } : {}),
       ...(typeof s.at === "string" ? { at: s.at } : {}),
       ...(s.branch && typeof s.branch.name === "string" ? { branch: s.branch } : {}),
     };
@@ -75,6 +90,9 @@ async function readAt(file: string): Promise<DreamState | null> {
     return null;
   }
 }
+
+/** Is `a` further on than `b`? */
+const isPast = (a: ChangePoint, b: ChangePoint) => Date.parse(a.at) > Date.parse(b.at) || (Date.parse(a.at) === Date.parse(b.at) && (a.ref ?? "") > (b.ref ?? ""));
 
 /** The state, or null when no dream has finished here yet. On a branch,
  *  its own once its dream finished there, else main's: where it starts. */
@@ -97,13 +115,15 @@ export async function advanceState(dataDir: string, tree: string, cursor: Record
   const marks = { ...(prev?.marks ?? {}) };
   for (const [id, turn] of Object.entries(cursor)) if (Number.isInteger(turn) && turn > (marks[id] ?? -1)) marks[id] = turn;
   const start = since ?? prev?.since;
-  const later = <T extends string | undefined>(a: T, b: T): T => (a && b && Date.parse(a) > Date.parse(b) ? a : (b ?? a));
-  const read = later(prev?.changes, changes?.at);
-  const use = changes?.use && later(prev?.use?.at, changes.use.at) === changes.use.at ? changes.use : prev?.use;
+  const points = { ...(prev?.changes ?? {}) };
+  for (const [type, p] of Object.entries(changes?.points ?? {})) if (!points[type] || isPast(p, points[type]!)) points[type] = p;
+  const seen = Object.fromEntries(Object.entries({ ...prev?.seen, ...changes?.seen }).filter(([, r]) => Date.parse(r.at) > now.getTime() - SEEN_MS));
+  const use = [prev?.use, changes?.use].filter((x) => x !== undefined).sort().at(-1);
   const state: DreamState = {
     marks,
     ...(start ? { since: start } : {}),
-    ...(read ? { changes: read } : {}),
+    ...(Object.keys(points).length ? { changes: points } : {}),
+    ...(Object.keys(seen).length ? { seen } : {}),
     ...(use ? { use } : {}),
     at: now.toISOString(),
     ...(branch ? { branch } : {}),

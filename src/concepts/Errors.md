@@ -17,6 +17,7 @@ opens, never as the story of the error. One cause behind several errors is
 one lesson. An error seen again after its fix says the fix was not enough.
 
 An error with no cause teaches nothing yet: leave it, and never guess one.
+It comes back when one is known.
 Neither does one that came from outside and passed by itself. How often it
 happened, and to how many, says how much it matters.
 

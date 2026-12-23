@@ -1,8 +1,9 @@
 /**
  * What the dream reads from the graph (`dream/changes`), and the tools it
  * writes with, over a graph of its own on both engines: the records the
- * source pages name by when they changed, how the tree was used, `about`,
- * and deleting a page. No model. The whole dream is dream.test.ts's.
+ * source pages name by when they changed, what of them is new and what
+ * waits, how the tree was used, which root it tends, and `about`. No model.
+ * The whole dream is dream.test.ts's.
  */
 import { after, afterEach, before, beforeEach, describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
@@ -12,29 +13,33 @@ import { join } from "node:path";
 import { accessedNodesOf, type RunEvent, type RunSummary, type StepContext } from "../core.js";
 import type { StrutCapabilities } from "../capabilities.js";
 import { registerTypes } from "../apps/graph-types.js";
-import { MEMORY_CONCEPTS, ORGANIZATION_CONCEPTS, SHIPPED_CONCEPTS, STRUT_CONCEPTS, seedConcepts } from "../concept-seed.js";
+import { conceptFiles, hostConcepts, MEMORY_CONCEPTS, ORGANIZATION_CONCEPTS, SHIPPED_CONCEPTS, STRUT_CONCEPTS, seedConcepts } from "../concept-seed.js";
 import { createConceptSources } from "../concept-sources.js";
-import { createKnowledge, type KnowledgeCapability, type KnowledgeDeps } from "../knowledge.js";
-import type { PrChecksCapability } from "../pr-checks.js";
+import { createKnowledge, USED_TURNS_SCAN, type KnowledgeCapability, type KnowledgeDeps } from "../knowledge.js";
+import type { JobView } from "../job-index.js";
+import type { PrChecksCapability, PrState } from "../pr-checks.js";
 import { MemoryRunStore } from "../store.js";
 import type { GraphBackend } from "./backend.js";
+import { ensureJobNode } from "./projector.js";
 import { seedStrutDomain } from "./schema-seed.js";
 import { graphView, parseGraphReaders } from "./scope.js";
+import { setNodeProps } from "./test-util.js";
 import { testBackends } from "./test-util.js";
 import changesStep, { type ChangedType } from "../steps/lib/dream/changes.js";
 import doneStep from "../steps/lib/dream/done.js";
+import rootStep from "../steps/lib/dream/root.js";
 import { readState, type ChangesMark } from "../steps/lib/dream/_state.js";
 import type { TreeUse } from "../steps/lib/dream/_use.js";
 import prChecks from "../steps/lib/job/pr-checks.js";
 import addPage from "../steps/lib/knowledge/add-page.js";
-import deletePage from "../steps/lib/knowledge/delete-page.js";
 import editPage from "../steps/lib/knowledge/edit-page.js";
 
 const MIN = 60_000;
-const DAY = 24 * 60 * MIN;
+const HOUR = 60 * MIN;
+const DAY = 24 * HOUR;
 const T0 = Date.UTC(2026, 11, 1, 12);
 
-type Changes = { count: number; read: ChangedType[]; text: string; sources: string; use?: TreeUse; mark: ChangesMark; skipped?: string[] };
+type Changes = { count: number; read: ChangedType[]; more?: true; text: string; sources: string; use?: TreeUse; mark: ChangesMark; skipped?: string[] };
 
 for (const tb of testBackends()) describe(`what the dream reads from the graph on ${tb.name}`, { skip: tb.skip }, () => {
   let b: GraphBackend;
@@ -68,12 +73,16 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
 
   const add = async (key: string, type: string, data: Record<string, unknown>) => (refs[key] = (await b.nodes.write({ type, data }, "upsert")).ref_id);
   const link = (source: string, edge: string, target: string, properties?: Record<string, unknown>) => b.edges.write({ edge, source_ref_id: refs[source]!, target_ref_id: refs[target]!, ...(properties ? { properties } : {}) });
-  /** A source page a package ships, and the type it names. */
-  async function sourceFor(page: string, type: string, attributes: Record<string, string>) {
-    await registerTypes(b, [{ type, attributes: { name: "string", ...attributes }, node_key: "name", title_key: "name", index: ["name"] } as never], []);
-    b.schemas.invalidate();
-    await add(page, "Concept", { name: page, description: `what ${type} says`, docs: `${page.toUpperCase()} DOCS`, types: [type] });
+  /** A source page naming types: a package's, by its stamp, or one made here. */
+  async function pageNaming(page: string, types: string[], from: "package" | "here" = "package") {
+    await add(page, "Concept", { name: page, description: `what ${types} say`, docs: `${page.toUpperCase()} DOCS`, types, ...(from === "package" ? { unique_source_id: `pkg/acme/things/${page}.md@1` } : {}) });
     await link("Dream", "PARENT_OF", page);
+  }
+  /** A source page a package ships, and the type it names. */
+  async function sourceFor(page: string, type: string, attributes: Record<string, string>, node_key = "name") {
+    await registerTypes(b, [{ type, attributes: { name: "string", ...attributes }, node_key, title_key: "name", index: ["name"] } as never], []);
+    b.schemas.invalidate();
+    await pageNaming(page, [type]);
   }
   const ctxOf = (extra: Record<string, unknown> = {}, services: Record<string, unknown> = {}) =>
     ({
@@ -85,10 +94,16 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
   const read = async (cfg: Record<string, unknown> = {}, ctx = ctxOf()) => (await changesStep.run(changesStep.input.parse({ tree: "Organization", ...cfg }), ctx)) as Changes;
   const done = (mark: ChangesMark) => doneStep.run(doneStep.input.parse({ tree: "Organization", cursor: {}, changes: mark }), ctxOf());
   const shape = (r: Changes) => r.read.map((t) => [t.source, t.node_type, t.records.map((x) => x.title)]);
+  /** The next dream, which finishes: the titles it was handed. */
+  const dream = async (cfg: Record<string, unknown> = {}) => {
+    const r = await read(cfg);
+    await done(r.mark);
+    return r.read.flatMap((t) => t.records.map((x) => x.title));
+  };
 
   const job = (id: string, title: string, more: Record<string, unknown> = {}) => add(id, "StrutJob", { job_id: id, title, started_at: T0 / 1000, ...more });
 
-  it("reads the types the sources name, newest change first, each with its own values and what it links to one hop out", async () => {
+  it("reads the types the sources name, oldest change first, each with its own values and what it links to one hop out", async () => {
     await add("ada", "Person", { name: "Ada Park", actor: "ada-c1" });
     await job("j1", "Invoices by month", { summary: "Sorted, and one page each", log_ref: "/jobs/j1", run_count: 3 });
     await link("ada", "STARTED", "j1");
@@ -99,20 +114,19 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     await link("j1", "HAS_ARTIFACT", "a1");
     at(6 * MIN);
     await job("j2", "Tidy the store");
-    await add("Tides", "Concept", { name: "Tides", description: "of a type no graph has", docs: "…", types: ["TideTable"] });
-    await link("Dream", "PARENT_OF", "Tides");
+    await pageNaming("Tides", ["TideTable"]);
     // A Concept written meanwhile is no source's record: the dream does not read its own pages back.
     await add("own", "Concept", { name: "A lesson", docs: "What was learned." });
 
     at(30 * MIN);
     const r = await read();
     assert.deepEqual(shape(r), [
-      ["Finished Work", "StrutJob", ["Tidy the store", "Invoices by month"]],
+      ["Finished Work", "StrutJob", ["Invoices by month", "Tidy the store"]],
       ["Finished Work", "StrutArtifact", ["Group invoices"]],
     ]);
     assert.equal(r.count, 3);
     assert.ok(r.skipped!.includes("TideTable"), "a type this graph does not have is named and passed over");
-    const [, invoices] = r.read[0]!.records;
+    const [invoices] = r.read[0]!.records;
     assert.equal(invoices!.at, "2026-12-01T12:00Z");
     assert.deepEqual(invoices!.values, { summary: "Sorted, and one page each", started_at: "2026-12-01T12:00Z", run_count: "3" }, "what it says for itself: no id, no log's place, its title once");
     assert.deepEqual(
@@ -122,7 +136,8 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     );
     assert.equal(r.read[1]!.records[0]!.values["pr_state"], "merged", "whether it landed");
 
-    assert.match(r.text, new RegExp(`^FROM "Finished Work":\\n\\n\\[job "Tidy the store" · changed 2026-12-01T12:06Z · ref ${refs["j2"]}\\]\\nstarted_at: 2026-12-01T12:00Z\\n\\n\\[job "Invoices by month"`));
+    assert.match(r.text, new RegExp(`^FROM "Finished Work":\\n\\n\\[job "Invoices by month" · changed 2026-12-01T12:00Z · ref ${refs["j1"]}\\]\\nsummary: Sorted`));
+    assert.ok(r.text.includes(`\n\n[job "Tidy the store" · changed 2026-12-01T12:06Z · ref ${refs["j2"]}]\nstarted_at: 2026-12-01T12:00Z\n\n[artifact "Group invoices"`), r.text);
     assert.ok(r.text.includes(`HAS_ARTIFACT artifact "Group invoices" (ref ${refs["a1"]})`) && r.text.includes(`person "Ada Park" (ref ${refs["ada"]}) STARTED this`), r.text);
     // The page of each source that has something, and no other, is in the prompt and read as opened.
     assert.ok(r.sources.includes('"Finished Work" Concept') && r.sources.includes("How work ended is in whether it landed."), r.sources);
@@ -130,7 +145,7 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     assert.deepEqual((accessedNodesOf(r) ?? []).map((n) => [n.name, !!n.version]), [["Finished Work", true]]);
   });
 
-  it("a package takes part with a page of its own, and the newest `limit` of a type are read: the rest are counted", async () => {
+  it("a package takes part with a page of its own; over the cap the oldest are read and the rest come next time, none lost", async () => {
     await sourceFor("Hearings", "Hearing", { outcome: "?string", docket_id: "?string" });
     for (let i = 1; i <= 5; i++) {
       at(i * MIN);
@@ -138,29 +153,57 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     }
     at(30 * MIN);
     const r = await read({ limit: 2 });
-    assert.deepEqual(shape(r), [["Hearings", "Hearing", ["Hearing 5", "Hearing 4"]]]);
-    assert.equal(r.read[0]!.older, 3);
-    assert.ok(r.text.endsWith("(3 older hearing records changed too, not shown)"), r.text.slice(-200));
+    assert.deepEqual(shape(r), [["Hearings", "Hearing", ["Hearing 1", "Hearing 2"]]]);
+    assert.deepEqual([r.more, r.read[0]!.more], [true, true]);
+    assert.ok(r.text.endsWith("(more hearing records changed since: they come next time)"), r.text.slice(-200));
     const { values } = r.read[0]!.records[0]!;
     assert.deepEqual(Object.keys(values), ["outcome"]);
     assert.ok(values["outcome"]!.length <= 301, "a long value is cut");
     assert.ok(r.sources.includes("HEARINGS DOCS"));
     assert.equal((await read()).read[0]!.records.length, 5);
     assert.deepEqual(shape(await read({ sources: "Nowhere" })), [], "no such Concept: no source");
+
+    await done(r.mark);
+    assert.deepEqual([await dream({ limit: 2 }), await dream({ limit: 2 }), await dream({ limit: 2 })], [["Hearing 3", "Hearing 4"], ["Hearing 5"], []]);
+
+    // Many written at once carry one stamp: they are walked one by one all the same.
+    at(2 * HOUR);
+    await b.nodes.writeMany([1, 2, 3, 4, 5].map((n) => ({ type: "Hearing", data: { name: `Batch ${n}`, outcome: "heard" } })));
+    at(3 * HOUR);
+    const batches = [await dream({ limit: 2 }), await dream({ limit: 2 }), await dream({ limit: 2 }), await dream({ limit: 2 })];
+    assert.deepEqual([batches.map((x) => x.length), batches.flat().sort()], [[2, 2, 1, 0], [1, 2, 3, 4, 5].map((n) => `Batch ${n}`)]);
+  });
+
+  it("the whole hand-over has a cap on its text: each type has its turn, and what does not fit comes next time", async () => {
+    await sourceFor("Hearings", "Hearing", { outcome: "?string", next: "?string" });
+    for (let i = 1; i <= 4; i++) {
+      at(i * MIN);
+      await job(`j${i}`, `Job ${i}`, { summary: "s".repeat(280) });
+      await add(`h${i}`, "Hearing", { name: `Hearing ${i}`, outcome: "o".repeat(280) });
+    }
+    at(HOUR);
+    const r = await read({ chars: 1600 });
+    assert.deepEqual(shape(r), [["Finished Work", "StrutJob", ["Job 1", "Job 2"]], ["Hearings", "Hearing", ["Hearing 1", "Hearing 2"]]]);
+    assert.ok(r.more && r.text.length < 1900, String(r.text.length));
+    await done(r.mark);
+    assert.deepEqual([await dream({ chars: 1600 }), await dream({ chars: 1600 })], [["Job 3", "Job 4", "Hearing 3", "Hearing 4"], []]);
+    // One longer than all the room there is goes alone, so nothing is stuck behind it.
+    at(2 * HOUR);
+    await job("j5", "Job 5", { summary: "s".repeat(280) });
+    await add("h5", "Hearing", { name: "Hearing 5", outcome: "o".repeat(280) });
+    at(3 * HOUR);
+    assert.deepEqual([await dream({ chars: 100 }), await dream({ chars: 100 }), await dream({ chars: 100 })], [["Job 5"], ["Hearing 5"], []]);
   });
 
   it("nothing is marked until dream/done: a dream that failed reads the same again, and after one that finished only what changed since", async () => {
     await job("j1", "First");
-    at(5 * MIN);
-    // Written less than ten minutes before the read: it waits, since one stored just after the read would be missed.
-    assert.deepEqual([(await read()).count, (await read()).text], [0, ""]);
     at(30 * MIN);
     const first = await read();
     assert.deepEqual(shape(await read()), shape(first), "nothing is marked by reading");
     assert.equal(await readState(dir, "Organization"), null);
-    assert.equal(first.mark.at, new Date(T0 + 20 * MIN).toISOString());
+    assert.deepEqual(first.mark.points["StrutJob"], { at: new Date(T0 + 20 * MIN).toISOString() }, "one written just before the read may be stored just after it");
     await done(first.mark);
-    assert.equal((await readState(dir, "Organization"))!.changes, first.mark.at);
+    assert.deepEqual((await readState(dir, "Organization"))!.changes, first.mark.points);
 
     // Nothing changed since: nothing at all is handed over, and with no turns either no model is called.
     const quiet = await read();
@@ -178,7 +221,97 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     assert.deepEqual(shape(next).map(([, , t]) => (t as string[]).slice().sort()), [["First", "Second"]], "one made, one changed");
     await done(next.mark);
     await done(first.mark);
-    assert.equal((await readState(dir, "Organization"))!.changes, next.mark.at, "a mark never moves back");
+    assert.deepEqual((await readState(dir, "Organization"))!.changes, next.mark.points, "a mark never moves back");
+  });
+
+  it("a record still changing waits for one dream and no longer; read, it comes again at once for new words, once a day for counts, never for nothing", async () => {
+    await sourceFor("Faults", "Fault", { message: "?string", seen_count: "?int", last_seen_at: "?datetime" });
+    const fires = (ms: number, more: Record<string, unknown> = {}) => {
+      at(ms);
+      return add("f", "Fault", { name: "E_STORE", message: "the store is down", seen_count: 1 + Math.floor((ms + DAY) / (5 * MIN)), last_seen_at: (T0 + ms) / 1000, ...more });
+    };
+    // Every five minutes, and a dream every hour, a minute after one: always too recent.
+    const day: string[][] = [];
+    for (let h = 0; h < 26; h++) {
+      for (let m = 0; m < 60; m += 20) await fires(h * HOUR + m * MIN);
+      await fires(h * HOUR + 55 * MIN);
+      at(h * HOUR + 56 * MIN);
+      day.push(await dream());
+    }
+    assert.deepEqual(day.flatMap((t, h) => (t.length ? [h] : [])), [1, 25], "the second dream takes it as it stands, and a day later it is told again how often");
+
+    // Something else about it changed: that is said at once.
+    await fires(26 * HOUR, { message: "the store refused the card" });
+    at(26 * HOUR + 30 * MIN);
+    assert.deepEqual(await dream(), ["E_STORE"]);
+    // Written again with nothing in it changed, whatever its date says.
+    at(28 * HOUR);
+    await setNodeProps(b, refs["f"]!, { updated_at: Date.now() });
+    at(29 * HOUR);
+    const same = await read();
+    assert.deepEqual([same.count, same.more], [0, undefined]);
+    await done(same.mark);
+    assert.equal(same.mark.points["Fault"]!.at, new Date(T0 + 29 * HOUR - 10 * MIN).toISOString(), "and nothing is left behind it");
+  });
+
+  it("one that waits holds up no other: the rest are read, each once, and it comes when it is due", async () => {
+    await sourceFor("Faults", "Fault", { message: "?string", seen_count: "?int" });
+    const fault = (name: string, seen_count: number) => add(name, "Fault", { name, message: "down", seen_count });
+    await fault("a", 1);
+    at(HOUR);
+    assert.deepEqual(await dream(), ["a"]);
+    await fault("a", 2);
+    at(2 * HOUR);
+    await fault("b", 1);
+    at(3 * HOUR);
+    assert.deepEqual([await dream(), await dream()], [["b"], []], "the count on a waits for a day");
+    at(4 * HOUR);
+    await fault("c", 1);
+    at(5 * HOUR);
+    assert.deepEqual([await dream(), await dream()], [["c"], []]);
+    at(25 * HOUR + MIN);
+    assert.deepEqual([await dream(), await dream()], [["a"], []]);
+  });
+
+  it("a record kept per day is read once, when its day is over", async () => {
+    // As the use of an app or a workflow is kept: one record a day, its key naming the day, written again every hour.
+    await sourceFor("Use", "UseOfThing", { use_key: "string", use_day: "string", call_count: "?int" }, "useofthing-use_key-use_day");
+    const pass = (thing: string, ms: number, calls: number) => {
+      at(ms);
+      const use_day = new Date(T0 + ms).toISOString().slice(0, 10);
+      return add(`${thing} ${use_day}`, "UseOfThing", { name: `${thing} ${use_day}`, use_key: thing, use_day, call_count: calls });
+    };
+    const read3: string[][] = [];
+    // From noon on the 1st, three days, a dream half an hour after each write.
+    for (let h = 0; h < 72; h++) {
+      await pass("digest", h * HOUR, h + 1);
+      if (h % 24 < 4) await pass("store", h * HOUR + MIN, h + 1);
+      at(h * HOUR + 30 * MIN);
+      read3.push(await dream());
+    }
+    assert.deepEqual(
+      read3.flatMap((t, h) => (t.length ? [[h, t.slice().sort()]] : [])),
+      [
+        [14, ["digest 2026-12-01", "store 2026-12-01"]],
+        [38, ["digest 2026-12-02", "store 2026-12-02"]],
+        [62, ["digest 2026-12-03", "store 2026-12-03"]],
+      ],
+      "two hours into the next day, when its last hour was written too",
+    );
+  });
+
+  it("a record's links are those it has when it is read, one added since it changed among them", async () => {
+    await sourceFor("Faults", "Fault", { fixed_at: "?datetime" });
+    await registerTypes(b, [{ type: "Repair", attributes: { name: "string" }, node_key: "name", title_key: "name", index: ["name"] } as never], [["Repair", "FIXED", "Fault"]]);
+    b.schemas.invalidate();
+    await add("r1", "Repair", { name: "Rename a field" });
+    at(20 * MIN);
+    await add("f", "Fault", { name: "E_FIELD" });
+    at(40 * MIN);
+    await link("r1", "FIXED", "f");
+    at(HOUR);
+    const [fault] = (await read()).read.find((t) => t.node_type === "Fault")!.records;
+    assert.deepEqual([fault!.at, fault!.links.map((l) => [l.edge, l.out, l.title])], ["2026-12-01T12:20Z", [["FIXED", false, "Rename a field"]]]);
   });
 
   it("the first dream reads the last days only", async () => {
@@ -188,7 +321,7 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     await job("j1", "This week");
     at(30 * MIN);
     assert.deepEqual(shape(await read({ days: 14 })), [["Finished Work", "StrutJob", ["This week"]]]);
-    assert.deepEqual(shape(await read({ days: 30 })), [["Finished Work", "StrutJob", ["This week", "Long ago"]]]);
+    assert.deepEqual(shape(await read({ days: 30 })), [["Finished Work", "StrutJob", ["Long ago", "This week"]]]);
   });
 
   it("strut's own scheduled work is left out: what the dream's last run left is no news to it", async () => {
@@ -205,9 +338,69 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     }
     at(30 * MIN);
     const r = await read();
-    assert.deepEqual(shape(r), [["Days", "DayOfUse", ["store 2026-12-01", "digest 2026-12-01"]]]);
-    assert.equal(r.read[0]!.older, undefined, "what is left out is not counted as older");
+    assert.deepEqual(shape(r), [["Days", "DayOfUse", ["digest 2026-12-01", "store 2026-12-01"]]]);
+    assert.equal(r.more, undefined, "what is left out is not left for later");
     assert.ok(r.text.includes(`ABOUT app "Store front" (ref ${refs["store"]})`), r.text);
+    await done(r.mark);
+
+    // However many there are, they hide no other: before it or after it.
+    for (let i = 0; i < 30; i++) {
+      at(HOUR + i * 1000);
+      await add(`day-${i}`, "DayOfUse", { name: `dream ${i}`, runs: i });
+      await link(`day-${i}`, "ABOUT", "dream");
+      if (i === 4 || i === 28) {
+        await add(`real-${i}`, "DayOfUse", { name: `digest ${i}`, runs: i });
+        await link(`real-${i}`, "ABOUT", "digest");
+      }
+    }
+    at(2 * HOUR);
+    assert.deepEqual([await dream(), await dream()], [["digest 4", "digest 28"], []]);
+  });
+
+  it("what the dream itself proposed is not handed back to it; what others proposed is", async () => {
+    const proposal = (id: string, workflow_name: string) => add(id, "StrutProposal", { proposal_id: id, step: "knowledge/edit-page", title: `By ${workflow_name}`, proposal_status: "rejected", workflow_name, run_id: "1", proposed_at: T0 / 1000 });
+    await proposal("p1", "dream");
+    await proposal("p2", "orchestrator");
+    at(30 * MIN);
+    assert.deepEqual(shape(await read()), [["Finished Work", "StrutProposal", ["By orchestrator"]]]);
+  });
+
+  it("only a page from git names types: one made here is passed over, and a package's takes none of strut's own", async () => {
+    await sourceFor("Hearings", "Hearing", { outcome: "?string" });
+    await job("j1", "First");
+    await add("h1", "Hearing", { name: "Hearing 1" });
+    await add("ada", "Person", { name: "Ada Park" });
+    await add("run", "StrutRun", { run_id: "run-1", workflow_name: "job", run_status: "success", started_at: T0 / 1000, input_preview: "what a person said" });
+    await pageNaming("A Watchlist", ["StrutRun", "Person", "Hearing"], "here");
+    await pageNaming("Deliveries", ["StrutJob", "Hearing"]);
+    at(30 * MIN);
+    const lines: string[] = [];
+    const log = mock.method(console, "log", (line: unknown) => void lines.push(String(line)));
+    const r = await read();
+    log.mock.restore();
+    assert.deepEqual(shape(r), [["Finished Work", "StrutJob", ["First"]], ["Deliveries", "Hearing", ["Hearing 1"]]], "of two packages, the first by name");
+    assert.ok(!r.sources.includes("A WATCHLIST") && !r.text.includes("Ada Park") && !r.text.includes("what a person said"));
+    assert.deepEqual(lines.filter((l) => l.includes("[dream/changes]")).map((l) => l.includes('"A Watchlist"')), [true]);
+
+    // Nor can the dream make one that passes for git's.
+    const stamp = { unique_source_id: "pkg/acme/things/Mine.md@1" };
+    const cfg = addPage.input.parse({ source_ref_id: refs["Dream"], edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Mine", docs: "x", types: ["Person"], ...stamp } });
+    for (const out of [await addPage.run(cfg, ctxOf()), await addPage.answerGated!(cfg, ctxOf())] as Array<Record<string, any>>) assert.deepEqual([out["status"], /unique_source_id says which file in git/.test(out["note"])], ["refused", true]);
+    for (const change of [{ node_data: stamp }, { edits: [{ property: "unique_source_id", old: "a", new: "b" }] }, { properties_to_be_deleted: ["unique_source_id"] }]) {
+      const edit = editPage.input.parse({ ref_id: refs["A Watchlist"], ...change });
+      for (const out of [await editPage.run(edit, ctxOf()), await editPage.answerGated!(edit, ctxOf())] as Array<Record<string, any>>) assert.equal(out["status"], "refused", JSON.stringify(out));
+    }
+  });
+
+  it("the tree it tends is the root strut seeded, never a person's own Concept of that name", async () => {
+    const files = { conceptFiles: conceptFiles(hostConcepts({ organization: true }).sets) };
+    const root = (cfg: Record<string, unknown> = {}) => rootStep.run(rootStep.input.parse(cfg), ctxOf({}, files));
+    assert.deepEqual(await root(), { name: "Organization" });
+    await tb.clear(b);
+    await add("Organization", "Concept", { name: "Organization", docs: "How our company is run." });
+    await seedConcepts(b, hostConcepts({ organization: true }).sets);
+    await assert.rejects(root(), /there is no tree to tend/);
+    assert.deepEqual(await root({ root: "Organization" }), { name: "Organization" }, "given it, a dream tends it");
   });
 
   it("types a server hides from this reader are named, not read: a personal strut's jobs do not read strut's own records", async () => {
@@ -242,7 +435,7 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     await link(parent, "PARENT_OF", name);
   };
 
-  it("counts the turns that used each Concept, picked or opened, off the runs' logs: no trial, no other branch, none nothing was picked for", async () => {
+  it("counts the turns that used each Concept, picked or opened, off the runs' logs, whatever came of the pick: no trial, no other branch", async () => {
     await page("Refunds", "Goals");
     await page("Shipping", "Goals");
     turn(-DAY, ["Refunds"]);
@@ -253,26 +446,28 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     turn(5 * MIN, ["Shipping"], [], { trial: { experiment: "e", case: "c" } as never });
     turn(6 * MIN, ["Shipping"], [], { branch: "try" });
     turn(50 * MIN, ["Shipping"]);
-    const used = await knowledge.used({ since: new Date(T0).toISOString(), until: new Date(T0 + 40 * MIN).toISOString() });
-    assert.equal(used.turns, 3);
-    assert.equal(used.first, new Date(T0 + MIN).toISOString());
-    assert.deepEqual(used.concepts["Refunds"], { turns: 2, last: new Date(T0 + 2 * MIN).toISOString() });
-    assert.deepEqual(used.concepts["Shipping"], { turns: 1, last: new Date(T0 + MIN).toISOString() });
+    const window = { since: new Date(T0).toISOString(), until: new Date(T0 + 40 * MIN).toISOString() };
+    const used = await knowledge.used(window);
+    assert.deepEqual([used.turns, used.cut], [4, undefined]);
+    assert.deepEqual([used.concepts["Refunds"], used.concepts["Shipping"]], [2, 2], "the turn whose pick failed opened Shipping");
     assert.equal(used.concepts["store"], undefined, "Concepts alone");
 
     const tree = (await knowledge.tree("Organization"))!;
     assert.deepEqual(
-      tree.map((c) => [c.name, c.parents, c.under]).sort(),
-      [["Goals", ["Organization"], 2], ["Organization", [], 2], ["Recent Events", ["Organization"], 0], ["Refunds", ["Goals"], 0], ["Shipping", ["Goals"], 0]],
+      tree.map((c) => [c.name, c.parents]).sort(),
+      [["Goals", ["Organization"]], ["Organization", []], ["Recent Events", ["Organization"]], ["Refunds", ["Goals"]], ["Shipping", ["Goals"]]],
     );
-    assert.equal(tree.find((c) => c.name === "Refunds")!.changed, T0);
     assert.equal(await knowledge.tree("Nowhere"), null);
+
+    // More turns than one read looks through: the newest, and it says so.
+    for (let i = 0; i < USED_TURNS_SCAN; i++) turn(10 * MIN + i, ["Refunds"]);
+    const many = await knowledge.used(window);
+    assert.deepEqual([many.turns, many.cut, many.concepts["Refunds"]], [USED_TURNS_SCAN + 1, true, USED_TURNS_SCAN + 1], "those, and the job's one");
   });
 
-  it("hands over how the tree was used once a day, beside something to learn from: what turns used, and what none has for a month once the record is that long", async () => {
+  it("hands over how the tree was used once a day, beside something to learn from: what turns used, and nothing of what none did", async () => {
     await page("Refunds", "Goals", -60 * DAY);
-    await page("Forgotten", "Goals", -50 * DAY);
-    await page("Fresh", "Goals", -2 * DAY);
+    await page("Quiet", "Goals", -50 * DAY);
     at(0);
     turn(-3 * DAY, ["Refunds"], ["Goals"]);
     turn(-2 * DAY, ["Refunds"]);
@@ -280,31 +475,30 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     // Nothing to learn from: use alone calls no model.
     assert.equal((await read()).use, undefined);
     const first = await read({ turns: 1 });
-    assert.deepEqual([first.use!.turns, first.use!.used.map((u) => [u.name, u.turns, u.parents]), first.use!.unused], [2, [["Refunds", 2, ["Goals"]], ["Goals", 1, ["Organization"]]], []], "three days of record: what is unused is not known yet");
+    assert.deepEqual(first.use, {
+      turns: 2,
+      since: new Date(T0 - 14 * DAY).toISOString(),
+      used: [
+        { name: "Refunds", ref_id: refs["Refunds"], turns: 2, parents: ["Goals"] },
+        { name: "Goals", ref_id: refs["Goals"], turns: 1, parents: ["Organization"] },
+      ],
+    });
     assert.equal(first.text, `HOW THIS TREE WAS USED. 2 turns since 2026-11-17, and in how many of them each Concept was picked or opened:\n- "Refunds" (ref ${refs["Refunds"]}, under "Goals"): 2\n- "Goals" (ref ${refs["Goals"]}, under "Organization"): 1`);
     await done(first.mark);
 
-    at(2 * 60 * MIN);
-    turn(60 * MIN, ["Refunds"]);
+    at(2 * HOUR);
+    turn(HOUR, ["Refunds"]);
     assert.equal((await read({ turns: 1 })).use, undefined, "said today already");
     at(DAY);
     const second = await read({ turns: 1 });
     assert.deepEqual([second.use!.turns, second.use!.used.map((u) => u.name)], [1, ["Refunds"]], "only the turns since");
     await done(second.mark);
-    assert.deepEqual((await readState(dir, "Organization"))!.use!.last, { Refunds: new Date(T0 + 60 * MIN).toISOString(), Goals: new Date(T0 - 3 * DAY).toISOString() });
 
-    // A month of record: the page no turn used is named; the shipped ones, one with others under it, and a new one are not.
-    at(31 * DAY);
-    turn(5 * DAY, ["Refunds"]);
-    turn(30 * DAY, ["Fresh"]);
+    // However long nothing used one, it is not named.
+    at(60 * DAY);
+    turn(59 * DAY, ["Refunds"]);
     const later = await read({ turns: 1 });
-    assert.deepEqual([later.use!.used.map((u) => u.name), later.use!.unused.map((u) => [u.name, u.parents])], [["Fresh", "Refunds"], [["Forgotten", ["Goals"]]]]);
-    assert.ok(later.text.includes(`Used in no turn for a month:\n- "Forgotten" (ref ${refs["Forgotten"]}, under "Goals"), last changed 2026-10-12`), later.text);
-
-    // Another month with no turn picked for: that says nothing about the pages.
-    await done(later.mark);
-    at(70 * DAY);
-    assert.equal((await read({ turns: 1 })).use, undefined);
+    assert.ok(!later.text.includes("Quiet") && !/no turn|unused/i.test(later.text), later.text);
   });
 
   // ── what it writes with ─────────────────────────────────────────────────
@@ -312,17 +506,21 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
   const aboutOf = async (name: string) =>
     (await b.reader.neighbors(refs[name]!, { edge_types: ["ABOUT"] })).edges.filter((e) => e.source === refs[name]).map((e) => e.target).sort();
 
+  /** The run `ctxOf` is on was handed `r`, as its log keeps it. */
+  const handed = (r: Changes) => store.events.set("dream/r", [{ ts: "t", runId: "r", path: "dream/changes", type: "step.end", stepType: "dream/changes", output: r } as unknown as RunEvent]);
+
   it("`about` links a page to the records it is about, on the two page steps: only with the write, and never moving the record", async () => {
     await job("j1", "First");
     await job("j2", "Second");
     at(30 * MIN);
+    handed(await read());
     const add1 = (await addPage.run(
       addPage.input.parse({ source_ref_id: refs["Recent Events"], edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "The price field was renamed", description: "Ask the store first", docs: "It broke the store." }, about: [refs["j1"], "nope"] }),
       ctxOf({ actor: "dream" }),
     )) as Record<string, any>;
     assert.equal(add1["status"], "Success", JSON.stringify(add1));
     assert.deepEqual(add1["about"], [refs["j1"]]);
-    assert.match(add1["about_failed"], /^Not linked: nope \(.*\)\. The Concept itself was written\.$/);
+    assert.equal(add1["about_failed"], "Not linked: nope (no such record). The Concept itself was written.");
     refs["event"] = (await knowledge.tree("Recent Events"))!.find((c) => c.name === "The price field was renamed")!.ref_id;
     assert.deepEqual(await aboutOf("event"), [refs["j1"]]);
 
@@ -347,44 +545,79 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     assert.ok(r.text.includes(`Concept "The price field was renamed" (ref ${refs["event"]}) ABOUT this`), r.text);
   });
 
-  it("knowledge/delete-page takes out one Concept of the tree, and refuses the rest", async () => {
-    await page("Refunds", "Goals");
-    await page("Late refunds", "Refunds");
+  it("`about` takes only what the dream was handed in this pass, or the page links to already; never a record of another namespace", async () => {
+    await add("ada", "Person", { name: "Ada Park" });
     await job("j1", "First");
-    const drop = (ref: string) => deletePage.run(deletePage.input.parse({ ref_id: ref, reason: "nothing used it" }), ctxOf()) as Promise<Record<string, any>>;
-    for (const [ref, why] of [
-      [refs["j1"]!, /only a Concept is deleted here/],
-      ["nope", /no Concept has the ref_id nope/],
-      [refs["Recent Events"]!, /comes from git/],
-      [refs["Refunds"]!, /Refunds has Concepts under it/],
-    ] as const) {
-      const out = await drop(ref);
-      assert.equal(out["status"], "refused", JSON.stringify(out));
-      assert.match(out["note"], why);
-    }
-    await add("alone", "Concept", { name: "Alone", docs: "x" });
-    assert.match((await drop(refs["alone"]!))["note"], /Alone is a root/);
-    assert.equal((await drop(refs["Late refunds"]!))["status"], "Success");
-    assert.equal((await drop(refs["Refunds"]!))["status"], "Success", "a leaf now");
-    assert.deepEqual((await knowledge.tree("Goals"))!.map((c) => c.name), ["Goals"]);
-    assert.equal((await deletePage.describe!({ ref_id: refs["Goals"]!, reason: "why" }, ctxOf()))!.title, "Delete Concept: Goals");
+    await link("ada", "STARTED", "j1");
+    await job("old", "Read long ago");
+    await page("Sell online", "Goals");
+    await link("Sell online", "ABOUT", "old");
+    at(30 * MIN);
+    const r = await read();
+    handed({ ...r, read: r.read.map((t) => ({ ...t, records: t.records.filter((x) => x.title === "First") })) });
+    await job("later", "Not handed over");
+    const edit = (about: string[], ctx = ctxOf()) => editPage.run(editPage.input.parse({ ref_id: refs["Sell online"], about }), ctx) as Promise<Record<string, any>>;
+    const some = await edit([refs["j1"]!, refs["ada"]!, refs["later"]!, refs["old"]!]);
+    assert.deepEqual(some["about"], [refs["j1"], refs["ada"], refs["old"]], "a record, what it links to, and what the page had");
+    assert.match(some["about_failed"], new RegExp(`^Not linked: ${refs["later"]} \\(`));
+
+    // Where a person reviews the tree, such a call is refused before anyone is asked.
+    const gated = (about: string[]) => editPage.answerGated!(editPage.input.parse({ ref_id: refs["Sell online"], about }), ctxOf()) as Promise<Record<string, any> | undefined>;
+    assert.equal(await gated([refs["j1"]!]), undefined);
+    const no = await gated([refs["j1"]!, refs["later"]!]);
+    assert.deepEqual([no!["status"], no!["note"].includes(refs["later"]!), no!["note"].includes(refs["j1"]!)], ["refused", true, false]);
+    // Accepted, it is held to what the run that asked was handed.
+    const applied = await edit([refs["j1"]!, refs["later"]!], ctxOf({ runId: "p", workflow: "x", proposal: { id: "p", by: { workflow: "dream", runId: "r" } } }));
+    assert.deepEqual([applied["about"], /Not linked/.test(applied["about_failed"])], [[refs["j1"]], true]);
+
+    // A run that is no dream (the assistant's proposal, which a person reads first) was handed nothing: the namespace is what holds it.
+    const [other] = await b.nodes.writeMany([{ type: "StrutJob", data: { job_id: "x", title: "Elsewhere", started_at: 1 } }], "create", { namespace: "elsewhere" });
+    const chat = await edit([refs["j1"]!, other!.ref_id], ctxOf({ runId: "c", workflow: "orchestrator" }));
+    assert.deepEqual([chat["about"], chat["about_failed"]], [[refs["j1"]], `Not linked: ${other!.ref_id} (it is kept in another namespace). The Concept itself was written.`]);
   });
 
-  it("job/pr-checks keeps on the artifact's node how its pull request ended, and a later delivery of it leaves that", async () => {
-    const artifact = { job_id: "j/1", artifact_id: "pr", kind: "pull_request", title: "Group invoices" };
+  it("job/pr-checks keeps on the artifact's node how its pull request ended, for that pull request alone", async () => {
+    const [one, two] = ["https://github.com/acme/app/pull/7", "https://github.com/acme/app/pull/8"];
+    const artifact = { job_id: "j/1", artifact_id: "pr", kind: "pull_request", title: "Group invoices", url: `${one}/files` };
     await add("a1", "StrutArtifact", artifact);
-    const over = [{ job: "j/1", artifact: "pr", state: "merged" as const }, { job: "j/1", artifact: "never-projected", state: "closed" as const }];
-    const cap: PrChecksCapability = { check: async () => ({ jobs: 1, sent: 0, over }) };
+    let states: PrState[] = [{ job: "j/1", artifact: "pr", url: one, state: "merged" }, { job: "j/1", artifact: "never-projected", url: one, state: "closed" }];
+    const cap: PrChecksCapability = { check: async () => ({ jobs: 1, sent: 0, states }) };
     const check = () => prChecks.run(prChecks.input.parse({}), ctxOf({}, { prChecks: cap }));
     at(30 * MIN);
     assert.deepEqual(await check(), { jobs: 1, sent: 0 }, "the pass's own answer, as before");
     const node = () => b.reader.getNode(refs["a1"]!);
-    assert.equal((await node())!.properties["pr_state"], "merged");
+    const state = async () => (await node())!.properties["pr_state"] ?? null;
+    assert.equal(await state(), "merged");
     const changed = Number((await node())!.properties["updated_at"]);
     at(60 * MIN);
     await check();
     assert.equal(Number((await node())!.properties["updated_at"]), changed, "said once: a later pass changes nothing");
     await add("a1", "StrutArtifact", { ...artifact, summary: "Again" });
-    assert.equal((await node())!.properties["pr_state"], "merged");
+    assert.equal(await state(), "merged");
+
+    // Opened again: it has not ended.
+    states = [{ job: "j/1", artifact: "pr", url: one, state: "open" }];
+    await check();
+    assert.equal(await state(), null);
+    // Read while the job delivered another one in its place: that one's state is not known yet.
+    await add("a1", "StrutArtifact", { ...artifact, url: two });
+    states = [{ job: "j/1", artifact: "pr", url: one, state: "closed" }];
+    await check();
+    assert.equal(await state(), null);
+  });
+
+  it("a job that delivers another pull request under the same id leaves nothing of how the last one ended", async () => {
+    const delivered = (url: string, more: Record<string, unknown> = {}) => ({ job: "j-1", title: "Invoices", runs: [{ runId: "r", at: new Date(T0).toISOString() }], artifacts: [{ id: "pr", kind: "pull_request", title: "Group invoices", url, runId: "r", ...more }] }) as unknown as JobView;
+    let view = delivered("https://github.com/acme/app/pull/7");
+    const project = () => ensureJobNode(b, { get: async () => view } as never, "j-1");
+    await project();
+    const at1 = async () => (await b.query(`MATCH ${b.dialect.node("a", "StrutArtifact")} RETURN a.ref_id AS ref, a.pr_state AS state, a.url AS url`))[0]!;
+    await b.nodes.update(String((await at1())["ref"]), { set: { pr_state: "closed" } });
+    view = delivered("https://github.com/acme/app/pull/7", { summary: "Told again" });
+    await project();
+    assert.equal((await at1())["state"], "closed", "the same pull request, delivered again");
+    view = delivered("https://github.com/acme/app/pull/9");
+    await project();
+    assert.deepEqual([(await at1())["state"] ?? null, (await at1())["url"]], [null, "https://github.com/acme/app/pull/9"]);
   });
 });

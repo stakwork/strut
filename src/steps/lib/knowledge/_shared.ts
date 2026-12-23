@@ -40,6 +40,15 @@ export function requireTree(ctx: StepContext | undefined, step: string): void {
   }
 }
 
+/** The answer to a page step's call that would write where a Concept's text
+ *  comes from (`unique_source_id`, the stamp a seeder or a package's install
+ *  writes), or undefined: a Concept with one is taken as git's, which nothing
+ *  here may claim of a page. `fields` are the attributes the call names. */
+export function stampRefused(fields: Iterable<string | undefined>): Record<string, unknown> | undefined {
+  if (![...fields].includes("unique_source_id")) return undefined;
+  return { status: "refused", note: "Nothing written: unique_source_id says which file in git a Concept's text comes from, and only what installs that file writes it. Leave it out." };
+}
+
 /** The trials and tests of the pages (src/trials.ts), for a caller that may read the tree. */
 export function requireTrials(ctx: StepContext | undefined, step: string): TrialsCapability {
   const services = ctx?.services as { trials?: TrialsCapability } | undefined;

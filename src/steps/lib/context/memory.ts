@@ -2,9 +2,9 @@ import { z } from "zod";
 import { defineStep, withAccessedNodes, withUsage, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { listedFileSchema } from "../../../ai/attachments.js";
-import { MEMORY_ROOTS } from "../../../concept-seed.js";
 import { usageForCost } from "../../../pricing.js";
 import { graphCtx } from "../graph/_shared.js";
+import { isStrutsRoot } from "./_root.js";
 import { childLines, readConceptPage, type ConceptPage } from "./concept.js";
 import { lastSent, nothingSpent, PICKED, pickMemory, soon, type Picked, type PickSpent } from "./_picked.js";
 import { alreadySent, recentHash } from "./recent.js";
@@ -78,12 +78,9 @@ export function renderRoot(page: ConceptPage): string {
   ].join("\n");
 }
 
-/** Whether the page read as the root is the one strut seeds under that name.
- *  Asked of main's page: a branch's copy carries no stamp. */
+/** Whether the page read as the root is the one strut seeds under that name. */
 async function strutsOwn(name: string, ctx: StepContext<StrutCapabilities>): Promise<boolean> {
-  const set = MEMORY_ROOTS[name];
-  const source = set && (await ctx.services.conceptSources?.fromGit([name]).catch(() => undefined))?.get(name);
-  if (source && source.set === set.prefix) return true;
+  if (await isStrutsRoot(name, ctx.services.conceptSources)) return true;
   console.log(`[context/memory] the Concept "${name}" here is not a root strut seeds: left out`);
   return false;
 }

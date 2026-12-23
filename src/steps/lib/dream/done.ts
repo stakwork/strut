@@ -17,7 +17,11 @@ export default defineStep({
     cursor: z.record(z.string(), z.number().int().nonnegative()).describe("Conversation id → the last turn read, as dream/turns gave it."),
     since: time().optional().describe("Where the next dream/turns reads from (the conversations written since), as dream/turns gave it. Left out: where it was."),
     changes: z
-      .object({ at: time(), use: z.object({ at: time(), from: time().optional(), last: z.record(z.string(), time()) }).optional() })
+      .object({
+        points: z.record(z.string(), z.object({ at: time(), ref: z.string().optional() })),
+        seen: z.record(z.string(), z.object({ at: time(), read: z.object({ stamp: z.number(), words: z.string(), all: z.string() }).optional() })),
+        use: time().optional(),
+      })
       .optional()
       .describe("How far dream/changes read, its `mark` as it gave it. Left out: where it was."),
   }),

@@ -94,6 +94,7 @@ import { countUsage, stepTypeOfRunKey, type RunStore } from "../store.js";
 import type { ChatMeta, ChatStore, StoredMessage } from "../chat-store.js";
 import { hostSessionId, idProblem, peerSessionId, publicSessionId } from "../session-store.js";
 import { artifactEntriesOf, artifactIdOf } from "../artifact-refs.js";
+import { pullRequestAt } from "../git-hosts.js";
 import type { JobIndex, JobView } from "../job-index.js";
 import type { ConversationRecord, Conversations } from "../conversations.js";
 import type { Proposal, ProposalsCapability } from "../proposals.js";
@@ -560,6 +561,23 @@ function declaredArtifactIds(output: unknown): string[] {
   });
 }
 
+/** An artifact that is another pull request than the one its node holds says
+ *  nothing of how that one ended (`pr_state`, src/steps/lib/job/pr-checks.ts):
+ *  taken away before the new one is written, and read again by a later pass. */
+async function forgetPrStates(backend: GraphBackend, job: string, artifacts: JobView["artifacts"]): Promise<void> {
+  if (!(await backend.schemas.schema("StrutArtifact"))?.attributes["pr_state"]) return;
+  const d = backend.dialect;
+  const held = await backend.query(
+    `MATCH ${d.node("a", "StrutArtifact", { namespace: "$ns", job_id: "$job" })} WHERE ${d.live("a")} AND a.pr_state IS NOT NULL RETURN a.ref_id AS ref, a.artifact_id AS id, a.url AS url`,
+    { ns: backend.namespace, job },
+  );
+  const at = (url: unknown) => (typeof url === "string" ? (pullRequestAt(url)?.url ?? url) : undefined);
+  for (const h of held) {
+    const now = artifacts.find((a) => a.id === h["id"]);
+    if (now && at(now.url) !== at(h["url"])) await backend.nodes.update(String(h["ref"]), { remove: ["pr_state"] });
+  }
+}
+
 interface JobUpsert {
   jobRef: string;
   /** Who started the job: the actor of its first run. */
@@ -591,6 +609,7 @@ async function upsertJob(backend: GraphBackend, jobs: JobReader | undefined, job
   const local = view.artifacts.filter((a) => !a.peer && !a.error);
   if (local.length && (await holds(backend, "StrutArtifact"))) {
     try {
+      await forgetPrStates(backend, job, local);
       const written = await backend.nodes.writeMany(await fit(backend, local.map((a) => artifactNode(job, a, view.runs.find((r) => r.runId === a.runId)?.at))), "upsert");
       await backend.edges.writeMany(written.map((w) => ({ edge: "HAS_ARTIFACT", source_ref_id: jobRef, target_ref_id: w.ref_id })));
       written.forEach((w, i) => out.artifacts.set(local[i]!.id, w.ref_id));

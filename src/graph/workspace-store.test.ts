@@ -45,7 +45,7 @@ for (const tb of testBackends()) {
     };
     const make = () => new GraphWorkspaceStore(backend, { materializeDir: join(scratch, "steps"), appsDir: join(scratch, "apps") });
 
-    workspaceConformance({ name: `GraphWorkspaceStore/${tb.name}`, reset, make });
+    workspaceConformance({ name: `GraphWorkspaceStore/${tb.name}`, reset, make, graph: () => backend });
 
     describe("graph-specific", () => {
       let ws: GraphWorkspaceStore;

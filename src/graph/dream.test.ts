@@ -272,7 +272,8 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     for (const s of ["You are the dream.", 'the \\"Dream\\" Concept', "## Where a lesson goes", "- Assistant Conversations — ", 'the \\"Assistant Conversations\\" Concept', "Look for the moments a person corrected the assistant"]) assert.ok(at(s) >= 0, s);
     assert.ok(at("You are the dream.") < at('the \\"Dream\\" Concept') && at("## Where a lesson goes") < at('the \\"Assistant Conversations\\" Concept'), "mechanics, the root, then the source");
     // Not reviewed: the tools that change the tree run, and none says it waits for a person.
-    for (const t of ["knowledge_add_page", "knowledge_edit_page", "knowledge_delete_page"]) assert.ok(tendTools.includes(t), t);
+    for (const t of ["knowledge_add_page", "knowledge_edit_page"]) assert.ok(tendTools.includes(t), t);
+    assert.ok(!/delete[_-]page/i.test(tendTools), "and nothing it holds takes a Concept out of the tree");
     assert.ok(!tendTools.includes("PROPOSED") && !tendSystem.includes("nothing changes until"), "nothing waits");
     // The transcript the agent was handed: each turn with its run and the pages that run opened, then the root as a tender reads it.
     assert.match(tendPrompt, new RegExp(`\\[session c-1 · turn 0 · [^\\]]* · run orchestrator ${first["runId"]}[^\\]]*\\]\\\\+nOPENED: [^\\\\]*Personal`));
@@ -361,7 +362,9 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     ]);
     const root = (await (strut!.services as unknown as { knowledge: KnowledgeCapability }).knowledge.page("Personal"))!;
     await backend.edges.write({ edge: "PARENT_OF", source_ref_id: root.ref_id, target_ref_id: tone!.ref_id });
-    [about, linkOnly] = [job!.ref_id, tone!.ref_id];
+    // Handed over with what happened, so it may be linked. A personal strut's lists hide its jobs from the dream: nothing to link there.
+    await setNodeProps(backend, job!.ref_id, { updated_at: Date.now() - 60 * 60_000 });
+    if (!readers) [about, linkOnly] = [job!.ref_id, tone!.ref_id];
     const aboutJob = async () => {
       const { nodes, edges } = await backend.reader.neighbors(job!.ref_id, { edge_types: ["ABOUT"] });
       return edges.map((e) => nodes.find((n) => n.ref_id === e.source)?.properties?.["name"]).sort();
@@ -378,7 +381,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     assert.deepEqual([run["output"]["review"], run["output"]["lessons"].length], [true, 1]);
 
     const { proposals } = await json<{ proposals: Array<Record<string, any>> }>(`/proposals?runId=${run["runId"]}`);
-    assert.deepEqual(proposals.map((p) => [p["step"], p["status"]]), [["knowledge/edit-page", "pending"], ["knowledge/add-page", "pending"]], "newest first");
+    assert.deepEqual(proposals.map((p) => [p["step"], p["status"]]), [...(readers ? [] : [["knowledge/edit-page", "pending"]]), ["knowledge/add-page", "pending"]], "newest first");
     assert.equal(await docsOf("Personal"), docsBefore);
     assert.equal(await docsOf("Summaries"), undefined);
     assert.deepEqual(await aboutJob(), [], "no link before a person's yes");
@@ -389,16 +392,16 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     assert.deepEqual((await cycles()).map((c) => [c["run"], c["review"]]), [[run["runId"], true]]);
 
     // A person accepts: the page lands, and the claim reads stale.
-    const [linked, added] = proposals;
+    const added = proposals.at(-1);
     const decided = await post(`/proposals/${added!["id"]}/decide`, { action: "accept" });
     assert.equal(decided["status"], "applied", JSON.stringify(decided).slice(0, 600));
     assert.equal(await docsOf("Personal"), docsBefore);
     assert.equal(await docsOf("Summaries"), NEW_DOCS);
     assert.equal((await claimsOn("Personal"))[0]!["status"], "stale");
-    // A personal strut's lists hide its jobs from the dream, so there it links none.
-    assert.deepEqual(await aboutJob(), readers ? [] : ["Summaries"], "accepted with its page; the other still waits");
-    assert.equal((await post(`/proposals/${linked!["id"]}/decide`, { action: "accept" }))["status"], "applied");
-    assert.deepEqual(await aboutJob(), readers ? [] : ["Summaries", "Tone"]);
+    if (readers) return;
+    assert.deepEqual(await aboutJob(), ["Summaries"], "accepted with its page; the other still waits");
+    assert.equal((await post(`/proposals/${proposals[0]!["id"]}/decide`, { action: "accept" }))["status"], "applied");
+    assert.deepEqual(await aboutJob(), ["Summaries", "Tone"]);
   });
 
   it("a page whose text comes from git is never changed by the dream, whatever the review says: on a strut with no checkout for it the change is skipped, and the tool says so", async () => {
@@ -518,7 +521,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     const [job] = await backend.nodes.writeMany([{ type: "StrutJob", data: { job_id: "j-1", title: "Rename the price field", summary: "Closed unmerged", started_at: 1766000000 } }]);
     const when = Date.now() - 60 * 60_000;
     await setNodeProps(backend, job!.ref_id, { updated_at: when });
-    const marks = async () => JSON.parse(await readFile(join(dir, "dream", "personal.json"), "utf-8").catch(() => "{}")) as { changes?: string };
+    const marks = async () => JSON.parse(await readFile(join(dir, "dream", "personal.json"), "utf-8").catch(() => "{}")) as { changes?: Record<string, { at: string }> };
 
     // A personal strut's lists keep strut's own records from a job, and the dream is one: nothing to read there.
     if (readers) {
@@ -541,7 +544,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     assert.ok(!tendSystem.includes('the \\"Assistant Conversations\\" Concept'), "nobody spoke: not the conversations' page");
     assert.ok(tendSystem.includes("## Events and goals"), "the rules for what happened");
     assert.deepEqual([run["output"]["root"], run["output"]["turns"], run["output"]["changes"]], ["Personal", 0, 1]);
-    assert.ok(Date.parse((await marks()).changes!) > when);
+    assert.ok(Date.parse((await marks()).changes!["StrutJob"]!.at) > when);
     const knowledge = (strut!.services as unknown as { knowledge: KnowledgeCapability }).knowledge;
     assert.deepEqual((await knowledge.opened("dream", run["runId"]))?.sort(), ["Dream", "Finished Work"]);
     assert.deepEqual((await cycles()).map((c) => [c["run"], c["status"], c["turns"], c["changes"]]), [[run["runId"], "success", 0, 1], [failed["runId"], "error", 0, undefined]]);

@@ -19,10 +19,10 @@ description: Reads the new turns of the conversations with the assistant and wha
 # as the dream makes it, and the history keeps it: its commit carries the
 # dream's run (`Run:`), and the run's answer holds the lessons that led to
 # it, so what a cycle changed and why is read afterwards (the Knowledge
-# app). REVIEW is a switch per tree, `input.review`: on, the three tools that
+# app). REVIEW is a switch per tree, `input.review`: on, the two tools that
 # change the tree are under `approve:`, so each change is a proposal a
 # person accepts or rejects first. Concepts are the only thing the dream
-# evolves: it writes no record.
+# evolves: it writes no record. It deletes nothing: it has no tool that does.
 #
 # A page whose text comes from GIT (one strut or a package ships: main's
 # node carries its seed or package stamp) is never changed by the dream,
@@ -30,8 +30,8 @@ description: Reads the new turns of the conversations with the assistant and wha
 # which knowledge/edit-page runs, answers such a change itself: a proposal
 # that writes the page's file into its checkout where strut has one (dev
 # mode, or a package opened as a repo), skipped elsewhere, its note saying
-# which; the lesson's change says so. knowledge/add-page refuses a triplet that would change one, and
-# knowledge/delete-page one that would delete one.
+# which; the lesson's change says so. knowledge/add-page refuses a triplet
+# that would change one.
 #
 # HOW it judges all of that is not here: it is on Concept pages the agent
 # reads, the dream's own tree (src/concepts/Dream.md): `Dream` holds what is
@@ -52,15 +52,16 @@ description: Reads the new turns of the conversations with the assistant and wha
 # ordinary work (the builder, a job, the orchestrator) is granted them.
 #
 # dream/turns hands the agent the transcript, and dream/changes the records
-# that changed: it does not go looking for either. A kind of source made of
-# records names their types on its own page (`types`), so a package takes part
-# by shipping a page under `Dream`, and no type is named here. dream/done
-# marks both read only after the agent finished, so a dream that fails reads
-# them again. With no new turn and nothing changed no model is called, and no
-# page is read.
+# that changed: it does not go looking for either. Both are oldest first and
+# capped, in how many and in how much text; what is left comes next time. A
+# kind of source made of records names their types on its own page (`types`),
+# so a package takes part by shipping a page under `Dream`, and no type is
+# named here; a page made here may name none. dream/done marks both read only
+# after the agent finished, so a dream that fails reads them again. With no
+# new turn and nothing changed no model is called, and no page is read.
 #
-# Once a day dream/changes also says which Concepts of the tree turns used
-# and which none has for a month: what the dream promotes and prunes by.
+# Once a day dream/changes also says in how many turns each Concept of the
+# tree was used: what the dream promotes by.
 #
 # One workflow, set up per tree by its input: `root` names the tree (none:
 # the root this server seeded, dream/root) and `review` whether a person
@@ -77,14 +78,14 @@ params:
   # The dream's own Concept, whose docs and the sources under it close the
   # agent's system prompt (src/concepts/Dream.md): not the tree it tends.
   concept: Dream
-  # The Knowledge door, the three steps a Concept is changed with, and
+  # The Knowledge door, the two steps a Concept is changed with, and
   # graph/graph-get, which opens a Concept of the dream's OWN guidance (one
   # around `Dream` or its source's Concept): opening it is recorded, so the
   # claims on that Concept judge this run. It also reads a record in full.
-  tools: [knowledge/page, knowledge/add-claim, knowledge/add-evidence, knowledge/edit-page, knowledge/add-page, knowledge/delete-page, graph/graph-get]
+  tools: [knowledge/page, knowledge/add-claim, knowledge/add-evidence, knowledge/edit-page, knowledge/add-page, graph/graph-get]
   # What waits for a person when the tree is reviewed (`input.review`): every
   # change to the tree. Not reviewed, nothing waits — but a Concept from git.
-  review: [knowledge/edit-page, knowledge/add-page, knowledge/delete-page]
+  review: [knowledge/edit-page, knowledge/add-page]
   none: []
   # The mechanics, above the Concepts: what the tools do and how they are
   # called. The judgment is the Concepts'.
@@ -108,8 +109,8 @@ params:
       every claim: you never write a check.
     - knowledge_add_evidence records a person's words against a claim,
       naming the run their words were about as the material names it.
-    - knowledge_edit_page, knowledge_add_page and knowledge_delete_page
-      change the tree, once per change.
+    - knowledge_edit_page and knowledge_add_page change the tree, once per
+      change. Nothing takes a Concept out of it.
       Where a person reviews this tree, the answer says the change waits for
       their yes: go on, and never make the same call again.
       knowledge_edit_page takes the Concept's ref_id from knowledge_page and
@@ -121,10 +122,9 @@ params:
       source_ref_id the parent's, edge_type PARENT_OF, target_type Concept,
       target_data { name, description, docs }. With target_ref_id, an existing
       Concept, and no target_data, it lists that Concept there too.
-      knowledge_delete_page takes a Concept out of the tree, by its ref_id: one
-      with nothing under it.
     - `about` on knowledge_add_page and knowledge_edit_page links the Concept to
-      the records it is about, by their refs as the material gives them.
+      the records it is about, by their refs as the material gives them: no
+      other ref is linked.
     - A Concept whose text comes from git is not changed in the graph: the
       answer's note says whether the change waits for a person or was
       skipped. Say which in the lesson's change.
@@ -208,7 +208,7 @@ steps:
         properties:
           lessons:
             type: array
-            description: "one per thing learned from the material, and per Concept added, moved or deleted for another reason (an event, a goal, how the tree was used); empty when there was none"
+            description: "one per thing learned from the material, and per Concept added, changed or listed in another place for another reason (an event, a goal, how the tree was used); empty when there was none"
             items:
               type: object
               additionalProperties: false
@@ -256,7 +256,7 @@ steps:
       review: "{{ input.review }}"
       turns: "{{ turns.count }}"
       changes: "{{ changes.count }}"
-      more: "{{ turns.more || false }}"
+      more: "{{ turns.more || changes.more || false }}"
       lessons: "{{ tend?.object?.lessons || params.none }}"
       stuck: "{{ tend?.object?.stuck || params.none }}"
       cost: "{{ tend?.cost || 0 }}"

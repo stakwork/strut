@@ -7,9 +7,9 @@ parents:
   - Dream
 ---
 The material is use: a record per day for each app and workflow that was
-used, with how many people, how often, what failed and what it cost. An
-app also says its last week in one sentence, `usage_week`: open the app
-when a day alone does not tell you enough.
+used, once the day is over, with how many people, how often, what failed
+and what it cost. An app also says its last week in one sentence,
+`usage_week`: open the app when a day alone does not tell you enough.
 
 One day says little. Look for what lasts: what people came to rely on,
 what they tried and left, what mostly fails when it is used, what costs

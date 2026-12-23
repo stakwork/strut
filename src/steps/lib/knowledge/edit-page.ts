@@ -6,13 +6,15 @@ import { stepFailed } from "../../../public-call.js";
 import { CONCEPT_TYPE } from "../../../graph/seed-types.js";
 import { describeNodes, graphCtx } from "../graph/_shared.js";
 import editNode from "../graph/edit-node.js";
-import { aboutField, aboutInput, withAbout } from "./_about.js";
-import { requireTree } from "./_shared.js";
+import { aboutField, aboutInput, aboutRefused, withAbout } from "./_about.js";
+import { requireTree, stampRefused } from "./_shared.js";
 
 type Cfg = Parameters<typeof editNode.run>[0] & { about?: string[] };
 
 /** A call that changes nothing on the page and only says what it is about. */
 const onlyLinks = (cfg: Cfg) => !!cfg.about?.length && !cfg.edits?.length && !Object.keys(cfg.node_data ?? {}).length && !cfg.properties_to_be_deleted?.length;
+
+const stamped = (cfg: Cfg) => stampRefused([...Object.keys(cfg.node_data ?? {}), ...(cfg.properties_to_be_deleted ?? []), ...(cfg.edits ?? []).map((e) => e.property)]);
 
 /** Why such a call links nothing, or undefined: what it names is no Concept,
  *  or a page from git, which is not this server's to say more about. */
@@ -133,10 +135,12 @@ export default defineStep({
   },
   async answerGated(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/edit-page");
-    return onlyLinks(cfg) ? linksRefused(cfg, ctx) : editNode.answerGated!(cfg, ctx);
+    return stamped(cfg) ?? (await (onlyLinks(cfg) ? linksRefused(cfg, ctx) : editNode.answerGated!(cfg, ctx))) ?? aboutRefused(cfg.about, cfg.ref_id, ctx);
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/edit-page");
+    const forged = stamped(cfg);
+    if (forged) return forged;
     if (!onlyLinks(cfg)) return withAbout(await editNode.run(cfg, ctx), cfg.ref_id, cfg.about, ctx);
     const no = await linksRefused(cfg, ctx);
     if (no) return typeof no === "string" ? stepFailed(no) : no;

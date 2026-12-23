@@ -8,7 +8,7 @@ types:
 parents:
   - Dream
 ---
-The material is records of work, the newest change first: jobs, what each
+The material is records of work, in the order they changed: jobs, what each
 delivered, and the changes a person was asked to accept. Each comes with
 what it links to. Nobody speaks in it, so there are no words to record.
 
@@ -23,7 +23,11 @@ Look for several pieces of work that serve one end no goal names, for work
 that moves a goal on, for something made twice or made and thrown away,
 and for anything that changes how the next piece of work should go. Work
 that finished and landed as expected needs nothing written: it is found
-without a Concept. Work still under way has not ended; leave it.
+without a Concept.
+
+A job's record does not say whether the work is over. Judge a job by what it
+delivered and what a person decided about it: one with neither may still be
+under way, and says nothing yet. It comes back when it changes.
 
 A record that a Concept is already about was learned from before: look
 only at what changed since.

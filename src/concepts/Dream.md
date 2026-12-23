@@ -88,22 +88,22 @@ event is a Concept under it: what happened, when, what it led to and what to
 do differently, with the lesson in its description and links to the records
 it happened in. Work that only finished is not an event. What an event
 teaches about a kind of work goes where a lesson goes; the event says that
-it happened. One that no longer changes anything goes.
+it happened.
 
 A goal is why pieces of work belong together. Where the tree has a `Goals`
 Concept, a goal is a Concept under it. Write one when a person says what the
 work is for, or when several pieces of work serve one end that no goal
 names; link them, apps first, and keep where it stands true as they move.
-Two that turn out to be the same become one. A goal with no live work under
-it is merged into the goal it served, or dropped. There are a handful, never
-a list of everything under way.
+Of two that turn out to be the same, one says what both did and the other
+says it is now part of that one. A goal with no live work under it says so
+on its own Concept, or is folded into the goal it served the same way: what
+it was for stays readable. There are a handful, never a list of everything
+under way.
 
 ## How the tree is used
 
-Now and then you are also told which Concepts the assistant's turns used,
-and which none has for a month. One used on almost every turn belongs
-directly under the root: list it there too. For one nothing uses, look first
-at its description: a Concept that never says when it applies goes unused
-however right it is, and that line is the change. Otherwise put what is
-still true in it on the Concept it belongs with, and drop it. A few turns
-say little, and then you change nothing.
+Now and then you are also told in how many of the assistant's turns each
+Concept was used. One used on almost every turn belongs directly under the
+root: list it there too. A few turns say little, and then you change nothing.
+A Concept that is not named was not needed in those turns, or was needed and
+not found: its use says nothing of whether it is right.
