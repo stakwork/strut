@@ -64,7 +64,7 @@ import { basename, dirname, join } from "node:path";
 import { shellCapability, type HttpCapability, type SecretsCapability, type ShellCapability } from "../capabilities.js";
 import { cachePath, commitOf, fetchCache, git, gitOk, parseRepo, remoteDefaultBranch, withLock, type GitAuth, type RepoRef } from "../steps/lib/git/_shared.js";
 import { strutGitSecret, tokenHost, type GitSecretOf } from "../git-hosts.js";
-import { packagePrefixOf, type VersionSource } from "../workspace.js";
+import { packagePrefixOf, publishedBy, type PublishedBy, type VersionSource } from "../workspace.js";
 import { parseConceptFile } from "../concept-seed.js";
 import { fileText } from "../concept-sources.js";
 import { packageFiles, type BuildRequest, type WholeDeps } from "./build.js";
@@ -171,7 +171,7 @@ export interface ReposDeps {
   /** Install a tree the cache holds through the `repo` door: `adoptLocal`
    *  takes items made here under the prefix (Create's), `takeOver` the
    *  package a person's door installed (Adopt's; install.ts). */
-  install(ref: string, opts: { digest: string; commit: string; actor?: string; adoptLocal?: boolean; takeOver?: boolean }): Promise<InstallResult>;
+  install(ref: string, opts: { digest: string; commit: string; adoptLocal?: boolean; takeOver?: boolean } & PublishedBy): Promise<InstallResult>;
   /** Build a package into the cache (Create repo; src/packages/build.ts). */
   build?(req: BuildRequest): Promise<CachedPackage>;
   /** Remove a bare original (a workflow, step or app). */
@@ -192,23 +192,23 @@ export interface PullRequestArgs {
   body?: string;
 }
 
-export interface OpenInput {
+/** Each input below names who asked and, for a step's, its run and job
+ *  (`publishedFrom`): what the install records on the versions it writes. */
+export interface OpenInput extends PublishedBy {
   url: string;
   /** A branch (default: the remote's default branch). */
   ref?: string;
   path?: string;
-  actor?: string;
 }
 
-export interface CreateInput extends Omit<BuildRequest, "requires"> {
+export interface CreateInput extends Omit<BuildRequest, "requires">, PublishedBy {
   url: string;
   /** The branch the first commit makes (default `main`). */
   branch?: string;
   path?: string;
-  actor?: string;
 }
 
-export interface AdoptInput {
+export interface AdoptInput extends PublishedBy {
   /** The package installed here, `publisher/name`. */
   package: string;
   /** The repository to move it to: its own (a fork of it), or an empty one. */
@@ -216,16 +216,14 @@ export interface AdoptInput {
   /** A branch (default: the remote's default branch; `main` for an empty one). */
   ref?: string;
   path?: string;
-  actor?: string;
 }
 
-export interface CommitInput {
+export interface CommitInput extends PublishedBy {
   message: string;
   /** Where to push: absent, a new branch; the followed branch, straight to it. */
   branch?: string;
   /** A pull request for a branch that is not the followed one (default true). */
   pr?: boolean;
-  actor?: string;
 }
 
 /** What a Commit (or its preview) changes in the working copy. */
@@ -709,7 +707,7 @@ export function createRepos(deps: ReposDeps): Repos {
   };
 
   /** Apply the working copy's HEAD through the repo door and put it on file. */
-  const apply = async (rec: RepoRecord, actor: string | undefined): Promise<{ rec: RepoRecord; install: InstallResult }> => {
+  const apply = async (rec: RepoRecord, by: PublishedBy): Promise<{ rec: RepoRecord; install: InstallResult }> => {
     const work = workdirOf(rec.package);
     const parsed = parsedOf(rec);
     const cacheDir = cachePath(deps.dataDir, parsed.repo);
@@ -718,7 +716,7 @@ export function createRepos(deps: ReposDeps): Repos {
     if (tree.manifest.package !== rec.package) {
       throw refusal("package_name_mismatch", `the working copy now holds the package ${tree.manifest.package}, not ${rec.package} — a repo is one package; strut.yaml's package must stay`);
     }
-    const install = await deps.install(rec.ref, { digest: tree.digest, commit: head, ...(actor ? { actor } : {}) });
+    const install = await deps.install(rec.ref, { digest: tree.digest, commit: head, ...publishedBy(by) });
     const { merge: _m, ...kept } = rec;
     const next = { ...kept, commit: head, digest: tree.digest };
     await save(next);
@@ -803,7 +801,7 @@ export function createRepos(deps: ReposDeps): Repos {
         install = await deps.install(ref, {
           digest: tree.digest,
           commit,
-          ...(input.actor ? { actor: input.actor } : {}),
+          ...publishedBy(input),
           ...(originals ? { adoptLocal: true } : {}),
           ...(takeOver ? { takeOver: true } : {}),
         });
@@ -864,7 +862,7 @@ export function createRepos(deps: ReposDeps): Repos {
       // Items made here under the prefix (a package started here as itself)
       // are what the build carries as they are, and the open takes them.
       const prefix = `${input.package}/`;
-      const { url: _u, branch: _b, path: _p, actor: _a, ...req } = input;
+      const { url: _u, branch: _b, path: _p, actor: _a, job: _j, runId: _r, ...req } = input;
       const built = await deps.build(req);
       const { auth } = await authOf(repo.url, input.actor);
       await masked(auth?.token, async () => {
@@ -898,7 +896,7 @@ export function createRepos(deps: ReposDeps): Repos {
         const exists = i.kind === "workflow" ? !!(await ws.getWorkflowMetadata(bare)) : i.kind === "step" ? !!(await ws.getStepMetadata(bare)) : !!(await ws.getApp(bare));
         if (exists && !packagePrefixOf(bare)) originals.push({ kind: i.kind, name: bare });
       }
-      const opened = await open({ url: repo.url, ref: branch, ...(input.path ? { path: input.path } : {}), ...(input.actor ? { actor: input.actor } : {}) }, { originals });
+      const opened = await open({ url: repo.url, ref: branch, ...(input.path ? { path: input.path } : {}), ...publishedBy(input) }, { originals });
       return { ...opened, originals };
     },
 
@@ -1001,7 +999,7 @@ export function createRepos(deps: ReposDeps): Repos {
         }
         // The commit applied through the repo door: every item stamped with
         // it. The saved message described these edits: it goes.
-        const { install } = await apply(said(rec), input.actor);
+        const { install } = await apply(said(rec), input);
         return {
           package: pkg,
           committed: true,
@@ -1056,7 +1054,7 @@ export function createRepos(deps: ReposDeps): Repos {
       });
       const message = (await readMessages())[input.package];
       const opened = await open(
-        { url: repo.url, ...(input.ref ? { ref: input.ref } : seeded ? { ref: "main" } : {}), ...(input.path ? { path: input.path } : {}), ...(input.actor ? { actor: input.actor } : {}) },
+        { url: repo.url, ...(input.ref ? { ref: input.ref } : seeded ? { ref: "main" } : {}), ...(input.path ? { path: input.path } : {}), ...publishedBy(input) },
         { takeOver: here, ...(message ? { message } : {}) },
       );
       if (opened.package !== input.package) throw refusal("package_name_mismatch", `${repo.url} holds ${opened.package}, not ${input.package}`);
@@ -1130,7 +1128,7 @@ export function createRepos(deps: ReposDeps): Repos {
           if (!rec.merge) await save({ ...kept, merge: head });
           return { package: pkg, commit: head, conflict: step.conflict, ...(step.local ? { local: step.local } : {}) };
         }
-        const { rec: next, install } = await apply(kept, opts.actor);
+        const { rec: next, install } = await apply(kept, opts);
         return { package: pkg, commit: next.commit, ...(step.local ? { local: step.local } : {}), install };
       });
     },

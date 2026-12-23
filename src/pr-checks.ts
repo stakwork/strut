@@ -30,14 +30,25 @@
  *   one on the job's artifact in the graph: what tells a reader whether the
  *   work landed.
  *
+ * What it read is also told to `note`, which keeps a failed check as an
+ * error of the pull request, and the fix turn that turned it green
+ * (src/graph/errors.ts). Whose commit failed or passed is read in the job's
+ * own checkout (`madeAt`), never guessed from when it was pushed. Only what
+ * the pass reads: a pull request past `PR_FIXES_MAX`, or on a job not used
+ * in a week, tells nothing more.
+ *
  * Strut's half is what acts as a person. When to look is a caller's: the
  * `job/pr-checks` step, which strut-github's schedule runs (later its
  * webhook too, with the pull request's URL). The step takes no person and no
  * text, so a caller can only make strut look sooner.
  */
 
+import { access, readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { inflateSync } from "node:zlib";
 import { pullRequestAt } from "./git-hosts.js";
-import { editPrFixes, jobRoot, jobsByUse, turnOf, type JobRecord, type PrFix } from "./jobs.js";
+import type { ChecksRead } from "./graph/errors.js";
+import { editPrFixes, jobRoot, jobsByUse, readJobRecord, turnOf, type JobRecord, type PrFix } from "./jobs.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 
 /** How long after its last use a job's pull requests are still read. */
@@ -105,10 +116,56 @@ const fixesIn = (fix: PrFix | undefined) => (fix ? (fix.count ?? 1) : 0);
  *  has no time, as a mark from before failures did). */
 const fixedSince = (fix: PrFix | undefined, since: number | undefined) => !!fix && (since === undefined || Date.parse(fix.at) >= since);
 
+/** How a fix turn's words for this pull request begin, whichever checks failed. */
+const fixWords = (s: Pick<PrStatus, "repo" | "number">) => `The checks on ${s.repo}#${s.number} failed: `;
+
 /** The fix turn's words for one pull request: the Jamie card's `fixPrompt`. */
 export function checksFixPrompt(s: Pick<PrStatus, "repo" | "number" | "head" | "checks">): string {
   const failed = s.checks.filter((c) => c.status === "failed").map((c) => c.name);
-  return `The checks on ${s.repo}#${s.number} failed: ${failed.join(", ")}. Find out why, fix it, and push the fix to ${s.head} — the same pull request.`;
+  return `${fixWords(s)}${failed.join(", ")}. Find out why, fix it, and push the fix to ${s.head} — the same pull request.`;
+}
+
+/** What git's own log says of a commit made here: `commit`, `commit (amend)`,
+ *  one picked. Fetched, pulled, checked out or reset to, it was made
+ *  somewhere else; rebased, it is an old change on what others made. */
+const MADE = /^(?:commit|cherry-pick(?!: fast-forward)|revert|am)\b/;
+
+/** Does this commit change something of its own? Not an empty one (it only
+ *  runs the checks again), nor a merge: what came in with it may be what
+ *  broke the checks, or mended them. Read from the objects git wrote for it
+ *  in this repository, no process started: a job's checkout, its git config
+ *  too, is an agent's to write. */
+async function changes(objects: string, sha: string): Promise<boolean> {
+  const path = (id: string) => join(objects, id.slice(0, 2), id.slice(2));
+  const commit = async (id: string) => {
+    const text = await readFile(path(id)).then((raw) => inflateSync(raw, { maxOutputLength: 1 << 20 }).toString("latin1")).catch(() => "");
+    const tree = /^commit \d+\0tree ([0-9a-f]+)\n/.exec(text)?.[1];
+    return tree ? { tree, parents: [...text.split("\n\n")[0]!.matchAll(/^parent ([0-9a-f]+)$/gm)].map((m) => m[1]!) } : undefined;
+  };
+  const made = await commit(sha);
+  if (made?.parents.length !== 1) return false;
+  const before = await commit(made.parents[0]!);
+  // One that came with the checkout is in a pack, and so is its tree: a tree written since is another.
+  return before ? before.tree !== made.tree : access(path(made.tree)).then(() => true, () => false);
+}
+
+/** When one of these checkouts made a commit that changes something (epoch
+ *  seconds): the line its log of HEAD has for it. Undefined when none did, or
+ *  the log is gone. */
+export async function madeAt(dirs: readonly string[], sha: string): Promise<number | undefined> {
+  if (!/^[0-9a-f]{40,64}$/.test(sha)) return undefined;
+  const read = (file: string) => readFile(file, "utf8").catch(() => "");
+  for (const dir of dirs) {
+    // A worktree's `.git` is a file that names its git directory, whose `commondir` holds the objects.
+    const git = resolve(dir, /^gitdir: (.+)$/m.exec(await read(join(dir, ".git")))?.[1] ?? ".git");
+    for (const line of (await read(join(git, "logs", "HEAD"))).split("\n")) {
+      const [, to, at, did] = /^\S+ (\S+) .*> (\d+) \S+\t(.*)$/.exec(line) ?? [];
+      if (to !== sha || !MADE.test(did!)) continue;
+      const common = (await read(join(git, "commondir"))).trim();
+      return (await changes(join(resolve(git, common), "objects"), sha)) ? Number(at) : undefined;
+    }
+  }
+  return undefined;
 }
 
 /** Who ran a turn and where its end went: its `run.start`. */
@@ -116,6 +173,8 @@ export interface Reporter {
   /** The conversation its end woke: `startedBy.session`, else the launch's `conversation`. */
   conversation?: string;
   actor?: string;
+  /** Nobody here knows them (`RunEvent.unknownActor`). */
+  unknownActor?: true;
   principal?: string;
   /** Its `params.model`. */
   model?: string;
@@ -138,7 +197,10 @@ export interface PrChecksDeps {
   /** Whether a run of the job is in flight now. */
   busy(job: string): boolean;
   /** Launch the job's next turn, naming the conversation; its run id. */
-  launch(o: { job: string; workflow: string; prompt: string; conversation: string; actor?: string; principal?: string; model?: string }): Promise<string>;
+  launch(o: { job: string; workflow: string; prompt: string; conversation: string; actor?: string; unknownActor?: true; principal?: string; model?: string }): Promise<string>;
+  /** Keep what a read found: its failed checks, and what fixed them
+   *  (src/graph/errors.ts `noteChecks`). Absent without a graph. */
+  note?(read: ChecksRead): Promise<void>;
   now?(): number;
   warn?(message: string): void;
 }
@@ -202,6 +264,18 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
       return false;
     };
 
+    /** When a job made the commit these checks are of, and whether in a turn
+     *  told to fix this pull request (strut's own, or a person's Fix on the
+     *  card): the newest turn to have started by then, as a job runs one at
+     *  a time. */
+    const made = async (name: string, status: PrStatus): Promise<{ at: number; fixing: boolean } | undefined> => {
+      const by = name === job ? rec : await readJobRecord(jobRoot(deps.dataDir, name));
+      const at = await madeAt(Object.keys(by?.repos ?? {}), status.headSha);
+      if (!by || at === undefined) return undefined;
+      const turn = turnOf(by.runs?.filter((r) => Date.parse(r.at) < (at + 1) * 1000));
+      return { at, fixing: !!turn && !!(await deps.reporter(by, turn.runId))?.prompt?.includes(fixWords(status)) };
+    };
+
     let didRead = false;
     const states: PrState[] = [];
     const failed: Array<{ status: PrStatus; url: string; since: number | undefined; who: Reporter & { conversation: string } }> = [];
@@ -217,7 +291,10 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
         continue;
       }
       didRead = true;
-      if (id && !who.trial) states.push({ job, artifact: id, url: pr.url, state: status.state === "merged" || status.state === "closed" ? status.state : "open" });
+      if (id && !who.trial) {
+        states.push({ job, artifact: id, url: pr.url, state: status.state === "merged" || status.state === "closed" ? status.state : "open" });
+        await deps.note?.({ job, artifact: id, status, made: (name) => made(name, status) }).catch((err) => warnOnce(`note ${job} ${pr.url}`, `[pr-checks] job ${job}: the checks of ${pr.url} were not kept: ${err instanceof Error ? err.message : String(err)}`));
+      }
       if (outcomeOf(status) !== "failed") continue;
       const since = failedAt(status);
       if (!(await inHand(status, since))) failed.push({ status, url: pr.url, since, who: { ...who, conversation: who.conversation } });
@@ -250,6 +327,7 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
         prompt,
         conversation: lead.conversation,
         ...(lead.actor ? { actor: lead.actor } : {}),
+        ...(lead.unknownActor ? { unknownActor: true } : {}),
         ...(lead.principal ? { principal: lead.principal } : {}),
         ...(lead.model ? { model: lead.model } : {}),
       });

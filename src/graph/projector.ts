@@ -66,6 +66,11 @@
  * of record and what every list reads; the node is written with the run and
  * again at each change (`projectProposalOnce`: proposed, decided, applied).
  *
+ * Errors (plans/organization-memory.md §4.2, `errors.ts`): the first
+ * projection of a top-level run that ended in an error writes, or counts
+ * again, its deepest failing step's `Error`, with the job whose new version
+ * caused it; one that ended well may say an older error is `FIXED`.
+ *
  * People: a run a person launched themself (`personOf`: their Jamie turn, a
  * page's or an app's run) gets `Person -LAUNCHED->` from the `Person` whose
  * `actor` launched it, made the first time with the name this strut knows
@@ -87,7 +92,7 @@
  * skipped there, and the report counts what was written. The statements
  * are written with the backend's dialect helpers (`engine.ts`).
  */
-import type { AccessedNode, RunEvent, RunSummary } from "../core.js";
+import { knowsActor, type AccessedNode, type RunEvent, type RunSummary } from "../core.js";
 import { blankSecrets, runSecrets } from "../run-secrets.js";
 import { executedWorkflowHash } from "../journal.js";
 import { countUsage, stepTypeOfRunKey, type RunStore } from "../store.js";
@@ -106,6 +111,7 @@ import { PREVIEW_MAX_CHARS, TEXT_MAX_CHARS, WORKFLOW_USAGE_FIELDS, getStrutSchem
 import { PERSON_TYPE } from "./seed-types.js";
 import { waited } from "../pulse.js";
 import { PLAN_FILE, holdsPlans, readPlanFile, writePlan } from "./plans.js";
+import { errorsSettled, noteRun, type EndedRun } from "./errors.js";
 
 /** Does this backend's ontology hold nodes of `type`? Every type where
  *  Strut's own types come from code (Neo4j, and a stand-in with no store);
@@ -230,16 +236,16 @@ function isTerminalStatus(s: unknown): boolean {
 
 /** Status of a run from its summary, else from the last terminal event in
  *  the log, else "stale" (never finalized — crashed or still in flight). */
-/** The path of the deepest step whose error ended a failed run — the run
+/** The deepest step whose error ended a failed run, as its event — the run
  *  overview's rule (kit/src/folds/run-overview.ts): a subflow's child fails
  *  first, then each container above it with the same message, and an agent
  *  goes on past a failed tool call, so a tool call is never it. */
-function failedStep(events: RunEvent[]): string | undefined {
+function failedStep(events: RunEvent[]): RunEvent | undefined {
   const errors = events.filter((e) => e.type === "step.error" && !e.stepType?.startsWith("tool:"));
   const last = errors.at(-1);
   if (!last) return undefined;
   const message = last.error?.message ?? "";
-  return errors.filter((e) => (e.error?.message ?? "") === message).reduce((m, e) => (e.path.length > m.path.length ? e : m)).path;
+  return errors.filter((e) => (e.error?.message ?? "") === message).reduce((m, e) => (e.path.length > m.path.length ? e : m));
 }
 
 function runStatus(summary: RunSummary | null, events: RunEvent[]): string {
@@ -268,6 +274,9 @@ export interface RunProjection {
   /** WHO LAUNCHED it, when a person launched it themself (`personOf`): the
    *  actor, whose `Person` gets `LAUNCHED` to the run. */
   person?: string;
+  /** Its end as errors.ts takes it: a run of a workflow at the top level,
+   *  that is no trial and no check's. */
+  ended?: EndedRun;
 }
 
 /** The workflow and agent step that is one orchestrator TURN
@@ -287,8 +296,7 @@ export function personOf(start: RunEvent | undefined): string | undefined {
   const actor = start?.actor?.trim();
   if (!start || !actor) return undefined;
   if (start.parentRunId || start.startedBy || start.wake || start.onWrite || start.automation || start.verify || start.trial) return undefined;
-  const o = start.origin;
-  return o === undefined || o === "app" || o === "host" || (o === "peer" && start.peerPerson === true) ? actor : undefined;
+  return start.origin !== "verify" && start.origin !== "schedule" && knowsActor(start) ? actor : undefined;
 }
 
 /** Pure: the nodes one run contributes (no graph access). */
@@ -310,6 +318,8 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
   // A run cut off before its summary has its spend in its log.
   const totals = summary?.totals ?? countUsage(events);
   const spent = totals.modelCalls > 0 || totals.cost > 0;
+  const failed = status === "error" ? failedStep(events) : undefined;
+  const startedAt = summary?.startedAt ?? start?.ts ?? events[0]?.ts ?? new Date(Number(runId) || Date.now()).toISOString();
 
   const run: NodeInput = {
     type: "StrutRun",
@@ -319,7 +329,7 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
       workflow_name: workflow,
       run_status: status,
       summary: summaryText,
-      started_at: summary?.startedAt ?? start?.ts ?? events[0]?.ts ?? new Date(Number(runId) || Date.now()).toISOString(),
+      started_at: startedAt,
       finished_at: summary?.finishedAt,
       duration_ms: durationMs,
       workflow_hash: executedWorkflowHash(events),
@@ -339,7 +349,7 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
       model_calls: spent ? totals.modelCalls : undefined,
       input_tokens: spent ? totals.usage.inputTokens + totals.usage.cacheReadTokens + totals.usage.cacheWriteTokens : undefined,
       output_tokens: spent ? totals.usage.outputTokens : undefined,
-      failed_step: status === "error" ? failedStep(events) : undefined,
+      failed_step: failed?.path,
       unique_source_id: `strutrun:${runId}`,
     }),
   };
@@ -463,7 +473,25 @@ export function projectRunEvents(workflow: string, runId: string, events: RunEve
   }
 
   const launcher = personOf(start);
-  return { run, sessions, toolCalls, accessed: [...accessed.values()], workflowHash: executedWorkflowHash(events), stepHashes: start?.stepHashes, job, ...(launcher ? { person: launcher } : {}) };
+  const workflowHash = executedWorkflowHash(events);
+  const seconds = (iso: string) => Math.floor(Date.parse(iso) / 1000);
+  const error = failed?.error ?? summary?.error ?? lastError;
+  // Nobody's use (src/usage.ts): a load test's public run, and one started by a page strut's own browser opened.
+  const notUse = start?.via?.test || start?.app?.use === false;
+  const ended: EndedRun | undefined =
+    !start || start.parentRunId || start.trial || notUse || start.verify || start.origin === "verify" || stepTypeOfRunKey(workflow) || !isTerminalStatus(status)
+      ? undefined
+      : {
+          workflow,
+          runId,
+          ...(workflowHash ? { version: workflowHash } : {}),
+          success: status === "success",
+          startedAt: seconds(startedAt),
+          ...(status === "error" && error?.message
+            ? { failure: { ...(failed ? { path: failed.path } : {}), ...(failed?.stepType ? { stepType: failed.stepType } : {}), message: error.message, ...(error.stack ? { stack: error.stack } : {}), at: seconds(failed?.ts ?? summary?.finishedAt ?? startedAt) } }
+            : {}),
+        };
+  return { run, sessions, toolCalls, accessed: [...accessed.values()], workflowHash, stepHashes: start?.stepHashes, job, ...(launcher ? { person: launcher } : {}), ...(ended ? { ended } : {}) };
 }
 
 /** The job's node (plans/job-index.md §6), from the index's view: the
@@ -500,6 +528,14 @@ export function jobNode(view: JobView): NodeInput {
  */
 export async function ensureJobNode(backend: GraphBackend, jobs: JobReader | undefined, job: string): Promise<string | null> {
   return (await upsertJob(backend, jobs, job))?.jobRef ?? null;
+}
+
+/** The ref_id of a job's node as the graph has it, else written from the
+ *  index (`ensureJobNode`): for a link to a job, which needs the node and
+ *  not its newest record. */
+export async function jobNodeRef(backend: GraphBackend, jobs: JobReader | undefined, job: string): Promise<string | null> {
+  const node = await backend.reader.getNodeByKey("StrutJob", composeNodeKey(getStrutSchema("StrutJob")!, { job_id: job })).catch(() => null);
+  return node?.ref_id ?? (await ensureJobNode(backend, jobs, job));
 }
 
 /** An assistant conversation as a `StrutChat` (`kind: assistant`), from the
@@ -672,10 +708,7 @@ async function projectPlan(backend: GraphBackend, jobs: JobReader | undefined, j
   const file = await jobs.read(job, PLAN_FILE);
   const plan = file?.text ? readPlanFile(file.text) : null;
   if (!plan || !(await holdsPlans(backend))) return false;
-  const jobSchema = getStrutSchema("StrutJob")!;
-  const jobRefOf = async (id: string): Promise<string | null> =>
-    (await backend.reader.getNodeByKey("StrutJob", composeNodeKey(jobSchema, { job_id: id })).catch(() => null))?.ref_id ?? (await ensureJobNode(backend, jobs, id));
-  await writePlan(backend, plan, { job, jobRef: up.jobRef, ...(up.title ? { title: up.title } : {}), jobRefOf });
+  await writePlan(backend, plan, { job, jobRef: up.jobRef, ...(up.title ? { title: up.title } : {}), jobRefOf: (id) => jobNodeRef(backend, jobs, id) });
   return true;
 }
 
@@ -954,6 +987,8 @@ export async function projectRun(
   conversations?: ConversationReader,
   proposals?: ProposalReader,
   people?: PeopleReader,
+  /** Told of the run's end, once its nodes are written (`projectRunOnce`). */
+  onEnded?: (run: EndedRun) => Promise<void>,
 ): Promise<string | null> {
   const { namespace: ns, dialect: d } = backend;
   const [raw, rawSummary] = await Promise.all([store.getRunEvents(workflow, runId), store.getRunSummary(workflow, runId)]);
@@ -1134,6 +1169,15 @@ export async function projectRun(
     } catch (e) {
       // A graph with no `Person -SENT-> StrutAgentSession` rule refuses that one.
       if (l.edge !== "SENT") console.warn(`[projector] run ${workflow}/${runId}: ${l.edge} not written: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+  // Its error, or the ones it did not have (errors.ts). Best effort, like
+  // the rest: a failure never costs the run's projection.
+  if (p.ended && onEnded) {
+    try {
+      await onEnded(p.ended);
+    } catch (e) {
+      console.warn(`[projector] run ${workflow}/${runId}: its errors were not written: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   return runRef;
@@ -1349,7 +1393,10 @@ const projecting = new WeakMap<GraphBackend, Map<string, Promise<string | null>>
  * `projectRun`, one at a time per run: a caller that arrives while the run
  * is being projected joins that projection, so the same nodes are never
  * written side by side. What the run-end hook calls (`createStrut` projects
- * every top-level run); the verify pass goes through `runRef`.
+ * every top-level run); the verify pass goes through `runRef`. The first
+ * projection of a run that has ended also writes its error (errors.ts
+ * `noteRun`), so projecting it again counts nothing twice; `projectRuns`,
+ * which goes over old runs, writes none.
  */
 export function projectRunOnce(
   backend: GraphBackend,
@@ -1367,8 +1414,13 @@ export function projectRunOnce(
   const key = `${workflow}/${runId}`;
   const running = inFlight.get(key);
   if (running) return running;
+  const project = async () => {
+    const before = await heldRun(backend, workflow, runId);
+    const onEnded = isTerminalStatus(before?.status) ? undefined : (run: EndedRun) => noteRun(backend, run, (job) => jobNodeRef(backend, jobs, job));
+    return projectRun(backend, store, workflow, runId, emptyReport(), jobs, conversations, proposals, people, onEnded);
+  };
   // Then the workflow's run counts, which now include this run.
-  const p = projectRun(backend, store, workflow, runId, emptyReport(), jobs, conversations, proposals, people)
+  const p = project()
     .then(async (ref) => {
       if (ref && !stepTypeOfRunKey(workflow)) await refreshWorkflowUsageOnce(backend, workflow);
       return ref;
@@ -1394,13 +1446,15 @@ export async function runRef(backend: GraphBackend, store: RunStore, workflow: s
 }
 
 /** Resolves once nothing started through `projectRunOnce`,
- *  `projectChatOnce` or `projectProposalOnce` is in flight — for a caller
- *  about to pull the graph from under it (a test's wipe). */
+ *  `projectChatOnce` or `projectProposalOnce`, nor an error's write
+ *  (errors.ts), is in flight — for a caller about to pull the graph from
+ *  under it (a test's wipe). */
 export async function projectionsSettled(backend: GraphBackend): Promise<void> {
   const runs = projecting.get(backend);
   const queues = [chatProjections, proposalProjections, usageRefreshes].map((q) => q.get(backend) as Slots<unknown> | undefined);
   while (runs?.size || queues.some((q) => q?.size))
     await Promise.allSettled([...(runs?.values() ?? []), ...queues.flatMap((q) => [...(q?.values() ?? [])].map((c) => c.tail))]);
+  await errorsSettled(backend);
 }
 
 /** Resolves once the projections in flight of these runs have — a chat

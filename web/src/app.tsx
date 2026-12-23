@@ -2323,6 +2323,7 @@ function Shell() {
           viewVersion={viewVersion}
           onViewVersion={(v) => { setViewVersion(v); closeFlyout(); }}
           onActivateVersion={handleActivateVersion}
+          onOpenJob={selectJob}
           dirty={isDirty}
           runs={runs}
         />

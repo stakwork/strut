@@ -123,6 +123,7 @@ import { PACKAGE_NAME, type PackageManifest } from "./format.js";
 import type { InstallResult, PackageDoor, TeamInstall } from "./install.js";
 import { hasValue, type InstalledPackage } from "./installed.js";
 import { CHANNEL_NAME } from "./publisher.js";
+import type { PublishedBy } from "../workspace.js";
 
 /** The encrypted file subscriptions are kept in, beside `secrets.json`. */
 export const SUBSCRIPTIONS_FILE = "subscriptions.json";
@@ -282,7 +283,7 @@ export interface SubscriptionsDeps {
   cache: PackageCache;
   /** One install of the whole set, through the distro's door: `commit`, a
    *  `git+` ref's, goes on each version's upstream. */
-  install(refs: Array<{ ref: string; digest: string; commit?: string }>, opts: { door: PackageDoor; actor?: string; team?: TeamInstall }): Promise<InstallResult>;
+  install(refs: Array<{ ref: string; digest: string; commit?: string }>, opts: { door: PackageDoor; team?: TeamInstall } & PublishedBy): Promise<InstallResult>;
   uninstall(pkg: string, opts: { door: PackageDoor }): Promise<unknown>;
   installed(): Promise<InstalledPackage[]>;
   fetch?: typeof fetch;
@@ -312,6 +313,8 @@ export interface SubscriptionsDeps {
   here?(): Promise<{ bytes: Buffer; key: string } | undefined>;
 }
 
+type SyncedBy = Pick<PublishedBy, "job" | "runId">;
+
 export interface Subscriptions {
   /** Every subscription, reported on what is installed (`installed`: the
    *  fold a caller read already, so it is not read twice). */
@@ -322,7 +325,9 @@ export interface Subscriptions {
   /** Stop following, a bundle's parts with it; with `uninstall`, every
    *  package it brought goes through the distro's door (forks kept). */
   delete(id: string, opts?: { uninstall?: boolean }): Promise<{ removed: boolean; uninstalled: string[] }>;
-  sync(id: string): Promise<SyncOutcome>;
+  /** `by`: the run and the job this one read is for, `package/follow`'s,
+   *  recorded on what it installs. A later read is nobody's. */
+  sync(id: string, by?: SyncedBy): Promise<SyncOutcome>;
   /** Note a release this strut pushed to what `id` follows (`pushed`), and
    *  that its person saw what was set aside (`setAside` cleared). */
   markPushed(id: string, digest: string): Promise<void>;
@@ -683,7 +688,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
 
   /** A `git+` ref: the branch read as serve mode reads it, its package
    *  installed when its digest moved. */
-  const syncGit = async (sub: Subscription & { ref: string }, state: SubscriptionState, at: string): Promise<SyncOutcome> => {
+  const syncGit = async (sub: Subscription & { ref: string }, state: SubscriptionState, at: string, by?: SyncedBy): Promise<SyncOutcome> => {
     const { id, ref, actor } = sub;
     const last = state.applied?.ref === ref ? state.applied : undefined;
     const from = last?.commit;
@@ -718,7 +723,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
       if (info.manifest.bundle) {
         // A part is a package: a bundle lists packages, never bundles.
         if (id.includes("/")) throw new Error(`package_is_bundle: ${ref} holds the bundle ${info.manifest.package}, and a bundle lists packages, not bundles — list the packages it lists instead`);
-        return await syncBundle(sub, state, at, info, from);
+        return await syncBundle(sub, state, at, info, from, by);
       }
       const { error: _error, waiting: _waiting, held: _held, ...kept } = state;
       const release = [{ package: info.manifest.package, version: info.manifest.version, digest: info.digest, requires: info.manifest.requires }];
@@ -730,7 +735,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
         await writeState(id, { ...kept, ...out, applied: { ...last, commit: to }, checkedAt: at });
         return { id, status: status(false), ...(from ? { from } : {}), to, ...out };
       }
-      const result = go.length ? await deps.install([{ ref: subscriptionRef(id), digest: info.digest, commit: to }], { door: "distro", ...(actor ? { actor } : {}) }) : undefined;
+      const result = go.length ? await deps.install([{ ref: subscriptionRef(id), digest: info.digest, commit: to }], { door: "distro", ...by, ...(actor ? { actor } : {}) }) : undefined;
       const warnings = [...(result?.warnings ?? [])];
       // What it installed under another name goes, and so does every part
       // of a bundle the branch held before.
@@ -763,7 +768,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
    *  subscription to its ref alone, one after another — each read on its
    *  own branch whether or not the bundle moved, so a part's release needs
    *  none of the bundle's. Nothing of the bundle itself is installed. */
-  const syncBundle = async (sub: Subscription & { ref: string }, state: SubscriptionState, at: string, info: ResolvedPackage, from: string | undefined): Promise<SyncOutcome> => {
+  const syncBundle = async (sub: Subscription & { ref: string }, state: SubscriptionState, at: string, info: ResolvedPackage, from: string | undefined, by?: SyncedBy): Promise<SyncOutcome> => {
     const { id, ref } = sub;
     const to = info.commit!;
     const refs = info.manifest.bundle!;
@@ -789,7 +794,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
     };
     await writeState(id, next);
     const outcomes: SyncOutcome[] = [];
-    for (const part of parts) outcomes.push(await syncGit(part, await readState(part.id), at));
+    for (const part of parts) outcomes.push(await syncGit(part, await readState(part.id), at, by));
     await writeState(id, { ...next, checkedAt: at });
     const secrets = [...new Set(outcomes.flatMap((o) => o.waiting?.secrets ?? []))].sort();
     return {
@@ -825,12 +830,12 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
     await run;
   };
 
-  const syncOnce = async (id: string): Promise<SyncOutcome> => {
+  const syncOnce = async (id: string, by?: SyncedBy): Promise<SyncOutcome> => {
     const sub = await read(id);
     if (!sub) return { id, status: "error", error: `subscription_unknown: no subscription "${id}"` };
     const state = await readState(id);
     const at = new Date().toISOString();
-    if (sub.ref) return syncGit(sub as Subscription & { ref: string }, state, at);
+    if (sub.ref) return syncGit(sub as Subscription & { ref: string }, state, at, by);
     try {
       const { card, digest, bytes } = await catalogOf(sub, state);
       state.accepted = { seq: card.seq, digest, at };
@@ -858,7 +863,7 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
         await fetchAll(sub, card, go);
         result = await deps.install(
           go.map((t) => ({ ref: subscriptionRef(id), digest: t.release.digest })),
-          { door: "distro", ...(sub.actor ? { actor: sub.actor } : {}), ...(team ? { team } : {}) },
+          { door: "distro", ...by, ...(sub.actor ? { actor: sub.actor } : {}), ...(team ? { team } : {}) },
         );
         warnings.push(...result.warnings);
       }
@@ -886,14 +891,14 @@ export function createSubscriptions(deps: SubscriptionsDeps): Subscriptions {
   // one more run after it, which every later ping joins until it starts.
   const queued = new Map<string, Promise<SyncOutcome>>();
   const tail = new Map<string, Promise<unknown>>();
-  const sync = (id: string): Promise<SyncOutcome> => {
+  const sync = (id: string, by?: SyncedBy): Promise<SyncOutcome> => {
     const waiting = queued.get(id);
     if (waiting) return waiting;
     const run = (tail.get(id) ?? Promise.resolve())
       .catch(() => undefined)
       .then(() => {
         queued.delete(id);
-        return syncOnce(id);
+        return syncOnce(id, by);
       });
     queued.set(id, run);
     tail.set(id, run);

@@ -1,14 +1,16 @@
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 
 import { createStrut } from "./createStrut.js";
 import { WorkspaceManager } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
-import { editPrFixes, jobRoot, jobsCapability, readJobRecord } from "./jobs.js";
-import { PR_FIXES_MAX, STRUT_SENT, checksFixPrompt, createPrChecks, failedAt, outcomeOf, prOf, type PrChecksDeps } from "./pr-checks.js";
+import { editPrFixes, jobRoot, jobsCapability, readJobRecord, touchJob } from "./jobs.js";
+import { PR_FIXES_MAX, STRUT_SENT, checksFixPrompt, createPrChecks, failedAt, madeAt, outcomeOf, prOf, type PrChecksDeps } from "./pr-checks.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 import prChecksStep from "./steps/lib/job/pr-checks.js";
 import { fixPrompt } from "./apps/jamie/src/lib/pr.js";
@@ -39,12 +41,70 @@ function prStatus(url: string, checks: Check[], state: PrStatus["state"] = "open
     state,
     head: `fix/${n}`,
     base: "main",
-    headSha: `sha${n}`,
+    headSha: String(n).repeat(40),
     mergeable: true,
     checks: checks.map(([name, status, finishedAt = DONE]) => ({ name, status, ...(status === "running" ? {} : { finishedAt }) })),
     counts,
   };
 }
+
+describe("who made a commit (madeAt)", () => {
+  it("the checkout that committed, amended or picked it; never one that fetched, pulled or checked it out, nor for a merge, a rebase or an empty commit", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "strut-made-"));
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" };
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+    const commit = async (cwd: string, file: string, ...more: string[]) => {
+      await writeFile(join(cwd, file), file);
+      git(cwd, "add", file);
+      git(cwd, "commit", "-qm", `add ${file}`, ...more);
+      return git(cwd, "rev-parse", "HEAD");
+    };
+    try {
+      // As a job's checkout is made: a worktree of a bare cache (git/checkout).
+      const [remote, person, job] = [join(dir, "remote.git"), join(dir, "person"), join(dir, "job")];
+      git(dir, "init", "-q", "--bare", "-b", "main", remote);
+      git(dir, "clone", "-q", remote, person);
+      git(person, "checkout", "-qB", "main");
+      const theirs = await commit(person, "a");
+      git(person, "push", "-q", "origin", "main");
+      git(dir, "clone", "-q", "--bare", remote, join(dir, "cache.git"));
+      git(join(dir, "cache.git"), "worktree", "add", "-q", "--detach", job, theirs);
+      git(job, "checkout", "-qb", "fix");
+      const mine = await commit(job, "b");
+      const amended = await commit(job, "c", "--amend");
+      const nudge = await commit(job, "c", "--allow-empty");
+      const pushed = await commit(person, "d");
+      git(job, "pull", "-q", "--no-rebase", "--no-edit", person, "main");
+      const merged = git(job, "rev-parse", "HEAD");
+      const after = await commit(job, "f");
+      const pushed2 = await commit(person, "e");
+      git(job, "fetch", "-q", person, "main");
+      git(job, "checkout", "-q", "--detach", "FETCH_HEAD");
+      git(job, "checkout", "-q", "fix");
+      git(job, "rebase", "-q", pushed2);
+      const rebased = git(job, "rev-parse", "HEAD");
+      // A checkout whose commits came packed, as a clone of a real one's do.
+      const packed = join(dir, "packed");
+      git(person, "gc", "-q");
+      git(dir, "clone", "-q", `file://${person}`, packed);
+      const [bare, real] = [await commit(packed, "e", "--allow-empty"), await commit(packed, "g")];
+      git(packed, "checkout", "-q", "--detach", "HEAD~2");
+      git(packed, "cherry-pick", real);
+      const picked = git(packed, "rev-parse", "HEAD");
+      git(packed, "checkout", "-q", "main");
+      await commit(packed, "h");
+      git(packed, "checkout", "-q", "--detach", picked);
+      git(packed, "merge", "-q", "--no-ff", "--no-commit", "main");
+      git(packed, "commit", "-qm", "merged by hand, as one with conflicts is");
+      const byHand = git(packed, "rev-parse", "HEAD");
+      assert.equal(new Set([mine, amended, nudge, merged, after, rebased, theirs, pushed, pushed2, bare, real, picked, byHand]).size, 13);
+      for (const sha of [mine, amended, after, real, picked]) assert.ok(Math.abs((await madeAt([join(dir, "nowhere"), job, packed], sha))! - Date.now() / 1000) < 60);
+      for (const sha of [theirs, pushed, pushed2, nudge, merged, rebased, bare, byHand, "f".repeat(40), "HEAD"]) assert.equal(await madeAt([job, packed], sha), undefined);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("pull request checks: the pure parts", () => {
   it("prOf: a pull_request artifact's link on any forge, from its url or its content; anything else is none", () => {
@@ -92,7 +152,7 @@ describe("pull request checks: a pass", () => {
    *  each pull request's state is `states[url]`, read as anyone (`read`
    *  stands in for one that throws). `launch` records each turn, or throws
    *  while `refuse` is set. */
-  async function harness(o: { prs?: string[]; ids?: boolean; reporter?: PrChecksDeps["reporter"]; read?: PrChecksDeps["read"]; now?: () => number } = {}) {
+  async function harness(o: { prs?: string[]; ids?: boolean; reporter?: PrChecksDeps["reporter"]; read?: PrChecksDeps["read"]; note?: PrChecksDeps["note"]; now?: () => number } = {}) {
     await jobsCapability(dir).recordRun("j-1", { workflow: "job", runId: "r-1", actor: "alice" });
     const states: Record<string, PrStatus> = {};
     const reads: string[] = [];
@@ -101,7 +161,7 @@ describe("pull request checks: a pass", () => {
     const flags = { busy: false, refuse: false };
     const checks = createPrChecks({
       dataDir: dir,
-      artifacts: async () => (o.prs ?? [PR]).map((url, i) => ({ kind: "pull_request", url, runId: "r-1", ...(o.ids ? { id: `pr-${i + 1}` } : {}) })),
+      artifacts: async () => (o.prs ?? [PR]).map((url, i) => ({ kind: "pull_request", url, runId: "r-1", ...(o.ids || o.note ? { id: `pr-${i + 1}` } : {}) })),
       reporter: o.reporter ?? (async () => ({ conversation: "alice/c-1", actor: "alice", principal: "alice", model: "claude-sonnet-5-5" })),
       read: async (pr, who) => {
         reads.push(pr.url);
@@ -114,6 +174,7 @@ describe("pull request checks: a pass", () => {
         return `fix-${launches.length}`;
       },
       ...(o.now ? { now: o.now } : {}),
+      ...(o.note ? { note: o.note } : {}),
       warn: (m) => void warnings.push(m),
     });
     const fixes = async () => (await readJobRecord(jobRoot(dir, "j-1")))?.prFixes;
@@ -298,6 +359,78 @@ describe("pull request checks: a pass", () => {
     await assert.rejects(h.checks.check({ url: "https://example.com/pr/1" }), /not a pull request's URL/);
   });
 
+  it("each read is told to `note`: the job, the artifact, what was read, and whether a job made the commit, in a turn told to fix it", async () => {
+    const prompts: Record<string, string> = {};
+    const notes: Array<[artifact: string, url: string, fixing?: boolean]> = [];
+    const h = await harness({
+      prs: [PR, PR2],
+      reporter: async (_rec, runId) => ({ conversation: "alice/c-1", actor: "alice", principal: "alice", ...(prompts[runId] ? { prompt: prompts[runId] } : {}) }),
+      note: async (r) => {
+        assert.equal(r.job, "j-1");
+        const made = await r.made(r.job);
+        assert.equal(await r.made("no-such-job"), undefined);
+        notes.push([r.artifact, r.status.url, ...(made ? [made.fixing] : [])] as (typeof notes)[number]);
+      },
+    });
+    h.states[PR] = prStatus(PR, [["build", "passed"]]);
+    h.states[PR2] = prStatus(PR2, [["build", "passed"]]);
+    const root = jobRoot(dir, "j-1");
+    const log = join(root, "app", ".git", "logs", "HEAD");
+    /** A commit made in the checkout: its line in the log, and git's own object for it and its tree. */
+    const committed = async (sha: string, inMs = 0) => {
+      for (const [id, text] of [[sha, `commit 9\0tree ${"a".repeat(40)}\nparent ${"b".repeat(40)}\n\nx\n`], ["a".repeat(40), "tree 0\0"]] as const) {
+        await mkdir(join(root, "app", ".git", "objects", id.slice(0, 2)), { recursive: true });
+        await writeFile(join(root, "app", ".git", "objects", id.slice(0, 2), id.slice(2)), deflateSync(text));
+      }
+      await appendFile(log, `${"0".repeat(8)} ${sha} A <a@example.com> ${Math.floor((Date.now() + inMs) / 1000)} +0000\tcommit: x\n`);
+    };
+    await h.checks.check();
+    assert.deepEqual(notes.splice(0), [["pr-1", PR], ["pr-2", PR2]], "no checkout, so nothing tells");
+
+    await mkdir(join(log, ".."), { recursive: true });
+    await touchJob(root, "j-1", { dir: join(root, "app"), cache: join(dir, "none.git"), ref: "main" });
+    await committed("7".repeat(40));
+    await h.checks.check();
+    assert.deepEqual(notes.splice(0), [["pr-1", PR, false], ["pr-2", PR2]], "made in a turn told something else");
+
+    // A person's Fix for the first, whose other checks failed then; and then another turn.
+    prompts["click"] = fixPrompt(prStatus(PR, [["lint", "failed"]]));
+    await h.turn("click");
+    await writeFile(log, "");
+    await committed("7".repeat(40), 1000);
+    await committed("8".repeat(40), 1000);
+    await h.checks.check();
+    assert.deepEqual(notes.splice(0), [["pr-1", PR, true], ["pr-2", PR2, false]]);
+    await new Promise((r) => setTimeout(r, 1100));
+    await h.turn("next");
+    await writeFile(log, "");
+    await committed("7".repeat(40), 1000);
+    await h.checks.check();
+    assert.deepEqual(notes, [["pr-1", PR, false], ["pr-2", PR2]], "made in a later turn");
+  });
+
+  it("a trial's pull request is not noted; a note that fails is warned once and the pass goes on", async () => {
+    let notes = 0;
+    const note = async () => {
+      notes++;
+      throw new Error("the graph is away");
+    };
+    const h = await harness({ note });
+    h.states[PR] = prStatus(PR, [["build", "running"]]);
+    await h.checks.check();
+    await h.checks.check();
+    assert.equal(notes, 2);
+    assert.equal(h.warnings.length, 1);
+    assert.match(h.warnings[0]!, /the checks of .* were not kept: the graph is away/);
+    h.states[PR] = prStatus(PR, [["build", "failed"]]);
+    assert.deepEqual(await h.checks.check(), { jobs: 1, sent: 1, states: [{ job: "j-1", artifact: "pr-1", url: PR, state: "open" }] });
+
+    const trial = await harness({ note, reporter: async () => ({ conversation: "alice/c-1", actor: "alice", principal: "alice", trial: true }) });
+    trial.states[PR] = prStatus(PR, [["build", "failed"]]);
+    await trial.checks.check();
+    assert.equal(notes, 3, "the trial's is not told");
+  });
+
   it("a call while a pass runs gets that pass and starts nothing", async () => {
     const h = await harness();
     h.states[PR] = prStatus(PR, [["build", "running"]]);
@@ -322,13 +455,14 @@ describe("pull request checks through a whole strut", () => {
   let dir = "";
   const realFetch = globalThis.fetch;
   const saved: Record<string, string | undefined> = {};
-  const ENV = ["GITHUB_TOKEN", "STRUT_API_KEY"];
+  const ENV = ["GITHUB_TOKEN", "STRUT_API_KEY", "STRUT_PEER_KEY"];
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "strut-pr-checks-e2e-"));
     for (const k of ENV) saved[k] = process.env[k];
     process.env["GITHUB_TOKEN"] = "gh-test-token";
     delete process.env["STRUT_API_KEY"];
+    process.env["STRUT_PEER_KEY"] = "pr-checks-peer-key";
   });
   afterEach(async () => {
     globalThis.fetch = realFetch;
@@ -416,5 +550,20 @@ describe("pull request checks through a whole strut", () => {
 
     const again = await post("/steps/job%2Fpr-checks/run", { config: {} });
     assert.deepEqual(again.body.output ?? again.body, { jobs: 1, sent: 0 }, "once per failure: the fix turn, told it, started since");
+
+    // A job another strut's turn started: its fix turn is no more a person's than that turn was.
+    assert.equal(start.unknownActor, undefined);
+    await strut.workspace.publishWorkflow("turn", "v1", { peer: true, input: { session: { type: "string" } }, steps: [{ id: "start", type: "job/start", config: { prompt: "make the fix", title: "Fix it" } }] });
+    const turn = await post("/workflows/turn/run", { input: { session: "eve/c-1" } }, { authorization: "Bearer pr-checks-peer-key", "x-test-actor": "eve" });
+    assert.equal(turn.status, 202, JSON.stringify(turn.body));
+    const theirs = async () => {
+      const starts = await Promise.all((await strut.store.listRuns("job")).map((id) => strut.store.getRunStart("job", id)));
+      return starts.filter((s) => s?.actor === "eve");
+    };
+    await ended((await until(async () => (await theirs())[0], "the job the turn started"))!.runId);
+    assert.deepEqual((await post("/steps/job%2Fpr-checks/run", { config: {} })).body.output, { jobs: 2, sent: 1 });
+    const both = await until(async () => ((await theirs()).length === 2 ? theirs() : undefined), "its fix turn");
+    assert.deepEqual(both.map((s) => [s!.conversation ?? s!.startedBy!.session, s!.unknownActor]), [["eve/c-1", true], ["eve/c-1", true]]);
+    await ended(both.find((s) => s!.conversation)!.runId);
   });
 });

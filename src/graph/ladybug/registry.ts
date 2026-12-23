@@ -213,12 +213,16 @@ export const EDGE_CORE_COLUMNS: readonly string[] = ["namespace", "created_by", 
 /** The columns only some edge types have: what the claim layer writes
  *  (`verify.ts`: `strength` on EVIDENCED_BY, and `context` there for a
  *  memory fact's evidence, `fact-claims.ts`; `context` / `start_time` /
- *  `end_time` / `post_url` on HAS_SOURCE). A file an older build made has
+ *  `end_time` / `post_url` on HAS_SOURCE), and an error's causes and fixes
+ *  (`errors.ts`). A file an older build made has
  *  them on every rel table, empty elsewhere: a column is never dropped. */
 export const EDGE_TYPE_COLUMNS: Readonly<Record<string, Readonly<Record<string, ColumnType>>>> = {
   // `context`: who said a memory fact, its message and run (fact-claims.ts).
   EVIDENCED_BY: { strength: "DOUBLE", context: "STRING" },
   HAS_SOURCE: { context: "STRING", start_time: "INT64", end_time: "INT64", post_url: "STRING" },
+  // How it is known, and when (epoch seconds, as the error's own times): errors.ts.
+  CAUSED: { how: "STRING", at: "INT64" },
+  FIXED: { how: "STRING", at: "INT64" },
 };
 
 /** The columns of edge type `edge`'s rel table. */

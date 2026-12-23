@@ -628,6 +628,55 @@ describe("a repo", () => {
     assert.equal(commitBranch({ branch: "say-four" }, { branch: "main" }), "say-four");
   });
 
+  it("a commit, a move and a new repo say which job asked: a new repo's copies are that job's, and the versions the other two only stamp stay whose they were", async () => {
+    const ctx: StepContext = { runId: "r1", path: "job/work", scope: {}, input: undefined, emit: async () => {}, services: strut.services, registry: strut.getRegistry(), job: "j1", actor: "ann", principal: "ann" };
+    type Tool = { execute: (input: unknown, o?: { strutToolPath?: string }) => Promise<unknown> };
+    /** The job's run asks, and bea accepts. */
+    const accepted = async (step: string, input: Record<string, unknown>) => {
+      const name = step.replace(/[/-]/g, "_");
+      const out = (await (buildRegistryTools([step], strut.getRegistry(), ctx, (d: unknown) => d, { approve: new Set([step]), session: "s1" })[name] as Tool).execute(input, { strutToolPath: `job/work/001-${name}` })) as Record<string, unknown>;
+      const res = await req(`/proposals/${out["proposal"]}/decide`, { ...json({ action: "accept" }), headers: { "content-type": "application/json", "x-test-actor": "bea" } });
+      const body = (await res.json()) as Proposal;
+      assert.equal(body.status, "applied", JSON.stringify(body.result ?? body));
+    };
+    const madeBy = async (name: string) => {
+      const meta = (await strut.workspace.getWorkflowMetadata(name))!;
+      const { source, actor, job, runId } = meta.versions[meta.active]!;
+      return [source, actor, job, runId];
+    };
+    // Commit: what was edited here is on the branch now, and still its editor's.
+    const moon = await moonRemote();
+    assert.equal((await req("/packages/repos", json({ url: moon.url }))).status, 201);
+    await strut.workspace.publishWorkflowByContent("acme/moon/score", SCORE("acme/moon/score", "two"), undefined, undefined, undefined, { source: "agent", actor: "cy", job: "j0", runId: "r0" });
+    await accepted("package/commit", { package: "acme/moon", message: "Two" });
+    assert.match(remoteFile(moon.dir, "main", "workflows/score.yaml"), /"two"/);
+    assert.deepEqual(await madeBy("acme/moon/score"), ["repo", "cy", "j0", "r0"]);
+
+    // Move: the package as it is installed, in place.
+    assert.equal((await req("/packages/repos/acme/moon", { method: "DELETE" })).status, 200);
+    assert.ok((await req("/packages/acme/moon", { method: "DELETE" })).ok);
+    assert.equal((await req("/packages/install", json({ ref: `git+${moon.url}@main` }))).status, 201);
+    const again = await madeBy("acme/moon/score");
+    assert.deepEqual(again.slice(1), [undefined, undefined, undefined], "installed again, by nobody named");
+    await accepted("package/move-to-repo", { package: "acme/moon", url: moon.url });
+    assert.deepEqual(await madeBy("acme/moon/score"), ["repo", ...again.slice(1)]);
+
+    // What each hands the package's door.
+    const asked: Record<string, unknown>[] = [];
+    const door = async (_pkg: string, o: Record<string, unknown>) => void asked.push(o);
+    const bound = { ...ctx, services: { packages: { commit: door, moveToRepo: door } }, runId: "proposal:p1", proposal: { id: "p1", by: { workflow: "job", runId: "r1" } } } as never;
+    await commitStep.run({ package: "acme/moon", message: "Two" }, bound);
+    await moveToRepo.run({ package: "acme/moon", url: moon.url }, bound);
+    const by = { proposal: "p1", actor: "ann", job: "j1", runId: "r1" };
+    assert.deepEqual(asked, [{ ...by, message: "Two" }, { ...by, url: moon.url }]);
+
+    // Create: a bare item copied under the package's name.
+    await strut.workspace.publishWorkflowByContent("hello", SCORE("hello", "hi"));
+    await accepted("package/create-repo", { package: "acme/made", version: "0.1.0", url: (await bareRemote()).url, workflows: ["hello"] });
+    assert.deepEqual(await madeBy("acme/made/hello"), ["repo", "bea", "j1", "r1"]);
+    assert.equal((await madeBy("hello"))[2], undefined);
+  });
+
   it("refuses package/commit outside an accepted proposal", async () => {
     const remote = await moonRemote();
     await req("/packages/repos", json({ url: remote.url }));
