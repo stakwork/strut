@@ -321,9 +321,11 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       description: "?string",
       /** When the version was published (epoch seconds, from disk). */
       published_at: "datetime",
-      /** Its first use since strut kept it: a top-level run's start, or a
-       *  page's call; never a test's (errors.ts). */
+      /** Its first use that worked, a top-level run's start or a page's
+       *  call, and the first days (UTC) it had one; never a test's
+       *  (errors.ts). */
       first_used_at: "?datetime",
+      used_days: "?list",
       /** Full workflow source — deliberately NOT indexed. */
       source: "?string",
       input_schema: "?string",
@@ -458,9 +460,11 @@ export const STRUT_SCHEMAS: readonly StrutSchema[] = [
       description: "?string",
       /** When the version was published (epoch seconds, from disk). */
       published_at: "datetime",
-      /** Its first use since strut kept it: a top-level run's start, or a
-       *  page's call; never a test's (errors.ts). */
+      /** Its first use that worked, a top-level run's start or a page's
+       *  call, and the first days (UTC) it had one; never a test's
+       *  (errors.ts). */
       first_used_at: "?datetime",
+      used_days: "?list",
       /** The manifest (`app.yaml`), JSON-encoded. */
       manifest: "?string",
       publisher: "?string",

@@ -6,7 +6,7 @@
  */
 import { after, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { manifestSchema } from "../apps/manifest.js";
@@ -15,17 +15,21 @@ import { appIdentity } from "../auth.js";
 import type { RunEvent, RunSummary } from "../core.js";
 import { createStrut, type Strut } from "../createStrut.js";
 import type { JobView } from "../job-index.js";
-import { jobRoot, readJobRecord } from "../jobs.js";
+import { jobRoot, readJobRecord, touchJob } from "../jobs.js";
 import type { PullRequestStatus } from "../steps/lib/git/_forge.js";
 import { openCopy } from "../journeys/copy.js";
 import { parseJourney } from "../journeys/journey.js";
 import { Recorder } from "../journeys/recorded.js";
 import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
+import { p256Key, p256Sign } from "../test-util/public-door.js";
+import { TEST_HEADER } from "../tests.js";
 import type { GraphBackend } from "./backend.js";
-import { CRASH_KEY, SAMPLE_MAX_CHARS, noteChecks, noteCrash, noteRun, noteUse, stripMessage, type ChecksRead } from "./errors.js";
+import { CRASH_KEY, ERRORS_PER_PLACE, SAMPLE_MAX_CHARS, errorsSettled, noteChecks, noteCrash, noteRun, noteUse, stripMessage, type ChecksRead } from "./errors.js";
+import { composeNodeKey } from "./node-writer.js";
 import { ensureJobNode, jobNodeRef, projectRunOnce, projectRuns, projectionsSettled } from "./projector.js";
 import { seedStrutDomain } from "./schema-seed.js";
+import { getStrutSchema } from "./strut-schemas.js";
 import { anyNode, nodeCount, testBackends } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 
@@ -49,8 +53,7 @@ describe("one error or two (stripMessage)", () => {
     same("src/a/b.ts:12:3 is not a module", "src/other.ts:140:9 is not a module");
     same('Unknown step "foo"', 'Unknown step "bar"');
     same("Cannot read properties of undefined (reading 'push')", "Cannot read properties of undefined (reading 'map')");
-    same("GET https://api.example.com/v1/x?id=1 answered 502", "GET https://api.example.com/v1/y answered 503");
-    same("timed out after 30s\n   at 10:02:11", "timed out after 45s at 11:59:01");
+    same("GET https://api.example.com/v1/x?id=1 took 502 ms", "GET https://api.example.com/v1/y took 30 ms");
     same("no account for ada@example.com", "no account for ben.c@mail.example.org");
   });
 
@@ -61,6 +64,28 @@ describe("one error or two (stripMessage)", () => {
     two("can't open it because it isn't there", "can't close it because it isn't there");
   });
 
+  it("an HTTP status is what an error is", () => {
+    for (const [a, b] of [["HTTP 401", "HTTP 500"], ["HTTP/1.1 401 from the shop", "HTTP/1.1 500 from the shop"], ["Request failed with status code 404", "Request failed with status code 503"], ['{"status":401,"error":"no"}', '{"status":500,"error":"no"}'], ["status: 429.", "status: 502."]] as const) two(a, b);
+    assert.equal(stripMessage("HTTP 503 after 12 tries"), "HTTP 503 after <n> tries");
+    same("status 5001 of 9", "status 4002 of 8");
+  });
+
+  it("its first line that says something, whatever comes after", () => {
+    same("Command failed: npm test\n12 passed, 3 failed\n  at a.ts", "Command failed: npm test\r\nout of memory");
+    same("\n\n  ---\nit broke", "it broke");
+    two("it broke\nhere", "it fell over\nhere");
+    assert.equal(stripMessage(" \n--\n"), "");
+  });
+
+  it("a message of any length, of anything, is read at once", () => {
+    const N = 400_000;
+    const long = ["a1", "abcdef0123456789", "deadbeef", "a", "a-", "a.", "a/", "/a", "a/b.", "a@", "a@b.", "1.", "1", "\"", "'", " '", "“", "`", "{", "{\"", "{ ", "http", "status ", "a:", "://", "\\a", "~/", " ", "é", "\n"].map((unit) => unit.repeat(N / unit.length));
+    const t = performance.now();
+    for (const m of long) stripMessage(m);
+    const took = performance.now() - t;
+    assert.ok(took < 1000, `${long.length} messages of ${N} characters took ${Math.round(took)} ms`);
+  });
+
   it("a provider's JSON error keeps its words, and loses its ids and numbers", () => {
     const body = (type: string, id: string) => `400 {"type":"error","error":{"type":"${type}","message":"Try again in 12 s"},"request_id":"${id}"}`;
     same(body("overloaded_error", "req_011CUabCdEfGh1234"), body("overloaded_error", "req_042ZZxyQqWwEe9876"));
@@ -68,8 +93,7 @@ describe("one error or two (stripMessage)", () => {
   });
 
   it("is one short line, and stripping it again changes nothing", () => {
-    const long = stripMessage(`it broke\n${"word ".repeat(500)}`);
-    assert.ok(long.length <= 500 && !long.includes("\n"));
+    assert.equal(stripMessage(`it broke: ${"word ".repeat(500)}`).length, 200);
     for (const m of ["open '/a/b' failed 3 times for req_011CUabCdEfGh1234", 'say "hi" to ada@example.com']) assert.equal(stripMessage(stripMessage(m)), stripMessage(m));
   });
 });
@@ -115,6 +139,10 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
     await b.nodes.update(row!["ref"] as string, { set: { published_at: at } });
     return kind === "workflow" ? (row!["hash"] as string) : `v${n}`;
   };
+  /** A use a day that worked, `n` days from `from` on. */
+  const daily = async (workflow: string, version: string, from: number, n = 7) => {
+    for (let i = 0; i < n; i++) await ran(workflow, version, from + i * DAY);
+  };
   let ids = 0;
   const ran = (workflow: string, version: string | undefined, at: number, message?: string, more: { stepType?: string; stack?: string; success?: boolean } = {}) => {
     const { stepType = "http", stack, success = !message } = more;
@@ -159,7 +187,7 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       assert.deepEqual(await about(), ["orders"]);
     });
 
-    it("another message, another step type and another workflow are other errors; a late report moves nothing back", async () => {
+    it("another message and another workflow are other errors, another step type is not; a late report moves nothing back", async () => {
       for (const n of ["one", "two"]) await publish("workflow", n, 1, T0);
       await ran("one", undefined, T0 + HOUR, "it broke");
       await ran("one", undefined, T0, "it broke");
@@ -167,9 +195,34 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       await ran("one", undefined, T0, "it broke", { stepType: "agent" });
       await ran("two", undefined, T0, "it broke");
       const all = await errors();
-      assert.equal(all.length, 4);
-      const first = all.find((e) => e["seen_count"] === 2)!;
-      assert.deepEqual([first["last_seen_at"], first["first_seen_at"]], [T0 + HOUR, T0 + HOUR]);
+      assert.equal(all.length, 3);
+      const first = all.find((e) => e["seen_count"] === 3)!;
+      assert.deepEqual([first["last_seen_at"], first["first_seen_at"], first["step_type"]], [T0 + HOUR, T0 + HOUR, "http"]);
+    });
+
+    it("a place holds so many, and counts any other on one more, that no job caused or fixed", async () => {
+      const word = (i: number) => String.fromCharCode(97 + Math.floor(i / 26), 97 + (i % 26));
+      const v1 = await publish("workflow", "orders", 1, T0, "maker");
+      await ran("orders", v1, T0);
+      for (let i = 0; i < ERRORS_PER_PLACE + 3; i++) await ran("orders", v1, T0 + 60 + i, `No customer named ${word(i)} smith`);
+      const all = await errors();
+      assert.equal(all.length, ERRORS_PER_PLACE + 1);
+      const rest = all.find((e) => e["title"] === "Other errors")!;
+      assert.deepEqual([rest["seen_count"], rest["error_sample"]], [3, `orders/a: No customer named ${word(ERRORS_PER_PLACE)} smith`]);
+      await ran("orders", v1, T0 + HOUR, `No customer named ${word(3)} smith`);
+      assert.equal((await errors()).find((e) => e["error_message"] === "No customer named ad smith")!["seen_count"], 2, "one it holds is still its own");
+      const v2 = await publish("workflow", "orders", 2, T0 + 2 * HOUR, "maker");
+      await daily("orders", v2, T0 + 2 * HOUR);
+      for (const edge of ["CAUSED", "FIXED"]) {
+        const who = await links(edge);
+        assert.equal(who.length, ERRORS_PER_PLACE, edge);
+        assert.ok(!who.some((l) => l[1] === "Other errors"), edge);
+      }
+      // One forgotten: the next new one has its own record, and may have been among the rest.
+      await b.nodes.deleteNode(all[0]!["ref_id"], { reason: "test" });
+      await b.nodes.deleteNode(all[1]!["ref_id"], { reason: "test" });
+      await ran("orders", v2, T0 + 2 * HOUR + 60, "never seen, as far as anyone knows");
+      assert.deepEqual((await links("CAUSED")).filter((l) => String(l[1]).startsWith("never seen")), []);
     });
 
     it("many at once are all counted", async () => {
@@ -247,12 +300,15 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       await noteCrash(b, store, runId, jobRef);
     };
 
-    it("is an error of its app, at the version that crashed; a preview's is none", async () => {
+    it("is an error of its app, at the version that crashed; a preview's, a trial's or a load test's is none", async () => {
       await publish("app", "shop", 1, T0);
       const store = new MemoryRunStore();
       await crash(store, "1", "v1", "order 7 has no total");
       await crash(store, "2", "v1", "order 8 has no total", T0 + 60);
       await crash(store, "3", "preview-0123456789ab", "half a page");
+      await store.finalize(CRASH_KEY, "4", { ...(await store.getRunSummary(CRASH_KEY, "1"))!, runId: "4", trial: { case: "c", claims: [] } } as RunSummary);
+      await noteCrash(b, store, "4", jobRef);
+      await noteCrash(b, store, "1", jobRef, (actor) => actor === "ada");
       await noteCrash(b, store, "no-such-run", jobRef);
       const [e, ...rest] = await errors();
       assert.equal(rest.length, 0);
@@ -267,138 +323,298 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       await noteUse(b, { name: "shop", version: "v1" }, T0, jobRef);
       await crash(store, "1", "v1", "no total", T0 + HOUR);
       assert.deepEqual(await links("CAUSED"), [["maker", "no total", "first version", T0 + HOUR]]);
-      await publish("app", "shop", 2, T0 + DAY, "fixer");
-      await noteUse(b, { name: "shop", version: "v2" }, T0 + DAY, jobRef);
-      await noteUse(b, { name: "shop", version: "v2" }, T0 + 7 * DAY, jobRef);
-      assert.deepEqual(await links("FIXED"), [], "six days in use is not a week");
-      await noteUse(b, { name: "shop", version: "v2" }, T0 + 8 * DAY, jobRef);
-      assert.deepEqual(await links("FIXED"), [["fixer", "no total", "stopped after", T0 + 8 * DAY]]);
+      await publish("app", "shop", 2, T0 + 25 * HOUR, "fixer");
+      for (let i = 0; i < 6; i++) await noteUse(b, { name: "shop", version: "v2" }, T0 + 25 * HOUR + i * DAY, jobRef);
+      assert.deepEqual(await links("FIXED"), [], "six days of use are not seven");
+      await noteUse(b, { name: "shop", version: "v2" }, T0 + 25 * HOUR + 6 * DAY, jobRef);
+      assert.deepEqual(await links("FIXED"), [["fixer", "no total", "stopped after", T0 + 25 * HOUR + 6 * DAY]]);
     });
   });
 
   describe("what caused it: the first version", () => {
-    it("within a day of the first use of a version that records its job, however long that version waited", async () => {
+    it("the first sighting ever, within a day of the version's first use; or the failure is that first use, the day it was published", async () => {
       const v1 = await publish("workflow", "orders", 1, T0);
       await ran("orders", v1, T0);
-      const v2 = await publish("workflow", "orders", 2, T0 + DAY, "maker");
-      await ran("orders", v2, T0 + 5 * DAY);
+      const v2 = await publish("workflow", "orders", 2, T0 + 5 * DAY, "maker");
+      await ran("orders", v2, T0 + 5 * DAY + HOUR);
       await ran("orders", v2, T0 + 6 * DAY, "it broke");
       await ran("orders", v2, T0 + 6 * DAY + 1, "it broke");
-      assert.deepEqual(await links("CAUSED"), [["maker", "it broke", "first version", T0 + 6 * DAY]], "written once");
+      const v3 = await publish("workflow", "orders", 3, T0 + 9 * DAY, "other");
+      await ran("orders", v3, T0 + 9 * DAY + HOUR, "it fell over");
+      assert.deepEqual(await links("CAUSED"), [["maker", "it broke", "first version", T0 + 6 * DAY], ["other", "it fell over", "first version", T0 + 9 * DAY + HOUR]], "written once");
     });
 
     it("nothing: a day later, a version with no job, a job that is gone, an older version's run, or an error seen before", async () => {
       const v1 = await publish("workflow", "orders", 1, T0);
+      await ran("orders", v1, T0);
       await ran("orders", v1, T0, "from before");
-      const v2 = await publish("workflow", "orders", 2, T0 + DAY, "maker");
-      await ran("orders", v2, T0 + DAY, "from before");
-      await ran("orders", v1, T0 + DAY + 1, "on the old one");
-      await ran("orders", v2, T0 + 2 * DAY + 1, "too late");
+      const v2 = await publish("workflow", "orders", 2, T0 + 2 * DAY, "maker");
+      await ran("orders", v2, T0 + 2 * DAY);
+      await ran("orders", v2, T0 + 2 * DAY, "from before");
+      await ran("orders", v1, T0 + 2 * DAY + 1, "on the old one");
+      await ran("orders", v2, T0 + 3 * DAY + 1, "too late");
       gone.add("deleted");
-      const v3 = await publish("workflow", "orders", 3, T0 + 3 * DAY, "deleted");
-      await ran("orders", v3, T0 + 3 * DAY, "whose job is gone");
+      const v3 = await publish("workflow", "orders", 3, T0 + 5 * DAY, "deleted");
+      await ran("orders", v3, T0 + 5 * DAY, "whose job is gone");
       gone.clear();
-      await ran("orders", undefined, T0 + 3 * DAY, "of no known version");
+      await ran("orders", undefined, T0 + 5 * DAY, "of no known version");
       assert.equal((await errors()).length, 5);
       assert.deepEqual(await links("CAUSED"), []);
     });
 
-    it("a version's first use is stamped once, by its earliest use", async () => {
+    it("nothing: a failure is no version's first use, so an app live for months has none new", async () => {
+      const store = new MemoryRunStore();
+      const crash = async (id: string, message: string, at: number) => {
+        await store.finalize(CRASH_KEY, id, { runId: id, workflow: CRASH_KEY, startedAt: iso(at), finishedAt: iso(at), durationMs: 1, status: "success", input: {}, app: { name: "shop", version: "v1" }, output: { ok: true, message } } as RunSummary);
+        await noteCrash(b, store, id, jobRef);
+      };
+      await publish("app", "shop", 1, T0 - 90 * DAY, "maker");
+      await crash("1", "no total", T0);
+      await crash("2", "no name", T0 + HOUR);
+      // Its page's first call ever: it was open for 90 days all the same.
+      await noteUse(b, { name: "shop", version: "v1" }, T0 + 2 * HOUR, jobRef);
+      await crash("3", "no price", T0 + 3 * HOUR);
+      assert.equal((await errors()).length, 3);
+      assert.deepEqual(await links("CAUSED"), []);
+    });
+
+    it("nothing: another job's version came the same day, or came before it and was never used", async () => {
+      const v1 = await publish("workflow", "orders", 1, T0, "one");
+      await ran("orders", v1, T0 + 60);
+      const v2 = await publish("workflow", "orders", 2, T0 + 600, "docs");
+      await ran("orders", v2, T0 + 660);
+      await ran("orders", v2, T0 + 700, "it broke");
+      const b1 = await publish("workflow", "bills", 1, T0 - 9 * DAY, "one");
+      await ran("bills", b1, T0 - 9 * DAY);
+      await publish("workflow", "bills", 2, T0 - 5 * DAY, "two");
+      const b3 = await publish("workflow", "bills", 3, T0, "docs");
+      await ran("bills", b3, T0, "it broke");
+      assert.deepEqual(await links("CAUSED"), []);
+      // The same job's own versions are no doubt.
+      const c1 = await publish("workflow", "carts", 1, T0, "one");
+      await ran("carts", c1, T0);
+      const c2 = await publish("workflow", "carts", 2, T0 + 600, "one");
+      await ran("carts", c2, T0 + 700, "it broke");
+      assert.deepEqual(await links("CAUSED"), [["one", "it broke", "first version", T0 + 700]]);
+    });
+
+    it("nothing: a step or a workflow it uses changed that day, by another job's hand", async () => {
+      const d = b.dialect;
+      const step = async (at: number, job?: string) => {
+        await ws.publishStep("shop/fetch", `export default { type: "shop/fetch", description: "at ${at}" };\n`, undefined, undefined, job ? { job, runId: "1" } : {});
+        const [row] = await b.query(`MATCH ${d.node("v", "StrutStepVersion", { step_type: "$t" })} WHERE v.description CONTAINS $at OR v.source CONTAINS $at RETURN v.ref_id AS ref`, { t: "shop/fetch", at: `at ${at}` });
+        await b.nodes.update(row!["ref"] as string, { set: { published_at: at } });
+      };
+      const using = async (name: string, at: number) => {
+        await ws.publishWorkflowByContent(name, `name: ${name}\nsteps:\n  - { id: a, type: shop/fetch, config: {} }\n`, undefined, undefined, undefined, { job: "maker", runId: "1" });
+        const [row] = await b.query(`MATCH ${d.node("v", "StrutWorkflowVersion", { name: "$n" })} RETURN v.ref_id AS ref, v.content_hash AS hash`, { n: name });
+        await b.nodes.update(row!["ref"] as string, { set: { published_at: at } });
+        return row!["hash"] as string;
+      };
+      await step(T0, "other");
+      await ran("orders", await using("orders", T0 + HOUR), T0 + 2 * HOUR, "it broke");
+      assert.deepEqual(await links("CAUSED"), []);
+      await ran("bills", await using("bills", T0 + 3 * DAY), T0 + 3 * DAY, "it broke");
+      await step(T0 + 6 * DAY, "maker");
+      await ran("carts", await using("carts", T0 + 6 * DAY), T0 + 6 * DAY, "it fell over");
+      assert.deepEqual((await links("CAUSED")).map((l) => [l[0], l[3]]), [["maker", T0 + 3 * DAY], ["maker", T0 + 6 * DAY]], "one from days before, or its own, is no doubt");
+    });
+
+    it("nothing: the same failure from another step is the same error", async () => {
       const v1 = await publish("workflow", "orders", 1, T0);
+      await ran("orders", v1, T0);
+      await ran("orders", v1, T0 + 3 * DAY, "rate limited", { stepType: "http" });
+      const v2 = await publish("workflow", "orders", 2, T0 + 3 * DAY + HOUR, "maker");
+      await ran("orders", v2, T0 + 3 * DAY + HOUR);
+      await ran("orders", v2, T0 + 3 * DAY + 2 * HOUR, "rate limited", { stepType: "shop/fetch" });
+      await daily("orders", v2, T0 + 4 * DAY);
+      assert.deepEqual((await errors()).map((e) => [e["seen_count"], e["step_type"]]), [[2, "http"]]);
+      assert.deepEqual([await links("CAUSED"), await links("FIXED")], [[], []]);
+    });
+
+    it("nothing: one a person deleted, back again", async () => {
+      const v1 = await publish("workflow", "orders", 1, T0, "maker");
+      await ran("orders", v1, T0);
+      await ran("orders", v1, T0 + 60, "it broke");
+      const [e] = await errors();
+      await b.tx((tx) => tx.run(`MATCH (x)-[r:CAUSED]->${b.dialect.node("e", "Error", { ref_id: "$e" })} DELETE r`, { e: e!["ref_id"] }));
+      await b.nodes.deleteNode(e!["ref_id"], { reason: "test" });
+      await ran("orders", v1, T0 + 120, "it broke");
+      assert.equal((await errors()).length, 1);
+      assert.deepEqual(await links("CAUSED"), []);
+    });
+
+    it("a version keeps its earliest use that worked, and its first days of use", async () => {
+      const v1 = await publish("workflow", "orders", 1, T0);
+      const kept = async () => {
+        const [r] = await b.query(`MATCH ${b.dialect.node("v", "StrutWorkflowVersion", { name: "$n" })} RETURN v.first_used_at AS at, v.used_days AS days`, { n: "orders" });
+        return [r!["at"] ?? null, r!["days"] ?? null];
+      };
+      await ran("orders", v1, T0 + 60, "it broke");
+      await ran("orders", v1, T0 + 60, undefined, { success: false });
+      assert.deepEqual(await kept(), [null, null], "a failure, or a run stopped by hand, is no use");
       await ran("orders", v1, T0 + HOUR);
       await ran("orders", v1, T0 + 2 * HOUR);
-      const first = async () => (await b.query(`MATCH ${b.dialect.node("v", "StrutWorkflowVersion", { name: "$n" })} RETURN v.first_used_at AS at`, { n: "orders" }))[0]!["at"];
-      assert.equal(await first(), T0 + HOUR);
-      await ran("orders", v1, T0 + 60, "a long one, started before and ended after");
-      assert.equal(await first(), T0 + 60);
-      await ws.publishWorkflowByContent("orders", flow("orders", "m1"), undefined, undefined, undefined, { stamp: true });
-      assert.equal(await first(), T0 + 60, "a publish of the same content keeps it");
-      assert.equal((await ws.getWorkflowMetadata("orders"))!.versions["v1"]?.hash, v1);
+      await ran("orders", v1, T0 + 120);
+      assert.deepEqual(await kept(), [T0 + 120, ["2026-12-01"]]);
+      await daily("orders", v1, T0 + DAY, 7);
+      assert.deepEqual(await kept(), [T0 + 120, ["2026-12-01", "2026-12-02", "2026-12-03", "2026-12-04", "2026-12-05", "2026-12-06", "2026-12-07"]]);
     });
   });
 
   describe("what fixed it: it stopped after a later version", () => {
-    /** An error last seen on v1 at T0. */
+    /** An error of v1, live for days, last seen at T0. */
     const broken = async () => {
-      const v1 = await publish("workflow", "orders", 1, T0 - DAY);
+      const v1 = await publish("workflow", "orders", 1, T0 - 5 * DAY);
+      await ran("orders", v1, T0 - 5 * DAY);
       await ran("orders", v1, T0, "it broke");
       return v1;
     };
 
-    it("the first later version to be used, a week in; once, whatever runs after", async () => {
+    it("the first later version to be used, once a later one had seven days of use; once, whatever runs after", async () => {
       await broken();
       const v2 = await publish("workflow", "orders", 2, T0 + HOUR, "fixer");
       await ran("orders", v2, T0 + 2 * HOUR);
-      const v3 = await publish("workflow", "orders", 3, T0 + DAY, "later");
-      await ran("orders", v3, T0 + 2 * DAY);
-      await ran("orders", v3, T0 + 2 * HOUR + 7 * DAY);
-      await ran("orders", v3, T0 + 2 * HOUR + 8 * DAY);
-      assert.deepEqual(await links("FIXED"), [["fixer", "it broke", "stopped after", T0 + 2 * HOUR + 7 * DAY]]);
+      const v3 = await publish("workflow", "orders", 3, T0 + 3 * DAY, "later");
+      await daily("orders", v3, T0 + 3 * DAY, 5);
+      assert.deepEqual(await links("FIXED"), []);
+      await ran("orders", v3, T0 + 30 * DAY);
+      await ran("orders", v3, T0 + 31 * DAY);
+      assert.deepEqual(await links("FIXED"), [["fixer", "it broke", "stopped after", T0 + 30 * DAY]], "days in use, however far apart");
     });
 
-    it("nothing: no later version, less than a week, used once, a run that failed otherwise, or a later version no job made", async () => {
+    it("nothing: a one-off error, long over when the next version came", async () => {
       const v1 = await broken();
-      await ran("orders", v1, T0 + 9 * DAY);
-      const v2 = await publish("workflow", "orders", 2, T0 + 10 * DAY, "fixer");
-      await ran("orders", v2, T0 + 10 * DAY);
-      await ran("orders", v2, T0 + 16 * DAY);
-      await ran("orders", v2, T0 + 18 * DAY, "something else broke");
-      await ran("orders", v2, T0 + 18 * DAY, undefined, { success: false });
-      await ran("orders", v1, T0 + 18 * DAY);
-      assert.deepEqual(await links("FIXED"), [], "v1's own quiet weeks say nothing of v2");
-
-      const p1 = await publish("workflow", "bills", 1, T0);
-      await ran("bills", p1, T0, "it broke too");
-      const p2 = await publish("workflow", "bills", 2, T0 + DAY);
-      await ran("bills", p2, T0 + DAY);
-      const p3 = await publish("workflow", "bills", 3, T0 + 2 * DAY, "fixer");
-      await ran("bills", p3, T0 + 2 * DAY);
-      await ran("bills", p3, T0 + 20 * DAY);
-      assert.deepEqual(await links("FIXED"), [], "a person's version came first: they fixed it, not the job after");
-    });
-
-    it("going back to the version before is no later version", async () => {
-      const v1 = await publish("workflow", "orders", 1, T0 - DAY, "first");
-      await ran("orders", v1, T0 - DAY);
-      const v2 = await publish("workflow", "orders", 2, T0, "maker");
-      await ran("orders", v2, T0, "it broke");
-      await ran("orders", v1, T0 + 9 * DAY);
-      assert.deepEqual(await links("CAUSED"), [["maker", "it broke", "first version", T0]]);
+      await daily("orders", v1, T0 + DAY, 3);
+      const v2 = await publish("workflow", "orders", 2, T0 + 4 * DAY, "unrelated");
+      await daily("orders", v2, T0 + 4 * DAY);
       assert.deepEqual(await links("FIXED"), []);
     });
 
-    it("an error that came back keeps its first fix, and the next one gets its own", async () => {
+    it("the newest version it was seen in, whichever saw it last: the job that broke it did not mend it", async () => {
+      const v1 = await publish("workflow", "orders", 1, T0 - 5 * DAY, "first");
+      await ran("orders", v1, T0 - 5 * DAY);
+      const v2 = await publish("workflow", "orders", 2, T0, "breaker");
+      await ran("orders", v2, T0);
+      await ran("orders", v2, T0 + HOUR, "it broke");
+      await ran("orders", v1, T0 + 40 * HOUR, "it broke");
+      const v3 = await publish("workflow", "orders", 3, T0 + 41 * HOUR, "mender");
+      await daily("orders", v3, T0 + 41 * HOUR);
+      assert.deepEqual(await links("CAUSED"), [["breaker", "it broke", "first version", T0 + HOUR]]);
+      assert.deepEqual((await links("FIXED")).map((l) => l[0]), ["mender"]);
+    });
+
+    it("nothing: people went back to the version before, for weeks or for an hour, and another came after", async () => {
+      for (const [name, days, then] of [["orders", 2, 30 * DAY], ["bills", 1, 2 * DAY + 5 * HOUR]] as const) {
+        const v1 = await publish("workflow", name, 1, T0 - 5 * DAY, "first");
+        await ran(name, v1, T0 - 5 * DAY);
+        const v2 = await publish("workflow", name, 2, T0, "breaker");
+        await ran(name, v2, T0);
+        await ran(name, v2, T0 + HOUR, "it broke");
+        await ran(name, v2, T0 + 2 * DAY, "it broke");
+        await daily(name, v1, T0 + 2 * DAY + HOUR, days);
+        const v3 = await publish("workflow", name, 3, T0 + then, "unrelated");
+        await daily(name, v3, T0 + then);
+      }
+      assert.deepEqual((await links("CAUSED")).map((l) => l[0]), ["breaker", "breaker"]);
+      assert.deepEqual(await links("FIXED"), []);
+    });
+
+    it("nothing: seen after it, in a version nobody knows", async () => {
       await broken();
       const v2 = await publish("workflow", "orders", 2, T0 + HOUR, "fixer");
       await ran("orders", v2, T0 + HOUR);
-      await ran("orders", v2, T0 + 8 * DAY);
+      await ran("orders", "no-such-hash", T0 + 5 * HOUR, "it broke");
+      await daily("orders", v2, T0 + DAY);
+      assert.deepEqual(await links("FIXED"), []);
+    });
+
+    it("nothing: a week went by and nobody used it, it ran but failed otherwise, or only the old one ran", async () => {
+      const v1 = await broken();
+      const v2 = await publish("workflow", "orders", 2, T0 + 2 * HOUR, "fixer");
+      await ran("orders", v2, T0 + 2 * HOUR);
+      await ran("orders", v2, T0 + 40 * DAY);
+      for (let i = 0; i < 5; i++) {
+        await ran("orders", v2, T0 + (41 + i) * DAY, "something else broke");
+        await ran("orders", v2, T0 + (41 + i) * DAY, undefined, { success: false });
+        await ran("orders", v1, T0 + (41 + i) * DAY);
+      }
+      assert.deepEqual(await links("FIXED"), []);
+    });
+
+    it("nothing: no job made it, or another's version came the same day or in between", async () => {
+      const plans: Array<[name: string, versions: Array<[at: number, job: string | undefined, used?: false]>]> = [
+        ["by-hand", [[HOUR, undefined], [3 * DAY, "fixer"]]],
+        ["same-day", [[HOUR, "one"], [5 * HOUR, "two"]]],
+        ["in-between", [[600, "one", false], [HOUR, "two"]]],
+      ];
+      for (const [name, versions] of plans) {
+        const v1 = await publish("workflow", name, 1, T0 - 5 * DAY);
+        await ran(name, v1, T0 - 5 * DAY);
+        await ran(name, v1, T0, "it broke");
+        let last = v1;
+        for (const [i, [at, job, use]] of versions.entries()) {
+          last = await publish("workflow", name, i + 2, T0 + at, job);
+          if (use !== false) await ran(name, last, T0 + at);
+        }
+        await daily(name, last, T0 + 4 * DAY);
+      }
+      assert.deepEqual(await links("FIXED"), []);
+    });
+
+    it("seen again, it loses its fix, and a later one gets its own, the same job's too", async () => {
+      await broken();
+      const v2 = await publish("workflow", "orders", 2, T0 + HOUR, "fixer");
+      await daily("orders", v2, T0 + HOUR, 7);
+      assert.deepEqual((await links("FIXED")).map((l) => [l[0], l[3]]), [["fixer", T0 + HOUR + 6 * DAY]]);
       await ran("orders", v2, T0 + 9 * DAY, "it broke");
-      const v3 = await publish("workflow", "orders", 3, T0 + 10 * DAY, "again");
-      await ran("orders", v3, T0 + 10 * DAY);
-      await ran("orders", v3, T0 + 18 * DAY);
+      assert.deepEqual(await links("FIXED"), []);
+      await daily("orders", v2, T0 + 9 * DAY + 60, 1);
+      const v3 = await publish("workflow", "orders", 3, T0 + 9 * DAY + HOUR, "fixer");
+      await daily("orders", v3, T0 + 9 * DAY + HOUR, 7);
       const [e] = await errors();
       assert.deepEqual([e!["seen_count"], e!["last_seen_at"]], [2, T0 + 9 * DAY]);
-      assert.deepEqual(await links("FIXED"), [["again", "it broke", "stopped after", T0 + 18 * DAY], ["fixer", "it broke", "stopped after", T0 + 8 * DAY]]);
+      assert.deepEqual(await links("FIXED"), [["fixer", "it broke", "stopped after", T0 + 9 * DAY + HOUR + 6 * DAY]]);
+    });
+
+    it("an old tab that still has it after the fix does not hide the fix for good", async () => {
+      const v1 = await broken();
+      const v2 = await publish("workflow", "orders", 2, T0 + HOUR, "fixer");
+      await daily("orders", v2, T0 + HOUR, 3);
+      await ran("orders", v1, T0 + 3 * DAY, "it broke");
+      await daily("orders", v2, T0 + 4 * DAY, 4);
+      assert.deepEqual((await links("FIXED")).map((l) => l[0]), ["fixer"]);
     });
   });
 
   describe("a pull request's checks", () => {
     type Check = [name: string, status: "failed" | "running" | "passed" | "skipped", at?: number];
-    const read = async (sha: string, checks: Check[], over: { job?: string; state?: PullRequestStatus["state"]; fixTurn?: number } = {}) => {
+    const read = async (sha: string, checks: Check[], over: { job?: string; state?: PullRequestStatus["state"]; made?: Record<string, { at: number; fixing: boolean }> } = {}) => {
       const counts = { passed: 0, failed: 0, running: 0, skipped: 0, total: checks.length };
       for (const [, s] of checks) counts[s]++;
       const status = {
         url: PR, repo: "acme/shop", number: 7, title: "Fix it", state: over.state ?? "open", head: "fix", base: "main", headSha: sha, mergeable: true, counts,
         checks: checks.map(([name, s, at]) => ({ name, status: s, url: `https://ci.example.com/${name}`, ...(at ? { finishedAt: iso(at) } : {}) })),
       } as PullRequestStatus;
-      await noteChecks(b, { job: over.job ?? "j1", artifact: "pr", status, fixTurn: async () => (over.fixTurn === undefined ? undefined : over.fixTurn * 1000) } satisfies ChecksRead, jobRef);
+      await noteChecks(b, { job: over.job ?? "j1", artifact: "pr", status, made: async (job) => over.made?.[job] } satisfies ChecksRead, jobRef);
     };
-    const [A, B, C] = ["aaaaaaa1111", "bbbbbbb2222", "ccccccc3333"];
-    beforeEach(async () => void (await ensureJobNode(b, jobs, "j1")));
+    /** A run of the job, from `at` on, ended with the pull request among its artifacts. */
+    const delivered = async (job: string, at: number) => {
+      await ensureJobNode(b, jobs, job);
+      const run = await b.nodes.write({ type: "StrutRun", data: { run_id: `run-${job}`, workflow_name: "job", run_status: "success", started_at: at } }, "upsert");
+      const pr = await b.reader.getNodeByKey("StrutArtifact", composeNodeKey(getStrutSchema("StrutArtifact")!, { job_id: job, artifact_id: "pr" }));
+      await b.edges.write({ edge: "DELIVERED", source_ref_id: run.ref_id, target_ref_id: pr!.ref_id });
+    };
+    /** `job` made the commit, at `at`; in its fix turn. */
+    const made = (job: string, at: number, fixing = false) => ({ made: { [job]: { at, fixing } } });
+    const [A, B, C] = ["aaaaaaa1111", "bbbbbbb2222", "ccccccc3333"] as const;
+    beforeEach(() => delivered("j1", T0 - HOUR));
 
-    it("a failed check is an error of the pull request, which it and its job caused; read again, it is the same failure", async () => {
+    it("a failed check is an error of the pull request, which it and the job that made the commit caused; read again, it is the same failure", async () => {
       const failing: Check[] = [["build", "failed", T0], ["lint", "passed", T0], ["test (1/2)", "failed", T0 + 5], ["test (2/2)", "failed", T0 + 9]];
-      for (let i = 0; i < 3; i++) await read(A!, failing);
+      // One shard passing is not the check passing.
+      const shard: Check[] = [["build", "failed", T0], ["test (1/2)", "passed", T0 + 5], ["test (2/2)", "failed", T0 + 9]];
+      for (const checks of [failing, failing, shard, shard]) await read(A, checks, made("j1", T0 - 60));
       const all = await errors();
       assert.deepEqual(all.map((e) => [e["title"], e["error_kind"], e["error_place"], e["error_message"], e["seen_count"], e["last_seen_at"], e["last_version"]]), [
         ["build failed on acme/shop#7", "check", PR, "build failed", 1, T0, "aaaaaaa"],
@@ -414,49 +630,83 @@ for (const tb of testBackends()) describe(`errors on ${tb.name}`, { skip: tb.ski
       assert.deepEqual(await about(), ["pr"]);
     });
 
+    it("the pull request alone, when the job did not make the commit that failed, or nothing says who delivered it first", async () => {
+      await read(A, [["build", "failed", T0]]);
+      assert.deepEqual((await links("CAUSED")).map((l) => l[0]), ["pr"]);
+      await delivered("j2", T0 - HOUR);
+      await read(B, [["lint", "failed", T0]], { made: { j1: { at: T0, fixing: false }, j2: { at: T0, fixing: false } } });
+      assert.deepEqual((await links("CAUSED")).map((l) => l[0]), ["pr", "pr"], "two at once");
+    });
+
+    it("a job that only lists the pull request is never blamed, even read first", async () => {
+      await delivered("j2", T0 - 60);
+      const both = { made: { j1: { at: T0 - HOUR, fixing: false }, j2: { at: T0 - HOUR, fixing: false } } };
+      await read(A, [["build", "failed", T0]], { ...both, job: "j2" });
+      await read(A, [["build", "failed", T0]], { ...both, job: "j1" });
+      assert.deepEqual((await links("CAUSED")).map((l) => l[0]), ["j1", "pr"]);
+      assert.equal((await errors())[0]!["seen_count"], 1, "one failure, whoever's read");
+    });
+
     it("failed again on a new commit, or by a re-run, is seen again; the links stay as they were", async () => {
-      await read(A!, [["build", "failed", T0]]);
-      await read(A!, [["build", "failed", T0 + 60]]);
-      await read(B!, [["build", "failed", T0 + 90]]);
+      await read(A, [["build", "failed", T0]], made("j1", T0 - 60));
+      await read(A, [["build", "failed", T0 + 60]], made("j1", T0 - 60));
+      await read(B, [["build", "failed", T0 + 90]], made("j1", T0 + 70));
       const [e] = await errors();
       assert.deepEqual([e!["seen_count"], e!["first_version"], e!["last_version"], e!["last_seen_at"]], [3, "aaaaaaa", "bbbbbbb", T0 + 90]);
-      assert.equal((await links("CAUSED")).length, 2);
+      assert.deepEqual((await links("CAUSED")).map((l) => [l[0], l[3]]), [["j1", T0], ["pr", T0]]);
     });
 
     it("a check with no time is one failure a commit", async () => {
-      for (const sha of [A!, A!, B!, B!]) await read(sha, [["build", "failed"]]);
+      for (const sha of [A, A, B, B]) await read(sha, [["build", "failed"]]);
       assert.deepEqual((await errors()).map((e) => e["seen_count"]), [2]);
     });
 
-    it("green on another commit after a fix turn: the job fixed it, once; merged says so too", async () => {
-      await read(A!, [["build", "failed", T0], ["lint", "failed", T0]]);
-      await read(B!, [["build", "passed", T0 + 90], ["lint", "failed", T0 + 80]], { fixTurn: T0 + 10 });
-      assert.deepEqual(await links("FIXED"), [], "not green while another check fails");
-      await read(C!, [["build", "passed", T0 + 200], ["lint", "passed", T0 + 210]], { state: "merged", fixTurn: T0 + 100 });
-      await read(C!, [["build", "passed", T0 + 200], ["lint", "passed", T0 + 210]], { fixTurn: T0 + 300 });
-      assert.deepEqual(await links("FIXED"), [["j1", "build failed on acme/shop#7", "check", T0 + 200], ["j1", "lint failed on acme/shop#7", "check", T0 + 210]]);
+    it("a flake: the same commit passes on a re-run, beside a check that fails or not: nobody caused it, and no later commit fixed it", async () => {
+      await read(A, [["build", "failed", T0], ["lint", "failed", T0]], made("j1", T0 - 60));
+      assert.equal((await links("CAUSED")).length, 4);
+      await read(A, [["build", "passed", T0 + 60], ["lint", "failed", T0]], made("j1", T0 - 60));
+      assert.deepEqual((await links("CAUSED")).map((l) => l[1]), ["lint failed on acme/shop#7", "lint failed on acme/shop#7"]);
+      await read(A, [["build", "failed", T0 + 90], ["lint", "failed", T0]], made("j1", T0 - 60));
+      assert.equal((await links("CAUSED")).length, 2, "failing once more, that commit's is still a flake");
+      await read(B, [["build", "passed", T0 + 200], ["lint", "passed", T0 + 200]], made("j1", T0 + 100, true));
+      assert.deepEqual((await links("FIXED")).map((l) => [l[0], l[1]]), [["j1", "lint failed on acme/shop#7"]]);
+      await read(C, [["build", "failed", T0 + 300], ["lint", "passed", T0 + 300]], made("j1", T0 + 250));
+      assert.equal((await links("CAUSED")).length, 4, "on another commit it is a new failure");
     });
 
-    it("no fix: no fix turn, one from before the failure, the same commit re-run, the check gone or skipped, still running, closed", async () => {
-      await read(A!, [["build", "failed", T0]]);
-      const green: Check[] = [["build", "passed", T0 + 90]];
-      await read(B!, green);
-      await read(B!, green, { fixTurn: T0 - 60 });
-      await read(A!, green, { fixTurn: T0 + 10 });
-      await read(B!, [], { fixTurn: T0 + 10 });
-      await read(B!, [["build", "skipped"], ["lint", "passed", T0 + 90]], { fixTurn: T0 + 10 });
-      await read(B!, [["build", "passed", T0 + 90], ["lint", "running"]], { fixTurn: T0 + 10 });
-      await read(B!, green, { state: "closed", fixTurn: T0 + 10 });
+    it("green on a commit the job made in its fix turn: it fixed them, once; merged says so too; and failing again takes that back", async () => {
+      await read(A, [["build", "failed", T0], ["lint", "failed", T0]]);
+      await read(B, [["build", "passed", T0 + 90], ["lint", "failed", T0 + 80]], made("j1", T0 + 20, true));
+      assert.deepEqual(await links("FIXED"), [], "not green while another check fails");
+      await read(C, [["build", "passed", T0 + 200], ["lint", "passed", T0 + 210]], { state: "merged", ...made("j1", T0 + 100, true) });
+      await read(C, [["build", "passed", T0 + 200], ["lint", "passed", T0 + 210]], made("j1", T0 + 100, true));
+      assert.deepEqual(await links("FIXED"), [["j1", "build failed on acme/shop#7", "check", T0 + 200], ["j1", "lint failed on acme/shop#7", "check", T0 + 210]]);
+      await read("ddddddd4444", [["build", "failed", T0 + 400]]);
+      assert.deepEqual((await links("FIXED")).map((l) => l[1]), ["lint failed on acme/shop#7"]);
+    });
+
+    it("no fix: a person's commit, the job's own outside a fix turn or from before the failure, the check gone or skipped, still running, closed", async () => {
+      await read(A, [["build", "failed", T0]]);
+      const green: Check[] = [["build", "passed", T0 + 3 * DAY]];
+      const fix = made("j1", T0 + 10, true);
+      await read(B, green);
+      await read(B, green, made("j1", T0 + 10));
+      await read(B, green, made("j1", T0 - 60, true));
+      await read(B, green, { ...fix, job: "j2" });
+      await read(B, [], fix);
+      await read(B, [["build", "skipped"], ["lint", "passed", T0 + 90]], fix);
+      await read(B, [["build", "passed", T0 + 90], ["lint", "running"]], fix);
+      await read(B, green, { state: "closed", ...fix });
       assert.deepEqual(await links("FIXED"), []);
-      await read(B!, [["build", "failed", T0 + 95]], { state: "merged" });
-      await read(B!, [["build", "failed", T0 + 95], ["lint", "running"]]);
+      await read(B, [["build", "failed", T0 + 95]], { state: "merged" });
+      await read(B, [["build", "failed", T0 + 95], ["lint", "running"]]);
       assert.equal((await errors())[0]!["seen_count"], 1, "a merged one's checks, or half-run ones, are no new failure");
     });
 
-    it("a job the graph has no pull request of writes nothing", async () => {
-      gone.add("j2");
-      await read(A!, [["build", "failed", T0]], { job: "j2" });
-      gone.clear();
+    it("a pull request the graph has no artifact of writes nothing", async () => {
+      await tb.wipe(b);
+      await seedStrutDomain(b);
+      await read(A, [["build", "failed", T0]], { job: "j2" });
       assert.equal(await nodeCount(b, "Error"), 0);
     });
   });
@@ -508,14 +758,14 @@ for (const tb of testBackends()) describe(`errors through a whole strut, on ${tb
   };
   const links = async (edge: string) => (await b.query(`MATCH ${anyNode(b, "s")}-[r:${edge}]->${anyNode(b, "e")} RETURN coalesce(s.artifact_id, s.job_id) AS by, e.error_place AS place, r.how AS how ORDER BY by, place`)).map((r) => [r["by"], r["place"], r["how"]]);
   /** What the shop's page sends for a tool call. */
-  const pageCall = (type: string, config: unknown) =>
+  const pageCall = (type: string, config: unknown, actor = "ada") =>
     new Request("http://localhost/mcp", {
       method: "POST",
-      headers: { ...auth, "x-strut-ui": "1", accept: "application/json, text/event-stream" },
+      headers: { ...auth, "x-strut-actor": actor, "x-strut-ui": "1", accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: STEP_RUN_TOOL, arguments: { type, config, app: appIdentity("shop", "v1") } } }),
     });
-  const call = async (type: string, config: unknown) => {
-    const res = await strut.app.fetch(pageCall(type, config));
+  const call = async (type: string, config: unknown, actor?: string) => {
+    const res = await strut.app.fetch(pageCall(type, config, actor));
     assert.equal(res.status, 200);
     const text = await res.text();
     assert.ok(!text.includes('"isError":true'), text);
@@ -549,6 +799,9 @@ for (const tb of testBackends()) describe(`errors through a whole strut, on ${tb
     const ws = new GraphWorkspaceStore(b, { materializeDir: join(root, "steps"), appsDir: join(root, "apps") });
     await ws.publishWorkflowByContent("maker", `name: maker\nsteps:\n  - { id: flow, type: meta/publish-workflow, config: { name: broken, yaml: "name: broken\\nsteps:\\n  - { id: x, type: test/fail, config: {} }\\n" } }\n`);
     await ws.publishStep("test/fail", `import { z } from ${JSON.stringify(import.meta.resolve("zod"))};\nexport default { type: "test/fail", description: "fails", input: z.object({}), output: z.any(), run: async () => { throw new Error("no shop 12"); } };\n`);
+    // Its step has been there for days: only the workflow is new.
+    const [step] = await b.query(`MATCH ${b.dialect.node("v", "StrutStepVersion", { step_type: "$t" })} RETURN v.ref_id AS ref`, { t: "test/fail" });
+    await b.nodes.update(step!["ref"] as string, { set: { published_at: Math.floor(Date.now() / 1000) - 3 * DAY } });
     await ws.publishWorkflowByContent("job", `name: job\nsteps:\n  - id: result\n    type: pack\n    config:\n      text: "{{ input.prompt }}"\n      artifacts: [{ id: pr, kind: pull_request, title: Fix it, url: "${PR}" }]\n`);
     strut = await createStrut({
       workspace: ws,
@@ -621,11 +874,29 @@ for (const tb of testBackends()) describe(`errors through a whole strut, on ${tb
     assert.deepEqual(await errors(), before);
   });
 
-  it("a page's call is a use of its version", async () => {
+  it("a page's call is a use of its version; a load test's person's, or one marked nobody's use, is not, nor is their crash an error", async () => {
     const d = b.dialect;
     const version = async () => (await b.query(`MATCH ${d.node("v", "StrutAppVersion", { name: "$n" })} RETURN v.ref_id AS ref, v.first_used_at AS at`, { n: "shop" }))[0]!;
-    // The crash above stamped it: cleared, so the call's own stamp shows.
-    await b.nodes.update((await version())["ref"] as string, { remove: ["first_used_at"] });
+    assert.equal((await version())["at"] ?? null, null, "the crash above is no use of it");
+    // A person who signs up with a running load test's token.
+    const json = async (path: string, headers: Record<string, string>, body?: unknown) => {
+      const res = await strut.app.request(path, body ? { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) } : { headers });
+      assert.ok(res.ok, await res.clone().text());
+      return (await res.json()) as Record<string, string>;
+    };
+    const on = await strut.app.request("/public-view", { method: "PUT", headers: auth, body: JSON.stringify({ visitors: { signIn: ["key"] } }) });
+    assert.equal(on.status, 200, await on.clone().text());
+    const { token } = await json("/tests", auth, { minutes: 5 });
+    const { challenge } = await json("/visitors/challenge", {});
+    const { actor } = await json("/visitors/session", { [TEST_HEADER]: token! }, { challenge, method: "key", ...(await p256Sign(await p256Key(), challenge!)) });
+    const before = await errors();
+    await call("app/report-error", { message: "the load test broke it" }, actor);
+    const made = { app: "shop", version: "v1", type: "app/state", status: "ok" as const, ms: 1, bytes: 1 };
+    strut.appMonitor.record({ ...made, viewer: actor! });
+    strut.appMonitor.record({ ...made, viewer: "ada", use: false } as never);
+    await projectionsSettled(b);
+    await errorsSettled(b);
+    assert.deepEqual([(await version())["at"] ?? null, await errors()], [null, before]);
     await call("app/state", {});
     await until(async () => (await version())["at"] ?? undefined, "the first use on the version");
   });
@@ -638,9 +909,17 @@ for (const tb of testBackends()) describe(`errors through a whole strut, on ${tb
       return body.output ?? body;
     };
     await launch("job", { job: "j-7", input: { prompt: "make the fix" }, conversation: "ada/c-1", wake: true });
+    // The job's checkout, whose log of HEAD says what it committed.
+    const root = jobRoot(strut.dataDir, "j-7");
+    const app = join(root, "app");
+    await mkdir(join(app, ".git", "logs"), { recursive: true });
+    await touchJob(root, "j-7", { dir: app, cache: join(root, "none.git"), ref: "main" });
+    const committed = (sha: string) => appendFile(join(app, ".git", "logs", "HEAD"), `${"0".repeat(8)} ${sha} Ada <ada@example.com> ${Math.floor(Date.now() / 1000)} +0000\tcommit: a change\n`);
+    await committed("aaaaaaa1");
     pr = { sha: "aaaaaaa1", conclusion: "failure", at: new Date(Date.now() - 1000).toISOString() };
     assert.deepEqual(await pass(), { jobs: 1, sent: 1 });
     await until(async () => ((await readJobRecord(jobRoot(strut.dataDir, "j-7")))?.runs?.length === 2 ? true : undefined), "the fix turn");
+    await committed("bbbbbbb2");
     pr = { sha: "bbbbbbb2", conclusion: "success", at: new Date().toISOString() };
     await pass();
     await pass();

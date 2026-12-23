@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import type { Automation } from "../automations.js";
+import { noteRun } from "../graph/errors.js";
 import type { PublishOptions, WorkspaceStore } from "../workspace.js";
 import { contentHash } from "../version.js";
 import { manifestSchema } from "../apps/manifest.js";
@@ -704,6 +705,65 @@ export function workspaceConformance(impl: WorkspaceImpl): void {
         await publish("two", { ...later, stamp: true });
         assert.deepEqual(await madeBy("v2"), { source: "repo", actor: "bob", job: undefined, runId: undefined }, kind);
       }
+    });
+
+    it("a version's first use, and the days it was used on, are its own: no publish, new version or move of the active one changes them", async (t) => {
+      const b = ws.graph;
+      if (!b) return t.skip("kept in a graph alone");
+      const flow = (msg: string) => `name: used\nsteps:\n  - { id: a, type: log, config: { message: ${msg} } }\n`;
+      const kinds = {
+        StrutWorkflowVersion: {
+          publish: (n: string, opts?: PublishOptions) => ws.publishWorkflowByContent("used", flow(n), undefined, undefined, undefined, opts),
+          activate: (v: string) => ws.setActiveVersion("used", v),
+        },
+        StrutAppVersion: {
+          publish: (n: string, opts?: PublishOptions) => ws.publishApp("used", `hash-${n}`, APP(n), opts),
+          activate: (v: string) => ws.setActiveAppVersion("used", v),
+        },
+      };
+      for (const [type, { publish, activate }] of Object.entries(kinds)) {
+        const versions = async (): Promise<Array<{ ref: string; kept: unknown[] }>> => (await b.query(`MATCH ${b.dialect.node("v", type, { name: "$name" })} RETURN v.ref_id AS ref, v.version_label AS label, v.first_used_at AS at, v.used_days AS days ORDER BY label`, { name: "used" })).map((r) => ({ ref: r["ref"] as string, kept: [r["label"], r["at"] ?? null, r["days"] ?? null] }));
+        await publish("one");
+        await b.nodes.update((await versions())[0]!.ref, { set: { first_used_at: 1_796_000_000, used_days: ["2026-11-30", "2026-12-01"] } });
+        await publish("two");
+        await publish("one", { stamp: true, source: "ui" });
+        await activate("v2");
+        await activate("v1");
+        assert.deepEqual((await versions()).map((v) => v.kept), [["v1", 1_796_000_000, ["2026-11-30", "2026-12-01"]], ["v2", null, null]], type);
+      }
+    });
+
+    it("an error of a workflow is a node of its own, with all it says, about the workflow, whatever is published after", async (t) => {
+      const b = ws.graph;
+      if (!b) return t.skip("kept in a graph alone");
+      const flow = (msg: string) => `name: breaks\nsteps:\n  - { id: a, type: log, config: { message: ${msg} } }\n`;
+      const hash = async () => (await ws.getWorkflowMetadata("breaks"))!.versions["v1"]!.hash;
+      await ws.publishWorkflowByContent("breaks", flow("one"));
+      const run = async (runId: string, startedAt: number) => noteRun(b, { workflow: "breaks", runId, version: await hash(), success: false, startedAt, failure: { stepType: "http", path: "breaks/a", message: `HTTP 502 from order ${runId}`, at: startedAt + 5 } }, async () => null);
+      await run("1", 1_796_000_000);
+      await run("2", 1_796_000_100);
+      await ws.publishWorkflowByContent("breaks", flow("two"));
+      const fields = Object.keys((await b.schemas.schema("Error"))!.attributes).filter((k) => /^(error_|first_|last_|newest_|open_)|^(title|step_type|log_ref|seen_count)$/.test(k));
+      const rows = await b.query(`MATCH ${b.dialect.node("e", "Error")}-[:ABOUT]->${b.dialect.node("w", "StrutWorkflow", { name: "$name" })} RETURN ${b.dialect.project("e", fields)} AS e`, { name: "breaks" });
+      assert.equal(rows.length, 1);
+      const { error_key, ...e } = rows[0]!["e"] as Record<string, unknown>;
+      assert.match(String(error_key), /^[0-9a-f]{32}$/);
+      assert.deepEqual(e, {
+        title: "HTTP 502 from order <n>",
+        error_kind: "run",
+        error_place: "workflow:breaks",
+        step_type: "http",
+        error_message: "HTTP 502 from order <n>",
+        error_sample: "breaks/a: HTTP 502 from order 1",
+        log_ref: "breaks/1",
+        first_seen_at: 1_796_000_005,
+        last_seen_at: 1_796_000_105,
+        seen_count: 2,
+        first_version: "v1",
+        last_version: "v1",
+        newest_version: "v1",
+        open_seen_at: 1_796_000_100,
+      });
     });
 
     it("a new name under an installed package's prefix is refused; the package's own install and an edit of its items are not", async () => {

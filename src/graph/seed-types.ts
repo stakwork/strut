@@ -191,21 +191,21 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     position: "?int",
   }),
   // One DISTINCT error, never one per occurrence: the same place and the
-  // same message once numbers, ids, paths and quoted values are out of it
+  // same first line once numbers, ids, paths and quoted values are out of it
   // (errors.ts `stripMessage`). `ABOUT` where it happened; `CAUSED` and
   // `FIXED` point at it. Most names are its own: a Ladybug file holds one
   // column type per name, and an app may declare the plain ones.
   seedType(ERROR_TYPE, "error-error_key", ["error_message", "error_place"], "title", "error_message", {
-    /** A hash of its kind, place, step type and stripped message. */
+    /** A hash of its place and its stripped message. */
     error_key: "string",
     title: "string",
     /** `run`, `page` (an app's page crashed) or `check` (a pull request's). */
     error_kind: "string",
     /** `workflow:<name>`, `app:<name>`, or the pull request's URL. */
     error_place: "string",
-    /** A run's: the type of the deepest step that failed. */
+    /** A run's: the type of the deepest step that failed, the first time. */
     step_type: "?string",
-    /** The message, stripped. */
+    /** The message's first line, stripped. */
     error_message: "string",
     /** One occurrence as it was, cut; and its run's log, when it has one. */
     error_sample: "?string",
@@ -217,6 +217,10 @@ export const SEED_TYPES: readonly NodeSchema[] = [
      *  app's, or the pull request's commit. */
     first_version: "?string",
     last_version: "?string",
+    /** The newest version it was ever seen in, by publish order, and when it
+     *  was last seen with nothing newer in use: what a fix is told by. */
+    newest_version: "?string",
+    open_seen_at: "?datetime",
   }, { type_description: "One distinct error of a workflow, an app's page or a pull request's checks: how often it was seen, when, and in which versions" }),
   // Content and its kinds of media (parents before children): external
   // reference material, keyed by ref_id. A type for one platform (a YouTube

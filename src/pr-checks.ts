@@ -29,8 +29,10 @@
  *
  * What it read is also told to `note`, which keeps a failed check as an
  * error of the pull request, and the fix turn that turned it green
- * (src/graph/errors.ts). Only what the pass reads: a pull request past
- * `PR_FIXES_MAX`, or on a job not used in a week, tells nothing more.
+ * (src/graph/errors.ts). Whose commit failed or passed is read in the job's
+ * own checkout (`madeAt`), never guessed from when it was pushed. Only what
+ * the pass reads: a pull request past `PR_FIXES_MAX`, or on a job not used
+ * in a week, tells nothing more.
  *
  * Strut's half is what acts as a person. When to look is a caller's: the
  * `job/pr-checks` step, which strut-github's schedule runs (later its
@@ -38,9 +40,11 @@
  * text, so a caller can only make strut look sooner.
  */
 
+import { readFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { pullRequestAt } from "./git-hosts.js";
 import type { ChecksRead } from "./graph/errors.js";
-import { editPrFixes, jobRoot, jobsByUse, turnOf, type JobRecord, type PrFix } from "./jobs.js";
+import { editPrFixes, jobRoot, jobsByUse, readJobRecord, turnOf, type JobRecord, type PrFix } from "./jobs.js";
 import type { PullRequestStatus as PrStatus } from "./steps/lib/git/_forge.js";
 
 /** How long after its last use a job's pull requests are still read. */
@@ -115,6 +119,26 @@ const fixWords = (s: Pick<PrStatus, "repo" | "number">) => `The checks on ${s.re
 export function checksFixPrompt(s: Pick<PrStatus, "repo" | "number" | "head" | "checks">): string {
   const failed = s.checks.filter((c) => c.status === "failed").map((c) => c.name);
   return `${fixWords(s)}${failed.join(", ")}. Find out why, fix it, and push the fix to ${s.head} — the same pull request.`;
+}
+
+/** What git's own log says of a commit made here: `commit`, `commit (amend)`,
+ *  a merge that was not a fast-forward, one picked or rebased. Fetched,
+ *  pulled, checked out or reset to, it was made somewhere else. */
+const MADE = /^(?:(?:commit|cherry-pick(?!: fast-forward)|revert|am)\b|[^:]*\((?:pick|squash|fixup|reword)\):|[^:]*: Merge made)/;
+
+/** When one of these checkouts made a commit (epoch seconds): the line its
+ *  log of HEAD has for it. Undefined when none did, or the log is gone. */
+export async function madeAt(dirs: readonly string[], sha: string): Promise<number | undefined> {
+  const read = (file: string) => readFile(file, "utf8").catch(() => "");
+  for (const dir of dirs) {
+    // A worktree's `.git` is a file that names its git directory.
+    const git = /^gitdir: (.+)$/m.exec(await read(join(dir, ".git")))?.[1] ?? ".git";
+    for (const line of (await read(join(resolve(dir, git), "logs", "HEAD"))).split("\n")) {
+      const [, to, at, did] = /^\S+ (\S+) .*> (\d+) \S+\t(.*)$/.exec(line) ?? [];
+      if (to === sha && MADE.test(did!)) return Number(at);
+    }
+  }
+  return undefined;
 }
 
 /** Who ran a turn and where its end went: its `run.start`. */
@@ -199,14 +223,16 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
       return false;
     };
 
-    /** When the newest turn told to fix this pull request started: strut's
-     *  own, or a person's Fix on the card. */
-    const fixTurn = async (url: string, status: PrStatus): Promise<number | undefined> => {
-      const at = fixed[url] ? [Date.parse(fixed[url].at)] : [];
-      for (const r of rec.runs ?? []) {
-        if (!r.parentRunId && (await deps.reporter(rec, r.runId))?.prompt?.includes(fixWords(status))) at.push(Date.parse(r.at));
-      }
-      return at.length ? Math.max(...at) : undefined;
+    /** When a job made the commit these checks are of, and whether in a turn
+     *  told to fix this pull request (strut's own, or a person's Fix on the
+     *  card): the newest turn to have started by then, as a job runs one at
+     *  a time. */
+    const made = async (name: string, status: PrStatus): Promise<{ at: number; fixing: boolean } | undefined> => {
+      const by = name === job ? rec : await readJobRecord(jobRoot(deps.dataDir, name));
+      const at = await madeAt(Object.keys(by?.repos ?? {}), status.headSha);
+      if (!by || at === undefined) return undefined;
+      const turn = turnOf(by.runs?.filter((r) => Date.parse(r.at) < (at + 1) * 1000));
+      return { at, fixing: !!turn && !!(await deps.reporter(by, turn.runId))?.prompt?.includes(fixWords(status)) };
     };
 
     let didRead = false;
@@ -224,7 +250,7 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
       }
       didRead = true;
       if (id && !who.trial) {
-        await deps.note?.({ job, artifact: id, status, fixTurn: () => fixTurn(pr.url, status) }).catch((err) => warnOnce(`note ${job} ${pr.url}`, `[pr-checks] job ${job}: the checks of ${pr.url} were not kept: ${err instanceof Error ? err.message : String(err)}`));
+        await deps.note?.({ job, artifact: id, status, made: (name) => made(name, status) }).catch((err) => warnOnce(`note ${job} ${pr.url}`, `[pr-checks] job ${job}: the checks of ${pr.url} were not kept: ${err instanceof Error ? err.message : String(err)}`));
       }
       if (outcomeOf(status) !== "failed") continue;
       const since = failedAt(status);

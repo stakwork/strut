@@ -2618,12 +2618,14 @@ export async function createStrut<TServices = unknown>(
   const callCounts = createAppMonitor({ root: appsRoot(dataDir), perViewer: (type) => registry[type]?.worker === true });
   // A call that worked is also a use of the app's version, which may say an
   // error of its is over (src/graph/errors.ts): told once an hour a version,
-  // since a page may poll every 2 s.
+  // since a page may poll every 2 s. Never a load test's person's call.
   const appUsedAt = new Map<string, number>();
   const appMonitor: AppMonitor = {
     ...callCounts,
     record(call) {
       callCounts.record(call);
+      // `use: false` (a load test's, app/look's) comes with stakwork/strut#1457; read here until both are in.
+      if ((call as { use?: boolean }).use === false || (call.viewer && testPerson(call.viewer))) return;
       const [key, now] = [`${call.app}@${call.version}`, Date.now()];
       if (!errorGraph || call.status !== "ok" || `step:${call.type}` === CRASH_KEY || now - (appUsedAt.get(key) ?? 0) < 60 * 60_000) return;
       appUsedAt.set(key, now);
@@ -2634,7 +2636,10 @@ export async function createStrut<TServices = unknown>(
    *  report is an error of its app. */
   const stepKept = (key: string, runId: string): void => {
     verifier?.schedule(key, runId);
-    if (errorGraph && key === CRASH_KEY) void noteCrash(errorGraph, store, runId, errorJob).catch(errorNotKept(`crash ${runId} was not kept as an error`));
+    if (!errorGraph || key !== CRASH_KEY) return;
+    // The next use of any version is told at once: people may go back to the one before.
+    appUsedAt.clear();
+    void noteCrash(errorGraph, store, runId, errorJob, testPerson).catch(errorNotKept(`crash ${runId} was not kept as an error`));
   };
   // A person's grants of sealed workflows to an app — the assistant for an
   // app's own chat (src/apps/grants.ts): read by the publish and by the run
