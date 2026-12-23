@@ -98,7 +98,9 @@ format is the delegation's `v`:
   coded `baklava_<code>`, and `token_format_not_accepted` for a format it is
   not set to take. A name in a layer (`run_id`, `agent`) is 1 to 256 printable
   ASCII characters with no space or `/`, else `baklava_unknown_term`: a step
-  nested so deep that its name is longer is billed as the first 256.
+  nested so deep that its name is longer is billed as the first 256. A run id
+  with any other character reads percent-encoded at the gateway
+  (`app-summary:acme%2Fcrm.3`), and one over 256 so fails before the call.
 - **v2** (Stadeum, the mothership gateway; gatekey 1.x): a chain of signed
   blocks plus a proof key. The delegation is two blocks: the org's grant to
   the person (`user_id`, `agents: [strut-agent]`) and the person's to strut

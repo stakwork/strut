@@ -272,6 +272,14 @@ function layersOf(layers: Array<Partial<DelegationLayer>>): DelegationLayer[] | 
 const toMicros = (usd: number) => Math.min(Math.floor(usd * 1e6), Number.MAX_SAFE_INTEGER);
 /** The longest name the gateway takes in a Baklava layer. */
 const NAME_MAX = 256;
+/** A run id as a Baklava layer says it. The gateway takes printable ASCII with
+ *  no space or `/`, so any other character is percent-encoded. `%` stays: a
+ *  job's id (`jobLinkId`) is encoded already. */
+function runIdInLayer(id: string): string {
+  const said = id.replace(/[^!-.0-~]/gu, (c) => Buffer.from(c).toString("hex").toUpperCase().replace(/../g, "%$&"));
+  if (said.length > NAME_MAX) throw new Error(`the run id is too long for the gateway: ${said.length} characters once encoded, and the limit is ${NAME_MAX}`);
+  return said;
+}
 const toSeconds = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 const fromSeconds = (s: number) => new Date(s * 1000).toISOString();
 
@@ -315,7 +323,7 @@ async function openBaklava(encoded: string): Promise<OpenDelegation> {
             // Only a job's and a run's own link are built on, and those name no agent.
             pass: c.agent ? 0 : t.grant.last.pass - 1,
             // A step nested deep has a path of any length: billed as its first 256 characters, not refused.
-            terms: { run_id: c.runId, ...(c.agent ? { agent: c.agent.slice(0, NAME_MAX) } : {}), max_usd_micros: cap },
+            terms: { run_id: runIdInLayer(c.runId), ...(c.agent ? { agent: c.agent.slice(0, NAME_MAX) } : {}), max_usd_micros: cap },
           },
           key,
         ),

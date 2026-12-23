@@ -434,6 +434,30 @@ describe("mothership: the llmAuth hook", () => {
     }
   });
 
+  it("Baklava: a run id reads percent-encoded where the gateway takes no such character, and one too long fails before any call; v2 has it as it is", async () => {
+    const stepRun = (runId: string) => stepCtx({ runId });
+    const cases: Array<[string, LlmAuthContext, string]> = [
+      ["app-summary:acme/crm.3", { kind: "chat", provider: "openai", chatId: "app-summary:acme/crm", turn: 3, principal: ACTOR }, "app-summary:acme%2Fcrm.3"],
+      ["follow-up:app/acme/crm/7/ci", stepRun("follow-up:app/acme/crm/7/ci"), "follow-up:app%2Facme%2Fcrm%2F7%2Fci"],
+      ["my run/Zoë \u{1F389}\n", stepRun("my run/Zoë \u{1F389}\n"), "my%20run%2FZo%C3%AB%20%F0%9F%8E%89%0A"],
+      ["100%/%2F", stepRun("100%/%2F"), "100%%2F%2F"],
+      ["r".repeat(256), stepRun("r".repeat(256)), "r".repeat(256)],
+    ];
+    const v2 = await buildWith({ delegation: mint() });
+    const v3 = await buildWith({ delegation: mintBaklava() });
+    for (const [id, ctx, said] of cases) {
+      assert.equal(check(tokenOf(await v3.ms.llmAuth(ctx))).run_id, said);
+      assert.equal(check(tokenOf(await v2.ms.llmAuth(ctx))).run_id, id);
+    }
+    // Half of a surrogate pair is no character: it reads as U+FFFD.
+    assert.equal(check(tokenOf(await v3.ms.llmAuth(stepRun("a\uD83Cb")))).run_id, "a%EF%BF%BDb");
+
+    for (const [id, length] of [["r".repeat(257), 257], [" ".repeat(86), 258]] as const) {
+      await assert.rejects(() => v3.ms.llmAuth(stepRun(id)), new RegExp(`the run id is too long for the gateway: ${length} characters once encoded, and the limit is 256`));
+      assert.equal(check(tokenOf(await v2.ms.llmAuth(stepRun(id)))).run_id, id);
+    }
+  });
+
   it("Baklava: a cap is rounded down to a millionth of a dollar; one under that makes no token, never one without a cap", async () => {
     const { ms } = await buildWith({ caps: { digest: undefined }, runCapDefault: 25, delegation: mintBaklava() });
     const cap = async (runId: string, maxCostUsd: number) => layersIn(tokenOf(await ms.llmAuth(stepCtx({ runId, maxCostUsd })))).slice(2).map((l) => l.terms.max_usd_micros);
