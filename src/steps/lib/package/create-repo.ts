@@ -4,6 +4,7 @@ import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
 import { itemNames, repoName } from "./_shared.js";
+import { publishedFrom } from "../../../workspace.js";
 
 /**
  * CREATE REPO (src/packages/repos.ts `create`; the Packages page's Create
@@ -89,6 +90,6 @@ export default defineStep({
     }
     const door = ctx.services?.packages?.createRepo;
     if (!door) throw new Error("package/create-repo needs strut's package door (ctx.services.packages.createRepo); the standard strut server provides it.");
-    return door(cfg.package, { proposal: ctx.proposal.id, request: cfg, ...(ctx.actor ? { actor: ctx.actor } : {}) });
+    return door(cfg.package, { proposal: ctx.proposal.id, request: cfg, ...publishedFrom(ctx) });
   },
 });

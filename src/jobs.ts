@@ -156,7 +156,7 @@ export interface FollowUp {
   until: string;
   /** The run that asked: the person a look runs as, and the conversation
    *  the turn's end wakes — read by strut from its `run.start`. */
-  by: { runId: string; actor?: string; principal?: string; conversation?: string; model?: string };
+  by: { runId: string; actor?: string; unknownActor?: true; principal?: string; conversation?: string; model?: string };
   /** The turn's prompt, once it settled or timed out: sent when no run of
    *  the job is in flight. */
   ready?: string;

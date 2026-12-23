@@ -10,6 +10,7 @@ import { getStrutSchema } from "./strut-schemas.js";
 import { anyNode, edgeCount, nodeCount, rawNode, rawWrite, testBackends, typeFrom } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 import { manifestSchema } from "../apps/manifest.js";
+import type { PublishOptions } from "../workspace.js";
 import { workspaceConformance } from "../test-util/workspace-conformance.js";
 
 /**
@@ -62,6 +63,69 @@ for (const tb of testBackends()) {
         (await backend.query(`MATCH ${anyNode(backend, "a")}-[r:\`${edge}\`]->${anyNode(backend, "b")} RETURN a.${keyProp()} AS a, b.${keyProp()} AS b`)).sort((x, y) =>
           `${x["a"]}|${x["b"]}`.localeCompare(`${y["a"]}|${y["b"]}`),
         );
+
+      it("links the job and the person that published a version to it (PUBLISHED)", async () => {
+        const links = async () =>
+          (await backend.query(`MATCH ${anyNode(backend, "a")}-[:PUBLISHED]->${anyNode(backend, "v")} RETURN coalesce(a.job_id, a.actor) AS by, coalesce(v.name, v.step_type) AS name, v.version_label AS v`))
+            .map((r) => `${r["by"]} ${r["name"]} ${r["v"]}`)
+            .sort();
+        const by = { source: "agent" as const, actor: "ann", job: "j1", runId: "r1" };
+        // An import from files, which runs before strut has set this: the fields alone.
+        await ws.publishStep("imported", STEP("imported"), undefined, undefined, by);
+        assert.deepEqual(await links(), []);
+        ws.setPublishers({});
+        // No job record and no node: the version still says it, and only the person is linked.
+        await ws.publishStep("s", STEP("s"), undefined, undefined, by);
+        assert.deepEqual(await links(), ["ann s v1"]);
+        assert.equal((await ws.getStepMetadata("s"))!.versions["v1"]!.job, "j1");
+
+        await backend.nodes.write({ type: "StrutJob", data: { job_id: "j1", title: "The job", started_at: 1 } });
+        const manifest = manifestSchema.parse({ title: "A", grants: { workflows: [] } });
+        await ws.publishWorkflow("wf", "v1", { steps: [{ id: "a", type: "log", config: { message: "x" } }] }, undefined, undefined, undefined, by);
+        await ws.publishApp("app", "h1", manifest, by);
+        // Neither: no link.
+        await ws.publishApp("app", "h2", manifest);
+        assert.deepEqual(await links(), ["ann app v1", "ann s v1", "ann wf v1", "j1 app v1", "j1 wf v1"]);
+
+        // Sent again by another, or stamped as their release: it is still ann's.
+        const bo = { source: "repo" as const, actor: "bo", job: "j2", runId: "r2" };
+        await ws.publishApp("app", "h1", manifest, bo);
+        await ws.publishApp("app", "h1", manifest, { ...bo, stamp: true });
+        await ws.publishWorkflow("wf", "v2", { steps: [{ id: "a", type: "log", config: { message: "x" } }] }, undefined, undefined, undefined, bo);
+        assert.deepEqual(await links(), ["ann app v1", "ann s v1", "ann wf v2", "j1 app v1", "j1 wf v2"]);
+        // A name nobody here vouches for: on the version, and no person's.
+        await ws.publishStep("theirs", STEP("theirs"), undefined, undefined, { source: "agent", actor: "eve", unknownActor: true });
+        assert.equal((await ws.getStepMetadata("theirs"))!.versions["v1"]!.actor, "eve");
+        assert.equal((await links()).length, 5);
+        assert.equal(await nodeCount(backend, "Person"), 1);
+      });
+
+      it("a version that was deleted and is published again has the links and the use of the new one alone", async () => {
+        ws.setPublishers({});
+        for (const job_id of ["j1", "j2"]) await backend.nodes.write({ type: "StrutJob", data: { job_id, title: job_id, started_at: 1 } });
+        const manifest = manifestSchema.parse({ title: "A", grants: { workflows: [] } });
+        const kinds = {
+          StrutWorkflowVersion: { publish: (o: PublishOptions) => ws.publishWorkflowByContent("x", "name: x\nsteps:\n  - { id: a, type: log }\n", undefined, undefined, undefined, o), remove: () => ws.deleteWorkflow("x") },
+          StrutStepVersion: { publish: (o: PublishOptions) => ws.publishStep("x", STEP("x"), undefined, undefined, o), remove: () => ws.deleteStep("x") },
+          StrutAppVersion: { publish: (o: PublishOptions) => ws.publishApp("x", "h1", manifest, o), remove: () => ws.deleteApp("x") },
+        };
+        for (const [type, { publish, remove }] of Object.entries(kinds)) {
+          const at = d().node("v", type);
+          const by = async () => (await backend.query(`MATCH ${anyNode(backend, "a")}-[:PUBLISHED]->${at} RETURN coalesce(a.job_id, a.actor) AS by`)).map((r) => r["by"]).sort();
+          await publish({ source: "install", actor: "ann", job: "j1", runId: "r1" });
+          assert.deepEqual(await by(), ["ann", "j1"], type);
+          const [{ ref }] = (await backend.query(`MATCH ${at} RETURN v.ref_id AS ref`)) as [{ ref: string }];
+          if (type !== "StrutStepVersion") await backend.nodes.update(ref, { set: { first_used_at: 1_700_000_000, used_days: ["2023-11-14"] } });
+          await remove();
+          await publish({ source: "ui", actor: "bo" });
+          assert.deepEqual(await by(), ["bo"], type);
+          const node = (await backend.reader.getNode(ref))!.properties;
+          assert.deepEqual([node["job"], node["run_id"], node["first_used_at"], node["used_days"]].filter((x) => x != null), [], type);
+          await remove();
+          await publish({ source: "agent", job: "j2", runId: "r2" });
+          assert.deepEqual(await by(), ["j2"], type);
+        }
+      });
 
       it("writes nodes of the Strut types keyed on the exact name, with VERSION_OF / ACTIVE_VERSION edges", async () => {
         await ws.publishWorkflow("wf", "v1", { steps: [{ id: "a", type: "log", config: { message: "x" } }] }, "first");

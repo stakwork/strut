@@ -28,6 +28,7 @@ import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { searchSteps } from "../search.js";
 import type { PeersCapability } from "../peers.js";
+import type { PublishedBy } from "../workspace.js";
 import type { PackageCache } from "./cache.js";
 import { Z32_KEY, type IndexCatalog, type IndexRow } from "./card.js";
 import { PACKAGE_NAME } from "./format.js";
@@ -248,11 +249,11 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  record on disk (createStrut) — so no step, authored or installed, pulls
    *  code without a person's yes. `ref` is a name through the followed
    *  indexes, or a `pk:` ref with its `url`. */
-  install?(ref: string, opts: { proposal: string; index?: string; digest?: string; url?: string; actor?: string }): Promise<unknown>;
+  install?(ref: string, opts: { proposal: string; index?: string; digest?: string; url?: string } & PublishedBy): Promise<unknown>;
   /** `package/follow`'s door (package-homes §2.4): writes the subscription
    *  and reads it once, ONLY as the apply of an ACCEPTED proposal of that
    *  step for this very `from` and package, checked as `install`'s is. */
-  follow?(target: { from: string; package?: string }, opts: { proposal: string; actor?: string }): Promise<unknown>;
+  follow?(target: { from: string; package?: string }, opts: { proposal: string } & PublishedBy): Promise<unknown>;
   /** Whether the person has a link of their own to a peer: a request of
    *  theirs to it carries their token, never the box's. Whose yes a
    *  follower's Commit… needs (package/commit's `approver`). */
@@ -277,11 +278,11 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
   /** `package/move-to-repo`'s door (src/packages/repos.ts `adopt`): moves an
    *  installed package to a repo ONLY as the apply of an ACCEPTED proposal
    *  of that step for this very package and repository. */
-  moveToRepo?(pkg: string, opts: { proposal: string; url: string; ref?: string; path?: string; actor?: string }): Promise<unknown>;
+  moveToRepo?(pkg: string, opts: { proposal: string; url: string; ref?: string; path?: string } & PublishedBy): Promise<unknown>;
   /** `package/create-repo`'s door (src/packages/repos.ts `create`): builds a
    *  package from items made here and pushes it to an EMPTY repository ONLY as
    *  the apply of an ACCEPTED proposal of that step whose input is `request`. */
-  createRepo?(pkg: string, opts: { proposal: string; request: Record<string, unknown>; actor?: string }): Promise<unknown>;
+  createRepo?(pkg: string, opts: { proposal: string; request: Record<string, unknown> } & PublishedBy): Promise<unknown>;
   /** `package/commit-message`'s door: save the commit message for a repo's
    *  edits (blank clears it) — or a package's installed here and not opened,
    *  kept for its first Commit once moved. A note on file, nothing pushed. */
@@ -300,7 +301,7 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
    *  ONLY as the apply of an ACCEPTED proposal of that step for this very
    *  package and message, checked against the record on disk. For a
    *  package kept here (`homePlan`), a release onto this box's latest. */
-  commit?(pkg: string, opts: { proposal: string; message: string; branch?: string; pr?: boolean; actor?: string }): Promise<unknown>;
+  commit?(pkg: string, opts: { proposal: string; message: string; branch?: string; pr?: boolean } & PublishedBy): Promise<unknown>;
   /** A package in this box's catalog as its channels hold it
    *  (plans/private-registry.md §2): the latest (`main`), the released
    *  (`stable`), the store's (`public`, which a Release moves for a package

@@ -213,7 +213,7 @@ for (const tb of testBackends()) {
       await fs.publishWorkflow("acme", "v1", WF("root"), "the root");
       await fs.publishWorkflow("acme/linear/sync", "v1", WF("sync"), "installed", undefined, undefined, { source: "install", upstream: up });
       await fs.publishWorkflow("acme/linear/sync", "v2", WF("fork"), "forked", undefined, undefined, { source: "ui" });
-      await fs.publishStep("acme/linear/fetch", STEP("fetch"), "fetches", undefined, { upstream: up, source: "install", actor: "alice" });
+      await fs.publishStep("acme/linear/fetch", STEP("fetch"), "fetches", undefined, { upstream: up, source: "install", actor: "alice", job: "j1", runId: "r1", publishedAt: "2026-01-02T03:04:05.000Z" });
       await mkdir(join(dir, "workflows", "acme", "runs", "1700000000001"), { recursive: true });
       await mkdir(join(dir, "workflows", "acme", "linear", "sync", "runs", "1700000000002"), { recursive: true });
 
@@ -224,7 +224,10 @@ for (const tb of testBackends()) {
       const meta = (await ws.getWorkflowMetadata("acme/linear/sync"))!;
       assert.deepEqual([meta.versions["v1"]?.upstream, meta.versions["v1"]?.source, meta.versions["v2"]?.upstream], [up, "install", up]);
       const step = (await ws.getStepMetadata("acme/linear/fetch"))?.versions["v1"];
-      assert.deepEqual([step?.upstream, step?.source, step?.actor], [up, "install", "alice"]);
+      assert.deepEqual([step?.upstream, step?.source, step?.actor, step?.job, step?.runId], [up, "install", "alice", "j1", "r1"]);
+      assert.equal(new Date(step!.createdAt).getTime(), Date.parse("2026-01-02T03:04:05.000Z"), "when it was published, not when it was imported");
+      const linked = await backend.query(`MATCH ()-[r:PUBLISHED]->() RETURN count(r) AS n`);
+      assert.equal(Number(linked[0]!["n"]), 0, "its fields say who; nothing links them");
       // Aside, nested as they were; the run records stay.
       assert.ok(existsSync(join(r.movedTo!, "workflows", "acme", "linear", "sync", "v2.yaml")));
       assert.ok(existsSync(join(r.movedTo!, "workflows", "acme", "_metadata.json")));
