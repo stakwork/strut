@@ -60,6 +60,7 @@ import { PACKAGE_NAME, type PackageInfo } from "./format.js";
 import type { InstallResult } from "./install.js";
 import { parsePkRef } from "./pk.js";
 import type { GitSecretOf } from "../git-hosts.js";
+import type { Brand } from "../brand.js";
 
 export const SERVE_FILE = "serve.yaml";
 /** Where a served box keeps what it serves, beside `public.json`. */
@@ -219,43 +220,230 @@ export async function readServePlan(info: CachedPackage): Promise<ServePlan> {
 
 // ── The page `/` is ──────────────────────────────────────────────────────
 
-/** What `GET /` is served with on a served box. */
+/** What `GET /` is served with on a served box or custom domain. */
 export interface ServePage {
   app: string;
   title: string;
   description?: string;
   /** An image to show as og:image (served at `SERVE_IMAGE_PATH`). */
   image?: boolean;
-  /** The app's icon as an SVG document, for the favicon. */
+  /** The app's icon as an SVG document, for the favicon and PWA icons. */
   icon?: string;
+  /** PWA theme color (`#rrggbb`). Defaults to `DEFAULT_PWA_THEME_COLOR`. */
+  themeColor?: string;
+  /** PWA splash/background color (`#rrggbb`). Defaults to `DEFAULT_PWA_BG_COLOR`. */
+  backgroundColor?: string;
+  /** Icon tile background color (`#rrggbb`). Defaults to `themeColor`. */
+  iconColor?: string;
 }
 
 /** Where a served box answers its `serve.yaml` image, open to anyone. */
 export const SERVE_IMAGE_PATH = "/serve/image";
 
+/** Standard PWA routes served on custom domains and served boxes. */
+export const PWA_MANIFEST_PATH = "/manifest.webmanifest";
+export const PWA_SW_PATH = "/sw.js";
+export const PWA_ICON_APPLE_PATH = "/pwa-icon-180.png";
+export const PWA_ICON_192_PATH = "/pwa-icon-192.png";
+export const PWA_ICON_512_PATH = "/pwa-icon-512.png";
+export const PWA_ICON_MASKABLE_PATH = "/pwa-icon-512-maskable.png";
+export const DEFAULT_PWA_THEME_COLOR = "#0a0a0a";
+export const DEFAULT_PWA_BG_COLOR = "#0a0a0a";
+export const DEFAULT_PWA_ICON_BG = "#111820";
+
+export const PWA_ICON_SPECS: Readonly<Record<string, { size: number; maskable: boolean }>> = {
+  [PWA_ICON_APPLE_PATH]: { size: 180, maskable: false },
+  [PWA_ICON_192_PATH]: { size: 192, maskable: false },
+  [PWA_ICON_512_PATH]: { size: 512, maskable: false },
+  [PWA_ICON_MASKABLE_PATH]: { size: 512, maskable: true },
+};
+
 const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+/** Derive PWA theme/background/icon colors from the server brand, respecting `unbranded`. */
+export function pwaColorsFromBrand(
+  brand: Brand | undefined,
+  appName: string,
+): Pick<ServePage, "themeColor" | "backgroundColor" | "iconColor"> {
+  if (!brand || brand.unbranded?.includes(appName)) return {};
+  if (brand.scheme === "light") {
+    const bg = brand.palette?.light?.background ?? "#ffffff";
+    return {
+      themeColor: bg,
+      backgroundColor: bg,
+      iconColor: brand.color ?? DEFAULT_PWA_ICON_BG,
+    };
+  }
+  const bg = brand.palette?.dark?.background ?? DEFAULT_PWA_BG_COLOR;
+  return {
+    themeColor: bg,
+    backgroundColor: bg,
+    iconColor: brand.colorDark ?? brand.color ?? DEFAULT_PWA_ICON_BG,
+  };
+}
+
 /**
- * The UI's `index.html` as a served box answers `/`: the meta `pickPage`
- * reads (`strut-serve`, the app's name — empty while nothing is deployed),
- * the title, the app's icon as the favicon, and the `og:` tags. `base` is the
- * absolute origin `og:image` and `og:url` are written against.
+ * The UI's `index.html` as a served box or custom domain answers `/`: the meta
+ * `pickPage` reads (`strut-serve`, the app's name — empty while nothing is
+ * deployed), the title, the app's icon as the favicon, PWA manifest/iOS/theme
+ * tags + `viewport-fit=cover` + minimal service worker registration, and the
+ * `og:` tags. `base` is the absolute origin `og:image` and `og:url` are written
+ * against.
  */
 export function servedHtml(html: string, page: ServePage | null, base: string): string {
   const meta: string[] = [`<meta name="strut-serve" content="${escapeHtml(page?.app ?? "")}" />`];
   let out = html;
   if (page) {
     const title = escapeHtml(page.title);
+    const themeColor = escapeHtml(page.themeColor ?? DEFAULT_PWA_THEME_COLOR);
     out = out.replace(/<title>[^<]*<\/title>/, `<title>${title}</title>`);
     if (page.icon) out = out.replace(/<link rel="icon"[^>]*>/, `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(page.icon)}" />`);
-    meta.push(`<meta property="og:type" content="website" />`, `<meta property="og:title" content="${title}" />`, `<meta property="og:url" content="${escapeHtml(`${base}/`)}" />`);
+    const viewportRe = /<meta\s+name="viewport"\s+content="([^"]*)"\s*\/?>/i;
+    if (viewportRe.test(out)) {
+      out = out.replace(viewportRe, (m, content: string) =>
+        /\bviewport-fit=/i.test(content) ? m : m.replace(content, `${content}, viewport-fit=cover`),
+      );
+    } else {
+      meta.push(`<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />`);
+    }
+    meta.push(
+      `<link rel="manifest" href="${PWA_MANIFEST_PATH}" />`,
+      `<link rel="apple-touch-icon" sizes="180x180" href="${PWA_ICON_APPLE_PATH}" />`,
+      `<meta name="apple-mobile-web-app-capable" content="yes" />`,
+      `<meta name="mobile-web-app-capable" content="yes" />`,
+      `<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />`,
+      `<meta name="apple-mobile-web-app-title" content="${title}" />`,
+      `<meta name="theme-color" content="${themeColor}" />`,
+      `<meta property="og:type" content="website" />`,
+      `<meta property="og:title" content="${title}" />`,
+      `<meta property="og:url" content="${escapeHtml(`${base}/`)}" />`,
+    );
     if (page.description) {
       const d = escapeHtml(page.description);
       meta.push(`<meta name="description" content="${d}" />`, `<meta property="og:description" content="${d}" />`);
     }
     if (page.image) meta.push(`<meta property="og:image" content="${escapeHtml(`${base}${SERVE_IMAGE_PATH}`)}" />`, `<meta name="twitter:card" content="summary_large_image" />`);
+    meta.push(
+      `<script>if("serviceWorker"in navigator){window.addEventListener("load",function(){navigator.serviceWorker.register("${PWA_SW_PATH}",{scope:"/"}).catch(function(){});});}</script>`,
+    );
   }
   return out.replace(/<head>/i, `<head>\n    ${meta.join("\n    ")}`);
+}
+
+/** Web App Manifest served at `/manifest.webmanifest` on custom domains and served boxes. */
+export interface PwaManifest {
+  id: string;
+  name: string;
+  short_name: string;
+  description?: string;
+  start_url: string;
+  scope: string;
+  display: "standalone";
+  background_color: string;
+  theme_color: string;
+  icons: Array<{ src: string; sizes: string; type: "image/png"; purpose: "any" | "maskable" }>;
+}
+
+export function pwaManifest(page: ServePage): PwaManifest {
+  return {
+    id: "/",
+    name: page.title,
+    short_name: page.title,
+    ...(page.description ? { description: page.description } : {}),
+    start_url: "/",
+    scope: "/",
+    display: "standalone",
+    background_color: page.backgroundColor ?? DEFAULT_PWA_BG_COLOR,
+    theme_color: page.themeColor ?? DEFAULT_PWA_THEME_COLOR,
+    icons: [
+      { src: PWA_ICON_192_PATH, sizes: "192x192", type: "image/png", purpose: "any" },
+      { src: PWA_ICON_512_PATH, sizes: "512x512", type: "image/png", purpose: "any" },
+      { src: PWA_ICON_MASKABLE_PATH, sizes: "512x512", type: "image/png", purpose: "maskable" },
+    ],
+  };
+}
+
+/**
+ * Minimal network-first service worker for custom-domain and served-box PWAs:
+ * satisfies browser installability criteria without caching API or page responses.
+ */
+export const PWA_SW_SCRIPT =
+  `self.addEventListener("install", () => { self.skipWaiting(); });\n` +
+  `self.addEventListener("activate", (event) => { event.waitUntil(self.clients.claim()); });\n` +
+  `self.addEventListener("fetch", (event) => {\n` +
+  `  const req = event.request;\n` +
+  `  if (req.method !== "GET") return;\n` +
+  `  if (req.cache === "only-if-cached" && req.mode !== "same-origin") return;\n` +
+  `  if (new URL(req.url).origin !== self.location.origin) return;\n` +
+  `  event.respondWith(fetch(req));\n` +
+  `});\n`;
+
+function contrastInk(hex: string): string {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return "#ffffff";
+  const n = parseInt(m[1]!, 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255 > 0.6 ? "#0a0a0a" : "#ffffff";
+}
+
+function extractLucideInner(svg: string | undefined): string | undefined {
+  if (!svg || !/viewBox="0 0 24 24"/.test(svg)) return undefined;
+  const m = /<svg\b[^>]*>([\s\S]*)<\/svg>/i.exec(svg);
+  if (!m) return undefined;
+  const inner = m[1]!.replace(/<style>[\s\S]*?<\/style>/gi, "").trim();
+  return inner || undefined;
+}
+
+const FALLBACK_ICON_INNER =
+  `<rect x="3" y="3" width="7" height="7" rx="1.5"/>` +
+  `<rect x="14" y="3" width="7" height="7" rx="1.5"/>` +
+  `<rect x="3" y="14" width="7" height="7" rx="1.5"/>` +
+  `<rect x="14" y="14" width="7" height="7" rx="1.5"/>`;
+
+/** Build a square SVG icon for a served app (maskable icons keep art inside the 80% safe zone). */
+export function pwaIconSvg(
+  page: Pick<ServePage, "title" | "icon" | "iconColor" | "themeColor" | "backgroundColor">,
+  size: number,
+  maskable: boolean,
+): string {
+  const bg = page.iconColor ?? DEFAULT_PWA_ICON_BG;
+  const fg = contrastInk(bg);
+  const inner = extractLucideInner(page.icon) ?? FALLBACK_ICON_INNER;
+  const ratio = maskable ? 0.44 : 0.54;
+  const artSize = size * ratio;
+  const pad = (size - artSize) / 2;
+  const scale = artSize / 24;
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">` +
+    `<rect width="${size}" height="${size}" fill="${escapeHtml(bg)}" />` +
+    `<g transform="translate(${pad.toFixed(2)} ${pad.toFixed(2)}) scale(${scale.toFixed(4)})" fill="none" stroke="${fg}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</g>` +
+    `</svg>`
+  );
+}
+
+const pwaIconCache = new Map<string, Buffer>();
+const PWA_ICON_CACHE_MAX = 64;
+
+/** Render a served app's PWA icon as a square PNG buffer, cached in memory. */
+export async function pwaIconPng(
+  page: Pick<ServePage, "title" | "icon" | "iconColor" | "themeColor" | "backgroundColor">,
+  size: number,
+  maskable: boolean,
+): Promise<Buffer> {
+  const svg = pwaIconSvg(page, size, maskable);
+  const key = `${size}:${maskable ? 1 : 0}:${svg}`;
+  const hit = pwaIconCache.get(key);
+  if (hit) return hit;
+  const { default: sharp } = await import("sharp");
+  const png = await sharp(Buffer.from(svg)).resize(size, size).png().toBuffer();
+  if (pwaIconCache.size >= PWA_ICON_CACHE_MAX) {
+    const oldest = pwaIconCache.keys().next().value;
+    if (oldest !== undefined) pwaIconCache.delete(oldest);
+  }
+  pwaIconCache.set(key, png);
+  return png;
 }
 
 /** The vendor layer's lucide icons folder, where the kit has one. */
