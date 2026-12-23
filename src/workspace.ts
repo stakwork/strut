@@ -487,7 +487,8 @@ export interface AppMetadata {
    *  version and a publish records a draft. Absent = following latest. */
   live?: string;
   /** Who used it over the last seven days, as one plain sentence ("14 people
-   *  on 6 of the last 7 days"), written by the usage pass (src/usage.ts).
+   *  opened it or did something in it on 6 of the last 7 days"), written by
+   *  the usage pass (src/usage.ts).
    *  Absent = nobody, or no pass runs here (a workspace on plain files). */
   usageWeek?: string;
 }

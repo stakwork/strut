@@ -364,12 +364,19 @@ export function keptFromApp(type: string, registry?: StepRegistry): boolean {
   return GRAPH_WRITES.has(type) || SQLITE_WRITES.has(type) || type === "app/report-error";
 }
 
+/** Strut's own steps that do something for the person at the page and say no
+ *  `effect`. */
+const DOES_SOMETHING: ReadonlySet<string> = new Set([
+  "run/cancel", "automation/create", "automation/update", "automation/delete", "job/upload", "job/delete-upload", "app/upload",
+]);
+
 /** Does a call of this step say someone is using the app, for the usage
- *  lines (`AppCall.did`)? One that writes or starts a run; never a read,
- *  which an open tab repeats with nobody there, nor a crash report. */
+ *  lines (`AppCall.did`)? One that writes, sends a file or starts or stops a
+ *  run; never a read, which an open tab repeats with nobody there, nor a
+ *  crash report. A builder's own step counts when it says `effect: "write"`. */
 export function usesApp(type: string, registry?: StepRegistry): boolean {
   if (type === "app/report-error") return false;
-  return registry?.[type]?.effect === "write" || GRAPH_WRITES.has(type) || LAUNCHING_STEPS.includes(type);
+  return registry?.[type]?.effect === "write" || GRAPH_WRITES.has(type) || LAUNCHING_STEPS.includes(type) || DOES_SOMETHING.has(type);
 }
 
 /** What a visitor's call of a step this server does not have is counted as:

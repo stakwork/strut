@@ -367,12 +367,16 @@ APPS (plans/apps.md, work items 1b + 1c + 6; a JOB's app, work item 2, is retire
 THE USAGE LINES (plans/organization-memory.md §4.3): how much each app and
 each workflow was used, one `Usage` node per UTC day `ABOUT` it, `Person
 -USED {last_day, days}-> StrutApp` for members, and `AppMetadata.usageWeek`,
-the app's last seven days as one plain sentence ("14 people on 6 of the last
-7 days; public page loaded 212 times"), which `app/list` and `app/get`
-return, over HTTP too, but not to another strut's key. People and days come first, never a count of calls: a
-page that polls makes thousands. A member COUNTS on a day they opened the app
-or did something in it (a call that writes or starts a run,
-`usesApp` in src/apps/tools.ts), never by an open tab's reads. "Loaded" is
+the app's last seven days as one plain sentence ("14 people opened it or did
+something in it on 6 of the last 7 days; public page loaded 212 times"), which
+`app/list` and `app/get` return, over HTTP too, but not to another strut's
+key. People and days come first, never a count of calls: a page that polls
+makes thousands. A member COUNTS on a day they opened the app or did something
+in it (a call that writes, sends a file, or starts or stops a run: `usesApp`
+in src/apps/tools.ts), never by an open tab's reads. So someone who only looks
+things up in a tab opened last week is not in the sentence, which says what it
+counts, and a builder's own step counts only when it declares
+`effect: "write"` (the `App` page says so). "Loaded" is
 loads: a reload, a crawler and a link's preview are each one. What an app
 EARNED is on none of it: any member reads these, and earnings are an admin's
 (the Earnings app). Nothing counts as it happens; each day is SUMMED from what is
@@ -399,8 +403,13 @@ day with a line when that is older (at most 30 days back, as long as the
 starts today, so nothing is made up for before it. Lines older than 90 days
 are erased. A line hangs on its app every day, so `graph/neighbors` and
 `graph/walk` leave `Usage` out unless `node_type` names it, and home sync
-does not copy it (the type has no `role`). Only on a graph workspace, and only with the scheduler on. Tests: src/usage.test.ts, on both
-engines.
+does not copy it (the type has no `role`). An app's lines and its `USED` links
+are erased with the app (`eraseAppUsage`, from the graph store's `deleteApp`),
+so one made again under the name starts with nobody. Only on a graph workspace,
+and only with the scheduler on. TWO LIMITS, not built for: a day stays wrong
+when the disk refuses writes for more than a day, or when a run's record
+reaches the graph two days late, since a pass goes back no further than
+yesterday once later lines exist. Tests: src/usage.test.ts, on both engines.
 
 ### `src/apps/jamie/`
 

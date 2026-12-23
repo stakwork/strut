@@ -82,6 +82,7 @@ import { appVersionDir, validateAppName } from "../apps/files.js";
 import { readStepSourceFromDisk, type StepSource, type StepSources } from "../steps/registry.js";
 import { contentHash, nextVersionLabel } from "../version.js";
 import { parseStepRef } from "../step-ref.js";
+import { eraseAppUsage } from "../usage.js";
 import type { GraphBackend } from "./backend.js";
 import { WORKFLOW_USAGE_FIELDS } from "./strut-schemas.js";
 
@@ -1419,13 +1420,14 @@ export class GraphWorkspaceStore implements WorkspaceStore {
   }
 
   /** Soft, like `deleteWorkflow`: the stamps that would ride along on a
-   *  restore are cleared first, then the nodes are marked. */
+   *  restore are cleared first, its use with them, then the nodes are marked. */
   async deleteApp(name: string): Promise<boolean> {
     validateAppName(name);
     const a = await this.appRow(name);
     if (!a) return false;
     const remove = (["owner", "publisher", "pinned", "title", "description", "active_version", "live", "releases", "usage_week"] as const).filter((k) => a[k] != null);
     if (remove.length) await this.backend.nodes.update(a.ref_id, { remove: [...remove] });
+    await eraseAppUsage(this.backend, { name, ref_id: a.ref_id });
     for (const v of await this.appVersionRows(name)) await this.backend.nodes.softDelete(v.ref_id);
     await this.backend.nodes.softDelete(a.ref_id);
     return true;

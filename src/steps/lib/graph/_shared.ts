@@ -126,9 +126,10 @@ export const TRUST_NOTE =
   "`planned` is a fact that begins later.";
 
 /** The types neighbors and the walk leave out: the ontology's own rows, and
- *  the usage lines (src/usage.ts) unless `asked` names them, since an app has
- *  one a day and they would fill the cap before its people and versions. */
-export const excludedNodeTypes = (asked?: readonly string[]): string[] => ["Schema", ...(asked?.includes(USAGE_TYPE) ? [] : [USAGE_TYPE])];
+ *  the usage lines (src/usage.ts) unless `asked` names them, in any case,
+ *  since an app has one a day and they would fill the cap before its people
+ *  and versions. */
+export const excludedNodeTypes = (asked?: readonly string[]): string[] => ["Schema", ...(asked?.some((t) => t.toLowerCase() === USAGE_TYPE.toLowerCase()) ? [] : [USAGE_TYPE])];
 
 /**
  * The backend a step reads and writes through, held to its caller's reader

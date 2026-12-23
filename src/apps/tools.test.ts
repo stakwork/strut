@@ -780,7 +780,12 @@ describe("step_run — the app door", () => {
     const { runId } = (await member("run/launch", { workflow: "score-wf", input: { value: 1 } })).result;
     assert.ok((await member("run/launch", { workflow: "ghost-wf" })).error);
     assert.deepEqual(calls.map((c) => [c.type, c.from, c.did]), [["run/list", "member", undefined], ["app/report-error", "member", undefined], ["run/launch", "member", true], ["run/launch", "member", undefined]]);
-    assert.ok(usesApp("sqlite/exec", registry) && usesApp("graph/create-node", registry) && !usesApp("graph/find", registry) && !usesApp("app/state", registry));
+    const using = ["sqlite/exec", "graph/create-node", "run/launch", "run/cancel", "automation/create", "automation/update", "automation/delete", "job/upload", "job/delete-upload", "app/upload"];
+    const reading = ["graph/find", "app/state", "run/list", "run/get", "automation/list", "job/get", "app/get"];
+    for (const type of [...using, ...reading]) {
+      assert.ok(registry[type], `${type} is a step`);
+      assert.equal(usesApp(type, registry), using.includes(type), type);
+    }
 
     const looked = (await as({ actor: "ann", notUse: true })("run/launch", { workflow: "score-wf", input: { value: 1 } })).result.runId;
     const settled = async (id: string) => {
