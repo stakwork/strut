@@ -70,7 +70,7 @@ import { formatStepLint, lintStepSource } from "../step-lint.js";
 import { baseType } from "../step-ref.js";
 import { stepFileType, stepLoadError, type StepSources } from "../steps/registry.js";
 import { contentHash, treeHash } from "../version.js";
-import { assertValidWorkflowYaml, ensureEsmScope, provenance, publishedBy, readClaimsBlock, type Upstream, type VersionSource } from "../workspace.js";
+import { assertValidWorkflowYaml, ensureEsmScope, publishedBy, readClaimsBlock, type PublishedBy, type Upstream, type VersionSource } from "../workspace.js";
 import { loadYaml } from "../yaml.js";
 import { fileRefPath, resolvePackage, type CachedPackage } from "./cache.js";
 import { gitHostOfRef } from "./git-source.js";
@@ -184,7 +184,10 @@ export interface PackageInstallReport {
   }>;
 }
 
-export interface InstallOptions {
+/** With the run that installs and its job (`publishedFrom`), an accepted
+ *  proposal's: recorded on every version written. `actor` owns the new
+ *  workflows. */
+export interface InstallOptions extends PublishedBy {
   /** The digest `ref` must resolve to. */
   digest?: string;
   /** A `pk:` ref's catalog URL (src/packages/pk.ts). */
@@ -193,12 +196,6 @@ export interface InstallOptions {
    *  resolved it already (serve mode): recorded as it is when the cache
    *  holds the digest, so nothing is fetched twice. */
   commit?: string;
-  /** Recorded on every version written; owns the new workflows. */
-  actor?: string;
-  /** The run that installs and its job (`PublishOptions.job`): an accepted
-   *  proposal's. */
-  job?: string;
-  runId?: string;
   /** Who writes it (`install` unless said): the distro's door applies a
    *  release with no ask and updates (§12). Code only: no route takes it. */
   door?: PackageDoor;
@@ -398,7 +395,7 @@ async function installSet(
       at,
     };
   };
-  const publish = provenance({ ...publishedBy(opts), source: opts.door });
+  const publish = { source: opts.door, ...publishedBy(opts) };
   const reports = new Map(members.map((m) => [m.info.manifest.package, [] as PackageInstallReport["items"]]));
   const wrote: Wrote[] = [];
   const conceptsWritten = new Map<string, Array<{ name: string; file: string }>>(); // package → the pages it wrote

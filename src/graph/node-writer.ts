@@ -100,7 +100,7 @@ export interface ValidatedNode {
   params: Record<string, unknown>;
 }
 
-const isOptionalType = (t: string) => t.startsWith("?");
+export const isOptionalType = (t: string) => t.startsWith("?");
 const baseOf = (t: string) => (isOptionalType(t) ? t.slice(1) : t);
 
 /**

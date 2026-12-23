@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { createStrut, type Strut } from "../createStrut.js";
 import type { AuthoringCapability } from "../authoring.js";
 import { jobRoot } from "../jobs.js";
+import { runSingleStep } from "../run-step.js";
 import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
 import type { GraphBackend } from "./backend.js";
@@ -21,6 +22,7 @@ import { seedStrutDomain } from "./schema-seed.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
 
 const KEY = "publishers-key";
+const PEER_KEY = "publishers-peer-key";
 /** zod by its path, not `import "strut"`: the temp workspace is outside the package tree. */
 const STEP = `import { z } from ${JSON.stringify(import.meta.resolve("zod"))};
 export default { type: "made/step", description: "made", input: z.object({}), output: z.any(), run: async () => 1 };
@@ -37,6 +39,8 @@ const MAKER = {
 };
 /** The same workflow content again, from another job. */
 const REMAKER = { steps: [{ id: "flow", type: "meta/publish-workflow", config: { name: "made-flow", yaml: FLOW } }] };
+/** Publishes one workflow, named by its input. */
+const publisher = () => ({ id: "flow", type: "meta/publish-workflow", config: { name: "{{ input.name }}", yaml: "name: x\nsteps:\n  - id: say\n    type: log\n    config: { message: '{{ input.name }}' }\n" } });
 
 for (const tb of testBackends()) {
   describe(`who and what published a version, on ${tb.name}`, { skip: tb.skip }, () => {
@@ -45,17 +49,17 @@ for (const tb of testBackends()) {
     let strut: Strut;
     let ws: GraphWorkspaceStore;
     let runId: string;
-    let savedKey: string | undefined;
+    const saved: Record<string, string | undefined> = {};
 
     const auth = { authorization: `Bearer ${KEY}` };
-    const post = async (path: string, body: unknown, actor: string) => {
-      const res = await strut.app.request(path, { method: "POST", headers: { ...auth, "content-type": "application/json", "x-strut-actor": actor }, body: JSON.stringify(body) });
+    const post = async (path: string, body: unknown, actor: string, as: Record<string, string> = auth) => {
+      const res = await strut.app.request(path, { method: "POST", headers: { ...as, "content-type": "application/json", "x-strut-actor": actor }, body: JSON.stringify(body) });
       return { status: res.status, json: (await res.json()) as Record<string, unknown> };
     };
     const get = async (path: string) => (await (await strut.app.request(path, { headers: auth })).json()) as any;
     /** A run of `workflow` under `job`, to its end. */
-    const run = async (workflow: string, job: string, actor: string): Promise<string> => {
-      const launched = await post(`/workflows/${workflow}/run`, { job, input: {} }, actor);
+    const run = async (workflow: string, job: string | undefined, actor: string, input: unknown = {}, as?: Record<string, string>): Promise<string> => {
+      const launched = await post(`/workflows/${workflow}/run`, { ...(job ? { job } : {}), input }, actor, as);
       assert.equal(launched.status, 202, JSON.stringify(launched.json));
       const id = launched.json["runId"] as string;
       for (let i = 0; i < 1200; i++) {
@@ -72,9 +76,18 @@ for (const tb of testBackends()) {
         .map((r) => `${r["by"]} ${r["name"]}`)
         .sort();
 
+    /** Who the version `v1` of a workflow says made it. */
+    const madeBy = async (name: string) => {
+      const v = (await ws.getWorkflowMetadata(name))?.versions["v1"];
+      return v && [v.source, v.actor, v.job, v.runId];
+    };
+    const people = async () => (await backend.query(`MATCH ${backend.dialect.node("p", "Person")} RETURN p.actor AS actor`)).map((r) => r["actor"]).sort();
+
     before(async () => {
-      savedKey = process.env["STRUT_API_KEY"];
-      process.env["STRUT_API_KEY"] = KEY;
+      for (const [k, v] of Object.entries({ STRUT_API_KEY: KEY, STRUT_PEER_KEY: PEER_KEY })) {
+        saved[k] = process.env[k];
+        process.env[k] = v;
+      }
       backend = await tb.open();
       await tb.wipe(backend);
       await seedStrutDomain(backend);
@@ -90,14 +103,21 @@ for (const tb of testBackends()) {
       });
       await ws.publishWorkflow("maker", "v1", MAKER);
       await ws.publishWorkflow("remaker", "v1", REMAKER);
+      await ws.publishWorkflow("one", "v1", { peer: true, input: { name: { type: "string" } }, steps: [publisher()] });
+      await ws.publishWorkflow("nested", "v1", { peer: true, input: { name: { type: "string" } }, steps: [{ id: "run", type: "meta/run-workflow", config: { name: "one", input: { name: "{{ input.name }}" } } }] });
+      // A turn that starts a job, and what a job runs: it publishes one named by its prompt.
+      await ws.publishWorkflow("turn", "v1", { peer: true, input: { name: { type: "string" } }, steps: [{ id: "job", type: "job/start", config: { title: "Make it", prompt: "{{ input.name }}" } }] });
+      await ws.publishWorkflow("job", "v1", { input: { prompt: { type: "string" } }, steps: [{ id: "make", type: "meta/run-workflow", config: { name: "one", input: { name: "{{ input.prompt }}" } } }] });
       const dir = join(jobRoot(join(root, "data"), "job-1"), "app");
       await mkdir(join(dir, "src"), { recursive: true });
       for (const [path, text] of Object.entries(APP)) await writeFile(join(dir, path), text);
       runId = await run("maker", "job-1", "ada");
     });
     after(async () => {
-      if (savedKey === undefined) delete process.env["STRUT_API_KEY"];
-      else process.env["STRUT_API_KEY"] = savedKey;
+      for (const [k, v] of Object.entries(saved)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
       await strut?.close();
       await tb.close(backend);
       await rm(root, { recursive: true, force: true });
@@ -144,6 +164,85 @@ for (const tb of testBackends()) {
       const meta = (await ws.getWorkflowMetadata("made-flow"))!;
       assert.deepEqual([Object.keys(meta.versions), meta.versions["v1"]?.job, meta.versions["v1"]?.runId], [["v1"], "job-1", runId]);
       assert.deepEqual((await published()).filter((l) => l.endsWith(" made-flow")), ["ada made-flow", "job-1 made-flow"]);
+    });
+
+    it("an agent that sends back the exact code of a step nobody recorded a door for is not its author", async () => {
+      const code = STEP.replace("made/step", "plain/step");
+      const made = await strut.app.request("/steps", { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ name: "plain/step", code }) });
+      assert.equal(made.status, 201, await made.clone().text());
+      const version = async () => {
+        const v = (await ws.getStepMetadata("plain/step"))!.versions;
+        return [Object.keys(v), v["v1"]!.source, v["v1"]!.actor, v["v1"]!.job, v["v1"]!.runId];
+      };
+      const before = await version();
+      await ws.publishWorkflow("resend", "v1", { steps: [{ id: "step", type: "meta/edit-step", config: { type: "plain/step", code } }] });
+      await run("resend", "job-3", "cy");
+      assert.deepEqual(await version(), before);
+      assert.deepEqual((await published()).filter((l) => l.endsWith(" plain/step")), []);
+    });
+
+    it("a run another strut launched publishes under the name it gave, which makes no person and no link; a person's own credential does", async () => {
+      const peer = { authorization: `Bearer ${PEER_KEY}` };
+      const id = await run("one", undefined, "eve", { name: "from-peer" }, peer);
+      assert.deepEqual(await madeBy("from-peer"), ["agent", "eve", undefined, id]);
+      await run("nested", undefined, "eve", { name: "from-nested" }, peer);
+      assert.equal((await madeBy("from-nested"))![1], "eve");
+      assert.deepEqual((await published()).filter((l) => l.includes(" from-")), []);
+
+      const { json } = await post("/peers/tokens", { actor: "fay" }, "ada");
+      await run("one", undefined, "eve", { name: "from-person" }, { authorization: `Bearer ${json["token"]}` });
+      assert.deepEqual((await published()).filter((l) => l.endsWith(" from-person")), ["fay from-person"]);
+      assert.ok((await people()).includes("fay") && !(await people()).includes("eve"), String(await people()));
+
+      // Under a job, the job is linked; and a job such a run starts is that
+      // person's no more than the run is, where one a person's run starts is theirs.
+      await run("one", "job-4", "eve", { name: "from-peer-in-job" }, peer);
+      assert.deepEqual((await published()).filter((l) => l.endsWith(" from-peer-in-job")), ["peer/job-4 from-peer-in-job"]);
+      await run("turn", undefined, "eve", { name: "from-peers-job" }, peer);
+      await run("turn", undefined, "gus", { name: "from-persons-job" });
+      for (const [name, actor] of [["from-peers-job", "eve"], ["from-persons-job", "gus"]] as const) {
+        // The run that published it has ended, so its links are written.
+        const over = async () => {
+          const by = (await madeBy(name))?.[3];
+          return !!by && !!(await strut.store.getRunSummary("one", by));
+        };
+        for (let i = 0; i < 800 && !(await over()); i++) await new Promise((r) => setTimeout(r, 25));
+        const [, by, job] = (await madeBy(name))!;
+        assert.equal(by, actor);
+        assert.deepEqual((await published()).filter((l) => l.endsWith(` ${name}`)), [...(actor === "gus" ? ["gus"] : []), job].map((who) => `${who} ${name}`).sort());
+      }
+    });
+
+    it("a version a test publishes names its run and no job: a trial's, a check's, and what either runs", async () => {
+      const trial = { case: "c", claims: [] };
+      await strut.run("one", { name: "in-trial" }, { trial, job: "trial-1", actor: "ada", runId: "t1" });
+      assert.deepEqual(await madeBy("in-trial"), ["agent", "ada", undefined, "t1"]);
+      await strut.run("nested", { name: "under-trial" }, { trial, job: "trial-1", actor: "ada" });
+      const check = (name: string, workflow: string) =>
+        runSingleStep("meta/run-workflow", strut.getRegistry(), strut.services, { config: { name: workflow, input: { name } }, origin: "verify", job: "job-1", actor: "ada", workspace: ws });
+      for (const [name, workflow] of [["in-check", "one"], ["under-check", "nested"]] as const) {
+        const r = await check(name, workflow);
+        assert.equal(r.status, "success", JSON.stringify(r.error));
+      }
+      for (const name of ["under-trial", "in-check", "under-check"]) {
+        const [source, actor, job, by] = (await madeBy(name))!;
+        assert.deepEqual([source, actor, job, typeof by], ["agent", "ada", undefined, "string"], name);
+      }
+      assert.deepEqual((await published()).filter((l) => /^job|^trial/.test(l) && /-(trial|check)$/.test(l)), []);
+      // Not a test: its job is named.
+      await strut.run("nested", { name: "for-real" }, { job: "job-1", actor: "ada" });
+      assert.equal((await madeBy("for-real"))![2], "job-1");
+    });
+
+    it("a workflow a job made, deleted, and published again by a person is that person's alone", async () => {
+      await run("one", "job-1", "ada", { name: "again" });
+      assert.deepEqual((await published()).filter((l) => l.endsWith(" again")), ["ada again", "job-1 again"]);
+      const yaml = await ws.getWorkflowSource("again", "v1");
+      const gone = await strut.app.request("/workflows/again", { method: "DELETE", headers: auth });
+      assert.ok(gone.ok, await gone.clone().text());
+      assert.equal((await post("/workflows", { name: "again", yaml }, "ben")).status, 201);
+      assert.deepEqual((await madeBy("again"))!.slice(1), ["ben", undefined, undefined]);
+      assert.deepEqual((await published()).filter((l) => l.endsWith(" again")), ["ben again"]);
     });
   });
 }

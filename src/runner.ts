@@ -18,7 +18,7 @@ import type {
 export type { RunEndInfo } from "./core.js";
 import type { AuthoringCapability } from "./authoring.js";
 import { assertWorkflowEnabled } from "./workspace.js";
-import { accessedNodesOf, messagesOf, takeUsage, TRIAL_HELD, type AccessedNode, type ModelUsage, type OnWriteMark, type PreparedJob, type RunTrial, type StartedBy, type WakeMark } from "./core.js";
+import { accessedNodesOf, knowsActor, messagesOf, takeUsage, TRIAL_HELD, type AccessedNode, type ModelUsage, type OnWriteMark, type PreparedJob, type RunTrial, type StartedBy, type WakeMark } from "./core.js";
 import { resolveConfig } from "./expr.js";
 import { baseType, parseStepRef } from "./step-ref.js";
 import { resolveStep } from "./steps/registry.js";
@@ -187,6 +187,11 @@ export interface RunOptions<TServices = unknown> {
    *  beside `branch`, recorded on `run.start` and the summary, handed to
    *  every step as `ctx.trial`, read back by a resume. */
   trial?: RunTrial;
+  /** Started from a test, or by a run whose actor this strut does not know:
+   *  `ctx.test` and `ctx.unknownActor`, where the run's own origin does not
+   *  say it (`exec`). Nothing records them. */
+  test?: true;
+  unknownActor?: true;
   /** A job run: the TURN that started it (`RunEvent.startedBy`) — recorded
    *  on `run.start` and on the job's record; the job launcher is the one
    *  site that sets it. */
@@ -418,12 +423,16 @@ function bindPublic<TServices>(services: TServices, origin: RunOrigin | undefine
 /** What a run started from inside this one carries of it: the launch fields
  *  this run's views of the bag are made of (`bindPublic`, `bindHost`,
  *  `bindPeer`, `bindApp`), its app (`ctx.app`, its reader of the graph) and
- *  its cost cap. Not where it starts programs: in container mode the child
+ *  its cost cap, and that it is a test's or an unknown person's. Not where it starts programs: in container mode the child
  *  gets a sandbox of its own from the bag's rule (`services.sandboxFor`), on
  *  the same job and person (plans/agent-containers.md §1, Decided 16 and
  *  20). A check's origin (`verify`) or a schedule's bounds nothing, so
  *  neither is carried. */
-export type RunCaller = Pick<RunOptions, "origin" | "peerPerson" | "host" | "continues" | "credit" | "maxCostUsd" | "app">;
+export type RunCaller = Pick<RunOptions, "origin" | "peerPerson" | "host" | "continues" | "credit" | "maxCostUsd" | "app" | "test" | "unknownActor">;
+
+/** Is the run a test's (`StepContext.test`), and is its actor unknown here? */
+const testRun = (opts: RunOptions | undefined): boolean => !!opts && (opts.test === true || !!opts.trial || opts.origin === "verify");
+const unknownActor = (opts: RunOptions | undefined): boolean => !!opts && (opts.unknownActor === true || !knowsActor(opts));
 
 const CARRIED_ORIGINS: ReadonlySet<RunOrigin> = new Set<RunOrigin>(["peer", "host", "public", "app"]);
 
@@ -437,6 +446,8 @@ function callerOf(opts: RunOptions | undefined): RunCaller {
     ...(opts?.continues ? { continues: opts.continues } : {}),
     ...(opts?.maxCostUsd !== undefined ? { maxCostUsd: opts.maxCostUsd } : {}),
     ...(opts?.app ? { app: opts.app } : {}),
+    ...(testRun(opts) ? { test: true as const } : {}),
+    ...(unknownActor(opts) ? { unknownActor: true as const } : {}),
   };
 }
 
@@ -512,6 +523,9 @@ interface Exec {
   branch?: string;
   /** The run is a trial (`StepContext.trial`). */
   trial?: RunTrial;
+  /** `StepContext.test`, `StepContext.unknownActor`. */
+  test?: true;
+  unknownActor?: true;
   app?: AppRef;
   /** Started from inside another run (`RunOptions.nested`). */
   nested?: true;
@@ -973,6 +987,8 @@ async function executeRun<TServices = unknown>(
     ...(budgetJob ? { budgetJob } : {}),
     ...(branch ? { branch } : {}),
     ...(opts?.trial ? { trial: opts.trial } : {}),
+    ...(testRun(opts) ? { test: true } : {}),
+    ...(unknownActor(opts) ? { unknownActor: true } : {}),
     app: opts?.app,
     ...(opts?.nested ? { nested: true } : {}),
     ...(opts?.hostCall ? { hostCall: opts.hostCall } : {}),
@@ -1600,6 +1616,8 @@ function stepContext(step: Step, validConfig: unknown, scope: Record<string, unk
     ...(exec.budgetJob ? { budgetJob: exec.budgetJob } : {}),
     ...(exec.branch ? { branch: exec.branch } : {}),
     ...(exec.trial ? { trial: exec.trial } : {}),
+    ...(exec.test ? { test: true } : {}),
+    ...(exec.unknownActor ? { unknownActor: true } : {}),
     ...(exec.app ? { app: exec.app } : {}),
     ...(exec.nested ? { nested: true } : {}),
     ...(exec.hostCall ? { host: exec.hostCall } : {}),

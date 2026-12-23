@@ -6,8 +6,9 @@
  * rule — run by `ladybugWorkspaceFromEnv` before the server is built.
  *
  * What moves: every workflow version, under its own label (`v1`, `v2`, …,
- * through `publishWorkflow(name, label, yaml)`), with its description and
- * provenance, then the workflow's active version, category, publisher,
+ * through `publishWorkflow(name, label, yaml)`), with its description,
+ * provenance and when it was published (an old version is not a new one:
+ * errors.ts blames the job of a new version), then the workflow's active version, category, publisher,
  * owner, run cap and automations; every custom step version in label order
  * (`publishStep` hands out the next label, so the labels come out the
  * same), then the step's active version; every app's version POINTERS the
@@ -18,9 +19,8 @@
  * was written to by something else, and merging is not this step's call.
  *
  * What does not: run records (the run store's, under `workflows/<name>/
- * runs/`, untouched), version timestamps (`createdAt` is the import's
- * moment — the graph records when it learned a version), and a NON-active
- * version today's validation refuses (an `input:` or `claims:` block the
+ * runs/`, untouched), links from the jobs and people that published
+ * (`PUBLISHED`: a version keeps their names), and a NON-active version today's validation refuses (an `input:` or `claims:` block the
  * lint grew stricter about since it was published): skipped and named in
  * the report, its YAML kept in the moved-aside files. An active version
  * that fails fails the import.
@@ -88,6 +88,7 @@ export async function importFileWorkspace(dataDir: string, target: GraphWorkspac
         try {
           await target.publishWorkflow(wf.name, v.label, v.yaml, v.info.description, wf.meta.category, wf.meta.publisher, {
             upstream: v.info.upstream ?? null,
+            publishedAt: v.info.createdAt,
             ...provenance(v.info),
           });
           report.workflowVersions++;
@@ -106,6 +107,7 @@ export async function importFileWorkspace(dataDir: string, target: GraphWorkspac
       for (const v of step.versions) {
         const r = await target.publishStep(step.name, v.code, v.info.description, step.publisher, {
           upstream: v.info.upstream ?? null,
+          publishedAt: v.info.createdAt,
           ...provenance(v.info),
         });
         if (r.version !== v.label) {
@@ -123,6 +125,7 @@ export async function importFileWorkspace(dataDir: string, target: GraphWorkspac
           publisher: app.meta.publisher ?? info.publisher,
           owner: app.meta.owner,
           upstream: info.upstream ?? null,
+          publishedAt: info.createdAt,
           ...provenance(info),
         });
         if (r.version !== label) {

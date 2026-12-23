@@ -62,7 +62,7 @@ import { isSealedStep } from "../sealed.js";
 import { servicesPastVisitor, servicesPastWorker } from "../step-lint.js";
 import { treeHash } from "../version.js";
 import { packagePrefixOf } from "../package-lookup.js";
-import { newestVersion, provenance, versionLabelOrder, type AppListEntry, type AppRecord, type AppRelease, type AppReleaseSummary, type Upstream, type VersionSource, type WorkspaceStore } from "../workspace.js";
+import { newestVersion, publishedBy, versionLabelOrder, type AppListEntry, type AppRecord, type AppRelease, type AppReleaseSummary, type PublishedBy, type Upstream, type VersionSource, type WorkspaceStore } from "../workspace.js";
 import type { GraphBackend } from "../graph/backend.js";
 import { buildApp, readBuildInfo, type BuildDeps, type BuildInfo, type BuildResult, type InstalledApp } from "./build.js";
 import { copyAppDir, isEmptyDir, isPreviewLabel, listAppFiles, reservedAppName, validateAppName } from "./files.js";
@@ -169,14 +169,10 @@ export interface AppDirView {
 
 export type PublishSurface = "person" | "ai";
 
-export interface AppPublishOptions {
+export interface AppPublishOptions extends PublishedBy {
   /** Who is publishing: the meta surface (`app/publish`) or a person (`POST /apps`). */
   surface: PublishSurface;
   publisher?: string;
-  actor?: string;
-  /** The run that publishes and its job (`PublishOptions.job`). */
-  job?: string;
-  runId?: string;
   /** Who pays for the version's summary (./summary.ts): a run's principal
    *  (`app/publish`). Default: `actor`. */
   principal?: string;
@@ -186,8 +182,8 @@ export interface AppPublishOptions {
   /** `false`: record the version without making it active (a package update
    *  landing beside a fork, plans/marketplace.md §4). */
   activate?: boolean;
-  /** Known content: stamp the version that holds it with `source`, `actor`
-   *  and `upstream` (`PublishOptions.stamp`: a package door's apply). */
+  /** Known content: stamp the version that holds it with `source` and
+   *  `upstream` (`PublishOptions.stamp`: a package door's apply). */
   stamp?: boolean;
 }
 
@@ -956,7 +952,8 @@ export function createApps(deps: AppsDeps): AppsCapability {
       const publisher = opts.publisher ?? (opts.surface === "ai" ? "ai" : undefined);
       const r = await workspace.publishApp(name, built.hash, built.manifest, {
         ...(publisher !== undefined ? { publisher } : {}),
-        ...provenance(opts),
+        ...(opts.source ? { source: opts.source } : {}),
+        ...publishedBy(opts),
         ...(opts.upstream !== undefined ? { upstream: opts.upstream } : {}),
         ...(opts.reactivateKnown !== undefined ? { reactivateKnown: opts.reactivateKnown } : {}),
         ...(opts.activate !== undefined ? { activate: opts.activate } : {}),

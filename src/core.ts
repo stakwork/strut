@@ -411,6 +411,10 @@ export interface StepContext<TServices = unknown> {
    *  step that would start a job, record a proposal or reach another strut
    *  answers that it was held. */
   trial?: RunTrial;
+  /** The run is a TEST's: a trial, a check's (`origin: "verify"`), or a run
+   *  one of those started. A version it publishes names no job
+   *  (`publishedFrom`, src/workspace.ts). Absent otherwise. */
+  test?: true;
   /** The APP this call or run works for (plans/apps.md §5), the twin of
    *  `job`: set by the app door (`step_run`) for a page's call, and carried
    *  by a run the app launched (`run/launch`) — never by a launch body. A
@@ -455,6 +459,11 @@ export interface StepContext<TServices = unknown> {
    *  request (plans/mothership-cost-control.md §2). Strut stores and forwards
    *  it, never interprets it. Absent when nobody is known. */
   actor?: string;
+  /** `actor` is no known person of this strut's: another strut's key named
+   *  them (`origin: "peer"` without `peerPerson`), or the run is a
+   *  stranger's (`public`). What it publishes keeps the name and makes no
+   *  `Person`, as its run's node has none (graph/projector.ts `personOf`). */
+  unknownActor?: true;
   /** Who this run's spend is billed to: the actor, else the workflow's
    *  owner (§2, the principal rule). What `llmAuth` receives. */
   principal?: string;
@@ -666,6 +675,11 @@ export type RunEventType =
  *  an APP's page, through `step_run` → `run/launch` (plans/apps.md §5, §11)
  *  — a person's click in the viewer's name, so the run carries `app` too. */
 export type RunOrigin = "verify" | "schedule" | "peer" | "app" | "public" | "host";
+
+/** Is a run's actor somebody this strut knows? Not a name another strut's key
+ *  gave with no person's credential behind it, nor a stranger's. */
+export const knowsActor = (run: { origin?: RunOrigin; peerPerson?: boolean }): boolean =>
+  run.origin !== "public" && (run.origin !== "peer" || run.peerPerson === true);
 
 /** The APP a run or a step works for (plans/apps.md §5): what `step_run`
  *  sets as `ctx.app` for the page's call, and what a run the app launches

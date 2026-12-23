@@ -8454,7 +8454,7 @@ export async function createStrut<TServices = unknown>(
   // subscription strut already has, written and read once, on an admin's
   // accepted yes. A linked strut's package follows its latest (Decided 23):
   // the team's, whose changes go back by Commit….
-  packagesBag["follow"] ??= async (target: { from: string; package?: string }, o: { proposal: string; actor?: string }) => {
+  packagesBag["follow"] ??= async (target: { from: string; package?: string }, o: { proposal: string } & PublishedBy) => {
     const rec = await acceptedFor("package/follow", o?.proposal, (a) => a["from"] === target.from && a["package"] === target.package, `following ${target.package ?? target.from}`);
     const ref = followRef(target.from);
     const subs = await subscriptions.list();
@@ -8478,7 +8478,8 @@ export async function createStrut<TServices = unknown>(
     const problem = subscriptionProblem(sub);
     if (problem) throw new Error(`package_follow_invalid: ${problem}`);
     await subscriptions.set(sub);
-    const out = await subscriptions.sync(sub.id);
+    const { job, runId } = publishedBy(o);
+    const out = await subscriptions.sync(sub.id, { job, runId });
     const pkg = target.package ?? out.result?.package;
     const report = out.result?.packages.find((p) => p.package === pkg);
     return {
@@ -10927,6 +10928,8 @@ export async function createStrut<TServices = unknown>(
         ...(extra?.continues ? { continues: extra.continues } : {}),
         ...(extra?.automation ? { automation: extra.automation } : {}),
         ...(onWrite ? { onWrite } : {}),
+        // Started by a run whose actor nobody here vouches for: its own is that one.
+        ...(treeSpendsNot(controller) ? { unknownActor: true as const } : {}),
         ...(extra?.app ? { app: extra.app } : {}),
         ...(extra?.actor ? { actor: extra.actor } : {}),
         ...(principal ? { principal } : {}),

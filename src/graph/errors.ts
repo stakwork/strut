@@ -17,7 +17,10 @@
  *   StrutArtifact ──CAUSED──▶ Error (a check that failed on it)
  *
  * `CAUSED` and `FIXED` carry `how` it is known and `at`, when (epoch
- * seconds, as the error's own times). One rule stands above the others: an
+ * seconds, as the error's own times). The error keeps that date too
+ * (`caused_at`, `fixed_at`) as long as it has the link: a link moves no
+ * date of its node's, and a reader of what changed since it last looked (the
+ * dream) reads `updated_at`. One rule stands above the others: an
  * unknown cause or fix is better than a wrong one, so where two jobs could
  * be meant, neither is written. "A day" is `DAY_SECS`; a USE is one that
  * worked, so a failure never makes its own version look new.
@@ -39,6 +42,11 @@
  *   - FIXED `check`: the job made the commit that turned the checks green, in
  *     a turn told to fix them. A person's commit credits nobody.
  *
+ * A version is new once: one that people went back to earns neither, and a
+ * version a test published names no job (`publishedFrom`, src/workspace.ts).
+ * The job is read from the version's own field, never from its `PUBLISHED`
+ * link, which a version imported from files has none of.
+ *
  * An error seen again loses its `FIXED`, and a later fix writes a new one. A
  * check that passes on the commit it failed on was luck: its `CAUSED` goes.
  *
@@ -52,11 +60,11 @@ import { pullRequestAt } from "../git-hosts.js";
 import type { PullRequestStatus } from "../steps/lib/git/_forge.js";
 import type { RunStore } from "../store.js";
 import type { GraphBackend } from "./backend.js";
-import type { EdgeInput } from "./edge-writer.js";
 import type { GraphTx } from "./engine.js";
 import { composeNodeKey } from "./node-writer.js";
 import { ERROR_TYPE } from "./seed-types.js";
 import { getStrutSchema } from "./strut-schemas.js";
+import { writeAnew } from "./write-anew.js";
 
 const DAY_SECS = 24 * 60 * 60;
 /** The days a later version must be used on, without the error, to have ended it. */
@@ -198,9 +206,20 @@ function errorOf(here: HeldError[], s: Sighting): { s: Sighting; held?: HeldErro
   return { s: { ...s, message: REST, title: "Other errors" }, ...(rest ? { held: rest } : {}), first: false, rest: true };
 }
 
+/** Where the error keeps when each was written. */
+const DATED = { CAUSED: "caused_at", FIXED: "fixed_at" } as const;
+
 /** Take back every `edge` into an error. */
-const unlink = (b: GraphBackend, edge: "CAUSED" | "FIXED", error: string, tx: GraphTx) =>
-  tx.run(`MATCH (x)-[r:${edge}]->${b.dialect.node("e", ERROR_TYPE, { namespace: "$ns", ref_id: "$e" })} DELETE r`, { ns: b.namespace, e: error });
+async function unlink(b: GraphBackend, edge: keyof typeof DATED, error: string, tx: GraphTx): Promise<void> {
+  await tx.run(`MATCH (x)-[r:${edge}]->${b.dialect.node("e", ERROR_TYPE, { namespace: "$ns", ref_id: "$e" })} DELETE r`, { ns: b.namespace, e: error });
+  await b.nodes.update(error, { remove: [DATED[edge]] }, { tx });
+}
+
+/** Write `edge` into an error from each of `from` that has none, dated on both. */
+async function link(b: GraphBackend, edge: keyof typeof DATED, error: string, from: { by: string; how: string }[], at: number, tx: GraphTx): Promise<void> {
+  const links = await b.edges.writeMany(from.map((c) => ({ edge, source_ref_id: c.by, target_ref_id: error, properties: { how: c.how, at } })), tx);
+  if (links.some((l) => l.created)) await b.nodes.update(error, { set: { [DATED[edge]]: at } }, { tx });
+}
 
 /** The error as this sighting leaves it, `ABOUT` where it happened, no
  *  longer fixed, and what is known to have caused it, in one transaction. */
@@ -229,21 +248,18 @@ async function write(b: GraphBackend, s: Sighting, held: HeldError | undefined, 
         ...(s.version ? { first_version: s.version, last_version: s.version } : {}),
         ...open,
       };
-      const w = await b.nodes.write({ type: ERROR_TYPE, data }, "upsert", { tx });
-      ref = w.ref_id;
+      const w = await writeAnew(b, ERROR_TYPE, data, ["CAUSED", "FIXED"], tx);
+      ref = w.ref;
       // One that was deleted, back again: this is not its first time.
-      if (w.outcome !== "created") known = [];
+      if (!w.created) known = [];
     }
-    const edges: EdgeInput[] = [
-      { edge: "ABOUT", source_ref_id: ref, target_ref_id: about },
-      ...known.map((c) => ({ edge: "CAUSED", source_ref_id: c.by, target_ref_id: ref!, properties: { how: c.how, at: s.at } })),
-    ];
-    await b.edges.writeMany(edges, tx);
+    await b.edges.write({ edge: "ABOUT", source_ref_id: ref, target_ref_id: about }, tx);
+    await link(b, "CAUSED", ref, known, s.at, tx);
   });
 }
 
 async function writeFix(b: GraphBackend, error: string, jobRef: string, how: string, at: number): Promise<void> {
-  await b.edges.write({ edge: "FIXED", source_ref_id: jobRef, target_ref_id: error, properties: { how, at } });
+  await b.tx((tx) => link(b, "FIXED", error, [{ by: jobRef, how }], at, tx));
 }
 
 // ── A workflow's run, an app's page ─────────────────────────────────────────
@@ -319,6 +335,8 @@ async function causeOf(b: GraphBackend, versions: Version[], v: Version, at: num
   const used = v.first_used_at !== undefined && v.first_used_at <= at;
   const start = used ? v.first_used_at! : v.published_at;
   if (!v.job || !nearly(start, v.published_at) || !nearly(at, start)) return undefined;
+  // A later version was in use already: people went back to this one.
+  if (versions.some((o) => o.published_at > v.published_at && o.first_used_at !== undefined && o.first_used_at <= at)) return undefined;
   const [before] = versions.filter((o) => o.published_at < v.published_at && o.first_used_at !== undefined).sort((x, y) => y.published_at - x.published_at);
   return (await unclear(b, versions, v, before, start)) ? undefined : v.job;
 }
@@ -355,7 +373,8 @@ async function used(b: GraphBackend, t: Thing, at: number, jobRef: JobRefOf): Pr
   const versions = await versionsOf(b, t);
   for (const e of open) {
     const last = versions.find((v) => labelOf(v) === e.newest_version);
-    if (!last) continue;
+    // One published since is another thing's, made under the name of one that was deleted.
+    if (!last || last.published_at > e.open_seen_at!) continue;
     const fix = nextUsed(versions, last);
     if (fix) {
       const job = await fixOf(b, versions, last, fix, e.open_seen_at!);

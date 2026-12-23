@@ -221,6 +221,9 @@ export const SEED_TYPES: readonly NodeSchema[] = [
      *  was last seen with nothing newer in use: what a fix is told by. */
     newest_version: "?string",
     open_seen_at: "?datetime",
+    /** When its `CAUSED` and its `FIXED` were written; none, no date. */
+    caused_at: "?datetime",
+    fixed_at: "?datetime",
   }, { type_description: "One distinct error of a workflow, an app's page or a pull request's checks: how often it was seen, when, and in which versions" }),
   // Content and its kinds of media (parents before children): external
   // reference material, keyed by ref_id. A type for one platform (a YouTube

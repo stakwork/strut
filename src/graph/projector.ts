@@ -92,7 +92,7 @@
  * skipped there, and the report counts what was written. The statements
  * are written with the backend's dialect helpers (`engine.ts`).
  */
-import type { AccessedNode, RunEvent, RunSummary } from "../core.js";
+import { knowsActor, type AccessedNode, type RunEvent, type RunSummary } from "../core.js";
 import { blankSecrets, runSecrets } from "../run-secrets.js";
 import { executedWorkflowHash } from "../journal.js";
 import { countUsage, stepTypeOfRunKey, type RunStore } from "../store.js";
@@ -295,8 +295,7 @@ export function personOf(start: RunEvent | undefined): string | undefined {
   const actor = start?.actor?.trim();
   if (!start || !actor) return undefined;
   if (start.parentRunId || start.startedBy || start.wake || start.onWrite || start.automation || start.verify || start.trial) return undefined;
-  const o = start.origin;
-  return o === undefined || o === "app" || o === "host" || (o === "peer" && start.peerPerson === true) ? actor : undefined;
+  return start.origin !== "verify" && start.origin !== "schedule" && knowsActor(start) ? actor : undefined;
 }
 
 /** Pure: the nodes one run contributes (no graph access). */

@@ -3,6 +3,7 @@ import type { CardField } from "../../../core.js";
 import { defineStep, type StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { PACKAGE_NAME } from "../../../packages/format.js";
+import { publishedFrom } from "../../../workspace.js";
 import { followRef } from "./_shared.js";
 
 /**
@@ -82,6 +83,6 @@ export default defineStep({
     if (!followRef(cfg.from) && !cfg.package) throw new Error("package_follow_invalid: from a linked strut server, name the package (publisher/name) to follow");
     const door = ctx.services?.packages?.follow;
     if (!door) throw new Error("package/follow needs strut's package door (ctx.services.packages.follow); the standard strut server provides it.");
-    return door({ from: cfg.from, ...(cfg.package ? { package: cfg.package } : {}) }, { proposal: ctx.proposal.id, ...(ctx.actor ? { actor: ctx.actor } : {}) });
+    return door({ from: cfg.from, ...(cfg.package ? { package: cfg.package } : {}) }, { proposal: ctx.proposal.id, ...publishedFrom(ctx) });
   },
 });

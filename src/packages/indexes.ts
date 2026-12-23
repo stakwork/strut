@@ -253,7 +253,7 @@ export type PackagesCapability = Pick<PackageIndexes, "search" | "get" | "concep
   /** `package/follow`'s door (package-homes §2.4): writes the subscription
    *  and reads it once, ONLY as the apply of an ACCEPTED proposal of that
    *  step for this very `from` and package, checked as `install`'s is. */
-  follow?(target: { from: string; package?: string }, opts: { proposal: string; actor?: string }): Promise<unknown>;
+  follow?(target: { from: string; package?: string }, opts: { proposal: string } & PublishedBy): Promise<unknown>;
   /** Whether the person has a link of their own to a peer: a request of
    *  theirs to it carries their token, never the box's. Whose yes a
    *  follower's Commit… needs (package/commit's `approver`). */
