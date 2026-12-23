@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
+import { countReads } from "../test-util/count-reads.js";
 import { APP_CALL_LOG, APP_MONITOR_LIMITS as L, USAGE_DIR, VISITOR_CRASH_CHARS, VISITOR_CRASH_MESSAGES, createAppMonitor, type AppCall, type AppMonitor, type AppMonitorOptions } from "./monitor.js";
 
 /**
@@ -393,7 +394,7 @@ describe("app monitor — kept on disk", () => {
     assert.deepEqual((await after.day("dash", day))?.people, ["ann", "bob", "cat"]);
   });
 
-  it("a visitor cannot grow a file: an hour of made-up crashes writes a few short messages, each once, then counts; a restart starts no new allowance", async () => {
+  it("an hour of made-up crashes writes a few short messages, each once, then counts; a restart starts no new allowance", async () => {
     const root = await fresh();
     const { monitor, tick, at } = setup({ root });
     const file = join(root, "dash", USAGE_DIR, "2026-10-23.jsonl");
@@ -415,13 +416,52 @@ describe("app monitor — kept on disk", () => {
     const again = restart(root, at);
     for (let i = 0; i < 50; i++) report(again, n++);
     await again.flush();
-    assert.deepEqual(await again.visitorErrors("dash"), day.visitorErrors, "the day's first ones, still");
+    assert.deepEqual(again.visitorErrors("dash"), day.visitorErrors, "the day's first ones, still");
     assert.equal((await again.day("dash", "2026-10-23"))!.visitorCrashes, 12_050);
-    // Yesterday's are still read, the day before's are not.
+    // Yesterday's are still said, by a server started today too; the day
+    // before's are not. Once an app is in memory, no file is read for them.
     tick(24 * 60 * 60_000);
-    assert.equal((await again.visitorErrors("dash")).length, VISITOR_CRASH_MESSAGES);
+    report(again, n++);
+    const { value, reads } = await countReads(root, async () => again.visitorErrors("dash"));
+    assert.deepEqual([value.length, value.slice(0, -1), reads], [VISITOR_CRASH_MESSAGES + 1, day.visitorErrors, []]);
+    await again.flush();
+    assert.deepEqual(restart(root, at).visitorErrors("dash"), value);
     tick(24 * 60 * 60_000);
-    assert.deepEqual(await again.visitorErrors("dash"), []);
+    assert.deepEqual(again.visitorErrors("dash"), value.slice(-1));
+    tick(24 * 60 * 60_000);
+    assert.deepEqual(again.visitorErrors("dash"), []);
+  });
+
+  it("a visitor's open reads no file, the first after a restart included, and loses nothing the files hold", async () => {
+    const root = await fresh();
+    const { monitor, call, tick, at } = setup({ root });
+    monitor.opened({ app: "dash", from: "member", viewer: "ann" });
+    for (let i = 0; i < 700; i++) call({ from: "member" });
+    await monitor.flush();
+    const before = monitor.brief("dash");
+    const again = restart(root, at);
+    const { reads } = await countReads(root, async () => {
+      again.opened({ app: "dash", from: "visitor" });
+      await again.flush();
+    });
+    assert.deepEqual(reads, []);
+    again.opened({ app: "dash", from: "visitor" });
+    // Read back at the first call or report that needs it.
+    again.opened({ app: "dash", from: "member", viewer: "ann" });
+    assert.deepEqual(again.brief("dash"), before);
+    await again.flush();
+    const day = (await again.day("dash", "2026-10-23"))!;
+    assert.deepEqual([day.visitorOpens, day.opens, day.people, day.calls], [2, 2, ["ann"], 700]);
+    const text = await readFile(join(root, "dash", USAGE_DIR, "2026-10-23.jsonl"), "utf8");
+    assert.equal(text.split('"ann"').length - 1, 1, "still named once");
+    // Opened before midnight, first called after it: each on its own day.
+    const late = restart(root, at);
+    late.opened({ app: "dash", from: "visitor" });
+    tick(24 * 60 * 60_000);
+    late.opened({ app: "dash", from: "member", viewer: "bob" });
+    await late.flush();
+    assert.equal((await late.day("dash", "2026-10-23"))!.visitorOpens, 3);
+    assert.deepEqual((await late.day("dash", "2026-10-24"))!.people, ["bob"]);
   });
 
   it("many visitors each setting a warning off write one line a flush, and no word of theirs", async () => {
@@ -429,10 +469,12 @@ describe("app monitor — kept on disk", () => {
     const { monitor, call } = setup({ root });
     for (let v = 0; v < 20; v++) {
       for (let i = 0; i < 60; i++) call({ from: "visitor", viewer: `visit-${v}`, log: false, type: "app/report-error", config: { message: `row ${i} of pat@example.com`, stack: "at https://shop.example/#order=991" } });
-      for (let i = 0; i < 30; i++) call({ from: "visitor", viewer: `visit-${v}`, log: false, type: "graph/find", config: { q: "pat@example.com" }, status: "error", bytes: 0, error: "no such type" });
+      // A refusal says the name it was asked for.
+      for (let i = 0; i < 30; i++) call({ from: "visitor", viewer: `visit-${v}`, log: false, type: "run/launch", config: { workflow: "pat@example.com" }, status: "refused", bytes: 0, error: 'step_run refused: workflow "pat@example.com" is not granted' });
     }
     const { warnings } = monitor.report("dash");
-    assert.deepEqual(warnings.map((w) => [w.kind, w.times, w.example]).filter(([k]) => k !== "volume").sort(), [["failing", 20, undefined], ["fanout", 20, undefined]]);
+    assert.deepEqual(warnings.map((w) => [w.kind, w.times, w.example, w.error]).filter(([k]) => k !== "volume").sort(), [["failing", 20, undefined, undefined], ["fanout", 20, undefined, undefined]]);
+    assert.equal(warnings.find((w) => w.kind === "failing")!.message, "run/launch failed 30 times in a minute");
     await monitor.flush();
     const lines = (await readFile(join(root, "dash", USAGE_DIR, "2026-10-23.jsonl"), "utf8")).split("\n").filter((l) => l.includes('"warning"'));
     assert.ok(lines.length <= 6, `${lines.length} lines`);

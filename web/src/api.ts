@@ -2288,7 +2288,8 @@ export interface AppView {
   stale: boolean;
   inertGrants: string[];
   errors?: AppError[];
-  /** What visitors' pages said went wrong, yesterday and today. */
+  /** What visitors' pages said went wrong, yesterday and today: for the
+   *  app's owner and an admin. */
   visitorErrors?: string[];
 }
 

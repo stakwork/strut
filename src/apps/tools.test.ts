@@ -194,6 +194,18 @@ describe("step_run — the app door", () => {
     return sseResult(text);
   };
 
+  /** `fn` with another strut's credential here (`STRUT_PEER_KEY`). */
+  const withPeerKey = async <T,>(fn: (peer: Record<string, string>) => Promise<T>): Promise<T> => {
+    const saved = process.env["STRUT_PEER_KEY"];
+    process.env["STRUT_PEER_KEY"] = "apps-door-peer";
+    try {
+      return await fn({ authorization: "Bearer apps-door-peer" });
+    } finally {
+      if (saved === undefined) delete process.env["STRUT_PEER_KEY"];
+      else process.env["STRUT_PEER_KEY"] = saved;
+    }
+  };
+
   before(async () => {
     savedKey = process.env["STRUT_API_KEY"];
     process.env["STRUT_API_KEY"] = KEY;
@@ -738,7 +750,7 @@ describe("step_run — the app door", () => {
     assert.equal((await strut.app.request("/apps/ghost/usage", { headers: auth })).status, 404);
   });
 
-  it("an app's week of use (src/usage.ts): on app/list and app/get, and over HTTP for a member as for an admin", async () => {
+  it("an app's week of use (src/usage.ts): on app/list and app/get, and over HTTP for a member as for an admin, never for another strut", async () => {
     const said = "2 people on 1 of the last 7 days; public page loaded 3 times";
     await strut.workspace.setAppUsageWeek!("strict", said);
     const step = async (type: string, config: Record<string, unknown>) => (await runStep(type, registry, strut.services, { config, actor: "viewer" }, { store })).output as any;
@@ -752,6 +764,7 @@ describe("step_run — the app door", () => {
     };
     assert.deepEqual(await read(auth), [said, said]);
     assert.deepEqual(await read({ authorization: `Bearer ${personToken("tom-1")!.token}` }), [said, said]);
+    await withPeerKey(async (peer) => assert.deepEqual(await read({ ...peer, "x-strut-actor": "viewer" }), [undefined, undefined]));
     await strut.workspace.setAppUsageWeek!("strict", null);
   });
 
@@ -784,12 +797,60 @@ describe("step_run — the app door", () => {
     assert.deepEqual(calls.map((c) => [c.type, c.from, c.error?.includes("made-up")]), [["(no such step)", "visitor", undefined], ["(no such step)", "visitor", undefined], ["whoami", "visitor", false]]);
   });
 
-  it("app/get shows what visitors' pages said went wrong beside the page's own errors", async () => {
-    const get = async () => (await runStep("app/get", registry, strut.services, { config: { name: "autos" }, actor: "viewer" }, { store })).output as { visitorErrors?: string[] };
-    assert.equal("visitorErrors" in (await get()), false);
-    strut.appMonitor.record({ app: "autos", version: "v1", type: "app/report-error", config: { message: "x is\nundefined" }, from: "visitor", log: false, status: "ok", ms: 1, bytes: 1 });
-    await strut.appMonitor.flush();
-    assert.deepEqual((await get()).visitorErrors, ["x is undefined"]);
+  it("what visitors' pages said went wrong is for the app's owner and an admin, on every door", async () => {
+    // An app with an owner: `olga`, who published it.
+    const made = await strut.apps.publish(join(root, "apps", "autos"), "owned", { surface: "person", actor: "olga" });
+    assert.ok(made.ok, made.ok ? "" : made.errors.join("\n"));
+    const bench = appIdentity("bench", "v1");
+    /** What each reader got: the messages, or none. */
+    const readers = async () => {
+      const json = { "content-type": "application/json" };
+      const session = async (actor: string, role: "admin" | "member") => {
+        const { ticket } = (await (await strut.app.request("/auth/ticket", { method: "POST", headers: { ...json, ...auth }, body: JSON.stringify({ actor, role }) })).json()) as { ticket: string };
+        const traded = await strut.app.request("/auth/session", { method: "POST", headers: { ...json, "x-strut-ui": "1" }, body: JSON.stringify({ ticket }) });
+        return { cookie: traded.headers.get("set-cookie")!.split(";")[0]!, "x-strut-ui": "1" };
+      };
+      const token = (actor: string) => ({ authorization: `Bearer ${personToken(actor)!.token}` });
+      const seen = (body: any) => {
+        assert.equal(body.name, "owned", JSON.stringify(body).slice(0, 300));
+        return body.visitorErrors ?? "none";
+      };
+      const http = async (headers: Record<string, string>) => seen(await (await strut.app.request("/apps/owned", { headers })).json());
+      // `app/get` from another app's page, which grants it.
+      const page = async (headers: Record<string, string>) => {
+        const res = await strut.app.request("/mcp", {
+          method: "POST",
+          headers: { ...json, accept: "application/json, text/event-stream", ...headers },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: STEP_RUN_TOOL, arguments: { type: "app/get", config: { name: "owned" }, app: bench } } }),
+        });
+        return seen(sseResult(await res.text()).result.structuredContent);
+      };
+      // An assistant's own call, for the person its run is for.
+      const step = async (actor: string) => seen((await runStep("app/get", registry, strut.services, { config: { name: "owned" }, actor }, { store })).output);
+      return {
+        "http: the key": await http(auth),
+        "http: an admin": await http(await session("ada", "admin")),
+        "http: the owner": await http(token("olga")),
+        "http: a member": await http(token("mo")),
+        "http: another strut": await withPeerKey((peer) => http(peer)),
+        "http: another strut, naming the owner": await withPeerKey((peer) => http({ ...peer, "x-strut-actor": "olga" })),
+        "page: an admin": await page(await session("ada", "admin")),
+        "page: the owner": await page(await session("olga", "member")),
+        "page: a member": await page(await session("mo", "member")),
+        "page: a member's token": await page(token("mo")),
+        "assistant: the owner": await step("olga"),
+        "assistant: a member": await step("mo"),
+      };
+    };
+    assert.deepEqual(new Set(Object.values(await readers())), new Set(["none"]), "nothing said yet");
+    strut.appMonitor.record({ app: "owned", version: "v1", type: "app/report-error", config: { message: "x is\nundefined" }, from: "visitor", log: false, status: "ok", ms: 1, bytes: 1 });
+    const said = ["x is undefined"];
+    assert.deepEqual(await readers(), {
+      "http: the key": said, "http: an admin": said, "http: the owner": said, "http: a member": "none",
+      "http: another strut": "none", "http: another strut, naming the owner": "none",
+      "page: an admin": said, "page: the owner": said, "page: a member": "none", "page: a member's token": "none",
+      "assistant: the owner": said, "assistant: a member": "none",
+    });
   });
 
   it("every call is logged for its viewer (plans/app-calls.md): app/calls reads the run's own person's calls on an app, with strut's time before each step, and nobody else's", async () => {

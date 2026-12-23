@@ -49,11 +49,14 @@
  * something in it (`AppCall.did`), never one whose open tab only reads; how
  * often its page was opened, by members and by visitors; and how many crashes
  * visitors' pages reported, with the day's first few messages. A VISITOR IS A
- * NUMBER here: no key, address, visit or stack is written, and nothing one
- * sends grows a file: each message is cut and written once, and past
- * `VISITOR_CRASH_MESSAGES` a day only the count is. They go out with the
- * counts, as `{ use: { people, opens, crashes, messages } }` lines of what is
- * new since the last. A call that is nobody's use (`use: false`: a
+ * NUMBER here: no key, address, visit or stack is written, and those messages
+ * are the only words of one's: each cut and written once, and past
+ * `VISITOR_CRASH_MESSAGES` a day only the count is. A visitor still makes a
+ * file longer the way anyone does, by calling: a refused call is counted under
+ * its step's type, so one address going through every step there is writes
+ * about 17 KB a minute. So no visitor's page load reads a file (`opened`).
+ * They go out with the counts, as `{ use: { people, opens, crashes, messages } }`
+ * lines of what is new since the last. A call that is nobody's use (`use: false`: a
  * load test's, strut's own browser looking at the app) is load like any
  * other, so it is counted, on a minute line of its own that says
  * `use: false`; `day()` leaves it out.
@@ -275,7 +278,7 @@ interface UseLine {
   crashes?: number;
   messages?: string[];
 }
-/** Today's use: what its file already names, and what it does not yet. */
+/** A day's use: what its file already names, and what it does not yet. */
 interface DayUse {
   day: string;
   people: Set<string>;
@@ -336,6 +339,10 @@ interface AppState {
   /** Warnings to write at the next flush. */
   dirty: Set<string>;
   use: DayUse;
+  /** The day before's messages, for `visitorErrors`. */
+  before: Pick<DayUse, "day" | "messages">;
+  /** Its last day was read back from its files. */
+  loaded?: true;
   /** The UTC day this app's old files were last pruned on. */
   prunedOn?: string;
 }
@@ -442,8 +449,9 @@ export interface AppMonitor {
    *  counted since the last write is in it only after a `flush()`. */
   day(app: string, day: string): Promise<AppDay | null>;
   /** The messages of the crashes visitors' pages reported, yesterday and
-   *  today (UTC), as they were last written. A visitor wrote them: data. */
-  visitorErrors(app: string): Promise<string[]>;
+   *  today (UTC). A visitor wrote them: data, and for the app's owner and an
+   *  admin alone (`AppsCapability.get`). */
+  visitorErrors(app: string): string[];
   /** The whole report; an app never called has empty counts. */
   report(app: string): AppUsage;
   /** `report` without the per-minute series: what `app/get` carries. */
@@ -565,6 +573,7 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
     warnings: new Map(),
     dirty: new Set(),
     use: blankUse(""),
+    before: blankUse(""),
   });
 
   const minuteOf = (s: AppState, t: number, version: string): Minute => {
@@ -580,7 +589,8 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
 
   const load = (app: string, s: AppState, at: number) => {
     const since = at - L.keepMs;
-    s.use = blankUse(dayOf(at));
+    const use = useOn(app, s, at);
+    s.before = blankUse(dayOf(at - DAY));
     for (const day of [dayOf(at - DAY), dayOf(at)]) {
       const file = join(usageDir(app), `${day}.jsonl`);
       if (!existsSync(file)) continue;
@@ -600,9 +610,8 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
         }
         // Today's people and messages, so a restart names none of them again.
         if (typeof line.use === "object") {
-          if (day !== s.use.day) continue;
-          for (const p of line.use.people ?? []) s.use.people.add(p);
-          for (const m of line.use.messages ?? []) s.use.messages.add(m);
+          if (day === use.day) for (const p of line.use.people ?? []) use.people.add(p);
+          for (const m of line.use.messages ?? []) (day === use.day ? use : s.before).messages.add(m);
           continue;
         }
         if (line.warning) {
@@ -652,15 +661,19 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
     }
   };
 
-  const stateOf = (app: string, at: number): AppState => {
+  /** An app's state as it is in memory, its files not read: all a visitor's
+   *  open needs. */
+  const heldOf = (app: string): AppState => {
     let s = apps.get(app);
-    if (!s) {
-      s = blank();
-      apps.set(app, s);
-      if (root) {
-        load(app, s, at);
-        prune(app, s, at);
-      }
+    if (!s) apps.set(app, (s = blank()));
+    return s;
+  };
+  const stateOf = (app: string, at: number): AppState => {
+    const s = heldOf(app);
+    if (root && !s.loaded) {
+      s.loaded = true;
+      load(app, s, at);
+      prune(app, s, at);
     }
     return s;
   };
@@ -728,6 +741,7 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
     const day = dayOf(at);
     if (s.use.day !== day) {
       if (s.use.day) write(app, useLines(s.use));
+      s.before = s.use;
       s.use = blankUse(day);
     }
     return s.use;
@@ -935,8 +949,10 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
       // The rules.
       const v = call.version;
       const caller = [v, call.viewer ?? "", call.type].join("\0");
-      // Nothing a visitor sent is shown as a warning's example.
-      const example = call.from === "visitor" ? {} : { example: cut(text, 300) };
+      // Nothing a visitor sent is shown in a warning: not its config, nor a
+      // refusal, which repeats the name it asked for.
+      const visitor = call.from === "visitor";
+      const example = visitor ? {} : { example: cut(text, 300) };
 
       roll(s.tenSec, at, L.fanout.windowMs);
       let burst = s.tenSec.keys.get(caller);
@@ -959,7 +975,7 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
         const f = (s.minute.keys.get(key) as Failing | undefined) ?? { calls: 0, error: "" };
         s.minute.keys.set(key, f);
         f.calls += 1;
-        f.error = call.error ?? "";
+        f.error = visitor ? "" : (call.error ?? "");
         if (f.calls >= L.failing.calls) {
           sight(call.app, s, at, f, { kind: "failing", version: v, type: call.type, window: "1m", peak: f.calls, ...example, ...(f.error ? { error: cut(f.error, 500) } : {}) });
         }
@@ -998,7 +1014,8 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
 
     opened({ app, from, viewer }) {
       const at = now();
-      const s = stateOf(app, at);
+      // Anyone opens a public page, and its files may be large: not read here.
+      const s = from === "visitor" ? heldOf(app) : stateOf(app, at);
       prune(app, s, at);
       const use = useOn(app, s, at);
       use.pending.opens[from === "member" ? 0 : 1] += 1;
@@ -1007,10 +1024,11 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
 
     day,
 
-    async visitorErrors(app) {
+    visitorErrors(app) {
       const at = now();
-      const days = await Promise.all([at - DAY, at].map((t) => day(app, dayOf(t))));
-      return [...new Set(days.flatMap((d) => d?.visitorErrors ?? []))];
+      const s = stateOf(app, at);
+      const today = useOn(app, s, at).messages;
+      return [...new Set([...(s.before.day === dayOf(at - DAY) ? s.before.messages : []), ...today])];
     },
 
     report,

@@ -126,13 +126,21 @@ export interface AppView extends Omit<AppRecord, "releases"> {
   errors?: AppError[];
   /** What visitors' pages said went wrong, yesterday and today: messages
    *  alone, and whoever opened the page wrote them (`AppMonitor.visitorErrors`).
-   *  Absent when there are none. */
+   *  For the app's owner and an admin alone (`AppReader`); absent when there
+   *  are none. */
   visitorErrors?: string[];
   /** What the app's pages cost the server (./monitor.ts): calls, failures,
    *  data by step type, and the warnings — absent without a monitor. */
   usage?: AppUsageBrief;
   /** The sealed workflows a person granted the app (./grants.ts). */
   granted: AppGrant[];
+}
+
+/** Who reads an app (`AppsCapability.get`), as the door they came by knows
+ *  them: an admin of this strut server, or the person `actor` names. */
+export interface AppReader {
+  actor?: string;
+  admin?: boolean;
 }
 
 /** A listed app, with the live version's warning count (./monitor.ts) when it has any. */
@@ -339,7 +347,9 @@ export function watchAppWrites(ws: WorkspaceStore, wrote: (name: string) => void
 export interface AppsCapability {
   /** Every app, each with its live version's warning count when it has any. */
   list(): Promise<AppListing[]>;
-  get(name: string, version?: string): Promise<AppView | null>;
+  /** One app at a version. `reader`: who it is read for, which decides
+   *  `visitorErrors`; with none, they are left out. */
+  get(name: string, version?: string, reader?: AppReader): Promise<AppView | null>;
   /** One version's manifest (the live one's by default), its label, and
    *  whether strut seeded it — all the app door (`step_run`) needs, on
    *  every call: off the workspace's record alone, remembered until the
@@ -849,7 +859,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
       });
     },
 
-    async get(name, version) {
+    async get(name, version, reader) {
       const rec = await workspace.getApp(name, version);
       if (!rec) return null;
       const { path } = await ensure(name, rec.version);
@@ -859,7 +869,8 @@ export function createApps(deps: AppsDeps): AppsCapability {
       const stale = missing || (await isStale(path, build));
       const inertGrants = await inert(rec.manifest);
       const errors = deps.errors ? await errorsOf(name) : undefined;
-      const visitorErrors = (await deps.monitor?.visitorErrors(name)) ?? [];
+      const theirs = reader?.admin === true || (!!reader?.actor && reader.actor === rec.owner);
+      const visitorErrors = (theirs && deps.monitor?.visitorErrors(name)) || [];
       const { releases, ...record } = rec;
       return {
         ...record,

@@ -21,6 +21,7 @@ import { MemoryRunStore } from "./store.js";
 import { defineStep } from "./core.js";
 import { inProcessRequest, verifyChannelTicket } from "./auth.js";
 import { kitForTests } from "./test-util/app-kit.js";
+import { countReads } from "./test-util/count-reads.js";
 import { lnSign, p256Key, p256Sign } from "./test-util/public-door.js";
 import { STEP_RUN_TOOL } from "./apps/tools.js";
 import { createRegistry } from "./steps/registry.js";
@@ -679,6 +680,33 @@ describe("a signed-in visitor on a public app (plans/app-repos.md §5.1)", () =>
     assert.deepEqual((await looked({ workflow: "paid", input: {} })).via, { app: "game", test: true });
     const a = await signIn(await p256Key());
     assert.equal((await looked({ workflow: "score", input: { n: 1 } }, bearer(a.got.token))).app?.use, false);
+  });
+
+  it("no public page load reads what an app's use was: the list, the app and its page, the first one after a restart too", async () => {
+    // Its counts dropped from memory, as after a restart, and two days on disk.
+    const apps = join(root, "ws", "apps");
+    strut.appMonitor.forget("game");
+    await strut.appMonitor.flush();
+    const days = [Date.now() - 86_400_000, Date.now()].map((t) => new Date(t).toISOString());
+    await mkdir(join(apps, "game", ".usage"), { recursive: true });
+    for (const at of days) await writeFile(join(apps, "game", ".usage", `${at.slice(0, 10)}.jsonl`), `${JSON.stringify({ use: { crashes: 1, messages: [`said on ${at.slice(0, 10)}`] } })}\n`);
+    const { value, reads } = await countReads(apps, async () => {
+      const out = [];
+      for (const path of ["/public/apps", "/public/apps/game", "/public/apps/game/document"]) {
+        const res = await req(path);
+        out.push([res.status, await res.text()] as const);
+      }
+      return out;
+    });
+    assert.deepEqual(reads.filter((f) => f.includes(".usage")), []);
+    assert.ok(reads.length > 0, "the page itself is a file, so the count sees this server's reads");
+    for (const [status, text] of value) assert.ok(status === 200 && !text.includes("said on"), text.slice(0, 300));
+    const info = JSON.parse(value[1]![1]) as { name: string; version: string; title: string };
+    assert.deepEqual([info.name, info.version, info.title], ["game", "v1", "game"]);
+    // They are there for whoever may read them.
+    assert.deepEqual(strut.appMonitor.visitorErrors("game"), days.map((at) => `said on ${at.slice(0, 10)}`));
+    strut.appMonitor.forget("game");
+    await strut.appMonitor.flush();
   });
 
   it("counted, never named: a page opened, a crash an anonymous visitor's page reports, and the app a public run came from", async () => {

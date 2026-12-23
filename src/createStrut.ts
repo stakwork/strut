@@ -5457,21 +5457,25 @@ export async function createStrut<TServices = unknown>(
   /** A public app as a visitor's host reads it: the version people open
    *  (the held release's once the public view holds it). */
   const publicAppInfo = async (name: string) => {
-    const view = await apps.get(name).catch(() => null);
-    if (!view) return null;
+    // Never `apps.get`: anyone loads this, and that one hashes the app's
+    // files and reads its errors and its use.
+    const dir = await apps.versionDir(name).catch(() => null);
+    const manifest = dir && (await apps.manifestOf(name, dir.version).catch(() => null))?.manifest;
+    if (!manifest) return null;
+    const build = await readBuildInfo(dir.path);
     return {
       name,
-      version: view.version,
-      title: view.manifest.title,
-      ...(view.manifest.description ? { description: view.manifest.description } : {}),
-      ...(view.manifest.icon ? { icon: view.manifest.icon } : {}),
-      ...(view.manifest.permissions?.length ? { permissions: view.manifest.permissions } : {}),
-      ...(view.manifest.csp?.resourceDomains?.length ? { resourceDomains: view.manifest.csp.resourceDomains } : {}),
+      version: dir.version,
+      title: manifest.title,
+      ...(manifest.description ? { description: manifest.description } : {}),
+      ...(manifest.icon ? { icon: manifest.icon } : {}),
+      ...(manifest.permissions?.length ? { permissions: manifest.permissions } : {}),
+      ...(manifest.csp?.resourceDomains?.length ? { resourceDomains: manifest.csp.resourceDomains } : {}),
       // The wallet it asks for, as its build recorded it: a visitor's page
       // in a native host's web view is offered the person's wallet on it
       // (plans/app-payments.md §11 R8).
-      ...(view.build?.wallet ? { wallet: view.build.wallet } : {}),
-      ...(view.build?.account ? { account: view.build.account } : {}),
+      ...(build?.wallet ? { wallet: build.wallet } : {}),
+      ...(build?.account ? { account: build.account } : {}),
     };
   };
   /** What the `runnable` checks ask of the server (src/public-runnable.ts). */
@@ -5562,7 +5566,7 @@ export async function createStrut<TServices = unknown>(
         // What its page may start (plans/paid-runs.md §10): the workflows
         // it grants that anyone may run, under the names it grants them by
         // (a package's own bare), with what a visitor reads of its runs.
-        const grants = (await apps.get(name, dir.version).catch(() => null))?.manifest.grants.workflows ?? [];
+        const grants = (await apps.manifestOf(name, dir.version).catch(() => null))?.manifest.grants.workflows ?? [];
         const surface = await publicSurface.get();
         const runnable: Array<{ name: string; results: "output" | "run" }> = [];
         for (const g of grants) {
@@ -5794,7 +5798,8 @@ export async function createStrut<TServices = unknown>(
   // peer. Read by its file token, the document still opens: only a listing
   // a full-scope caller made mints one.
   app.get("/apps", async (c) => {
-    const full = (await scopeOf(c)) === "full";
+    const scope = await scopeOf(c);
+    const full = scope === "full";
     // The box's Workers app says so (`workers: true`): an admin's, so
     // marked for full scope alone (src/apps/workers-app.ts).
     const box = await workersApp().catch(() => null);
@@ -5803,7 +5808,9 @@ export async function createStrut<TServices = unknown>(
     const named = namedAppsOf(personOf(c));
     // No Cache-Control: the UI reads the list again right after a publish,
     // set-live or pin, and a cached copy would hide the change.
-    return c.json({ apps: full ? listed : listed.filter((a) => !a.admin && (!named || named.includes(a.name))) });
+    const shown = full ? listed : listed.filter((a) => !a.admin && (!named || named.includes(a.name)));
+    // Who used an app is its own people's to read, not another strut's.
+    return c.json({ apps: scope === "peer" ? shown.map(({ usageWeek: _week, ...a }) => a) : shown });
   });
   const adminAppRefusal = async (c: Context, name: string, version?: string): Promise<Response | null> => {
     if (version && isPreviewLabel(version)) return null;
@@ -5818,8 +5825,12 @@ export async function createStrut<TServices = unknown>(
     const version = c.req.query("version") || undefined;
     const admin = await adminAppRefusal(c, at.name, version);
     if (admin) return admin;
-    const view = await apps.get(at.name, version);
+    // Another strut names its actor in a header, so it reads as nobody.
+    const scope = await scopeOf(c);
+    const actor = scope === "peer" ? undefined : await resolveActor(c);
+    const view = await apps.get(at.name, version, { admin: scope === "full", ...(actor ? { actor } : {}) });
     if (!view) return c.json({ error: version ? `App "${at.name}" has no version ${version}` : `App "${at.name}" not found` }, 404);
+    if (scope === "peer") delete view.usageWeek;
     return c.json(view);
   });
 
