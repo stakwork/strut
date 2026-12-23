@@ -66,8 +66,9 @@ export interface ConceptBranch {
   links: number;
   /** The commit its git branch started with, its pages as copied (src/history.ts
    *  `branched`): what a merge reads the branch's changes, and main's, from.
-   *  Absent when the history was off then, and on a branch made before it was kept. */
-  fork?: string;
+   *  Null when the history did not record it (it was off, or failed): never
+   *  merged. Absent on a branch made before it was kept. */
+  fork?: string | null;
 }
 
 /** `ctx.services.branches`, which `createStrut` sets on a graph workspace. */
@@ -282,7 +283,7 @@ export function createBranches(deps: BranchesDeps): BranchesCapability {
           ...(by ? { createdBy: by } : {}),
           from,
           ...made,
-          ...(fork ? { fork } : {}),
+          fork: fork ?? null,
         };
         await mkdir(dir, { recursive: true });
         await writeFile(`${fileOf(name)}.tmp`, JSON.stringify(branch, null, 2) + "\n", "utf-8");

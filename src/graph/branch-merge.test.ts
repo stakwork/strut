@@ -85,13 +85,14 @@ for (const tb of testBackends()) describe(`merging a Concept branch, on ${tb.nam
     await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   });
 
-  const boot = async (): Promise<Strut> => {
+  const boot = async (o: { history?: false } = {}): Promise<Strut> => {
     const strut = await createStrut({
       workspace: new GraphWorkspaceStore(backend, { materializeDir: join(dir, "steps") }),
       store,
       dataDir: dir,
       serveUi: false, enableChat: false, scheduler: false, stt: false, autoResume: false, wakeDelayMs: 0,
       job: false, builder: false, orchestrator: {},
+      ...o,
     });
     struts.push(strut);
     return strut;
@@ -469,7 +470,7 @@ for (const tb of testBackends()) describe(`merging a Concept branch, on ${tb.nam
     assert.equal((await pageOf("Guide"))?.docs, "MAIN guide, last.");
   });
 
-  it("(ix) a record with no fork (made with the history off, or before it was kept) is read from where its git branch leaves main, refused when that is later than the branch; a fork the history lacks is refused", async () => {
+  it("(ix) a record with no fork (made before it was kept) is read from where its git branch leaves main, refused when that is later than the branch; a fork the history lacks is refused", async () => {
     const strut = await boot();
     await tree();
     const { fork, createdAt } = await post(strut, "/branches", { name: "try" });
@@ -494,6 +495,26 @@ for (const tb of testBackends()) describe(`merging a Concept branch, on ${tb.nam
     const known = await planned({ fork });
     assert.equal(known.status, 200, JSON.stringify(known.body));
     assert.deepEqual(known.body["landed"].map((p: any) => p.name), ["Guide"]);
+  });
+
+  it("(x) a branch made with the history off is not merged, though main is as the history last had it: a change main made and took back is not made again", async () => {
+    await tree();
+    const guide = (await pageOf("Guide"))!.ref_id;
+    const strut = await boot();
+    await strut.history!.sync();
+    await strut.close();
+    const off = await boot({ history: false });
+    await backend.nodes.update(guide, { set: { docs: "MAIN guide, a mistake." } });
+    const { fork } = await post(off, "/branches", { name: "try" });
+    await backend.nodes.update(guide, { set: { docs: "MAIN guide docs." } });
+    await off.close();
+
+    const on = await boot();
+    const r = await req(on, "/branches/try/merge", send("POST", {}));
+    assert.equal((await pageOf("Guide"))?.docs, "MAIN guide docs.");
+    assert.equal(r.status, 409);
+    assert.match(((await r.json()) as Record<string, any>)["error"], /merge_needs_history: the commit branch "try" started with is not in the history/);
+    assert.equal(fork, null);
   });
 
   it("(vi) a package's page by its home: from a repository it is skipped and names the repository; kept on a strut (here or the team's) it is an ordinary page", async () => {
