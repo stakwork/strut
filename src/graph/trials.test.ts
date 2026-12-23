@@ -20,6 +20,7 @@ import { ClaimsWriter } from "./claims-writer.js";
 import { projectionsSettled } from "./projector.js";
 import { testBackends } from "./test-util.js";
 import { GraphWorkspaceStore } from "./workspace-store.js";
+import { APART_NAME, type BranchesCapability } from "../branches.js";
 import { createStrut, type Strut } from "../createStrut.js";
 import { defineStep, withUsage, type AnyStepDef, type StepContext } from "../core.js";
 import { jobRoot, readJobRecord, type JobsCapability } from "../jobs.js";
@@ -649,6 +650,83 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     const about = runs.find((r) => r?.trial?.pages?.includes("Since"))!;
     assert.deepEqual([...about.trial!.pages!].sort(), ["Since", "Tone"], "the pages the checks of this case are on");
     assert.deepEqual(await reads(about.runId), { under: ["Since"], since: true, added: false });
+  });
+
+  it("a past job's case reads back what it writes, and writes a name taken since as it would have then, on a branch and off one", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    const jobs = (strut.services as unknown as { jobs: JobsCapability }).jobs;
+    const page = async (name: string, docs = "Be polite.") => (await backend.nodes.write({ type: "Concept", data: { name, docs } })).ref_id;
+    const step = (id: string, type: string, config: Record<string, unknown>) => ({ id, type, config });
+    // What a job does: notes a Concept, reads it by its ref_id and by its name, puts it under a page and reads the page.
+    const flow = {
+      name: "job",
+      steps: [
+        step("tone", "graph/graph-get", { node_type: "Concept", name: "Tone" }),
+        step("fresh", "graph/create-node", { node_type: "Concept", node_data: { name: "Fresh", docs: "the replay's" } }),
+        step("freshRead", "graph/graph-get", { ref_id: "{{ fresh.ref_id }}" }),
+        step("late", "graph/create-node", { node_type: "Concept", node_data: { name: "Late", docs: "the replay's" } }),
+        step("lateRead", "graph/graph-get", { ref_id: "{{ late.ref_id }}" }),
+        step("lateNamed", "graph/graph-get", { node_type: "Concept", name: "Late" }),
+        step("again", "graph/create-node", { node_type: "Concept", node_data: { name: "Late", docs: "the replay's" } }),
+        step("link", "graph/create-triplet", { source_ref_id: "{{ tone.ref_id }}", edge_type: "PARENT_OF", target_ref_id: "{{ late.ref_id }}" }),
+        step("under", "graph/graph-get", { node_type: "Concept", name: "Tone", children: "PARENT_OF" }),
+        step("page", "context/concept", { name: "Tone", frame: false }),
+        step("result", "pack", { text: "{{ page.text }}" }),
+      ],
+    };
+    await strut.workspace.publishWorkflowByContent("job", JSON.stringify(flow));
+    const tone = await page("Tone");
+    await new Promise((r) => setTimeout(r, 5));
+    await jobs.recordRun!("original", { workflow: "job", runId: "r-original" });
+    await store.append("job", "r-original", { type: "run.start", runId: "r-original", workflow: "job", ts: new Date().toISOString(), input: { prompt: "Plan a cake order form." } } as never);
+    await new Promise((r) => setTimeout(r, 5));
+    const late = await page("Late", "written since");
+    await backend.edges.write({ edge: "PARENT_OF", source_ref_id: tone, target_ref_id: late });
+
+    /** What each step of a run answered. */
+    const reads = async (run: string) => {
+      const ends = (await store.getRunEvents("job", run)).filter((e) => e.type === "step.end") as Array<{ path?: string; output?: any }>;
+      const at = (id: string) => ends.find((e) => e.path === `job/${id}`)?.output;
+      const read = (id: string) => (typeof at(id) === "string" ? "not found" : at(id)?.properties?.docs);
+      return {
+        fresh: [at("fresh")?.status, read("freshRead")],
+        late: [at("late")?.status, at("late")?.ref_id !== late, read("lateRead"), read("lateNamed")],
+        again: [at("again")?.status, at("again")?.ref_id === at("late")?.ref_id],
+        under: (at("under")?.children ?? []).map((c: any) => [c.name, c.ref_id === at("late")?.ref_id]),
+      };
+    };
+    const asThen = {
+      fresh: ["Success", "the replay's"],
+      late: ["Success", true, "the replay's", "the replay's"],
+      again: ["Warning", true],
+      under: [["Late", true]],
+    };
+
+    const polite = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    ok(await trials.setCases({ claim: polite.id, fromJobs: ["original"] }));
+    ok(await trials.trial({ claim: polite.id, n: 1 }));
+    const [sample] = of(await settled(strut, "Tone"), polite.id).samples;
+    assert.deepEqual(await reads(sample!.run), asThen, "off a branch");
+
+    // On a branch, two samples of a side: neither sees what the other wrote.
+    const made = ok(await trials.test({ concept: "Tone", docs: "Be polite and brief.", n: 2 }));
+    await settled(strut, "Tone");
+    const t = (await trials.checks("Tone"))!.tests.find((x) => x.id === made.test)!;
+    const ran = t.change.samples[polite.id]!;
+    assert.equal(ran.length, 2);
+    for (const x of ran) assert.deepEqual(await reads(x.run), asThen, "on the test's branch");
+
+    // Nothing of it stays: the live page has its one child, the case knows no page the runs made, and what a restart left goes at boot.
+    const { branches } = strut.services as unknown as { branches: BranchesCapability };
+    const kept = async () => (await branches.list()).filter((x) => x.apart).map((x) => x.name);
+    const { nodes } = await backend.reader.neighbors(tone, { edge_types: ["PARENT_OF"], direction: "forward" });
+    assert.deepEqual([nodes.map((n) => n.ref_id).filter((r) => r !== tone), await kept()], [[late], []]);
+    assert.deepEqual(of((await trials.checks("Tone"))!, polite.id).cases.map((c) => c.pages), [["Tone"]]);
+    await branches.apart({ name: `${APART_NAME}left` });
+    assert.deepEqual(await kept(), [`${APART_NAME}left`]);
+    await trials.sweep();
+    assert.deepEqual(await kept(), []);
   });
 
   it("a job kept as a test is a case on every check of the pages it used, once, and what it should have done a check of its own", async () => {

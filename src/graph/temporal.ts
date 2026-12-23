@@ -41,6 +41,8 @@
  * searching the rows is step 4's.
  */
 import { randomUUID } from "node:crypto";
+import { noteApart } from "./apart.js";
+import { NO_CUT } from "./cut.js";
 import type { EngineLike, GraphTx } from "./engine.js";
 import { edgeKeyFor } from "./edge-writer.js";
 import { writeNamespace } from "./ladybug/namespaces.js";
@@ -204,7 +206,10 @@ export async function assertEdge(e: EngineLike, resolver: SchemaResolver, input:
   // Read on the caller's transaction when there is one: an end it created
   // is not committed yet. Otherwise unscoped (a reader's list refuses a raw
   // query): the titles go into the hidden search row alone.
-  const unscoped = boundsOf(e)?.whole ?? ((c: string, p?: Record<string, unknown>) => engine.query(c, p));
+  const bounds = boundsOf(e);
+  // A run with a cut holds its facts to it, and keeps its own apart (./apart.ts).
+  const cut = bounds?.cut ?? NO_CUT;
+  const unscoped = bounds?.whole ?? ((c: string, p?: Record<string, unknown>) => engine.query(c, p));
   const titles = await titlesOf((c, p) => (opts.tx ? opts.tx.run(c, p) : unscoped(c, p)), [input.source_ref_id, input.target_ref_id]);
   const composed = composeFact(titles.get(input.source_ref_id), edge, titles.get(input.target_ref_id), text);
   let vector: number[] | undefined;
@@ -219,6 +224,9 @@ export async function assertEdge(e: EngineLike, resolver: SchemaResolver, input:
   const replaces = input.replaces?.trim() || undefined;
   if (replaces && refuted) throw new GraphValidationError("WRONG_TYPE", edge, "a refuted fact replaces nothing: assert the new fact with `replaces` alone, not `refuted`", "replaces");
   let rule: { volatility?: unknown } = {};
+
+  // What a test on a past job may end for a fact of its own: its own alone.
+  const mayEnd = (o: { namespace?: string }) => !cut.own || o.namespace === cut.own;
 
   const write = async (tx: GraphTx): Promise<AssertResult> => {
     const ends = await engine.edgeEngine.endpoints(tx, [input.source_ref_id, input.target_ref_id, ...(saidBy ? [saidBy] : [])]);
@@ -251,15 +259,16 @@ export async function assertEdge(e: EngineLike, resolver: SchemaResolver, input:
         ...(input.words?.trim() ? { content: input.words.trim() } : {}),
         observed_at: observed,
         strength,
+        ...(cut.own ? { namespace: cut.own } : {}),
         ...(input.created_by ? { created_by: input.created_by } : {}),
         now,
       });
 
     // The same edge held now, or for a past fact, held before.
     // The fact `replaces` names is never the one re-confirmed: a new one takes its place.
-    const current = await slotEdges(tx, edge, input.source_ref_id);
+    const current = await slotEdges(tx, edge, input.source_ref_id, false, cut);
     const held = current.find((x) => x.target === input.target_ref_id && x.ref_id !== replaces);
-    const hit = held ?? (past ? (await slotEdges(tx, edge, input.source_ref_id, true)).find((x) => x.target === input.target_ref_id && x.ref_id !== replaces) : undefined);
+    const hit = held ?? (past ? (await slotEdges(tx, edge, input.source_ref_id, true, cut)).find((x) => x.target === input.target_ref_id && x.ref_id !== replaces) : undefined);
     // Said to be false, and not held now: kept as evidence against it, no fact made.
     if (refuted && !held) {
       await evidence(s.namespace ?? engine.namespace, -1, hit?.ref_id);
@@ -316,7 +325,8 @@ export async function assertEdge(e: EngineLike, resolver: SchemaResolver, input:
     const ended = past || history;
     const ref_id = randomUUID();
     const own = s.namespace ?? engine.namespace;
-    const namespace = input.namespace === undefined ? own : writeNamespace(edge, input.namespace, own);
+    const namespace = cut.own ?? (input.namespace === undefined ? own : writeNamespace(edge, input.namespace, own));
+    if (cut.own) noteApart(cut.own, input.source_ref_id);
     const clocks = { valid_at: valid, invalid_at: history ? (until.length ? Math.min(...until) : null) : invalid, expired_at: ended ? now : null };
     await createTemporalEdge(tx, edge, input.source_ref_id, input.target_ref_id, {
       ref_id,
@@ -343,7 +353,9 @@ export async function assertEdge(e: EngineLike, resolver: SchemaResolver, input:
       vector,
       ...clocks,
     }, now);
-    const superseded = ended ? [] : replaced;
+    // One from before the cut stands beside the run's own: that one goes when
+    // the test is over, and must not have ended what everyone reads.
+    const superseded = ended ? [] : replaced.filter(mayEnd);
     for (const o of superseded) {
       const end = { expired_at: now, invalid_at: endOfReplaced(o, valid, now) };
       await setTemporalEdge(tx, edge, o.ref_id, { ...end, superseded_by: ref_id, updated_at: now });
@@ -363,17 +375,17 @@ export async function assertEdge(e: EngineLike, resolver: SchemaResolver, input:
     const r = await write(tx);
     if (r.action === "refuted") return r;
     if (replaces && replaces !== r.ref_id) {
-      const o = await temporalEdgeById(tx, replaces);
+      const o = await temporalEdgeById(tx, replaces, cut);
       if (!o) throw new GraphValidationError("MISSING_REQUIRED", edge, `replaces ${replaces}: no such fact`, "replaces");
       if (o.source !== input.source_ref_id) throw new GraphValidationError("WRONG_TYPE", edge, `replaces ${replaces}: a fact about another subject`, "replaces");
       const end = o.expired_at === null ? { expired_at: now, invalid_at: endOfReplaced(o, valid, now) } : {};
-      if (o.expired_at === null || o.superseded_by === null) {
+      if (mayEnd(o) && (o.expired_at === null || o.superseded_by === null)) {
         await setTemporalEdge(tx, o.edge, o.ref_id, { ...end, ...(o.superseded_by === null ? { superseded_by: r.ref_id } : {}), updated_at: now });
         if (o.expired_at === null) await syncEdgeRow(tx, o.ref_id, end, now);
       }
-      r.replaced = o.ref_id;
+      if (mayEnd(o)) r.replaced = o.ref_id;
     }
-    const between = (await pairEdges(tx, input.source_ref_id, input.target_ref_id)).filter((x) => x.ref_id !== r.ref_id && x.ref_id !== replaces);
+    const between = (await pairEdges(tx, input.source_ref_id, input.target_ref_id, cut)).filter((x) => x.ref_id !== r.ref_id && x.ref_id !== replaces);
     if (between.length) r.between = between.map((x) => ({ ref_id: x.ref_id, edge_type: x.edge, text: x.text }));
     if (r.action === "reconfirmed" || r.action === "unchanged") {
       const [held] = await tx.run(`MATCH ()-[x:\`${edge}\` {ref_id: $id}]->() RETURN x.text AS text`, { id: r.ref_id });

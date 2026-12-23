@@ -83,13 +83,13 @@ export async function countGraph(b: GraphBackend, input: CountInput = {}): Promi
     return v;
   };
   const visible = async (type: string | undefined, at: unknown): Promise<boolean> =>
-    !!type && typeof at === "string" && at === branchedNamespaceOf(b, type, ns) && onBranchSide(b, type, at) && (await typeVisible(type));
+    !!type && typeof at === "string" && (at === cut.own || (at === branchedNamespaceOf(b, type, ns) && onBranchSide(b, type, at))) && (await typeVisible(type));
 
   const d = b.dialect;
   const any = (alias: string) => (b.kind === "neo4j" ? `(${alias}:Data_Bank)` : `(${alias}:Node)`);
-  // The namespaces a node may be read from: the one asked, and on a
-  // branch the branch's, for its Concepts.
-  const namespaces = [...new Set([ns, branchedNamespaceOf(b, "Concept", ns)])];
+  // The namespaces a node may be read from: the one asked, on a branch the
+  // branch's, for its Concepts, and with a cut the run's own.
+  const namespaces = [...new Set([ns, branchedNamespaceOf(b, "Concept", ns), ...(cut.own ? [cut.own] : [])])];
   const params: Params = { nss: namespaces, default_ns: DEFAULT_NAMESPACE, ...cut.params };
   const nodeOk = (a: string) =>
     [d.live(a), `coalesce(${a}.namespace, $default_ns) IN $nss`, ...(b.kind === "neo4j" ? [`(${a}.is_muted IS NULL OR ${a}.is_muted <> true)`] : [])].join(" AND ") + cut.node(a);

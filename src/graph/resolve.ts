@@ -112,7 +112,7 @@ const SEARCH_OVERFETCH = 4;
 
 const q = (s: string) => `\`${s}\``;
 const norm = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
-const IN_SCOPE = (alias: string, cut: CutSql) => `${alias}.node_type = $type AND ${alias}.namespace IN $ns${cut.node(alias)}`;
+const IN_SCOPE = (alias: string, cut: CutSql) => `${alias}.node_type = $type AND ${cut.within(`${alias}.namespace IN $ns`, alias)}${cut.node(alias)}`;
 const LIVE_IN = (alias: string, cut: CutSql) => `${IN_SCOPE(alias, cut)} AND ${alias}.deleted_at IS NULL`;
 
 /** The query a resolve reads through, and the run's cut its statements name. */
@@ -227,7 +227,7 @@ export async function resolveAcross(b: GraphBackend, input: ResolveAcrossInput):
   const limit = Math.min(CANDIDATES_MAX, Math.max(1, Math.floor(Number(input.limit) || CANDIDATES_DEFAULT)));
   if (!namespaces.length) return { namespaces, match: null, ambiguous: false, candidates: [] };
   const { query, cut } = readsOf(b, bounds);
-  const types = (await query(`MATCH (n:Node) WHERE n.namespace IN $ns AND n.deleted_at IS NULL${cut.node("n")} RETURN DISTINCT n.node_type AS t`, { ns: namespaces })).map((r) => String(r["t"]));
+  const types = (await query(`MATCH (n:Node) WHERE ${cut.within("n.namespace IN $ns", "n")} AND n.deleted_at IS NULL${cut.node("n")} RETURN DISTINCT n.node_type AS t`, { ns: namespaces })).map((r) => String(r["t"]));
   const found: ResolvedNode[] = [];
   const near: ResolvedNode[] = [];
   for (const t of types.sort()) {

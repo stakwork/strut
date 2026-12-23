@@ -257,8 +257,13 @@ export interface RunTrial {
   cut?: string;
   /** With a `cut`: the Concepts the test is ABOUT, by name. The run sees
    *  them whenever they were made, since they are what it tests (a page
-   *  written because of that job, put to the job again). */
+   *  written because of that job, put to the job again): each one's text and
+   *  the link that puts it under its parent, not what was put under it since. */
   pages?: string[];
+  /** With a `cut`: the graph namespace what this sample's runs write is kept
+   *  in (src/graph/apart.ts). They read it back; no one else does, and it is
+   *  gone once the sample is judged. */
+  own?: string;
 }
 
 /**

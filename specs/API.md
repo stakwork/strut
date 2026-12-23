@@ -683,13 +683,15 @@ for any other scope, and a 404 on a strut with no graph workspace.
 | POST   | `/branches/:name/merge` | `{ dryRun?: boolean }` | 200 `MergeResult` |
 
 `ConceptBranch` is `{ name, namespace, createdAt, createdBy?, from, pages,
-links }`: `from: "main"` (the default) copies every live Concept of the
+links, apart? }`: `from: "main"` (the default) copies every live Concept of the
 graph's own namespace and the `PARENT_OF` edges among them — `pages` and
 `links` count them — and `"empty"` copies nothing. A copy carries the
 page's attributes and docs, never its source stamp (`unique_source_id`):
 nothing reads it as a seeded or a package's page. `name` is lowercase
 letters, digits, `-` and `_`, a letter first, at most 56, and never `main`,
-the history's own branch (400 otherwise); a name in use is a 409. `DELETE`
+the history's own branch, nor one that starts `trial-` (400 otherwise): those,
+`apart: true` in the list, hold what a test on a past job writes while it runs
+(`src/graph/apart.ts`). A name in use is a 409. `DELETE`
 removes the branch's pages and its record (`pages`: how many); 409 while a
 run on it is in flight here, 404 for no such branch. A parked run on a
 dropped branch ends `no_branch:` when it is woken. `kept` is `{ ref, commit

@@ -771,7 +771,8 @@ async function executeRun<TServices = unknown>(
     },
   });
   const { services, reporter: graphReports } = bindGraph(
-    bindNodeFiles(bindTrial(bindBranch(
+    // The cut before the branch: the branch's guards go over what a trial writes apart (src/graph/apart.ts).
+    bindNodeFiles(bindBranch(bindTrial(
       bindApp(
         bindPeer(
           bindHost(bindPublic(bindAuthoring(bindProgram(bindPrincipal((opts?.services ?? ({} as TServices)) as TServices, opts?.principal, budgetJob), box?.start), callerOf(opts)), opts?.origin, opts?.credit ?? runId), opts?.origin, opts?.host),
@@ -784,8 +785,9 @@ async function executeRun<TServices = unknown>(
         opts?.job,
         opts?.continues,
       ),
-      branch,
-    ), opts?.trial, opts?.job), runId),
+      opts?.trial,
+      opts?.job,
+    ), branch), runId),
     {
       runId,
       ...(opts?.job ? { job: opts.job } : {}),

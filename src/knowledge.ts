@@ -48,7 +48,7 @@
  */
 import { toSubjectRef, type ClaimActor, type ClaimListing, type ClaimsAuthoring } from "./claims-authoring.js";
 import type { GraphBackend } from "./graph/backend.js";
-import { cutSql, type GraphCut } from "./graph/cut.js";
+import { cutSql, notApart, type GraphCut } from "./graph/cut.js";
 import { pastTestRefusal } from "./job-case.js";
 import {
   compareClaimStats,
@@ -556,7 +556,7 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
     for (let level = [top["ref"]]; level.length; ) {
       const rows = await graph.query(
         `MATCH ${d.node("p", CONCEPT)}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { namespace: "$ns" })}
-         WHERE p.ref_id IN $refs AND ${d.edgeLive("r")} AND ${d.live("c")} RETURN c.ref_id AS ref, c.name AS name`,
+         WHERE p.ref_id IN $refs AND ${d.edgeLive("r")} AND ${notApart("r")} AND ${d.live("c")} RETURN c.ref_id AS ref, c.name AS name`,
         { ns: on.home, refs: level },
       );
       level = [];
@@ -585,7 +585,7 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       const d = graph.dialect;
       const cut = cutSql(d.kind, on.cut);
       const [node] = await graph.query(
-        `MATCH ${d.node("p", CONCEPT, { namespace: "$ns", name: "$name" })} WHERE ${d.live("p")}${cut.node("p")}
+        `MATCH ${d.node("p", CONCEPT, { name: "$name" })} WHERE ${cut.within("p.namespace = $ns", "p")} AND ${d.live("p")}${cut.node("p")}
          RETURN p.ref_id AS ref_id, p.name AS name, p.description AS description, p.docs AS docs LIMIT 1`,
         { ns: graph.namespace, name, ...cut.params },
       );

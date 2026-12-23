@@ -31,6 +31,7 @@
  */
 import type { GraphBackend } from "./backend.js";
 import type { Params, Row } from "./engine.js";
+import { writesApart } from "./apart.js";
 import { CUT_PARAM, cutSql, graphCutOf, type CutSql, type GraphCut } from "./cut.js";
 import { branchedNamespace, isBranchNamespace, type GraphReader, type ReadScope } from "./search.js";
 
@@ -215,6 +216,7 @@ function readScope(list: ReaderList | undefined, own: string, branch?: string, c
   if (all && !hide.length && !branch && !cut) return undefined;
   const namespaces = all ? undefined : [...new Set(list.namespaces.map((n) => (n === "default" ? own : n)).filter((n) => !isSealedNamespace(n)))];
   if (branch && namespaces?.includes(own)) namespaces.push(branch);
+  if (cut?.own) namespaces?.push(cut.own);
   return {
     ...(namespaces ? { namespaces } : {}),
     ...(hide.length ? { exclude_domains: hide } : {}),
@@ -577,11 +579,14 @@ export function withEval<B extends GraphBackend>(b: B, evalRun: () => boolean): 
  *  reader without what was made after the cut, on top of whatever list and
  *  branch it is held to, raw queries off, the cut carried so every
  *  `graph/*` step's view (`graphFor`) keeps it. A view that has a cut keeps
- *  its own; with no `cut`, the backend as it is. */
+ *  its own; with no `cut`, the backend as it is. What the run writes is
+ *  kept apart (`GraphCut.own`, ./apart.ts): a branch's guards go on top
+ *  (`onBranch`, ./branch.ts), so the cut is put on first. */
 export function withCut<B extends GraphBackend>(b: B, cut: GraphCut | undefined): B {
   const info = infoOf(b);
   if (!cut || info?.cut) return b;
-  const base = { ...b, [SCOPE]: { ...(info ?? { readers: undefined, reader: b.reader, query: b.query.bind(b) }), cut } };
+  const { own } = cut;
+  const base = { ...(own ? writesApart(b, { ...cut, own }, info?.query ?? b.query.bind(b)) : b), [SCOPE]: { ...(info ?? { readers: undefined, reader: b.reader, query: b.query.bind(b) }), cut } };
   return scopedBackend(base as B, info?.list);
 }
 

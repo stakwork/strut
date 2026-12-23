@@ -222,7 +222,7 @@ export async function factEvidence(run: (cypher: string, params?: Params) => Pro
   if (!claims.length) return out;
   const rows = await run(
     `UNWIND $ids AS id MATCH (c:Node {node_type: '${CLAIM_TYPE}'})-[r:${q(CLAIM_EDGES.EVIDENCED_BY)}]->(e:Node {node_type: '${EVIDENCE_TYPE}'})
-     WHERE c.id = id AND c.deleted_at IS NULL AND e.deleted_at IS NULL${cut.node("e")}
+     WHERE c.id = id AND c.deleted_at IS NULL AND e.deleted_at IS NULL${cut.node("e")}${cut.edge("r")}
      RETURN id AS claim, e.id AS id, e.observed_at AS at, e.created_at AS made, r.strength AS strength, r.context AS context`,
     { ids: claims, ...cut.params },
   );

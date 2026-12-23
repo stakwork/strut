@@ -588,10 +588,27 @@ index. A change in this area updates this file, not AGENTS.md.
   were made, in their places in the tree (`RunTrial.pages`, set by
   `pagesTested`: the page the batch is on, those its checks are on, those the
   test changes): a page written because of a job, tried on that job, is what
-  is being tested. A test's branch keeps the dates of the pages and links it
+  is being tested. That is the page's own text and the link that puts it
+  under its parent; what was put UNDER it since is not listed, unless it is
+  another of the test's pages. THE PAGES STRUT SHIPS are today's: one
+  shipped since the cut is not listed under a page, but read by its NAME
+  (graph/graph-get, context/concept) it answers from its file
+  (`services.conceptFiles`), as on a server whose graph never held it. A
+  shipped page is a rule, as the steps and the workflows are, and a job is
+  replayed under today's rules: a workflow of today names today's pages, and
+  would stop on one that is missing. A package's pages have no such file:
+  one that came since is not there. A test's branch keeps the dates of the pages and links it
   copied (`copy`, src/branches.ts), so on it too the rest is of then.
-  The run's own writes to the graph are dated now, so it does not read them
-  back. Like any trial it
+  WHAT THE RUN WRITES to the graph it reads back, and so does every run it
+  starts: each SAMPLE has a graph namespace of its own (`RunTrial.own`,
+  made by `sampleRun`; src/graph/apart.ts, docs/graph.md), on a test's
+  branch or off one. Another sample of the same test does not see it (two
+  answers to one request never read each other), nor does anyone else, and
+  it goes once the sample is judged and its job closed (`sweep` at boot, for
+  one a restart cut off). A name taken since the cut is free, as it was
+  then. The sample's checks read the graph as everyone does: they find what
+  it wrote by its ref_id, not by its name. A page a run made is not learned
+  as one the case reads (`learnPages`). Like any trial it
   is one turn, so a Plan job's case ends at its question to the person,
   its plan and Requirements card written. NOT CUT: a thing made before and
   changed, ended, merged or deleted after is seen as it is now (a page's
@@ -625,7 +642,7 @@ index. A change in this area updates this file, not AGENTS.md.
   the larger of a tenth of the budget and what the runs under way can still
   spend, at what a sample has cost so far (`batchSpend`).
   `trial` is a LAUNCH-LEVEL FIELD shaped like `branch` (`RunTrial { case,
-  claims, root?, cut?, pages? }`, src/core.ts: the TestCase's id and the claims it tested at
+  claims, root?, cut?, pages?, own? }`, src/core.ts: the TestCase's id and the claims it tested at
   launch): on `run.start` and the summary, `ctx.trial`, kept
   by a resume, inherited by every run the run starts (`trackRun`), never in
   `input` and never taken from a request — the trials capability alone
@@ -964,7 +981,7 @@ the KNOWLEDGE door: what a workflow that tends the Concept tree works through (t
 
 ### `src/branches.ts`
 
-CONCEPT BRANCHES (plans/concept-evals.md items b, c): `createBranches({ dataDir, graph, inFlight, history? })` → `ctx.services.branches` (`list`, `get`, `create`, `drop`), set by createStrut on a graph workspace; a branch's namespace is `branch-<name>` (`BRANCH_NAME`: lowercase letters, digits, `-`, `_`, a letter first, at most 56; a new one never `main`, the history's branch). With the history on, a create calls `history.branched` once the pages are copied and before it writes the record (its git branch from main's commit now, before any run can be on it) and a drop calls `history.dropBranch` after the record goes and before the pages do (its last writes committed, its git branch kept under `refs/dropped/`, the answer's `kept`); a history failure is logged and fails neither. `load()` (createStrut, at boot) sets the backend's `branches.held` from the records, what a Ladybug read on main leaves `branch-*` out by; a create sets it before it writes, a drop or a failed create reads it again. Create registers the namespace (Neo4j searches registered ones only), clears what a cut-off create left there, copies the live tree in batches of 200 (`writeMany` upsert, `embed: "later"`; every declared attribute but `unique_source_id`) and its `PARENT_OF` edges, then writes the record; a copy that fails is cleared. Drop removes the record first (a run that starts from then on finds no branch), then every node in the namespace (`DETACH DELETE`), and on Neo4j unregisters the namespace. `bindBranch(services, branch)`: the run's view of the bag (the runner, beside `bindPrincipal` / `bindGraph`; an accepted proposal made on a branch too) — `graph` held to the branch (`onBranch`, src/graph/branch.ts), `knowledge` reading the branch's pages and each claim's status there (`KnowledgeCapability.onBranch`; item d), the automation steps' `create`/`update`/`fire` refused; on EVERY run, `sessions` refusing a conversation whose first turn ran on another branch and stamping each committed turn with the run's. `branchOfServices`: the branch a bag is already on — a run launched with a step's `ctx.services` is on it (runner.ts). `merge(name, { actor?, run?, by?, dryRun? })` (item e): inside the branch's lock, refused while a run on it is in flight (a dry run is not), `mergeBranch` (src/branch-merge.ts), then the drop (`dropLocked`, the drop's own body) — its answer `dropped`; deps `sources` (src/concept-sources.ts) and a history that `settle`s, `sync`s, `git`s and `touch`es. Tested on both engines in graph/branches.test.ts and graph/branch-merge.test.ts
+CONCEPT BRANCHES (plans/concept-evals.md items b, c): `createBranches({ dataDir, graph, inFlight, history? })` → `ctx.services.branches` (`list`, `get`, `create`, `apart`, `drop`), set by createStrut on a graph workspace; a branch's namespace is `branch-<name>` (`BRANCH_NAME`: lowercase letters, digits, `-`, `_`, a letter first, at most 56; a new one never `main`, the history's branch). With the history on, a create calls `history.branched` once the pages are copied and before it writes the record (its git branch from main's commit now, before any run can be on it) and a drop calls `history.dropBranch` after the record goes and before the pages do (its last writes committed, its git branch kept under `refs/dropped/`, the answer's `kept`); a history failure is logged and fails neither. `load()` (createStrut, at boot) sets the backend's `branches.held` from the records, what a Ladybug read on main leaves `branch-*` out by; it is kept by name (`mark`), in from before a create writes until its drop is done, as a test makes and drops several at once. `apart({ name })` makes an empty one for what a sample of a test on a past job writes (src/graph/apart.ts): a name that starts with `trial-` (`APART_NAME`, refused to `create`), `apart: true` on the record, nothing told to the history; its drop clears the sample's edges between live nodes too (`clearApart`). Create registers the namespace (Neo4j searches registered ones only), clears what a cut-off create left there, copies the live tree in batches of 200 (`writeMany` upsert, `embed: "later"`; every declared attribute but `unique_source_id`) and its `PARENT_OF` edges, then writes the record; a copy that fails is cleared. Drop removes the record first (a run that starts from then on finds no branch), then every node in the namespace (`DETACH DELETE`), and on Neo4j unregisters the namespace. `bindBranch(services, branch)`: the run's view of the bag (the runner, beside `bindPrincipal` / `bindGraph`; an accepted proposal made on a branch too) — `graph` held to the branch (`onBranch`, src/graph/branch.ts), `knowledge` reading the branch's pages and each claim's status there (`KnowledgeCapability.onBranch`; item d), the automation steps' `create`/`update`/`fire` refused; on EVERY run, `sessions` refusing a conversation whose first turn ran on another branch and stamping each committed turn with the run's. `branchOfServices`: the branch a bag is already on — a run launched with a step's `ctx.services` is on it (runner.ts). `merge(name, { actor?, run?, by?, dryRun? })` (item e): inside the branch's lock, refused while a run on it is in flight (a dry run is not), `mergeBranch` (src/branch-merge.ts), then the drop (`dropLocked`, the drop's own body) — its answer `dropped`; deps `sources` (src/concept-sources.ts) and a history that `settle`s, `sync`s, `git`s and `touch`es. Tested on both engines in graph/branches.test.ts and graph/branch-merge.test.ts
 
 ### `src/branch-merge.ts`
 

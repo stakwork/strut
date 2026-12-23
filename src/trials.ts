@@ -38,7 +38,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { copyFile, lstat, mkdir, readFile, readdir, realpath, rename, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { branchNamespace, type BranchesCapability } from "./branches.js";
+import { APART_NAME, branchNamespace, type BranchesCapability } from "./branches.js";
 import { fileArtifactsCapability, type ArtifactsCapability } from "./capabilities.js";
 import type { CheckSpecInput, ClaimsAuthoring } from "./claims-authoring.js";
 import { caseSchema, type Case, type PageClaim } from "./claims-schemas.js";
@@ -50,6 +50,7 @@ import { bootEnv } from "./env.js";
 import type { GraphBackend } from "./graph/backend.js";
 import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef } from "./graph/claims.js";
 import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
+import { notApart } from "./graph/cut.js";
 import { budgetSpentMessage, jobRoot, readJobRecord, type JobBudget } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
 import { caseFromJob } from "./job-case.js";
@@ -318,7 +319,7 @@ export interface TrialsCapability {
    *  written with the checks it names, or the standard check; cases are only added. `speaker` is strut for its own
    *  Concepts, a package's name for its. What was not recorded, a line each. */
   seed(pages: ReadonlyArray<{ name: string; claims: PageClaim[] }>, speaker: string): Promise<string[]>;
-  /** Boot: the test branches a restart left, dropped. */
+  /** Boot: the test branches, and what the samples of past jobs wrote, that a restart left, dropped. */
   sweep(): Promise<void>;
   /** Whether `job` works on evals: it read a Concept's checks, gave a claim
    *  cases, or started a trial or a test (`markEval`). Its runs' raw graph
@@ -671,13 +672,20 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
    * at a time a case, each reading what the case holds then.
    */
   const pageWrites = new Map<string, Promise<void>>();
-  const learnPages = (c: TestCase, workflow: string, run: string): Promise<void> => {
+  const learnPages = (c: TestCase, workflow: string, run: string, own?: string): Promise<void> => {
     const getRunEvents = deps.store.getRunEvents?.bind(deps.store);
     if (!getRunEvents) return Promise.resolve();
     const next = (pageWrites.get(c.id) ?? Promise.resolve()).then(async () => {
-      const read = runConcepts(await getRunEvents(workflow, run)).filter((x) => !x.peer).map((x) => x.name);
-      if (!read.length) return;
+      const used = runConcepts(await getRunEvents(workflow, run)).filter((x) => !x.peer);
       const d = graph.dialect;
+      // A page the run made itself goes with the sample: it is no page of the case.
+      const made = new Set(
+        own && used.length
+          ? (await graph.query(`MATCH ${d.node("p", "Concept", { namespace: "$own" })} WHERE p.ref_id IN $refs RETURN p.ref_id AS ref`, { own, refs: used.map((x) => x.ref_id) })).map((r) => r["ref"])
+          : [],
+      );
+      const read = used.filter((x) => !made.has(x.ref_id)).map((x) => x.name);
+      if (!read.length) return;
       const [row] = await graph.query(
         `MATCH ${d.node("t", TESTCASE_TYPE, { namespace: "$ns", id: "$id" })} RETURN t.case_pages AS pages LIMIT 1`,
         { ns: graph.namespace, id: c.id },
@@ -753,7 +761,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     for (let level = [top.ref_id]; level.length; ) {
       const rows = await graph.query(
         `MATCH ${d.node("p", CONCEPT)}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { namespace: "$ns" })}
-         WHERE p.ref_id IN $refs AND ${d.edgeLive("r")} AND ${d.live("c")}
+         WHERE p.ref_id IN $refs AND ${d.edgeLive("r")} AND ${notApart("r")} AND ${d.live("c")}
          RETURN c.ref_id AS ref, c.name AS name`,
         { ns: graph.namespace, refs: level },
       );
@@ -779,7 +787,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     for (;;) {
       const parents = await graph.query(
         `MATCH ${d.node("p", CONCEPT, { namespace: "$ns" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { ref_id: "$ref" })}
-         WHERE ${d.edgeLive("r")} AND ${d.live("p")}
+         WHERE ${d.edgeLive("r")} AND ${notApart("r")} AND ${d.live("p")}
          RETURN p.ref_id AS ref_id, p.name AS name`,
         { ns: graph.namespace, ref: cur.ref_id },
       );
@@ -798,7 +806,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const d = graph.dialect;
     const rows = await graph.query(
       `MATCH ${d.node("p", CONCEPT, { ref_id: "$ref" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { namespace: "$ns" })}
-       WHERE ${d.edgeLive("r")} AND ${d.live("c")}
+       WHERE ${d.edgeLive("r")} AND ${notApart("r")} AND ${d.live("c")}
        RETURN c.name AS name`,
       { ref, ns },
     );
@@ -810,7 +818,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     const d = graph.dialect;
     const rows = await graph.query(
       `MATCH ${d.node("p", CONCEPT, { namespace: "$ns" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT, { ref_id: "$ref" })}
-       WHERE ${d.edgeLive("r")} AND ${d.live("p")}
+       WHERE ${d.edgeLive("r")} AND ${notApart("r")} AND ${d.live("p")}
        RETURN p.name AS name`,
       { ns, ref },
     );
@@ -827,7 +835,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     while (level.length) {
       const rows = await graph.query(
         `MATCH ${d.node("p", CONCEPT, { namespace: "$ns" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT)}
-         WHERE c.ref_id IN $refs AND ${d.edgeLive("r")} AND ${d.live("p")}
+         WHERE c.ref_id IN $refs AND ${d.edgeLive("r")} AND ${notApart("r")} AND ${d.live("p")}
          RETURN p.ref_id AS ref, p.name AS name`,
         { refs: level, ns: graph.namespace },
       );
@@ -921,7 +929,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     if (!node || typeof node["ref_id"] !== "string") return null;
     const children = await graph.query(
       `MATCH ${d.node("p", CONCEPT, { ref_id: "$ref" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT)}
-       WHERE ${d.edgeLive("r")} AND ${d.live("c")} RETURN c.name AS name, c.description AS description`,
+       WHERE ${d.edgeLive("r")} AND ${notApart("r")} AND ${d.live("c")} RETURN c.name AS name, c.description AS description`,
       { ref: node["ref_id"] },
     );
     const page = {
@@ -1222,11 +1230,14 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       batch.done++;
       return;
     }
-    const job = deps.jobs?.workflows.includes(s.c.workflow) ? `trial-${batch.id}-${randomBytes(4).toString("hex")}` : undefined;
+    const id = `${APART_NAME}${batch.id}-${randomBytes(4).toString("hex")}`;
+    const job = deps.jobs?.workflows.includes(s.c.workflow) ? id : undefined;
     let runId: string | undefined;
     let output: unknown;
+    let own: string | undefined;
     try {
       const pages = s.c.cut ? await pagesTested(batch, s.claims) : [];
+      if (s.c.cut && deps.branches) own = (await deps.branches.apart({ name: id, ...(actors.get(batch.id) ? { by: actors.get(batch.id)! } : {}) })).namespace;
       // The run's log names the open claims alone: what the solver can read
       // never says which sealed claims judge it (the verifier finds those
       // from the case, src/verify.ts `trialClaimsOf`).
@@ -1234,7 +1245,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const res = await deps.run(s.c.workflow, s.c.input, {
         ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
         ...(s.branch ? { branch: s.branch } : {}),
-        trial: { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}), ...(s.c.cut ? { cut: s.c.cut, pages } : {}) },
+        trial: { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}), ...(s.c.cut ? { cut: s.c.cut, pages, ...(own ? { own } : {}) } : {}) },
         ...(s.c.params ? { params: s.c.params } : {}),
         ...(job ? { job } : {}),
         ...(budgetJob ? { budgetJob } : {}),
@@ -1246,7 +1257,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       ran.get(batch.id)?.push(sample);
       const pass = await deps.verifier.verifyRun(s.c.workflow, res.runId);
       if (batch.test && s.side !== undefined) await recordSideRun(batch.test, s.side, res.runId);
-      await learnPages(s.c, s.c.workflow, res.runId);
+      await learnPages(s.c, s.c.workflow, res.runId, own);
       // A run that ended well and whose pass observed no such page never opened it: nothing judged it on the page.
       if (res.status === "success" && !pass.skipped && pass.subjects) sample.opened = pass.subjects.some((x) => x.kind === "concept" && x.name === batch.concept);
     } catch (err) {
@@ -1269,6 +1280,8 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       }
       // A job that will not close (a hold that will not let go) is kept, and the idle sweep tries again.
       if (job) await deps.jobs!.close(job).catch((err) => console.warn(`[trials] ${batch.id}: the sample's job ${job} was not closed: ${errorText(err)}`));
+      // Judged, and its runs over: what they wrote goes.
+      if (own) await dropBranch(id);
       const spend = batchSpend.get(batch.id);
       if (spend && runId) spend.finished++;
       batch.done++;
@@ -2160,7 +2173,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
 
     async sweep() {
       if (!deps.branches) return;
-      for (const b of await deps.branches.list().catch(() => [])) if (b.name.startsWith(TEST_BRANCH)) await dropBranch(b.name);
+      for (const b of await deps.branches.list().catch(() => [])) if (b.name.startsWith(TEST_BRANCH) || b.apart) await dropBranch(b.name);
     },
   };
   return cap;

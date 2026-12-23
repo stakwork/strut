@@ -14,12 +14,14 @@
  *     link to one another and to nothing outside, so no read on main walks
  *     onto them — and a page outside the branch is not the run's to link.
  *
- * Every other write goes through as it would.
+ * Every other write goes through as it would. In a test on a past job the
+ * Concepts its run made are kept apart (./apart.ts), and count as the
+ * branch's here.
  */
 import type { GraphBackend } from "./backend.js";
 import type { EdgeInput, EdgeLocator, EdgeMove } from "./edge-writer.js";
 import type { NodeInput, WriteOptions } from "./node-writer.js";
-import { ScopeRefused, boundsOf, branchOf, withBranch } from "./scope.js";
+import { ScopeRefused, boundsOf, branchOf, cutOf, withBranch } from "./scope.js";
 import { DEFAULT_NAMESPACE } from "./search.js";
 
 const CONCEPT = "Concept";
@@ -32,11 +34,14 @@ const refused = (branch: string, why: string) => new ScopeRefused(`this run is o
 /** A branch's name from its namespace (`branch-<name>`). */
 const branchName = (ns: string) => ns.replace(/^branch-/, "");
 
-/** One node's type and namespace, deleted or not, read past every view. */
-async function nodeAt(b: GraphBackend, query: GraphBackend["query"], ref_id: string): Promise<{ concept: boolean; ns: string } | null> {
+/** One node's type and namespace, deleted or not, read past every view: a
+ *  Concept the run keeps apart is on the branch `b` is on. */
+async function nodeAt(b: GraphBackend, query: GraphBackend["query"], branch: string, ref_id: string): Promise<{ concept: boolean; ns: string } | null> {
   const at = b.kind === "neo4j" ? "(n:Data_Bank {ref_id: $r})" : "(n:Node {ref_id: $r})";
   const [row] = await query(`MATCH ${at} RETURN ${b.dialect.isType("n", [CONCEPT])} AS concept, coalesce(n.namespace, $d) AS ns LIMIT 1`, { r: ref_id, d: b.kind === "neo4j" ? DEFAULT_NAMESPACE : b.namespace });
-  return row ? { concept: row["concept"] === true, ns: String(row["ns"]) } : null;
+  if (!row) return null;
+  const concept = row["concept"] === true;
+  return { concept, ns: concept && row["ns"] === cutOf(b)?.own ? branch : String(row["ns"]) };
 }
 
 /** An edge's two ends, by its ref_id. */
@@ -49,7 +54,7 @@ async function endsOf(b: GraphBackend, query: GraphBackend["query"], ref_id: str
  *  branch at either end has one at the other, and no live page at all. An
  *  end not found is the writer's to report. */
 async function linkOnBranch(b: GraphBackend, query: GraphBackend["query"], branch: string, refs: string[]): Promise<void> {
-  const ends = (await Promise.all(refs.map((r) => nodeAt(b, query, r)))).filter((e): e is { concept: boolean; ns: string } => e !== null);
+  const ends = (await Promise.all(refs.map((r) => nodeAt(b, query, branch, r)))).filter((e): e is { concept: boolean; ns: string } => e !== null);
   if (ends.some((e) => e.concept && e.ns !== branch)) throw refused(branch, "a Concept of the live tree is not linked from a run on a branch — link the branch's page of that name");
   if (ends.some((e) => e.ns === branch) && !ends.every((e) => e.ns === branch)) throw refused(branch, "a page of the branch links only to the branch's other pages");
 }
@@ -86,7 +91,7 @@ export function onBranch(b: GraphBackend, branch: string): GraphBackend {
   };
   /** A node the run may change: not a Concept off the branch. */
   const changeable = async (ref_id: string): Promise<{ concept: boolean; ns: string } | null> => {
-    const n = await nodeAt(b, query, ref_id);
+    const n = await nodeAt(b, query, branch, ref_id);
     if (n?.concept && n.ns !== branch) throw refused(branch, `${ref_id} is a Concept of the live tree, which a run on a branch only reads — change the branch's page of that name`);
     return n;
   };
