@@ -450,12 +450,15 @@ export async function readPast<T>(cap: number, run: (k: number) => Promise<PastR
 }
 
 /** Widen `k` until `cap` hits survive the caller's filter or the ceiling
- *  is reached; `run` queries the index with the given `k`. */
-export async function overfetch<T>(cap: number, run: (k: number) => Promise<T[]>, o: { start: number; growth: number; maxK: number } = TYPED_OVERFETCH): Promise<T[]> {
+ *  is reached; `run` queries the index with the given `k`. A `run` that can
+ *  tell says when the index had no more rows than it gave (`full: false`):
+ *  a wider read would find the same. */
+export async function overfetch<T>(cap: number, run: (k: number) => Promise<T[] | { hits: T[]; full: boolean }>, o: { start: number; growth: number; maxK: number } = TYPED_OVERFETCH): Promise<T[]> {
   let k = Math.min(cap * o.start, o.maxK);
   for (;;) {
-    const hits = await run(k);
-    if (hits.length >= cap || k >= o.maxK) return hits;
+    const r = await run(k);
+    const { hits, full } = Array.isArray(r) ? { hits: r, full: true } : r;
+    if (hits.length >= cap || !full || k >= o.maxK) return hits;
     k = Math.min(k * o.growth, o.maxK);
   }
 }

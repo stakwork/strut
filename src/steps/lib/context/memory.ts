@@ -3,10 +3,11 @@ import { defineStep, withAccessedNodes, withUsage, type StepContext } from "../.
 import type { StrutCapabilities } from "../../../capabilities.js";
 import { listedFileSchema } from "../../../ai/attachments.js";
 import { usageForCost } from "../../../pricing.js";
+import { CONCEPT_TYPE } from "../../../graph/seed-types.js";
 import { graphCtx } from "../graph/_shared.js";
 import { isStrutsRoot } from "./_root.js";
 import { childLines, readConceptPage, type ConceptPage } from "./concept.js";
-import { lastSent, nothingSpent, PICKED, pickMemory, soon, type Picked, type PickSpent } from "./_picked.js";
+import { lastSent, nothingSpent, PICKED, pickMemory, soon, startPick, type Picked, type PickRoot, type PickSpent } from "./_picked.js";
 import { alreadySent, recentHash } from "./recent.js";
 
 /**
@@ -26,7 +27,8 @@ import { alreadySent, recentHash } from "./recent.js";
  *
  * The part PICKED for this message is what a decision model keeps of the
  * rest, records and pages alike (`_picked.ts`): a line each, and the text of
- * the first few pages that fit whole, which the run opened too. A line that
+ * the first few pages that fit whole, which the run opened too, one the root
+ * only names included. A line that
  * is the thread's last word on that record, and still replayed, is left out:
  * the ids of what a turn was sent are on its line (`tags: { picked: <ids> }`).
  * A compaction drops the thread's copy of both parts, so the step also answers
@@ -36,8 +38,11 @@ import { alreadySent, recentHash } from "./recent.js";
  * reach (a language model standing in is a generative call per hop) unless
  * `model` names one, and where `picked` is false.
  *
- * Never fails a run, and never holds one past `rootMs` for the first
- * part and `maxMs` for the second: no root, no graph or a read that throws or
+ * Never fails a run, and never holds one past `rootMs` for what it reads
+ * first (the root, and beside it what the pick starts from) and `maxMs` for
+ * the pick, which so has all of that to decide in: a turn's opening steps
+ * read the graph at once, and on a LadybugDB file they wait in one line. No
+ * root, no graph or a read that throws or
  * is late is `{ text: "", hash: "", ids: "" }`, and whatever goes wrong with
  * the pick leaves the always-loaded part alone. A root read from
  * its FILE is none too: nothing can have been written under it.
@@ -119,7 +124,7 @@ export default defineStep({
   description:
     "Render this server's memory for an agent's turn: its root Concept (\"Personal\", \"Organization\"), with the name + description of each Concept under it and the names under those; and, given the turn's `message`, what a decision model picks for it from the graph (apps, jobs, Concepts, a package's records), a line each, with the text of the first few Concepts short enough to come whole. " +
     "`{ text, hash, ids }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` and `ids` on the turn (the agent step's `tags: { memory, picked }`). With `session`, `text` holds only what is news to that thread; `carry` is all of it, for the agent step's `carry` (a compaction drops the thread's copy). " +
-    "The pick needs a decision model (Gemini Decision, or jev) or a named `model`; without one the root goes alone. Never fails the run, and holds it no longer than `rootMs` for the root and `maxMs` for the pick.",
+    "The pick needs a decision model (Gemini Decision, or jev) or a named `model`; without one the root goes alone. Never fails the run, and holds it no longer than `rootMs` to read the root and what the pick starts from, and `maxMs` to pick.",
   input: z.object({
     name: z.string().optional().describe('The root Concept, by name ("Organization"). None renders nothing.'),
     session: z.string().optional().describe("The thread the agent continues: what its replayed turns were already sent is left out."),
@@ -128,8 +133,8 @@ export default defineStep({
     picked: z.boolean().default(true).describe("false: the root alone, nothing picked for the message."),
     maxHops: z.number().int().positive().default(6).describe("Decision rounds of the pick, as graph/walk's."),
     maxNodes: z.number().int().positive().max(PICKED.linesMax).default(12).describe("The most lines picked."),
-    rootMs: z.number().int().positive().default(MEMORY.rootMs).describe("The most reading the root may take, in milliseconds: past it, the turn goes on without what was not read."),
-    maxMs: z.number().int().positive().default(3000).describe("The most the pick may take, in milliseconds: past it, the turn goes on with what was kept."),
+    rootMs: z.number().int().positive().default(MEMORY.rootMs).describe("The most reading the root, and what the pick starts from, may take, in milliseconds: past it, the turn goes on without what was not read."),
+    maxMs: z.number().int().positive().default(3000).describe("The most the pick may take once it has what it starts from, in milliseconds: past it, the turn goes on with what was kept."),
     inline: z.number().int().min(0).default(3).describe("How many of the Concepts picked come with their text: the most relevant of those short enough to come whole."),
     attachments: z.union([z.boolean(), z.array(listedFileSchema)]).default(true).describe("Files the decision model sees beside the message, as graph/walk's `attachments`: `true` the files the run was launched with."),
     model: z.string().optional().describe("The pick's decision model, as graph/walk's `model`. Named, it may be a language model. Default: Gemini Decision or jev, whichever is in reach; with neither, nothing is picked."),
@@ -151,19 +156,25 @@ export default defineStep({
     cost: z.number().optional(),
   }),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
+    if (!cfg.name) return { text: "", hash: "", ids: "" };
     const until = Date.now() + cfg.rootMs;
-    const thread = cfg.session ? by(until, "the thread", (async () => ctx.services?.sessions?.turns(cfg.session!))()) : undefined;
+    const thread = cfg.session ? by(until, "the thread", (async () => ctx.services?.sessions?.turns(cfg.session!))()) : Promise.resolve(undefined);
+    // Beside the root's read: both wait in the same line at a turn's start.
+    const start = cfg.picked && ctx?.services?.graph ? startPick(cfg, ctx, thread, until) : undefined;
+    start?.catch(() => {}); // said by `pick`, if it comes to one
     const root = await by(until, `"${cfg.name}"`, readConceptPage(cfg.name, ctx, "context/memory"));
     if (!root?.opened.length || !(await by(until, `where "${cfg.name}" comes from`, strutsOwn(root.page.name, ctx)))) return { text: "", hash: "", ids: "" };
-    const children = await Promise.all(root.page.children.map(async (c) => (c.name === MEMORY.events ? ((await by(until, `the order of "${c.name}"`, newestFirst(c, ctx))) ?? c) : c)));
+    const turns = (await thread) ?? [];
+    const spent = nothingSpent();
+    const { name, docs } = root.page;
+    const node = { ref_id: root.opened[0]!.ref_id, node_type: CONCEPT_TYPE, properties: { name, ...(docs ? { docs } : {}) } };
+    const [children, picked] = await Promise.all([
+      Promise.all(root.page.children.map(async (c) => (c.name === MEMORY.events ? ((await by(until, `the order of "${c.name}"`, newestFirst(c, ctx))) ?? c) : c))),
+      start ? pick(cfg, ctx, until, start, { node, listed: root.page.children.map((c) => c.name) }, lastSent(turns), spent) : undefined,
+    ]);
     const section = renderRoot({ ...root.page, children });
     const hash = recentHash(section);
-    const turns = (await thread) ?? [];
     const always = !alreadySent(turns, hash, MEMORY.tag);
-    const spent = nothingSpent();
-    const before = turns[turns.length - 1]?.exchange;
-    const ref_id = root.opened[0]!.ref_id;
-    const picked = cfg.picked ? await pick(cfg, ctx, { ref_id, listed: root.page.children.map((c) => c.name) }, { sent: lastSent(turns), ...(before ? { before } : {}) }, spent) : undefined;
     const out = {
       text: renderMemory([always ? section : "", picked?.text ?? ""]),
       hash,
@@ -173,7 +184,7 @@ export default defineStep({
         rest: renderMemory([always ? "" : section, picked?.rest ?? ""]),
         tags: { [MEMORY.tag]: hash, [PICKED.tag]: picked?.whole.ids.join(" ") ?? "" },
       },
-      sent: [...(always ? [ref_id] : []), ...(picked?.inlined ?? [])],
+      sent: [...(always ? [node.ref_id] : []), ...(picked?.inlined ?? [])],
       ...(picked ? { kept: picked.kept, stopped: picked.stopped, hops: picked.hops } : {}),
       ...(await costOf(spent)),
     };
@@ -182,21 +193,26 @@ export default defineStep({
   },
 });
 
-/** The pick, held to its time whatever it waits on; undefined, and why
- *  logged, when it failed or ran over. */
-async function pick(cfg: Parameters<typeof pickMemory>[0], ctx: StepContext<StrutCapabilities>, root: Parameters<typeof pickMemory>[2], thread: Parameters<typeof pickMemory>[3], spent: PickSpent): Promise<Picked | undefined> {
-  let timer: NodeJS.Timeout | undefined;
-  const over = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`it took over ${cfg.maxMs} ms`)), cfg.maxMs);
-  });
+/** The pick: what it starts from by `until`, as the root, then `maxMs` to
+ *  decide in, whatever it waits on. Undefined, and why logged, when it
+ *  failed or ran over. */
+async function pick(cfg: Parameters<typeof pickMemory>[0], ctx: StepContext<StrutCapabilities>, until: number, start: ReturnType<typeof startPick>, root: PickRoot, sent: Parameters<typeof pickMemory>[4], spent: PickSpent): Promise<Picked | undefined> {
   try {
-    return await Promise.race([pickMemory(cfg, ctx, root, thread, spent), over]);
+    const from = await within(until - Date.now(), start, "what it starts from was not read in time");
+    return from && (await within(cfg.maxMs, pickMemory(cfg, ctx, root, from, sent, spent), `it took over ${cfg.maxMs} ms`));
   } catch (err) {
     console.warn(`[context/memory] nothing was picked for this turn: ${reason(err)}`);
     return undefined;
-  } finally {
-    clearTimeout(timer);
   }
+}
+
+/** `p`, or a throw that says `late` once `ms` are up. */
+async function within<T>(ms: number, p: Promise<T>, late: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const over = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(late)), Math.max(0, ms));
+  });
+  return Promise.race([p, over]).finally(() => clearTimeout(timer));
 }
 
 /** What the decisions spent, priced; nothing when none was made. */

@@ -114,6 +114,10 @@ export interface WalkDeps {
   reader: WalkReader;
   evaluate: Evaluate;
   ctx?: StepContext;
+  /** Where it starts, read already (`searchSeeds`, a node in hand): `start`
+   *  and `query` are not read then, and the walk's time is all decisions
+   *  and hops. */
+  seeds?: NodeEnvelope[];
 }
 
 interface Via {
@@ -320,37 +324,44 @@ function mergeEvidence(cands: Candidate[], groups: Map<string, Candidate>): { ca
 /** "N more like it" for a merged Evidence group, as the decider sees it. */
 const similar = (c: Candidate) => (c.merged?.length ? { similar_results: c.merged.length } : {});
 
-/** Where the walk starts: the nodes `start` names, then the top hits of
- *  `query` that are not among them. */
-async function seedCandidates(cfg: WalkConfig, reader: WalkReader): Promise<Candidate[]> {
+/** The top `limit` nodes a search for the walk's `query` finds. */
+export async function searchSeeds(cfg: Pick<WalkConfig, "query" | "node_type" | "exclude_node_type" | "namespace" | "include_deleted">, reader: Pick<WalkReader, "search">, limit = SEED_LIMIT): Promise<NodeEnvelope[]> {
   const q = cfg.query?.trim();
-  if (!cfg.start?.length && !q) throw new Error("needs `start` (ref_ids) or `query`");
+  if (!q) return [];
+  const r = await reader.search({
+    q,
+    types: cfg.node_type?.length ? cfg.node_type : undefined,
+    namespace: cfg.namespace,
+    // Left out by the search, not after it: a busy app's runs alone fill any page.
+    ...(cfg.exclude_node_type?.length ? { exclude_types: cfg.exclude_node_type } : {}),
+    limit,
+    include_edge_counts: true,
+    facts: false, // a walk starts from nodes
+    ...(cfg.include_deleted ? { include_deleted: true } : {}),
+  });
+  return r.nodes.filter((n) => !isClosed(n));
+}
+
+/** Where the walk starts: the nodes `start` names, then the top hits of
+ *  `query` that are not among them; or the caller's `seeds`. */
+async function seedCandidates(cfg: WalkConfig, { reader, seeds }: Pick<WalkDeps, "reader" | "seeds">): Promise<Candidate[]> {
+  if (!seeds && !cfg.start?.length && !cfg.query?.trim()) throw new Error("needs `start` (ref_ids) or `query`");
   const named = async () => Promise.all((cfg.start ?? []).map((ref_id) => reader.getNode(ref_id, cfg.include_deleted ? { include_deleted: true } : undefined)));
-  const found = async () => {
-    if (!q) return [];
-    const r = await reader.search({
-      q,
-      types: cfg.node_type?.length ? cfg.node_type : undefined,
-      namespace: cfg.namespace,
-      // Left out by the search, not after it: a busy app's runs alone fill any page.
-      ...(cfg.exclude_node_type?.length ? { exclude_types: cfg.exclude_node_type } : {}),
-      limit: SEED_LIMIT,
-      include_edge_counts: true,
-      ...(cfg.include_deleted ? { include_deleted: true } : {}),
-    });
-    return r.nodes.filter((n) => !isClosed(n));
-  };
-  const [byRef, byWords] = await Promise.all([
-    named(),
-    // A search that fails takes nothing from the nodes that were named.
-    found().catch((e): NodeEnvelope[] => {
-      if (!cfg.start?.length) throw e;
-      console.warn("[graph/walk] the search for its query failed:", e instanceof Error ? e.message : e);
-      return [];
-    }),
-  ]);
+  const found =
+    seeds ??
+    (
+      await Promise.all([
+        named(),
+        // A search that fails takes nothing from the nodes that were named.
+        searchSeeds(cfg, reader).catch((e): NodeEnvelope[] => {
+          if (!cfg.start?.length) throw e;
+          console.warn("[graph/walk] the search for its query failed:", e instanceof Error ? e.message : e);
+          return [];
+        }),
+      ])
+    ).flat();
   const out = new Map<string, Candidate>();
-  for (const n of [...byRef, ...byWords]) if (n && !out.has(n.ref_id)) out.set(n.ref_id, candidateOf(n, 0));
+  for (const n of found) if (n && !out.has(n.ref_id)) out.set(n.ref_id, candidateOf(n, 0));
   return [...out.values()];
 }
 
@@ -441,7 +452,7 @@ async function walkWithin(cfg: WalkConfig, deps: WalkDeps, within: <T>(p: () => 
   let stopped: WalkOutput["stopped"] | undefined;
   let flatHops = 0; // consecutive hops that kept nothing at PLATEAU_AT
   try {
-    ({ cands: candidates, folded } = await within(async () => discover(await seedCandidates(cfg, reader))));
+    ({ cands: candidates, folded } = await within(async () => discover(await seedCandidates(cfg, deps))));
   } catch (e) {
     if (e !== OUT_OF_TIME) throw e;
     stopped = "time";

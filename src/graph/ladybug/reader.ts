@@ -597,20 +597,25 @@ export class LadybugReader implements GraphReader {
     const asHit = (r: Row): Hit => ({ node: hitNode(r["node"]), raw_score: Number(r["score"]) });
     const pnode = await this.project("node");
 
-    const runFts = async (terms: string, conjunctive: boolean, k: number): Promise<PastRead<Hit>> => {
+    // `all`: a row the filter leaves out comes back empty instead of not at
+    // all, so the read can say whether the index had more (`full`).
+    const runFts = async (terms: string, conjunctive: boolean, k: number, all = false): Promise<PastRead<Hit>> => {
+      const shown = out ? `CASE WHEN node.node_type IN $untyped_out THEN NULL ELSE ${pnode} END` : pnode;
       const rows = await this.engine.query(
         `CALL QUERY_FTS_INDEX('Node', 'node_fts', $q, conjunctive := $conjunctive, top := $k)
-         WITH node, score WHERE ${kept}
-         RETURN ${out ? `CASE WHEN node.node_type IN $untyped_out THEN NULL ELSE ${pnode} END` : pnode} AS node, score${out ? ", node.node_type IN $untyped_out AS left_out" : ""}`,
+         WITH node, score${all ? "" : ` WHERE ${kept}`}
+         RETURN ${all ? `CASE WHEN ${kept} THEN ${shown} ELSE NULL END` : shown} AS node, score${out ? ", node.node_type IN $untyped_out AS left_out" : ""}`,
         { ...base, q: terms, conjunctive, k },
       );
-      const hits = rows.filter((r) => r["left_out"] !== true).map(asHit);
+      const hits = rows.filter((r) => r["node"] !== null && r["node"] !== undefined && r["left_out"] !== true).map(asHit);
       return { hits, leftOut: rows.length - hits.length, full: rows.length >= k };
     };
     const ftReach = excluded.length ? EXCLUDED_OVERFETCH : TYPED_OVERFETCH;
+    // Most words are in fewer rows than the first read asks for: it is the
+    // only one then. A wider one would send too many empty rows to say so.
     const nodeFts = async (terms: string, conjunctive: boolean): Promise<Hit[]> =>
       widen
-        ? overfetch(cap, async (k) => (await runFts(terms, conjunctive, k)).hits, ftReach)
+        ? overfetch(cap, async (k) => (k <= cap * ftReach.start ? runFts(terms, conjunctive, k, true) : (await runFts(terms, conjunctive, k)).hits), ftReach)
         : out
           ? readPast(cap, (k) => runFts(terms, conjunctive, k), ftReach)
           : (await runFts(terms, conjunctive, cap)).hits;
@@ -676,11 +681,14 @@ export class LadybugReader implements GraphReader {
       facts.facts = facts.facts.filter((f) => kept.has(f.ref_id));
     }
     let ranked = fuseHits(fulltext, semantic, {}, fusionWeights(qstr));
-    const titles = new Map<string, string>();
-    for (const t of new Set(ranked.map((e) => e.node.labels[0]).filter((t): t is string => !!t))) {
-      const key = (await this.engine.schemaSource.schemaRow(t))?.props["title_key"];
-      titles.set(t, typeof key === "string" ? key : "name");
-    }
+    const titles = new Map<string, string>(
+      await Promise.all(
+        [...new Set(ranked.map((e) => e.node.labels[0]).filter((t): t is string => !!t))].map(async (t) => {
+          const key = (await this.engine.schemaSource.schemaRow(t))?.props["title_key"];
+          return [t, typeof key === "string" ? key : "name"] as const;
+        }),
+      ),
+    );
     ranked = applyTitleBoost(ranked, qstr, (t) => (t ? titles.get(t) ?? "name" : "name"));
     ranked = applyUsageTiebreak(ranked);
 
@@ -754,9 +762,11 @@ export class LadybugReader implements GraphReader {
       return [...best.values()].map((h) => ({ h, fact, s: weight * Math.max(h.raw_score, floor) }));
     };
     const top = { score: 0 };
-    const vocabulary = await this.vocabulary(sc);
-    for (const w of tq.terms) {
-      const { n, f } = await byWord(w);
+    // Asked at once: one after another, each word waits in the line of every
+    // other read on the file's one connection.
+    const [vocabulary, asked] = await Promise.all([this.vocabulary(sc), Promise.all(tq.terms.map(byWord))]);
+    for (const [k, w] of tq.terms.entries()) {
+      const { n, f } = asked[k]!;
       let found = [...add(n, false, 1), ...add(f, true, 1)];
       if (!found.length) {
         // Nothing for the word itself: a word of the graph's names it may mean, or the nodes it names.

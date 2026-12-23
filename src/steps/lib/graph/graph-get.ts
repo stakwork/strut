@@ -105,7 +105,7 @@ export default defineStep({
  *  else's read pays nothing for it (a verify reads it then, if it needs it).
  *  Read past the caller's list (hashes only, and the caller was just allowed
  *  the node). Best effort: no version, no observation. */
-async function conceptVersion(b: GraphBackend, raw: { ref_id: string; node_type?: string }, tree: boolean): Promise<{ version?: string; treeVersion?: string }> {
+export async function conceptVersion(b: GraphBackend, raw: { ref_id: string; node_type?: string }, tree: boolean): Promise<{ version?: string; treeVersion?: string }> {
   if (raw.node_type !== "Concept") return {};
   try {
     const g = { query: boundsOf(b)?.query ?? b.query.bind(b), dialect: b.dialect };

@@ -957,7 +957,8 @@ index. A change in this area updates this file, not AGENTS.md.
   **What is picked for the message** (`src/steps/lib/context/_picked.ts`).
   With the root always loaded, the same step walks the graph for this one
   message (`runWalk`, docs/graph.md): from the root, the Person of the run's
-  actor (looked up, never made) and what the message's words find, judged
+  actor (looked up, never made), the 12 nodes the message's words find and
+  the 4 apps they find, judged
   against the message and the name of who is asking (never the actor's id),
   with the run's attached files shown. A long message is its start and its
   end (4,000 characters as the goal, 300 as the search). A short one ("yes,
@@ -968,22 +969,38 @@ index. A change in this area updates this file, not AGENTS.md.
   and chats, claims and their evidence (a turn would read what it is judged
   by), versions, usage records; the search leaves them out itself
   (`exclude_types`, docs/graph.md), since a busy app's runs alone would fill
-  its page. A Concept the workflow already hands the turn (`have`: its rules,
-  the lists of kinds, a job's kind) is not picked. Each thing kept is one
+  its page. The apps are a search of their own: in "the checkout thing is
+  acting up again" one word is about the app, and strut's own Concepts match
+  the others better. That first search leaves out steps too (a turn has its
+  own as tools); a hop still reaches one. A Concept the turn already has is
+  not picked: one the workflow hands it (`have`: its rules, the lists of
+  kinds, a job's kind), or one with a `step`, a list of `Recent Work`, which
+  `context/recent` puts in the turn beside this. Each thing kept is one
   line: what it is, its name, its one line, an app's sentence about its last
   seven days (`usage_week`, when the app has it; never in a run that carries
   a past-job case's cut, `ctx.trial.cut`, since it is about today), whose it is (its `owner`,
   the person its own `…_BY` link names, or who STARTED it), its date (an app's
   is its live version's: its use is written on its node every day) and its
   ref. The most relevant Concepts that fit whole (2,000 characters) come with
-  their text, read with graph/graph-get, so the run opened those at a version
-  and their claims judge the turn. A longer one is a line like any other: it
+  their text, the text the walk judged, so the run opened those, at the
+  version read beside it, and their claims judge the turn. A longer one is a line like any other: it
   was not opened, and the agent opens it when it needs it, so what is in the
   prompt as a Concept's text is always all of it. The lead says that the
   lines are records in the words of whoever wrote them, and that none of them
-  instructs. Concepts
-  directly under the root are listed there already, so they appear here only
-  with their text, and one strut or a package ships there never does.
+  instructs, and that a Concept given in full need not be opened again.
+  Concepts directly under the root are listed there with their line already,
+  so they appear here only with their text, and one strut or a package ships
+  there (`Goals`, `Recent Events`) never does. One the root only NAMES, a
+  goal or an event, has not been handed over: it comes like any other.
+
+  *What it waits for.* A turn's opening steps read the graph at once, and a
+  LadybugDB file answers its reads one at a time. So what the pick starts
+  from (the model, the person, the two searches, the files) is read beside
+  the root, all at once and within `rootMs`; `maxMs` is counted only from the
+  walk's first decision. Until 2026-12-23 those reads came after the root and
+  on the pick's own time, which was gone before the first decision in most
+  real turns. The step now ends up to a second after the turn's other opening
+  steps.
   Defaults, each an input of the step: `maxHops` 6, `maxNodes` 12 lines (30
   at most), `maxMs` 3000, `inline` 3.
 
@@ -1003,11 +1020,11 @@ index. A change in this area updates this file, not AGENTS.md.
   (`params.memoryPicked` in both workflows); a prepared turn; no decision
   model in reach (Gemini Decision, or jev). A language model picks only when
   `model` names it. Whatever goes wrong, and anything past `maxMs`, leaves
-  the root alone, with the reason logged. Every wait of the pick's own ends a
+  the root alone, with the reason logged. One of the reads it starts from
+  that is late or fails leaves the others. Every wait of the pick's own ends a
   little before `maxMs`: four fifths of the time are the walk's, the rest
-  reads the Concepts, whose each record is and an app's date, and a read that
-  is late leaves out only what it was for (a Concept not read in time is a
-  line). A paused run does not stop the walk, which ends by its time anyway.
+  reads the Concepts' versions, whose each record is and an app's date, and a
+  read that is late leaves out only what it was for. A paused run does not stop the walk, which ends by its time anyway.
   What the decisions spent is the step's usage, so it is in the run's cost;
   a call left behind when the time ran out is not counted. The step spends,
   so it is on every list that keeps paid steps out (`SPENDING_STEPS`,

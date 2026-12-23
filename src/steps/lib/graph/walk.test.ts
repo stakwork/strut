@@ -185,7 +185,7 @@ describe("graph/walk: runWalk (offline)", () => {
     const { reader, calls } = fakeReader();
     const { evaluate } = scripted(() => ({ next: "none" }));
     const out = await runWalk({ ...BASE, query: "  deliver ", node_type: ["StrutWorkflow"], namespace: "ns" }, { reader, evaluate });
-    assert.deepEqual(calls.search, [{ q: "deliver", types: ["StrutWorkflow"], namespace: "ns", limit: 5, include_edge_counts: true }]);
+    assert.deepEqual(calls.search, [{ q: "deliver", types: ["StrutWorkflow"], namespace: "ns", limit: 5, include_edge_counts: true, facts: false }]);
     assert.deepEqual(out.nodes.map((n) => n.ref_id), ["wf"]);
     assert.equal(out.stopped, "exhausted", "the decider chose none");
   });
