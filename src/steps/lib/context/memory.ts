@@ -36,7 +36,7 @@ import { alreadySent, recentHash } from "./recent.js";
  * reach (a language model standing in is a generative call per hop) unless
  * `model` names one, and where `picked` is false.
  *
- * Never fails a run, and never holds one past `MEMORY.rootMs` for the first
+ * Never fails a run, and never holds one past `rootMs` for the first
  * part and `maxMs` for the second: no root, no graph or a read that throws or
  * is late is `{ text: "", hash: "", ids: "" }`, and whatever goes wrong with
  * the pick leaves the always-loaded part alone. A root read from
@@ -51,8 +51,10 @@ export const MEMORY = {
   events: "Recent Events",
   eventsMax: 10,
   /** The most its reads may take, together: past it the turn goes on without
-   *  what was not read, as context/recent does without a slow step. */
-  rootMs: 2000,
+   *  what was not read. For a read that is stuck, not a slow one: at a turn's
+   *  start a dozen reads wait in line on a LadybugDB file, the turn's own
+   *  rules among them, so a small server takes seconds. */
+  rootMs: 10_000,
 } as const;
 
 const HEAD = "[Memory: this server's notes, not the person's words]";
@@ -109,7 +111,7 @@ async function newestFirst(at: ConceptPage["children"][number], ctx: StepContext
 async function by<T>(until: number, what: string, p: Promise<T>): Promise<T | undefined> {
   let late = true;
   const out = await soon(p.finally(() => (late = false)), until - Date.now());
-  if (late) console.warn(`[context/memory] ${what} took over ${MEMORY.rootMs} ms: this turn goes on without it`);
+  if (late) console.warn(`[context/memory] ${what} was not read in time: this turn goes on without it`);
   return out;
 }
 
@@ -120,7 +122,7 @@ export default defineStep({
   description:
     "Render this server's memory for an agent's turn: its root Concept (\"Personal\", \"Organization\"), with the name + description of each Concept under it and the names under those; and, given the turn's `message`, what a decision model picks for it from the graph (apps, jobs, Concepts, a package's records), a line each, with the text of the first few Concepts short enough to come whole. " +
     "`{ text, hash, ids }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` and `ids` on the turn (the agent step's `tags: { memory, picked }`). With `session`, `text` holds only what is news to that thread; `carry` is all of it, for the agent step's `carry` (a compaction drops the thread's copy). " +
-    "The pick needs a decision model (Gemini Decision, or jev) or a named `model`; without one the root goes alone. Never fails the run, and holds it a few seconds at most (`maxMs` for the pick).",
+    "The pick needs a decision model (Gemini Decision, or jev) or a named `model`; without one the root goes alone. Never fails the run, and holds it no longer than `rootMs` for the root and `maxMs` for the pick.",
   input: z.object({
     name: z.string().optional().describe('The root Concept, by name ("Organization"). None renders nothing.'),
     session: z.string().optional().describe("The thread the agent continues: what its replayed turns were already sent is left out."),
@@ -129,6 +131,7 @@ export default defineStep({
     picked: z.boolean().default(true).describe("false: the root alone, nothing picked for the message."),
     maxHops: z.number().int().positive().default(6).describe("Decision rounds of the pick, as graph/walk's."),
     maxNodes: z.number().int().positive().max(PICKED.linesMax).default(12).describe("The most lines picked."),
+    rootMs: z.number().int().positive().default(MEMORY.rootMs).describe("The most reading the root may take, in milliseconds: past it, the turn goes on without what was not read."),
     maxMs: z.number().int().positive().default(3000).describe("The most the pick may take, in milliseconds: past it, the turn goes on with what was kept."),
     inline: z.number().int().min(0).default(3).describe("How many of the Concepts picked come with their text: the most relevant of those short enough to come whole."),
     attachments: z.union([z.boolean(), z.array(listedFileSchema)]).default(true).describe("Files the decision model sees beside the message, as graph/walk's `attachments`: `true` the files the run was launched with."),
@@ -151,7 +154,7 @@ export default defineStep({
     cost: z.number().optional(),
   }),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
-    const until = Date.now() + MEMORY.rootMs;
+    const until = Date.now() + cfg.rootMs;
     const thread = cfg.session ? by(until, "the thread", (async () => ctx.services?.sessions?.turns(cfg.session!))()) : undefined;
     const root = await by(until, `"${cfg.name}"`, readConceptPage(cfg.name, ctx, "context/memory"));
     if (!root?.opened.length || !(await by(until, `where "${cfg.name}" comes from`, strutsOwn(root.page.name, ctx)))) return { text: "", hash: "", ids: "" };

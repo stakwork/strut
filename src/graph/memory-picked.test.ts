@@ -316,8 +316,8 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.join(" ")));
     const timed = async (graph: unknown) => {
       const started = Date.now();
-      const out = await run({ picked: false }, ctxOf(services({ graph })));
-      assert.ok(Date.now() - started < 2 * MEMORY.rootMs, `${Date.now() - started} ms`);
+      const out = await run({ picked: false, rootMs: 3000 }, ctxOf(services({ graph })));
+      assert.ok(Date.now() - started < MEMORY.rootMs, `${Date.now() - started} ms`);
       return out;
     };
     const event = (await b.nodes.write({ type: "Concept", data: { name: "The launch", docs: "What happened." } }, "create")).ref_id;
@@ -330,7 +330,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     ]);
     assert.ok(unordered.text.includes("under it: The launch"), unordered.text);
     assert.deepEqual([rootless.text, rootless.hash], ["", ""]);
-    assert.ok(warned.some((w) => w.includes('the order of "Recent Events" took over')) && warned.some((w) => w.includes('"Organization" took over')), warned.join("\n"));
+    assert.ok(warned.some((w) => w.includes('the order of "Recent Events" was not read in time')) && warned.some((w) => w.includes('"Organization" was not read in time')), warned.join("\n"));
   });
 
   it("finds what the message names however many of its runs match too", async () => {
