@@ -61,16 +61,48 @@ two (`resolveRunCap`, src/run-cap.ts).
 The host mints, once per person and deployment, a delegation for
 `strut-agent` (60 days, a cumulative ceiling) and pushes it with that
 person's virtual key and the gateway URL: `PUT /llm/delegations/:actor
-{ macaroon, apiKey, baseUrl }` (`GET` lists `{ actor, exp, delegationId, v }`,
-`v` the macaroon's format so the host can re-mint an old one, and a record
+{ macaroon, apiKey, baseUrl }`, `macaroon` holding the token whatever its
+format (`GET` lists `{ actor, exp, delegationId, v, layers? }`,
+`v` the token's format so the host can re-mint an old one, and a record
 stored before v2 reads as 1; `DELETE` removes; all behind `requireApiKey`).
-The PUT checks the shape and that it has not expired. Per run strut appends
+`layers`, on a v2 or a Baklava one, is what its two layers say of themselves,
+the org's then the person's: `{ runId, nonce, iat, exp }` each, never the
+proof or secret. The host mints THE SAME delegation in the other format from
+them, so what was spent, revoked or killed still is; a run already going is in
+the new format from its next call. A token that cannot be read has no `layers`,
+and only the deployment key is shown them: a peer or a person who lists gets
+the rest.
+`GET /llm/mothership` says which formats this strut takes (`{ enabled: true,
+delegations: ["v1", "v2", "baklava"] }`; with no `delegations`, an older
+strut: v1 and v2). The PUT checks the shape and that it has not expired. Per run strut appends
 one link (the run id, the cap, 8 h) and per step a second one that names
 `<workflow>.<step>` — the gateway bills the last name — and sends
 `x-macaroon`, `x-bf-dim-session-id: <workflow>` and `x-bf-dim-root-agent:
 strut-agent`. A chat turn is one link billed as `strut-assistant`. The
 format is the delegation's `v`:
 
+- **Baklava**, `v: 3` (Stadeum, the mothership gateway, to replace v2;
+  `@stakwork/baklava`, a copy in third_party/baklava whose README says why it
+  is a dev dependency): text that starts `bklv1_`, where a macaroon starts
+  `eyJ`. A draft format nobody outside has reviewed: strut can hold and extend
+  one, and the host mints none until the gateway is told to take them. The app
+  is `mothership`. The delegation is two layers, as v2's two blocks: the org's
+  to the person (`run_id`, `user_id`, `agents`) and the person's to strut
+  (`run_id` = the delegation id, `agent: strut-agent`, `max_usd_micros` = the
+  ceiling). Strut's own are `Token.passOn`, each for a fresh Ed25519 key,
+  `proof: "carry"`, times in whole seconds: a job's and a run's say how many
+  more may follow (`pass`, one less than the layer before), a step's, a chat
+  turn's and a grant's say none (`pass: 0`), so nothing can be added to those.
+  Caps are whole millionths of a dollar, rounded down. One that comes to 0
+  makes no token (0 is refused at the gateway, and a missing cap is no cap): a
+  job with less than that left is spent (`job_budget_spent:`). Every layer's
+  caps apply and none can be dropped, as on v2. The gateway's refusals are 401s
+  coded `baklava_<code>`, and `token_format_not_accepted` for a format it is
+  not set to take. A name in a layer (`run_id`, `agent`) is 1 to 256 printable
+  ASCII characters with no space or `/`, else `baklava_unknown_term`: a step
+  nested so deep that its name is longer is billed as the first 256. A run id
+  with any other character reads percent-encoded at the gateway
+  (`app-summary:acme%2Fcrm.3`), and one over 256 so fails before the call.
 - **v2** (Stadeum, the mothership gateway; gatekey 1.x): a chain of signed
   blocks plus a proof key. The delegation is two blocks: the org's grant to
   the person (`user_id`, `agents: [strut-agent]`) and the person's to strut
@@ -94,9 +126,10 @@ format is the delegation's `v`:
 Delegations live in a second encrypted `FileSecretStore`
 file, `mothership.json` beside `secrets.json`: never on the services bag (no
 step can read another user's macaroon), never in the Secrets list. Tests:
-`src/mothership.test.ts` verifies the built chain with gatekey's own
-verifier, both versions — the TS mirror of the gateway's Go one;
-`src/test-util/mint-delegation.ts` mints both. The default server builds it when
+`src/mothership.test.ts` checks the built chain as the gateway does, with
+gatekey's own verifiers and, for Baklava, its `Verifier` under the gateway's
+rules (`src/test-util/gateway-check.ts`: one test body for v2 and Baklava);
+`src/test-util/mint-delegation.ts` mints all three. The default server builds it when
 `STRUT_MOTHERSHIP=1`; `docker-compose.gateway.yml` + `npm run test:gateway`
 run the whole path locally (see "Running"). A chat's model pick is validated
 through the same hook, so a strut behind the gateway needs no provider keys.
@@ -162,9 +195,9 @@ would send the key to openrouter.ai; OpenRouter's models are on the OpenAI
 route as `openrouter/<org>/<id>`. `revoke` is `DELETE <url>/<id>`
 with the deployment key and no person (a job's sweep releases with none); a
 404 is fine. The `id` is the host's, and is what a step keeps (a job's
-hold), never the key. On v2 the grant's block binds whoever holds the key:
-the pod's code cannot drop it to spend under the person's delegation
-(`invalid_proof`). On v1 it does not (gatekey 0.x carries each link's HMAC,
+hold), never the key. On v2 and Baklava the grant's block binds whoever holds
+the key: the pod's code cannot drop it to spend under the person's delegation
+(`invalid_proof`, `baklava_bad_signature`). On v1 it does not (gatekey 0.x carries each link's HMAC,
 so the pod can present the person's bare delegation), which is why the cap
 and the expiry are sent to the host too, and the key's own budget and
 deletion hold it. No grant: a
@@ -425,7 +458,7 @@ what a MEDIA step shares (`image` now, `video` next): `saveMedia` — the file w
 
 ### `src/mothership.ts`
 
-OPT-IN Mothership cost control (plans/mothership-cost-control.md §3): createMothership({ dataDir, grantsUrl? }) → { llmAuth, grants?, mount }. `grants` is `ctx.services.llm` (model calls for a machine outside strut, a key the host makes per grant: "Grants" above). The host pushes one standing delegation per person (PUT /llm/delegations/:actor); strut extends it with a link per run and per step so the gateway bills user × workflow × step and caps the run. `openDelegation` picks the format by the macaroon's `v`: v2 (gatekey 1.x, signed blocks with a proof key) here, v1 in src/mothership-v1.ts; both hand back a `Link` (`extend`, `encode`). Delegations live in a second encrypted file (mothership.json), never on the services bag. A public run's own cap (`LlmAuthContext.maxCostUsd`, from `ctx.maxCostUsd` through `stepAuth`) makes the run link carry the smaller of it and the workflow's (src/run-cap.ts). Core never imports it
+OPT-IN Mothership cost control (plans/mothership-cost-control.md §3): createMothership({ dataDir, grantsUrl? }) → { llmAuth, grants?, mount }. `grants` is `ctx.services.llm` (model calls for a machine outside strut, a key the host makes per grant: "Grants" above). The host pushes one standing delegation per person (PUT /llm/delegations/:actor); strut extends it with a link per run and per step so the gateway bills user × workflow × step and caps the run. `openDelegation` picks the format: Baklava (`bklv1_…`, `@stakwork/baklava`) and v2 (gatekey 1.x, signed blocks with a proof key) here, v1 in src/mothership-v1.ts; each hands back a `Link` (`extend`, `encode`). Delegations live in a second encrypted file (mothership.json), never on the services bag. A public run's own cap (`LlmAuthContext.maxCostUsd`, from `ctx.maxCostUsd` through `stepAuth`) makes the run link carry the smaller of it and the workflow's (src/run-cap.ts). Core never imports it
 
 ### `src/mothership-v1.ts`
 

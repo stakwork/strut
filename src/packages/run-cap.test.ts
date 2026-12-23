@@ -18,13 +18,13 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { Hono } from "hono";
-import { bytesToHex, ecdsaPublicKey, verify, type Policy } from "gatekey";
 import { createStrut, type Strut } from "../createStrut.js";
-import { createMothership } from "../mothership.js";
+import { createMothership, type DelegationStore } from "../mothership.js";
 import { workflowRunCap } from "../run-cap.js";
 import { MemorySecretStore } from "../secret-store.js";
 import { MemoryRunStore } from "../store.js";
-import { mintDelegation } from "../test-util/mint-delegation.js";
+import { gatewayCheck } from "../test-util/gateway-check.js";
+import { FORMATS } from "../test-util/mint-delegation.js";
 import { WorkspaceManager } from "../workspace.js";
 import { derivePackageDetail } from "./detail.js";
 import { readPackage } from "./format.js";
@@ -39,7 +39,6 @@ const ACTOR = "alice-1";
 // The gateway's org key, and what it verifies a run link with.
 const orgPriv = randomBytes(32);
 orgPriv[0] = 1;
-const policy: Policy = { type: "single", key: { alg: "ecdsa-secp256k1-sha256", key: bytesToHex(ecdsaPublicKey(orgPriv)) } };
 
 /** Each call costs this much at the stand-in gateway. */
 const CALL_USD = 0.4;
@@ -48,14 +47,14 @@ const spent = new Map<string, number>();
 
 /** A stand-in for the Mothership's gateway: it verifies the run link, keeps
  *  one counter per run, and refuses a call once the run has spent the cap
- *  its run block carries (`max_cost_usd`). Each call it lets through costs
+ *  its run block carries. Each call it lets through costs
  *  `CALL_USD`. */
 async function gateway(): Promise<{ root: string; server: Server }> {
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
-      const claims = verify(String(req.headers["x-macaroon"]), policy, new Date());
+      const claims = gatewayCheck(String(req.headers["x-macaroon"]), orgPriv);
       const cap = claims.chain[2]!.max_cost_usd;
       const so = spent.get(claims.run_id) ?? 0;
       if (so >= cap) {
@@ -144,6 +143,7 @@ describe("strut.yaml's maxRunCostUsd: key (readPackage)", () => {
 });
 
 describe("a package's run cap", () => {
+  let delegations: DelegationStore;
   let ws: WorkspaceManager;
   let store: MemoryRunStore;
   let strut: Strut;
@@ -159,8 +159,7 @@ describe("a package's run cap", () => {
     ws = new WorkspaceManager(join(root, "box"));
     store = new MemoryRunStore();
     const ms = createMothership({ dataDir: "/nonexistent", store: new MemorySecretStore() });
-    const d = mintDelegation({ actor: ACTOR, orgPriv, userPriv: randomBytes(32) });
-    await ms.delegations.put(ACTOR, { macaroon: d.macaroon, delegationId: d.delegationId, apiKey: "vk", baseUrl: gw.root, exp: d.exp });
+    delegations = ms.delegations;
     strut = await createStrut({
       workspace: ws,
       store,
@@ -265,7 +264,9 @@ describe("a package's run cap", () => {
     assert.equal(await capOf(), 1, "the fork is the admin's, its versions as they were");
   });
 
-  it("a run stops at the cap the package shipped, not the deployment's; an admin's own cap lets it go on", async () => {
+  for (const { name, mint } of FORMATS) it(`a run stops at the cap the package shipped, not the deployment's; an admin's own cap lets it go on (${name})`, async () => {
+    const d = mint({ actor: ACTOR, orgPriv, userPriv: randomBytes(32) });
+    await delegations.put(ACTOR, { macaroon: d.macaroon, delegationId: d.delegationId, apiKey: "vk", baseUrl: gw.root, exp: d.exp });
     await release(MAIL(capped(1)));
     const stopped = await run();
     assert.equal(stopped.status, "error");
