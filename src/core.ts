@@ -460,9 +460,10 @@ export interface StepContext<TServices = unknown> {
    *  it, never interprets it. Absent when nobody is known. */
   actor?: string;
   /** `actor` is no known person of this strut's: another strut's key named
-   *  them (`origin: "peer"` without `peerPerson`), or the run is a
-   *  stranger's (`public`). What it publishes keeps the name and makes no
-   *  `Person`, as its run's node has none (graph/projector.ts `personOf`). */
+   *  them (`origin: "peer"` without `peerPerson`), the run is a stranger's
+   *  (`public`), or one of those started it (`RunEvent.unknownActor`). What
+   *  it publishes keeps the name and makes no `Person`, as its run's node
+   *  has none (graph/projector.ts `personOf`). */
   unknownActor?: true;
   /** Who this run's spend is billed to: the actor, else the workflow's
    *  owner (§2, the principal rule). What `llmAuth` receives. */
@@ -677,9 +678,10 @@ export type RunEventType =
 export type RunOrigin = "verify" | "schedule" | "peer" | "app" | "public" | "host";
 
 /** Is a run's actor somebody this strut knows? Not a name another strut's key
- *  gave with no person's credential behind it, nor a stranger's. */
-export const knowsActor = (run: { origin?: RunOrigin; peerPerson?: boolean }): boolean =>
-  run.origin !== "public" && (run.origin !== "peer" || run.peerPerson === true);
+ *  gave with no person's credential behind it, nor a stranger's, nor either
+ *  handed on to a run it started (`unknownActor`). */
+export const knowsActor = (run: { origin?: RunOrigin; peerPerson?: boolean; unknownActor?: boolean }): boolean =>
+  !run.unknownActor && run.origin !== "public" && (run.origin !== "peer" || run.peerPerson === true);
 
 /** The APP a run or a step works for (plans/apps.md §5): what `step_run`
  *  sets as `ctx.app` for the page's call, and what a run the app launches
@@ -864,6 +866,11 @@ export interface RunEvent {
    *  person even if the workflow's owner has changed since. */
   actor?: string;
   principal?: string;
+  /** On `run.start`: `actor` was handed on by a run whose own nobody here
+   *  knows (`StepContext.unknownActor`), and this one's `origin` does not
+   *  say so: a job it started, a package's `on:` run. Read back by a resume,
+   *  when that run is long gone. */
+  unknownActor?: true;
   /** On `run.start`: the job the run was launched under (plans/jobs.md §1),
    *  read back by a resume like `principal`. */
   job?: string;

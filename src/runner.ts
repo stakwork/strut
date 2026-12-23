@@ -187,10 +187,12 @@ export interface RunOptions<TServices = unknown> {
    *  beside `branch`, recorded on `run.start` and the summary, handed to
    *  every step as `ctx.trial`, read back by a resume. */
   trial?: RunTrial;
-  /** Started from a test, or by a run whose actor this strut does not know:
-   *  `ctx.test` and `ctx.unknownActor`, where the run's own origin does not
-   *  say it (`exec`). Nothing records them. */
+  /** Started from a test: `ctx.test`, where the run's own origin does not
+   *  say it (`exec`). Nothing records it. */
   test?: true;
+  /** Started by a run whose actor this strut does not know: `ctx.unknownActor`,
+   *  where the run's own origin does not say it. Recorded on `run.start`,
+   *  read back by a resume. */
   unknownActor?: true;
   /** A job run: the TURN that started it (`RunEvent.startedBy`) — recorded
    *  on `run.start` and on the job's record; the job launcher is the one
@@ -432,7 +434,7 @@ export type RunCaller = Pick<RunOptions, "origin" | "peerPerson" | "host" | "con
 
 /** Is the run a test's (`StepContext.test`), and is its actor unknown here? */
 const testRun = (opts: RunOptions | undefined): boolean => !!opts && (opts.test === true || !!opts.trial || opts.origin === "verify");
-const unknownActor = (opts: RunOptions | undefined): boolean => !!opts && (opts.unknownActor === true || !knowsActor(opts));
+const unknownActor = (opts: RunOptions | undefined): boolean => !!opts && !knowsActor(opts);
 
 const CARRIED_ORIGINS: ReadonlySet<RunOrigin> = new Set<RunOrigin>(["peer", "host", "public", "app"]);
 
@@ -788,6 +790,7 @@ async function executeRun<TServices = unknown>(
       runId,
       ...(opts?.job ? { job: opts.job } : {}),
       ...((opts?.actor ?? opts?.principal) ? { actor: (opts?.actor ?? opts?.principal)! } : {}),
+      ...(unknownActor(opts) ? { unknownActor: true as const } : {}),
       ...(opts?.onWrite ? { onWrite: opts.onWrite } : {}),
       // A trial's writes are a try, not a change to the box: no `on:` fires.
       ...(opts?.trial ? { trial: true } : {}),
@@ -912,6 +915,7 @@ async function executeRun<TServices = unknown>(
       ...(opts?.verify ? { verify: opts.verify } : {}),
       ...(opts?.actor ? { actor: opts.actor } : {}),
       ...(opts?.principal ? { principal: opts.principal } : {}),
+      ...(opts?.unknownActor && knowsActor({ ...opts, unknownActor: false }) ? { unknownActor: true as const } : {}),
       ...(opts?.job ? { job: opts.job } : {}),
       ...(branch ? { branch } : {}),
       ...(opts?.trial ? { trial: opts.trial } : {}),

@@ -467,7 +467,7 @@ One object per line of the run's append-only log. Common fields:
 
 | Type              | Meaning |
 | ----------------- | ------- |
-| `run.start`       | first line; carries `input`, `workflowHash`, `stepHashes` (custom step versions), `params` / `paramOverrides`, `actor` / `principal`, `origin` (`schedule` / `verify` / `peer`), `peerPerson` (a peer run a person's credential launched, §3), `workflowKey` (the id of the workflow key that launched it, §13.8), `continues` (the conversation a person's turn continues under an id not their own, §3), `automation`, `callback: { origin }`, `mcp: [{ name, origin }]`, `attachments: [{ name, mediaType, size, path }]`, `parentRunId` when nested, `startedBy` (a job a turn started), `conversation` (the launch's, §3), `wakeAsked: true` (the launch asked for the wake, §3), `wake: { job, runId, peer?, also? }` (a wake turn: the job run it woke on) |
+| `run.start`       | first line; carries `input`, `workflowHash`, `stepHashes` (custom step versions), `params` / `paramOverrides`, `actor` / `principal`, `origin` (`schedule` / `verify` / `peer`), `peerPerson` (a peer run a person's credential launched, §3), `unknownActor: true` (`actor` is a name another strut's key or a stranger gave, handed on by the run that started this one), `workflowKey` (the id of the workflow key that launched it, §13.8), `continues` (the conversation a person's turn continues under an id not their own, §3), `automation`, `callback: { origin }`, `mcp: [{ name, origin }]`, `attachments: [{ name, mediaType, size, path }]`, `parentRunId` when nested, `startedBy` (a job a turn started), `conversation` (the launch's, §3), `wakeAsked: true` (the launch asked for the wake, §3), `wake: { job, runId, peer?, also? }` (a wake turn: the job run it woke on) |
 | `step.start` / `step.end` / `step.error` | one execution; `step.error` is final, after retries |
 | `step.retry`      | an attempt failed and another follows |
 | `step.skipped`    | not run: its `when` gate did not match, or every step it depends on was skipped |
@@ -1930,7 +1930,7 @@ steps: a call to one is RECORDED (`<dataDir>/proposals/<id>.json`) rather
 than run, and the person's accept runs it in code. The record (`Proposal`,
 `src/proposals.ts`): `{ id, step, input, rationale?, title, status: pending
 | accepted | rejected | applied | failed, createdAt, by: { workflow, runId,
-path, job?, session?, conversation?, actor?, principal? }, decision?: { action, by?, at,
+path, job?, test?, session?, conversation?, actor?, principal? }, decision?: { action, by?, at,
 input?, reason? }, result?: { output?, outcome?, error?, cost?, nodes?, at },
 reportedAt? }`. `result.outcome` is the step's line on what the apply did
 (`StepDef.outcome`, markdown, cut to 500 characters), when it has one: a

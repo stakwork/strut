@@ -113,7 +113,7 @@ import { RUN_GET_MAX_WAIT_MS, RUN_LIST_DEFAULT_LIMIT, RUN_LIST_MAX_LIMIT, RUN_LI
 import { blankSecrets, launchedBy, runSecrets, secretsReader } from "./run-secrets.js";
 import type { AppManifest } from "./apps/manifest.js";
 import type { GraphReader } from "./graph/search.js";
-import { isFirstParty, type AppRef, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
+import { isFirstParty, knowsActor, type AppRef, type PreparedJob, type StartedBy, type WakeMark } from "./core.js";
 import { WAKE_MAX, artifactsOf, createWakes, parseWakeDoor, replyOf, unmarked, type WakeEnd, type WakeOutcome } from "./wake.js";
 import { createConversations, isConversationFlow, outsideConversations, type ConversationStart, type ConversationViewer } from "./conversations.js";
 import { createVerifier, type Verifier, type VerifyResult } from "./verify.js";
@@ -215,7 +215,7 @@ import { graphFor, graphView, mayQueryRaw, sealedHeldBy, readerFor, listFor, typ
 import { isStrutType } from "./graph/strut-schemas.js";
 import { CRASH_KEY, noteChecks, noteCrash, noteUse, type ChecksRead } from "./graph/errors.js";
 import { backfillPeople, jobNodeRef, projectChatOnce, projectProposalOnce, projectRunOnce, type ConversationReader } from "./graph/projector.js";
-import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites } from "./graph-writes.js";
+import { createGraphChangeFeed, GRAPH_FEED_READ_MAX, type NodeValues, type OnWrites, type WriteBy } from "./graph-writes.js";
 import { bindNodeFiles, nodeFilesCapability, nodeFileStore } from "./node-files.js";
 // No runtime graph dependency in here either (type-only imports inside).
 import type { ClaimsReader } from "./graph/claims.js";
@@ -1878,6 +1878,7 @@ export async function createStrut<TServices = unknown>(
     return {
       ...(conversation ? { conversation } : {}),
       ...(start.actor ? { actor: start.actor } : {}),
+      ...(knowsActor(start) ? {} : { unknownActor: true as const }),
       ...(start.principal ? { principal: start.principal } : {}),
       ...(typeof model === "string" ? { model } : {}),
       ...(typeof prompt === "string" ? { prompt } : {}),
@@ -1913,7 +1914,7 @@ export async function createStrut<TServices = unknown>(
    *  `job_budget_spent:` once the job has spent its budget, as every door
    *  is, and `job_busy:` while a run of the job is in flight, checked with
    *  nothing awaited between it and the launch, as `job/start`'s is. */
-  const launchJobTurn = async (o: { job: string; workflow: string; prompt: string; conversation?: string; actor?: string; principal?: string; model?: string }): Promise<string> => {
+  const launchJobTurn = async (o: { job: string; workflow: string; prompt: string; conversation?: string; actor?: string; unknownActor?: true; principal?: string; model?: string }): Promise<string> => {
     await assertWorkflowEnabled(workspace, o.workflow);
     const flow = await workspace.getWorkflow(o.workflow);
     const record = await readJobRecord(jobRoot(dataDir, o.job));
@@ -1924,7 +1925,7 @@ export async function createStrut<TServices = unknown>(
     return launchDetached(
       flow,
       { input, job: o.job, ...(o.conversation ? { conversation: o.conversation, wake: true } : {}), ...(o.model ? { params: { model: o.model } } : {}) },
-      { ...(o.actor ? { actor: o.actor } : {}), ...(o.principal ? { principal: o.principal } : {}) },
+      { ...(o.actor ? { actor: o.actor } : {}), ...(o.unknownActor ? { unknownActor: true } : {}), ...(o.principal ? { principal: o.principal } : {}) },
     );
   };
   // A job's pull request fails its checks (src/pr-checks.ts,
@@ -4624,6 +4625,7 @@ export async function createStrut<TServices = unknown>(
         // Billed to whoever the original launch was billed to — never
         // re-derived, the owner may have changed since (§2).
         ...(p.runStart.actor ? { actor: p.runStart.actor } : {}),
+        ...(p.runStart.unknownActor ? { unknownActor: true as const } : {}),
         ...(p.runStart.principal ? { principal: p.runStart.principal } : {}),
         ...(p.callback ? { callback: p.callback } : {}),
         ...(p.mcp ? { mcp: p.mcp } : {}),
@@ -4666,6 +4668,7 @@ export async function createStrut<TServices = unknown>(
       ...(start?.conversation ? { conversation: start.conversation } : {}),
       ...(start?.wakeAsked ? { asked: true } : {}),
       ...(start?.actor ? { actor: start.actor } : {}),
+      ...(start && !knowsActor(start) ? { unknownActor: true as const } : {}),
       ...(start?.principal ? { principal: start.principal } : {}),
       ...(typeof session === "string" ? { session } : {}),
       ...(start?.branch ? { branch: start.branch } : {}),
@@ -10762,6 +10765,10 @@ export async function createStrut<TServices = unknown>(
        *  to launch, never a request's — so here, not on the body. Recorded on
        *  `run.start`; no wake and no callback follow its end. */
       trial?: RunTrial;
+      /** `actor` is a name nobody here knows (`RunEvent.unknownActor`), from
+       *  the run this one resumes or answers: strut's own to say, so here.
+       *  A job's says it of itself, from the turn that starts it. */
+      unknownActor?: true;
       /** The job whose budget the run spends, when not its own
        *  (`RunOptions.budgetJob`): never a request's, so here. */
       budgetJob?: string;
@@ -10794,6 +10801,9 @@ export async function createStrut<TServices = unknown>(
     if (extra?.origin === "public" || (extra?.origin === "peer" && !extra.peerPerson) || (launcher && treeSpendsNot(launcher))) {
       noRemoteSpend.add(controller);
     }
+    // Its actor is a name nobody here knows: a peer's or a stranger's own, or
+    // handed on by the run it resumes, answers, or was started by.
+    if (extra?.unknownActor || treeSpendsNot(controller) || launcher?.unknownActor) controller.unknownActor = true;
     // A run a package's `on:` started, and the job runs it starts, carry its
     // mark (src/packages/on.ts): their writes are its work.
     const onWrite = extra?.onWrite ?? (launcher ? onWriteMarkOf(launcher) : undefined);
@@ -10934,8 +10944,7 @@ export async function createStrut<TServices = unknown>(
         ...(extra?.continues ? { continues: extra.continues } : {}),
         ...(extra?.automation ? { automation: extra.automation } : {}),
         ...(onWrite ? { onWrite } : {}),
-        // Started by a run whose actor nobody here vouches for: its own is that one.
-        ...(treeSpendsNot(controller) ? { unknownActor: true as const } : {}),
+        ...(controller.unknownActor ? { unknownActor: true as const } : {}),
         ...(extra?.app ? { app: extra.app } : {}),
         ...(extra?.actor ? { actor: extra.actor } : {}),
         ...(principal ? { principal } : {}),
@@ -10998,6 +11007,7 @@ export async function createStrut<TServices = unknown>(
           ...(body.conversation ? { conversation: body.conversation } : {}),
           ...(body.wake === true ? { asked: true } : {}),
           ...(extra?.actor ? { actor: extra.actor } : {}),
+          ...(controller.unknownActor ? { unknownActor: true as const } : {}),
           ...(principal ? { principal } : {}),
           ...(extra?.wake ? { mark: extra.wake } : {}),
           ...(session ? { session } : {}),
@@ -11128,6 +11138,7 @@ export async function createStrut<TServices = unknown>(
       conversation?: string;
       asked?: boolean;
       actor?: string;
+      unknownActor?: true;
       principal?: string;
       mark?: WakeMark;
       session?: string;
@@ -11147,7 +11158,7 @@ export async function createStrut<TServices = unknown>(
       let read: Promise<WakeEnd> | undefined;
       const endOf = () => (read ??= wakeEndOf(workflow, res, { ...info, job }));
       const person = info.actor ?? info.principal;
-      if (!info.branch && !info.trial) onJobEnded?.(endOf, { runId: res.runId, job, ...(person ? { actor: person } : {}), ...(info.onWrite ? { mark: info.onWrite } : {}) });
+      if (!info.branch && !info.trial) onJobEnded?.(endOf, { runId: res.runId, job, ...(person ? { actor: person } : {}), ...(info.unknownActor ? { unknownActor: true } : {}), ...(info.onWrite ? { mark: info.onWrite } : {}) });
       const session = info.startedBy?.session ?? info.conversation;
       if (!session || !wakes.enabled) return "none";
       return await wakes.jobEnded(session, await endOf());
@@ -12044,7 +12055,7 @@ export async function createStrut<TServices = unknown>(
     }
   };
   await syncOn();
-  const launchOn = async (t: InstalledTrigger, mark: OnNodeMark, actor: string, job: string | undefined, node: NodeValues | undefined): Promise<void> => {
+  const launchOn = async (t: InstalledTrigger, mark: OnNodeMark, { actor, unknownActor, job }: WriteBy, node: NodeValues | undefined): Promise<void> => {
     const what = `${mark.op} ${mark.type} ${mark.ref_id}`;
     try {
       await assertWorkflowEnabled(workspace, t.workflow);
@@ -12052,7 +12063,7 @@ export async function createStrut<TServices = unknown>(
       // `job`: the writing run's, so a workflow can tell a job's write from a person's.
       // `node`: a deleted node's values as they were — it may be gone for good.
       const input = { ref_id: mark.ref_id, type: mark.type, op: mark.op, by: mark.by, ...(job ? { job } : {}), ...(node ? { node } : {}) };
-      const runId = launchDetached(flow, { input }, { actor, onWrite: mark });
+      const runId = launchDetached(flow, { input }, { actor: actor!, ...(unknownActor ? { unknownActor } : {}), onWrite: mark });
       console.log(`[on] ${what} (by ${mark.by}) started ${t.workflow} run ${runId}`);
     } catch (err) {
       console.warn(`[on] ${what} (by ${mark.by}) did not start ${t.workflow}:`, err instanceof Error ? err.message : err);
@@ -12076,7 +12087,7 @@ export async function createStrut<TServices = unknown>(
           try {
             await assertWorkflowEnabled(workspace, trigger.workflow);
             const flow = await workspace.getWorkflow(trigger.workflow);
-            const runId = launchDetached(flow, { input }, { actor: by.actor!, onWrite: mark });
+            const runId = launchDetached(flow, { input }, { actor: by.actor!, ...(by.unknownActor ? { unknownActor: true } : {}), onWrite: mark });
             console.log(`[on] job.ended ${by.job} (run ${by.runId}) started ${trigger.workflow} run ${runId}`);
           } catch (err) {
             console.warn(`[on] job.ended ${by.job} (run ${by.runId}) did not start ${trigger.workflow}:`, err instanceof Error ? err.message : err);
@@ -12125,7 +12136,7 @@ export async function createStrut<TServices = unknown>(
       for (const { trigger, write } of stopped) {
         console.warn(`[on] run ${by.runId}: ${write.op} ${write.type} ${write.ref_id} would start ${trigger.workflow}, but its chain of on: runs holds ${ON_CHAIN_MAX} already — nothing started`);
       }
-      for (const { trigger, write, mark } of launches) void launchOn(trigger, mark, by.actor!, by.job, write.node);
+      for (const { trigger, write, mark } of launches) void launchOn(trigger, mark, by, write.node);
     },
   };
   // The `automation/*` steps' door (src/steps/lib/automation/), unless the

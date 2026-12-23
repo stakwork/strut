@@ -41,6 +41,9 @@ export function readRunStart(
    *  rather than re-deriving it (the owner may have changed since). */
   actor?: string;
   principal?: string;
+  /** Nobody here knows that actor — a resume keeps it: the run that said so
+   *  may be gone. */
+  unknownActor?: true;
   /** The job the run was launched under (plans/jobs.md §1) — kept by a resume. */
   job?: string;
   /** The Concept branch the run is on (src/branches.ts) — kept by a resume. */
@@ -102,6 +105,7 @@ export function readRunStart(
     ...(start.onWrite ? { onWrite: start.onWrite } : {}),
     actor: start.actor,
     principal: start.principal,
+    ...(start.unknownActor ? { unknownActor: true as const } : {}),
     job: start.job,
     ...(start.branch ? { branch: start.branch } : {}),
     ...(start.trial ? { trial: start.trial } : {}),

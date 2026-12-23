@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { createStrut, type Strut } from "../createStrut.js";
 import type { AuthoringCapability } from "../authoring.js";
 import { jobRoot } from "../jobs.js";
+import { proposeCall } from "../proposals.js";
 import { runSingleStep } from "../run-step.js";
 import { MemoryRunStore } from "../store.js";
 import { kitForTests } from "../test-util/app-kit.js";
@@ -105,9 +106,9 @@ for (const tb of testBackends()) {
       await ws.publishWorkflow("remaker", "v1", REMAKER);
       await ws.publishWorkflow("one", "v1", { peer: true, input: { name: { type: "string" } }, steps: [publisher()] });
       await ws.publishWorkflow("nested", "v1", { peer: true, input: { name: { type: "string" } }, steps: [{ id: "run", type: "meta/run-workflow", config: { name: "one", input: { name: "{{ input.name }}" } } }] });
-      // A turn that starts a job, and what a job runs: it publishes one named by its prompt.
+      // A turn that starts a job, and what a job runs: it publishes one named by its prompt, unless it is stopped first.
       await ws.publishWorkflow("turn", "v1", { peer: true, input: { name: { type: "string" } }, steps: [{ id: "job", type: "job/start", config: { title: "Make it", prompt: "{{ input.name }}" } }] });
-      await ws.publishWorkflow("job", "v1", { input: { prompt: { type: "string" } }, steps: [{ id: "make", type: "meta/run-workflow", config: { name: "one", input: { name: "{{ input.prompt }}" } } }] });
+      await ws.publishWorkflow("job", "v1", { input: { prompt: { type: "string" } }, steps: [{ id: "gate", type: "exec", config: { cmd: "test", args: ["!", "-e", join(root, "stop")] } }, { id: "make", type: "meta/run-workflow", config: { name: "one", input: { name: "{{ input.prompt }}" } } }] });
       const dir = join(jobRoot(join(root, "data"), "job-1"), "app");
       await mkdir(join(dir, "src"), { recursive: true });
       for (const [path, text] of Object.entries(APP)) await writeFile(join(dir, path), text);
@@ -210,6 +211,50 @@ for (const tb of testBackends()) {
         const [, by, job] = (await madeBy(name))!;
         assert.equal(by, actor);
         assert.deepEqual((await published()).filter((l) => l.endsWith(` ${name}`)), [...(actor === "gus" ? ["gus"] : []), job].map((who) => `${who} ${name}`).sort());
+      }
+    });
+
+    it("a job such a run started is still nobody's here when it is resumed, its starter long gone; a person's is theirs", async () => {
+      for (const [actor, as, known] of [["ivy", { authorization: `Bearer ${PEER_KEY}` }, false], ["jo", auth, true]] as const) {
+        const name = `resumed-for-${actor}`;
+        /** The run of the job this turn started, once it ended so. */
+        const ended = async (turn: string, status: string) => {
+          for (let i = 0; i < 800; i++) {
+            for (const id of await strut.store.listRuns("job")) {
+              const over = (await strut.store.getRunSummary("job", id))?.status === status;
+              if (over && (await strut.store.getRunStart("job", id))?.startedBy?.runId === turn) return id;
+            }
+            await new Promise((r) => setTimeout(r, 25));
+          }
+          assert.fail(`the job's run never ended in ${status}`);
+        };
+        await writeFile(join(root, "stop"), "");
+        const turn = await run("turn", undefined, actor, { name }, as);
+        const id = await ended(turn, "error");
+        await rm(join(root, "stop"));
+        assert.equal((await strut.store.getRunStart("turn", turn))!.unknownActor, undefined, "its origin says it");
+        const start = (await strut.store.getRunStart("job", id))!;
+        assert.deepEqual([start.startedBy!.runId, start.actor, start.unknownActor], [turn, actor, known ? undefined : true]);
+        const again = await post(`/workflows/job/runs/${id}/resume`, {}, "ada");
+        assert.equal(again.status, 202, JSON.stringify(again.json));
+        await ended(turn, "success");
+        assert.equal((await madeBy(name))![1], actor);
+        assert.deepEqual((await published()).filter((l) => l.endsWith(` ${name}`)), [...(known ? [actor] : []), start.job!].map((who) => `${who} ${name}`).sort());
+      }
+    });
+
+    it("what a check's run proposes names no job once a person accepts it; what a job's run proposes names its job", async () => {
+      const step = "meta/publish-workflow";
+      const registry = strut.getRegistry();
+      const ask = { ...registry["log"]!, type: "test/ask", run: async (_: unknown, ctx: any) => proposeCall(step, registry[step]!, registry[step]!.input.parse({ name: ctx.scope.input.name, yaml: `name: x\nsteps:\n  - id: say\n    type: log\n    config: { message: ${ctx.scope.input.name} }\n` }), undefined, ctx) };
+      for (const [name, check] of [["proposed-by-check", true], ["proposed-by-job", false]] as const) {
+        const r = await runSingleStep("test/ask", { ...registry, "test/ask": ask as never }, strut.services, { config: { message: "" }, input: { name }, ...(check ? { origin: "verify" as const } : {}), job: "job-1", actor: "ada", workspace: ws });
+        assert.equal(r.status, "success", JSON.stringify(r.error));
+        const { proposal } = r.output as { proposal: string };
+        const { status, json } = await post(`/proposals/${proposal}/decide`, { action: "accept" }, "ada");
+        assert.deepEqual([status, (json["proposal"] as any)?.status ?? json["status"]], [200, "applied"], JSON.stringify(json));
+        assert.deepEqual(await madeBy(name), ["agent", "ada", check ? undefined : "job-1", r.runId]);
+        assert.deepEqual((await published()).filter((l) => l.endsWith(` ${name}`)), check ? [`ada ${name}`] : [`ada ${name}`, `job-1 ${name}`]);
       }
     });
 

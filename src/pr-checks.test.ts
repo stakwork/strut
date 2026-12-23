@@ -440,13 +440,14 @@ describe("pull request checks through a whole strut", () => {
   let dir = "";
   const realFetch = globalThis.fetch;
   const saved: Record<string, string | undefined> = {};
-  const ENV = ["GITHUB_TOKEN", "STRUT_API_KEY"];
+  const ENV = ["GITHUB_TOKEN", "STRUT_API_KEY", "STRUT_PEER_KEY"];
 
   beforeEach(async () => {
     dir = await mkdtemp(join(tmpdir(), "strut-pr-checks-e2e-"));
     for (const k of ENV) saved[k] = process.env[k];
     process.env["GITHUB_TOKEN"] = "gh-test-token";
     delete process.env["STRUT_API_KEY"];
+    process.env["STRUT_PEER_KEY"] = "pr-checks-peer-key";
   });
   afterEach(async () => {
     globalThis.fetch = realFetch;
@@ -534,5 +535,20 @@ describe("pull request checks through a whole strut", () => {
 
     const again = await post("/steps/job%2Fpr-checks/run", { config: {} });
     assert.deepEqual(again.body.output ?? again.body, { jobs: 1, sent: 0 }, "once per failure: the fix turn, told it, started since");
+
+    // A job another strut's turn started: its fix turn is no more a person's than that turn was.
+    assert.equal(start.unknownActor, undefined);
+    await strut.workspace.publishWorkflow("turn", "v1", { peer: true, input: { session: { type: "string" } }, steps: [{ id: "start", type: "job/start", config: { prompt: "make the fix", title: "Fix it" } }] });
+    const turn = await post("/workflows/turn/run", { input: { session: "eve/c-1" } }, { authorization: "Bearer pr-checks-peer-key", "x-test-actor": "eve" });
+    assert.equal(turn.status, 202, JSON.stringify(turn.body));
+    const theirs = async () => {
+      const starts = await Promise.all((await strut.store.listRuns("job")).map((id) => strut.store.getRunStart("job", id)));
+      return starts.filter((s) => s?.actor === "eve");
+    };
+    await ended((await until(async () => (await theirs())[0], "the job the turn started"))!.runId);
+    assert.deepEqual((await post("/steps/job%2Fpr-checks/run", { config: {} })).body.output, { jobs: 2, sent: 1 });
+    const both = await until(async () => ((await theirs()).length === 2 ? theirs() : undefined), "its fix turn");
+    assert.deepEqual(both.map((s) => [s!.conversation ?? s!.startedBy!.session, s!.unknownActor]), [["eve/c-1", true], ["eve/c-1", true]]);
+    await ended(both.find((s) => s!.conversation)!.runId);
   });
 });

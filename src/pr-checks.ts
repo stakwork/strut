@@ -170,6 +170,8 @@ export interface Reporter {
   /** The conversation its end woke: `startedBy.session`, else the launch's `conversation`. */
   conversation?: string;
   actor?: string;
+  /** Nobody here knows them (`RunEvent.unknownActor`). */
+  unknownActor?: true;
   principal?: string;
   /** Its `params.model`. */
   model?: string;
@@ -192,7 +194,7 @@ export interface PrChecksDeps {
   /** Whether a run of the job is in flight now. */
   busy(job: string): boolean;
   /** Launch the job's next turn, naming the conversation; its run id. */
-  launch(o: { job: string; workflow: string; prompt: string; conversation: string; actor?: string; principal?: string; model?: string }): Promise<string>;
+  launch(o: { job: string; workflow: string; prompt: string; conversation: string; actor?: string; unknownActor?: true; principal?: string; model?: string }): Promise<string>;
   /** Keep what a read found: its failed checks, and what fixed them
    *  (src/graph/errors.ts `noteChecks`). Absent without a graph. */
   note?(read: ChecksRead): Promise<void>;
@@ -308,6 +310,7 @@ export function createPrChecks(deps: PrChecksDeps): PrChecksCapability & { check
         prompt,
         conversation: lead.conversation,
         ...(lead.actor ? { actor: lead.actor } : {}),
+        ...(lead.unknownActor ? { unknownActor: true } : {}),
         ...(lead.principal ? { principal: lead.principal } : {}),
         ...(lead.model ? { model: lead.model } : {}),
       });
