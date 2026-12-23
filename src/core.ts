@@ -669,8 +669,8 @@ export type RunOrigin = "verify" | "schedule" | "peer" | "app" | "public" | "hos
 
 /** How a PUBLIC run came in, beside who paid and which visit: the app whose
  *  page a visitor launched it from (never `app`, whose runs act for the app),
- *  and whether a load test's token carried it (src/tests.ts), which is
- *  nobody's use. */
+ *  and whether it is nobody's use: a load test's token carried it
+ *  (src/tests.ts), or strut's own browser opened that page. */
 export interface PublicVia {
   app?: string;
   test?: true;
@@ -751,6 +751,11 @@ export interface WorkspaceAppRef {
    *  (src/apps/peer-pages.ts), never from a request: what lets a worker
    *  package answer such a page for that peer's work alone. */
   peer?: string;
+  /** false: NOBODY'S USE of the app, a load test's call or strut's own
+   *  browser looking at the page (app/look). Set by the app door alone and
+   *  carried by every run the page launches, which the usage lines
+   *  (src/usage.ts) then leave out. */
+  use?: false;
 }
 
 /** A HOST's call of an app's tool (plans/people-and-hosts.md §3), as a step

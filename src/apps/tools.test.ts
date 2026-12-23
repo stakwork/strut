@@ -16,11 +16,11 @@ import { testBackends } from "../graph/test-util.js";
 import type { GraphBackend } from "../graph/backend.js";
 import type { KitLocation } from "./kit.js";
 import { buildTools } from "../ai/tools.js";
-import { APP_TOOL_META, STEP_RUN_TOOL, appJobId, buildAppTools, grantRefusal, keptFromApp, knowledgeAdminPage, scopeAppJobs } from "./tools.js";
+import { APP_TOOL_META, STEP_RUN_TOOL, appJobId, buildAppTools, grantRefusal, keptFromApp, knowledgeAdminPage, scopeAppJobs, usesApp } from "./tools.js";
 import { jobRoot, saveJobUpload } from "../jobs.js";
 import { runStep } from "../run-step.js";
 import { parseManifest } from "./manifest.js";
-import type { AppUsage } from "./monitor.js";
+import type { AppCall, AppUsage } from "./monitor.js";
 
 /**
  * The app door (plans/apps.md §5, §7.2, §9): `step_run` under an app's
@@ -738,9 +738,9 @@ describe("step_run — the app door", () => {
     assert.equal((await strut.app.request("/apps/ghost/usage", { headers: auth })).status, 404);
   });
 
-  it("an app's week of use (src/usage.ts): on app/list and app/get, and over HTTP for an admin alone, since it says what the app earned", async () => {
-    const said = "2 people on 1 of the last 7 days; public, 3 visits, $4.00 earned";
-    await strut.workspace.setAppUsageWeek("strict", said);
+  it("an app's week of use (src/usage.ts): on app/list and app/get, and over HTTP for a member as for an admin", async () => {
+    const said = "2 people on 1 of the last 7 days; public page loaded 3 times";
+    await strut.workspace.setAppUsageWeek!("strict", said);
     const step = async (type: string, config: Record<string, unknown>) => (await runStep(type, registry, strut.services, { config, actor: "viewer" }, { store })).output as any;
     assert.equal((await step("app/list", {})).apps.find((a: { name: string }) => a.name === "strict").usageWeek, said);
     assert.equal((await step("app/get", { name: "strict" })).usageWeek, said);
@@ -751,8 +751,45 @@ describe("step_run — the app door", () => {
       return [list.apps.find((a) => a.name === "strict")!.usageWeek, one.usageWeek];
     };
     assert.deepEqual(await read(auth), [said, said]);
-    assert.deepEqual(await read({ authorization: `Bearer ${personToken("tom-1")!.token}` }), [undefined, undefined]);
-    await strut.workspace.setAppUsageWeek("strict", null);
+    assert.deepEqual(await read({ authorization: `Bearer ${personToken("tom-1")!.token}` }), [said, said]);
+    await strut.workspace.setAppUsageWeek!("strict", null);
+  });
+
+  it("whose use a call is: a member who starts a run or writes used the app, one whose page only reads did not; strut's own look marks the run it starts; a visitor's made-up step names are one", async () => {
+    const calls: AppCall[] = [];
+    const monitor = { record: (c: AppCall) => void calls.push(c) };
+    const deps = { apps: strut.apps, registry, services: strut.services, runStepDeps: { store, workspace }, monitor };
+    const as = (more: object) => async (type: string, config: Record<string, unknown>) =>
+      (await (buildAppTools({ ...deps, ...more })[STEP_RUN_TOOL] as any).execute({ type, config, app: identity }, { toolCallId: "t", messages: [] })) as { error?: string; result?: any };
+    const member = as({ actor: "ann" });
+    await member("run/list", { workflow: "score-wf" });
+    await member("app/report-error", { message: "boom" });
+    const { runId } = (await member("run/launch", { workflow: "score-wf", input: { value: 1 } })).result;
+    assert.ok((await member("run/launch", { workflow: "ghost-wf" })).error);
+    assert.deepEqual(calls.map((c) => [c.type, c.from, c.did]), [["run/list", "member", undefined], ["app/report-error", "member", undefined], ["run/launch", "member", true], ["run/launch", "member", undefined]]);
+    assert.ok(usesApp("sqlite/exec", registry) && usesApp("graph/create-node", registry) && !usesApp("graph/find", registry) && !usesApp("app/state", registry));
+
+    const looked = (await as({ actor: "ann", notUse: true })("run/launch", { workflow: "score-wf", input: { value: 1 } })).result.runId;
+    const settled = async (id: string) => {
+      for (let i = 0; i < 100 && !(await store.getRunSummary("score-wf", id)); i++) await sleep(20);
+      return (await store.getRunSummary("score-wf", id))!;
+    };
+    assert.equal((await settled(looked)).app?.use, false);
+    assert.equal((await settled(runId)).app?.use, undefined);
+
+    calls.length = 0;
+    const visitor = as({ visitor: { identity: appOfIdentity, refusal: async () => "not here" } });
+    for (const name of ["a", "b"]) await visitor(`made-up/${name.repeat(5000)}`, {});
+    await visitor("whoami", {});
+    assert.deepEqual(calls.map((c) => [c.type, c.from, c.error?.includes("made-up")]), [["(no such step)", "visitor", undefined], ["(no such step)", "visitor", undefined], ["whoami", "visitor", false]]);
+  });
+
+  it("app/get shows what visitors' pages said went wrong beside the page's own errors", async () => {
+    const get = async () => (await runStep("app/get", registry, strut.services, { config: { name: "autos" }, actor: "viewer" }, { store })).output as { visitorErrors?: string[] };
+    assert.equal("visitorErrors" in (await get()), false);
+    strut.appMonitor.record({ app: "autos", version: "v1", type: "app/report-error", config: { message: "x is\nundefined" }, from: "visitor", log: false, status: "ok", ms: 1, bytes: 1 });
+    await strut.appMonitor.flush();
+    assert.deepEqual((await get()).visitorErrors, ["x is undefined"]);
   });
 
   it("every call is logged for its viewer (plans/app-calls.md): app/calls reads the run's own person's calls on an app, with strut's time before each step, and nobody else's", async () => {

@@ -149,7 +149,7 @@ describe("ladybug registry — the ontology seed (plans/ladybug-backend.md §3, 
 
   it("the seed's stamp is pinned: a new stamp re-seeds every file's Schema rows at its next open", () => {
     // Change this only with a change to the seed's content you mean to ship.
-    assert.equal(ontologySeed().id, "ladybug_ontology_seed:65eae466ea9966e8");
+    assert.equal(ontologySeed().id, "ladybug_ontology_seed:48ddf50025de6a69");
   });
 
   it("seeds Content, its kinds of media, Account, and Topic with descriptions and edges", () => {

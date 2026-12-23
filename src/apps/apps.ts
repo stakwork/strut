@@ -124,6 +124,10 @@ export interface AppView extends Omit<AppRecord, "releases"> {
    *  `step:app/report-error` runs stamped with this app, newest first, at
    *  most `APP_ERRORS_MAX`. Absent when the capability has no run store. */
   errors?: AppError[];
+  /** What visitors' pages said went wrong, yesterday and today: messages
+   *  alone, and whoever opened the page wrote them (`AppMonitor.visitorErrors`).
+   *  Absent when there are none. */
+  visitorErrors?: string[];
   /** What the app's pages cost the server (./monitor.ts): calls, failures,
    *  data by step type, and the warnings — absent without a monitor. */
   usage?: AppUsageBrief;
@@ -435,7 +439,7 @@ export interface AppsDeps {
   errors?: (app: string, max: number) => Promise<AppError[]>;
   /** The monitor `step_run` counts into (./monitor.ts): `get` carries its
    *  brief, `list` its warning count. Absent, neither. */
-  monitor?: Pick<AppMonitor, "brief" | "warningCount" | "forget" | "calls">;
+  monitor?: Pick<AppMonitor, "brief" | "warningCount" | "forget" | "calls" | "visitorErrors">;
   /** The graph an app's declared types are checked against and registered
    *  on (./graph-types.ts). Absent: an app that declares any does not build. */
   graph?: GraphBackend;
@@ -855,6 +859,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
       const stale = missing || (await isStale(path, build));
       const inertGrants = await inert(rec.manifest);
       const errors = deps.errors ? await errorsOf(name) : undefined;
+      const visitorErrors = (await deps.monitor?.visitorErrors(name)) ?? [];
       const { releases, ...record } = rec;
       return {
         ...record,
@@ -866,6 +871,7 @@ export function createApps(deps: AppsDeps): AppsCapability {
         stale,
         inertGrants,
         ...(errors ? { errors } : {}),
+        ...(visitorErrors.length ? { visitorErrors } : {}),
         ...(deps.monitor ? { usage: deps.monitor.brief(name) } : {}),
         granted: await grants.list(name),
       };

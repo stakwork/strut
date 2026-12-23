@@ -823,8 +823,9 @@ export interface WorkspaceStore extends SubflowResolver {
   setAppPinned(name: string, pinned: boolean): Promise<void>;
   /** The app's last seven days of use, one sentence (`AppMetadata.usageWeek`),
    *  or null when nobody used it. The same sentence again writes nothing.
-   *  Throws when the app does not exist. */
-  setAppUsageWeek(name: string, sentence: string | null): Promise<void>;
+   *  Throws when the app does not exist. Optional: a host's own store without
+   *  it keeps no sentence. */
+  setAppUsageWeek?(name: string, sentence: string | null): Promise<void>;
   /** Record a version's one-line `summary` (written after the publish). Throws
    *  when the app or version does not exist. */
   setAppVersionSummary(name: string, version: string, summary: string): Promise<void>;

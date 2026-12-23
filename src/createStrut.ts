@@ -5801,11 +5801,9 @@ export async function createStrut<TServices = unknown>(
     const listed = (await apps.list()).map((a) => (full && a.name === box ? { ...a, workers: true as const } : a));
     // A person token minted for apps by name lists those alone.
     const named = namedAppsOf(personOf(c));
-    // An app's week of use says what it earned: an admin's here, as Earnings is.
-    const others = () => listed.filter((a) => !a.admin && (!named || named.includes(a.name))).map(({ usageWeek: _, ...a }) => a);
     // No Cache-Control: the UI reads the list again right after a publish,
     // set-live or pin, and a cached copy would hide the change.
-    return c.json({ apps: full ? listed : others() });
+    return c.json({ apps: full ? listed : listed.filter((a) => !a.admin && (!named || named.includes(a.name))) });
   });
   const adminAppRefusal = async (c: Context, name: string, version?: string): Promise<Response | null> => {
     if (version && isPreviewLabel(version)) return null;
@@ -5822,9 +5820,7 @@ export async function createStrut<TServices = unknown>(
     if (admin) return admin;
     const view = await apps.get(at.name, version);
     if (!view) return c.json({ error: version ? `App "${at.name}" has no version ${version}` : `App "${at.name}" not found` }, 404);
-    // As in the list: its week of use is an admin's.
-    const { usageWeek: _, ...rest } = view;
-    return c.json((await scopeOf(c)) === "full" ? view : rest);
+    return c.json(view);
   });
 
   // What the app's pages cost the server (src/apps/monitor.ts): calls,
@@ -5906,7 +5902,7 @@ export async function createStrut<TServices = unknown>(
     if (relPath === DOCUMENT_FILE) {
       // The page itself is asked for: an OPEN (src/apps/monitor.ts). Not a
       // preview's, nor another strut's, which reads a page to copy it too
-      // (src/apps/peer-pages.ts); its people count by their calls.
+      // (src/apps/peer-pages.ts); its people count by what they do.
       const scope = await scopeOf(c);
       const by = (await resolveActor(c)) ?? undefined;
       if (!isPreviewLabel(at.version) && !isPeerScope(scope) && scope !== "visitor" && !nobodysUse(c, by)) {
@@ -12172,7 +12168,7 @@ export async function createStrut<TServices = unknown>(
   // The usage lines (src/usage.ts): each app's and workflow's day in the
   // graph, summed from what is kept here, by a pass beside retention's.
   const usagePass = graph
-    ? createUsagePass({ backend: graph, workspace, store, monitor: appMonitor, ledger: ledgerIfAny, isTestPerson: (actor) => tests.isTestPerson(actor), people })
+    ? createUsagePass({ backend: graph, workspace, store, monitor: appMonitor, isTestPerson: (actor) => tests.isTestPerson(actor), people })
     : undefined;
   if (opts.scheduler === undefined ? bootEnv()["STRUT_SCHEDULER"] !== "0" : opts.scheduler) {
     automations.start();
@@ -13788,7 +13784,8 @@ export async function createStrut<TServices = unknown>(
                     readBody: async () => ({ body }),
                     scope: visitor ? `visit:${visitor}` : who,
                     ...(visitor ? { visitor } : {}),
-                    ...(page ? { app: page } : {}),
+                    ...(page?.name ? { app: page.name } : {}),
+                    ...(page?.use === false ? { notUse: true } : {}),
                     // A signed-in visitor is who the run is for, as on the route.
                     ...(signedIn ? { actor: signedIn } : {}),
                   }),

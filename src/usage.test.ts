@@ -9,15 +9,21 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { RunSummary } from "./core.js";
+import type { RunEvent, RunSummary } from "./core.js";
+import { emptyUsage } from "./pricing.js";
 import { MemoryRunStore } from "./store.js";
 import { manifestSchema } from "./apps/manifest.js";
 import { createAppMonitor, type AppCall, type AppMonitor } from "./apps/monitor.js";
 import type { GraphBackend } from "./graph/backend.js";
+import { projectRunOnce } from "./graph/projector.js";
 import { seedStrutDomain } from "./graph/schema-seed.js";
 import { nodeCount, testBackends } from "./graph/test-util.js";
 import { GraphWorkspaceStore } from "./graph/workspace-store.js";
-import { USAGE_KEEP_DAYS, countedRun, createUsagePass, usageLine, usageSentence, type UsagePass, type UsageWeek } from "./usage.js";
+import type { LadybugBackend } from "./graph/backend.js";
+import neighborsStep from "./steps/lib/graph/graph-neighbors.js";
+import { runWalk, type WalkReader } from "./steps/lib/graph/walk.js";
+import { readMemory } from "./steps/lib/home/_memory.js";
+import { USAGE_KEEP_DAYS, countedRun, createUsagePass, launcherOf, usageLine, usageSentence, type UsagePass, type UsageWeek } from "./usage.js";
 
 const DAY = 86_400_000;
 const T0 = Date.UTC(2026, 11, 14, 9, 0, 0);
@@ -28,26 +34,33 @@ const summary = (over: Partial<RunSummary> & { at?: number } = {}): RunSummary =
 const nobody = () => false;
 
 describe("the usage lines, pure", () => {
-  it("nobody's use is no run: parked, a child, a trial, a check, a load test's person or token", () => {
-    assert.ok(countedRun(summary(), nobody));
-    assert.equal(countedRun(summary({ status: "waiting" }), nobody), null);
-    assert.equal(countedRun(summary({ parentRunId: "1" }), nobody), null);
-    assert.equal(countedRun(summary({ trial: { id: "t" } as unknown as NonNullable<RunSummary["trial"]> }), nobody), null);
-    assert.equal(countedRun(summary({ origin: "verify" }), nobody), null);
-    assert.equal(countedRun(summary({ origin: "public", via: { app: "shop", test: true } }), nobody), null);
-    assert.equal(countedRun(summary({ actor: "load-1" }), (a) => a.startsWith("load-")), null);
+  it("nobody's use is no run: parked, a child, a trial, a check, a load test's person or token, strut's own look at an app", () => {
+    const counted = (over: Partial<RunSummary> = {}, test = nobody as (a: string) => boolean) => countedRun(summary(over), "person", test);
+    assert.ok(counted());
+    assert.equal(counted({ status: "waiting" }), null);
+    assert.equal(counted({ parentRunId: "1" }), null);
+    assert.equal(counted({ trial: { id: "t" } as unknown as NonNullable<RunSummary["trial"]> }), null);
+    assert.equal(counted({ origin: "verify" }), null);
+    assert.equal(counted({ origin: "public", via: { app: "shop", test: true } }), null);
+    assert.equal(counted({ origin: "app", app: { name: "shop", version: "v1", use: false } }), null);
+    assert.equal(counted({ actor: "load-1" }, (a) => a.startsWith("load-")), null);
+    assert.equal(counted({ origin: "public", via: { app: "shop" } })!.app, "shop", "a visitor's run is its page's app's");
   });
 
-  it("who launched it: a schedule, an app, another server, the public, else a person", () => {
-    const by = (origin?: string) => countedRun(summary(origin ? { origin: origin as NonNullable<RunSummary["origin"]> } : {}), nobody)!.by;
-    assert.deepEqual([by("schedule"), by("app"), by("peer"), by("public"), by()], ["schedule", "app", "peer", "public", "person"]);
-    assert.equal(countedRun(summary({ origin: "public", via: { app: "shop" } }), nobody)!.app, "shop", "a visitor's run is its page's app's");
+  it("who launched it: a person only when they did themself; a schedule, an app, another server, the public; else no one", () => {
+    const by = (over: Partial<RunEvent> = {}) => launcherOf({ ts: "", runId: "1", path: "wf", type: "run.start", ...over });
+    assert.deepEqual([by({ origin: "schedule", actor: "ann" }), by({ origin: "app", actor: "ann" }), by({ origin: "public" }), by({ origin: "peer" })], ["schedule", "app", "public", "peer"]);
+    assert.deepEqual([by({ actor: "ann" }), by({ origin: "host", actor: "ann" }), by({ origin: "peer", peerPerson: true, actor: "ann" })], ["person", "person", "person"]);
+    // A wake, a run another run started, a package's `on:`, a host's own, one with no name on it, one whose log is gone.
+    const marks = [{ wake: {} }, { startedBy: {} }, { onWrite: {} }] as unknown as Array<Partial<RunEvent>>;
+    for (const m of marks) assert.deepEqual([by({ actor: "ann", ...m }), by({ origin: "app", actor: "ann", ...m })], ["other", "other"], JSON.stringify(m));
+    assert.deepEqual([by({ origin: "host" }), by(), launcherOf(null)], ["other", "other", "other"]);
   });
 
   it("a day nobody used has no line; money is whole micro-dollars whichever way it was added", () => {
     assert.equal(usageLine({ kind: "app", name: "a" }, "2026-12-14", [], null), null);
     assert.equal(usageLine({ kind: "app", name: "a" }, "2026-12-14", [], { calls: 0, failed: 0, minutes: 0, people: [], opens: 0, visitorOpens: 0, crashes: 0, visitorCrashes: 0, visitorErrors: [] }), null);
-    const run = (cost: number) => ({ runId: "1", workflow: "w", by: "app" as const, failed: false, cost, earned: 0 });
+    const run = (cost: number) => ({ runId: "1", workflow: "w", by: "app" as const, failed: false, cost });
     const there = usageLine({ kind: "workflow", name: "w" }, "2026-12-14", [run(0.1), run(0.2), run(0.3)])!;
     const back = usageLine({ kind: "workflow", name: "w" }, "2026-12-14", [run(0.3), run(0.2), run(0.1)])!;
     assert.deepEqual(there, back);
@@ -55,12 +68,13 @@ describe("the usage lines, pure", () => {
   });
 
   it("the sentence: people and days first, the public after, never a count of calls", () => {
-    const week = (over: Partial<UsageWeek>): UsageWeek => ({ people: 0, peopleDays: 0, visits: 0, visitDays: 0, earned: 0, days: 0, ...over });
-    assert.equal(usageSentence(week({ people: 14, peopleDays: 6, visits: 212, visitDays: 7, earned: 18.2, days: 7 })), "14 people on 6 of the last 7 days; public, 212 visits, $18 earned");
+    const week = (over: Partial<UsageWeek>): UsageWeek => ({ people: 0, peopleDays: 0, loads: 0, loadDays: 0, days: 0, ...over });
+    assert.equal(usageSentence(week({ people: 14, peopleDays: 6, loads: 212, loadDays: 7, days: 7 })), "14 people on 6 of the last 7 days; public page loaded 212 times");
     assert.equal(usageSentence(week({ people: 1, peopleDays: 1, days: 1 })), "1 person on 1 of the last 7 days");
-    assert.equal(usageSentence(week({ visits: 1, visitDays: 1, days: 1 })), "public, 1 visit on 1 of the last 7 days");
-    assert.equal(usageSentence(week({ visits: 1200, visitDays: 7, earned: 0.5, days: 7 })), "public, 1,200 visits on 7 of the last 7 days, $0.50 earned");
+    assert.equal(usageSentence(week({ loads: 1, loadDays: 1, days: 1 })), "public page loaded 1 time on 1 of the last 7 days");
+    assert.equal(usageSentence(week({ loads: 1200, loadDays: 7, days: 7 })), "public page loaded 1,200 times on 7 of the last 7 days");
     assert.equal(usageSentence(week({ days: 3 })), "used on 3 of the last 7 days", "used, by nobody it can name");
+    assert.equal(usageSentence(week({ people: 1 })), null, "a person of an app deleted since: never on 0 days");
     assert.equal(usageSentence(week({})), null);
   });
 });
@@ -73,13 +87,17 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
   let pass: UsagePass;
   let root: string;
   let at = T0;
-  const charges = new Map<string, number>();
 
-  const call = (over: Partial<AppCall> = {}) => monitor.record({ app: "shop", version: "v1", type: "run/get", config: {}, viewer: "ann", from: "member", status: "ok", ms: 5, bytes: 10, ...over });
+  const call = (over: Partial<AppCall> = {}) => monitor.record({ app: "shop", version: "v1", type: "run/launch", config: {}, viewer: "ann", from: "member", did: true, status: "ok", ms: 5, bytes: 10, ...over });
   let ids = 0;
-  const ran = async (over: Partial<RunSummary> = {}, workflow = "order") => {
+  const spent = (cost: number) => ({ modelCalls: 1, usage: emptyUsage(), cost });
+  /** A run ended now, its start on its log and its node in the graph, as strut leaves one. */
+  const ran = async (over: Partial<RunSummary> = {}, workflow = "order", start: Partial<RunEvent> = {}) => {
     const s = summary({ at: at + ++ids, workflow, ...over });
+    const { origin, actor, app, visitor, via, trial } = s;
+    await store.append(workflow, s.runId, { ts: s.startedAt, runId: s.runId, path: workflow, type: "run.start", ...(JSON.parse(JSON.stringify({ origin, actor, app, visitor, via, trial })) as object), ...start });
     await store.finalize(workflow, s.runId, s);
+    await projectRunOnce(backend, store, workflow, s.runId);
     return s.runId;
   };
   const count = (type: string) => nodeCount(backend, type);
@@ -107,14 +125,12 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     await seedStrutDomain(backend);
     at = T0;
     ids = 0;
-    charges.clear();
     root = await mkdtemp(join(tmpdir(), "strut-usage-"));
     ws = new GraphWorkspaceStore(backend);
     store = new MemoryRunStore();
     monitor = createAppMonitor({ now: () => at, flushEveryMs: 0, root });
     pass = createUsagePass({
       backend, workspace: ws, store, monitor, now: () => at,
-      ledger: async () => ({ chargeOf: async (runId, subject) => (charges.has(runId) && subject === "workflow:order" ? { seq: 1, at, kind: "charge", usd: charges.get(runId)! } : undefined) }),
       isTestPerson: (a) => a.startsWith("load-"),
     });
     await ws.publishApp("shop", "h1", manifestSchema.parse({ title: "Shop" }));
@@ -136,9 +152,8 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     monitor.opened({ app: "shop", from: "member", viewer: "cat" });
     monitor.opened({ app: "shop", from: "visitor" });
     monitor.opened({ app: "shop", from: "visitor" });
-    await ran({ app: { name: "shop", version: "v1" } as RunSummary["app"], origin: "app", actor: "ann", totals: { modelCalls: 1, cost: 0.25 } as RunSummary["totals"] });
-    const paid = await ran({ origin: "public", via: { app: "shop" }, visitor: "visit-1", totals: { modelCalls: 1, cost: 0.1 } as RunSummary["totals"] });
-    charges.set(paid, 1_500_000);
+    await ran({ app: { name: "shop", version: "v1" } as RunSummary["app"], origin: "app", actor: "ann", totals: spent(0.25) });
+    await ran({ origin: "public", via: { app: "shop" }, visitor: "visit-1", totals: spent(0.1) });
     await ran({ origin: "public", via: { app: "shop" }, visitor: "visit-1", status: "error" });
     await ran({ origin: "schedule" });
     await ran({ actor: "ann" }, "report");
@@ -146,6 +161,7 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     await ran({ origin: "verify" });
     await ran({ actor: "load-1" });
     await ran({ origin: "public", via: { app: "shop", test: true } });
+    await ran({ origin: "app", app: { name: "shop", version: "v1", use: false }, actor: "ann" });
 
     const first = await pass.run();
     assert.deepEqual({ ...first, days: first.days }, { days: ["2026-12-14"], lines: 3, used: 3, erased: 0 });
@@ -153,22 +169,21 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
       {
         usage_day: "2026-12-14", name: "shop 2026-12-14", usage_subject: "app:shop",
         call_count: 8, failed_count: 1, minutes_used: 1, people_count: 3, open_count: 1, visitor_open_count: 2, crash_count: 1, visitor_crash_count: 1,
-        run_count: 3, cost_usd: 0.35, runs_by_json: '{"app":1,"public":2}', cost_by_json: '{"app":0.25,"public":0.1}', earned_usd: 1.5, visit_count: 1,
+        run_count: 3, cost_usd: 0.35, runs_by_json: '{"app":1,"public":2}', cost_by_json: '{"app":0.25,"public":0.1}', visit_count: 1,
       },
       {
         usage_day: "2026-12-14", name: "order 2026-12-14", usage_subject: "workflow:order",
         call_count: 4, failed_count: 1,
-        run_count: 4, cost_usd: 0.35, runs_by_json: '{"app":1,"public":2,"schedule":1}', cost_by_json: '{"app":0.25,"public":0.1}', earned_usd: 1.5, visit_count: 1,
+        run_count: 4, cost_usd: 0.35, runs_by_json: '{"app":1,"public":2,"schedule":1}', cost_by_json: '{"app":0.25,"public":0.1}', visit_count: 1,
       },
       {
         usage_day: "2026-12-14", name: "report 2026-12-14", usage_subject: "workflow:report",
         call_count: 1, failed_count: 0,
-        run_count: 1, cost_usd: 0, runs_by_json: '{"person":1}', cost_by_json: "{}", earned_usd: 0, visit_count: 0,
+        run_count: 1, cost_usd: 0, runs_by_json: '{"person":1}', cost_by_json: "{}", visit_count: 0,
       },
     ]);
     assert.deepEqual(await used(), [["ann", "shop", "2026-12-14", 1], ["bob", "shop", "2026-12-14", 1], ["cat", "shop", "2026-12-14", 1]], "members, by link; no visitor");
-    assert.equal(await count("Person"), 3, "a visitor and a load test's person are nobody");
-    assert.equal(await week(), "3 people on 1 of the last 7 days; public, 2 visits, $1.50 earned");
+    assert.equal(await week(), "3 people on 1 of the last 7 days; public page loaded 2 times");
     assert.equal(await week("idle"), undefined);
 
     // Again: nothing to say, nothing written.
@@ -239,8 +254,109 @@ for (const tb of testBackends()) describe(`the usage lines on ${tb.name}`, { ski
     other.schema = async (type: string) => (type === "Usage" ? null : backend.schemas.schema(type));
     const theirs = Object.create(backend, { schemas: { value: other } }) as GraphBackend;
     call();
-    const r = await createUsagePass({ backend: theirs, workspace: ws, store, monitor, now: () => at, ledger: async () => null, isTestPerson: nobody }).run();
+    const r = await createUsagePass({ backend: theirs, workspace: ws, store, monitor, now: () => at, isTestPerson: nobody }).run();
     assert.deepEqual(r, { days: [], lines: 0, used: 0, erased: 0 });
+    await done();
+  });
+
+  it("a page left open all week with nobody there is not used; the day someone does something in it is", async () => {
+    monitor.opened({ app: "shop", from: "member", viewer: "ann" });
+    for (let i = 0; i < 7; i++) {
+      call({ type: "run/list", did: undefined });
+      await pass.run();
+      if (i < 6) at += DAY;
+    }
+    assert.equal(await week(), "1 person on 1 of the last 7 days", "the day it was opened");
+    assert.deepEqual(await used(), [["ann", "shop", "2026-12-14", 1]]);
+    call();
+    await pass.run();
+    assert.equal(await week(), "1 person on 2 of the last 7 days");
+    await done();
+  });
+
+  it("a run counts on the day it ended however long it waited, and as a person's only when one launched it", async () => {
+    await ran();
+    await pass.run();
+    at += 12 * DAY;
+    const waited = { finishedAt: new Date(at).toISOString(), totals: spent(2) };
+    await ran({ at: T0 + DAY, actor: "ann", ...waited });
+    await ran({ actor: "ann" }, "order", { wake: {} } as unknown as Partial<RunEvent>);
+    await ran({}, "order", { onWrite: {} } as unknown as Partial<RunEvent>);
+    await pass.run();
+    const last = (await lines()).at(-1)!;
+    assert.deepEqual([last["usage_day"], last["run_count"], last["cost_usd"], last["runs_by_json"]], ["2026-12-26", 3, 2, '{"other":2,"person":1}']);
+    await done();
+  });
+
+  it("yesterday is written again, so what reached its records late is counted; never a day before the first line", async () => {
+    call();
+    await pass.run();
+    at += DAY;
+    call();
+    assert.deepEqual((await pass.run()).days, ["2026-12-14", "2026-12-15"]);
+    // Of yesterday, and written only now.
+    await ran({ at: at - 12 * 60 * 60_000 });
+    assert.deepEqual(await pass.run(), { days: ["2026-12-14", "2026-12-15"], lines: 1, used: 0, erased: 0 });
+    at += DAY;
+    assert.deepEqual((await pass.run()).days, ["2026-12-15", "2026-12-16"]);
+    await done();
+  });
+
+  it("an app deleted and made again the same day has no people on no days", async () => {
+    monitor.opened({ app: "shop", from: "member", viewer: "ann" });
+    await ran({ origin: "app", app: { name: "shop", version: "v1" }, actor: "ann" });
+    await pass.run();
+    assert.equal(await week(), "1 person on 1 of the last 7 days");
+    await ws.deleteApp("shop");
+    monitor.forget("shop");
+    await ws.publishApp("shop", "h3", manifestSchema.parse({ title: "Shop" }));
+    await pass.run();
+    assert.doesNotMatch((await week()) ?? "", /on 0 of/);
+    await done();
+  });
+
+  it("nothing an app earned is on its line, its sentence or the type", async () => {
+    assert.deepEqual(Object.keys((await backend.schemas.schema("Usage"))!.attributes).filter((k) => /earn|paid|charge/.test(k)), []);
+    await done();
+  });
+
+  it("sixty days of lines hide nothing about an app: neighbors and the walk leave them out unless asked for by type", async () => {
+    const app = (await backend.query(`MATCH ${backend.dialect.node("a", "StrutApp", { name: "$n" })} RETURN a.ref_id AS ref`, { n: "shop" }))[0]!["ref"] as string;
+    monitor.opened({ app: "shop", from: "member", viewer: "ann" });
+    await pass.run();
+    const more = Array.from({ length: 59 }, (_, i) => usageLine({ kind: "app", name: "shop" }, `2026-10-${String((i % 30) + 1).padStart(2, "0")}`.replace("-10-", i < 30 ? "-10-" : "-11-"), [{ runId: "1", workflow: "order", by: "app", failed: false, cost: 0 }])!);
+    const refs = await backend.nodes.writeMany(more, "upsert");
+    await backend.edges.writeMany(refs.map((r) => ({ edge: "ABOUT", source_ref_id: r.ref_id, target_ref_id: app })));
+    const ctx = { services: { graph: backend } } as never;
+    const types = async (cfg: object) => ((await neighborsStep.run({ ref_id: app, ...cfg } as never, ctx)) as Array<{ node_type: string }>).map((n) => n.node_type).sort();
+    assert.deepEqual(await types({}), ["Person", "StrutAppVersion"]);
+    assert.deepEqual(new Set(await types({ node_type: ["Usage"] })), new Set(["Usage"]));
+    const offered: string[] = [];
+    const walk = (node_type?: string[]) =>
+      runWalk({ goal: "who uses the shop", start: [app], maxHops: 2, maxNodes: 5, threshold: 0.5, ...(node_type ? { node_type } : {}) } as never, {
+        reader: backend.reader as WalkReader,
+        evaluate: async ({ state, questions }: { state: unknown; questions: Record<string, { type: string }> }) => {
+          offered.push(...(state as { candidates: Array<{ type: string }> }).candidates.map((c) => c.type));
+          return { answers: Object.fromEntries(Object.entries(questions).map(([k, q]) => [k, q.type === "choice" ? { type: "choice", choice: "c0", value: "c0", probabilities: { c0: 1 } } : { type: "boolean", value: false, probability: 0.1 }])), usage: {} };
+        },
+      } as never);
+    await walk();
+    assert.deepEqual(offered.sort(), ["Person", "StrutApp", "StrutAppVersion"]);
+    offered.length = 0;
+    await walk(["Usage"]);
+    assert.ok(offered.includes("Usage"), offered.join());
+    await done();
+  });
+
+  it("home sync sends no usage: another hour of it moves nothing of the person's memory", { skip: tb.kind === "ladybug" ? false : "home sync is a Ladybug file's" }, async () => {
+    monitor.opened({ app: "shop", from: "member", viewer: "ann" });
+    await pass.run();
+    const first = await readMemory(backend as LadybugBackend);
+    assert.ok(!first.memory.nodes.some((n) => n["node_type"] === "Usage") && !first.memory.types.some((t) => t["type"] === "Usage"));
+    at += 60 * 60_000;
+    call();
+    await pass.run();
+    assert.equal((await readMemory(backend as LadybugBackend)).content_hash, first.content_hash);
     await done();
   });
 });

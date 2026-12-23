@@ -6,6 +6,7 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import { seededMeta, type SeededMeta } from "../../../concept-sources.js";
 import type { GraphBackend } from "../../../graph/backend.js";
 import { graphFor, type Narrowing } from "../../../graph/scope.js";
+import { USAGE_TYPE } from "../../../graph/seed-types.js";
 import { StepFailure, stepFailed } from "../../../public-call.js";
 
 export type { GraphBackend };
@@ -124,8 +125,10 @@ export const TRUST_NOTE =
   "When the user says a fact is wrong, assert it with `refuted`; when it is merely over, with `ended`. " +
   "`planned` is a fact that begins later.";
 
-/** The types neighbors and the walk never return: the ontology's own rows. */
-export const EXCLUDED_NODE_TYPES = ["Schema"];
+/** The types neighbors and the walk leave out: the ontology's own rows, and
+ *  the usage lines (src/usage.ts) unless `asked` names them, since an app has
+ *  one a day and they would fill the cap before its people and versions. */
+export const excludedNodeTypes = (asked?: readonly string[]): string[] => ["Schema", ...(asked?.includes(USAGE_TYPE) ? [] : [USAGE_TYPE])];
 
 /**
  * The backend a step reads and writes through, held to its caller's reader

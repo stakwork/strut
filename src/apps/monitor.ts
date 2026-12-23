@@ -33,10 +33,11 @@
  * a dot folder, so no nested app name can be it), one line per minute and
  * version — `{ at, version, types: { "<type>": [calls, errors, bytes, ms] } }`,
  * a minute's counts possibly over a few lines, summed on read — and one
- * `{ warning }` line, the whole warning, written the moment it fires in a
- * window and again when its peak moved. Writes go out every `flushEveryMs`
- * (15 s) and on `close()`: what a crash loses is the last few seconds of
- * counts and the short windows' progress (10 s, 1 min), never a warning.
+ * `{ warning }` line, the whole warning, written the moment it first fires
+ * and, when it fired again or its peak moved, with the next write. Writes go
+ * out every `flushEveryMs` (15 s) and on `close()`: what a crash loses is the
+ * last few seconds of counts and the short windows' progress (10 s, 1 min),
+ * never a warning. What the disk would not take waits for the next write.
  * The first touch of an app reads its last day back — the minute and hour
  * volume counts rebuilt from it — and files older than `keepDays` (30) are
  * deleted. The write load follows the minutes an app is used, never its
@@ -44,11 +45,15 @@
  *
  * Beside them, WHOSE USE the day was (plans/organization-memory.md §4.3),
  * for the usage line written about each app (src/usage.ts): the members who
- * used it, each named once a day; how often its page was opened, by members
- * and by visitors; and the crashes visitors' pages reported, by message. A
- * VISITOR IS A NUMBER here: no key, address, visit or stack is written. They
- * go out with the counts, as `{ use: { people, opens, crashes } }` lines of
- * what is new since the last. A call that is nobody's use (`use: false`: a
+ * used it, each named once a day, a member who opened its page or did
+ * something in it (`AppCall.did`), never one whose open tab only reads; how
+ * often its page was opened, by members and by visitors; and how many crashes
+ * visitors' pages reported, with the day's first few messages. A VISITOR IS A
+ * NUMBER here: no key, address, visit or stack is written, and nothing one
+ * sends grows a file: each message is cut and written once, and past
+ * `VISITOR_CRASH_MESSAGES` a day only the count is. They go out with the
+ * counts, as `{ use: { people, opens, crashes, messages } }` lines of what is
+ * new since the last. A call that is nobody's use (`use: false`: a
  * load test's, strut's own browser looking at the app) is load like any
  * other, so it is counted, on a minute line of its own that says
  * `use: false`; `day()` leaves it out.
@@ -63,7 +68,7 @@
  */
 import { createHash, type Hash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { appendFile, mkdir, readdir, readFile, rm, unlink } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rm, stat, truncate, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { appDir } from "./files.js";
 
@@ -98,6 +103,9 @@ export interface AppCall {
    *  signed in or not, who is never named. Absent: neither (a host's
    *  account, an open dev strut's page). */
   from?: "member" | "visitor";
+  /** It wrote something or started a run, so whoever made it used the app
+   *  that day. A read says nothing: an open tab polls with nobody there. */
+  did?: true;
   /** false: nobody's use of the app (a load test's, app/look's). */
   use?: false;
 }
@@ -117,16 +125,16 @@ export interface AppDay {
   failed: number;
   /** Minutes with at least one call. */
   minutes: number;
-  /** The members who opened it or called it, by actor. */
+  /** The members who opened it or did something in it, by actor. */
   people: string[];
   /** Times its page was served: to members, to visitors. */
   opens: number;
   visitorOpens: number;
-  /** Crashes its page reported: members', and visitors', whose messages are
-   *  all that is kept of them. */
+  /** Crashes its page reported: members', and visitors', of which the day's
+   *  first messages are all that is kept. */
   crashes: number;
   visitorCrashes: number;
-  visitorErrors: Array<{ message: string; count: number }>;
+  visitorErrors: string[];
 }
 
 /** One call as the log keeps it, as `app/calls` reads it. */
@@ -234,10 +242,12 @@ export const USAGE_DIR = ".usage";
 
 /** The step a page reports a crash with. */
 const CRASH_STEP = "app/report-error";
-/** Different messages kept of one day's visitor crashes: anyone can send
- *  one, so past this many a crash counts under `OTHER_CRASHES`. */
-export const VISITOR_CRASH_MESSAGES = 50;
-const OTHER_CRASHES = "(other)";
+/** Different messages kept of one day's visitor crashes, and the characters
+ *  kept of each: anyone can send one, so past this many only the count grows. */
+export const VISITOR_CRASH_MESSAGES = 20;
+export const VISITOR_CRASH_CHARS = 200;
+/** The most text of one app's day that waits for a disk that refuses it. */
+const WAITING_CHARS = 1_000_000;
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -261,20 +271,20 @@ interface UseLine {
   people?: string[];
   /** To members, to visitors. */
   opens?: [number, number];
-  /** Visitors' crashes, by message. */
-  crashes?: Record<string, number>;
+  /** Visitors' crashes, and the messages not written yet that day. */
+  crashes?: number;
+  messages?: string[];
 }
 /** Today's use: what its file already names, and what it does not yet. */
 interface DayUse {
   day: string;
   people: Set<string>;
   messages: Set<string>;
-  pending: { people: string[]; opens: [number, number]; crashes: Map<string, number> };
+  pending: Required<UseLine>;
 }
 interface Burst {
   calls: number;
   configs: Set<string>;
-  example: string;
   fired?: string;
 }
 interface Counted {
@@ -283,7 +293,6 @@ interface Counted {
 }
 interface Failing extends Counted {
   error: string;
-  example: string;
 }
 interface Window<T> {
   t: number;
@@ -331,7 +340,8 @@ interface AppState {
   prunedOn?: string;
 }
 
-const blankUse = (day: string): DayUse => ({ day, people: new Set(), messages: new Set(), pending: { people: [], opens: [0, 0], crashes: new Map() } });
+const noUse = (): Required<UseLine> => ({ people: [], opens: [0, 0], crashes: 0, messages: [] });
+const blankUse = (day: string): DayUse => ({ day, people: new Set(), messages: new Set(), pending: noUse() });
 const zero = (): AppUsageTotals => ({ calls: 0, errors: 0, bytes: 0, ms: 0 });
 const add = (into: AppUsageTotals, c: AppUsageTotals) => {
   into.calls += c.calls;
@@ -366,6 +376,11 @@ const configText = (config: unknown, hash?: Hash): string => {
   } catch {
     return String(config);
   }
+};
+/** What a visitor's page says went wrong, as it is kept: one short line. */
+const crashMessage = (config: unknown): string => {
+  const said = (config as { message?: unknown } | undefined)?.message;
+  return typeof said === "string" ? cut(said.slice(0, VISITOR_CRASH_CHARS * 4).replace(/\p{Cc}+/gu, " ").trim(), VISITOR_CRASH_CHARS) : "";
 };
 const iso = (ms: number) => new Date(ms).toISOString();
 /** The UTC day a moment falls on: the file it is written to. */
@@ -426,6 +441,9 @@ export interface AppMonitor {
    *  nothing was written that day, or nothing is kept (no root). What was
    *  counted since the last write is in it only after a `flush()`. */
   day(app: string, day: string): Promise<AppDay | null>;
+  /** The messages of the crashes visitors' pages reported, yesterday and
+   *  today (UTC), as they were last written. A visitor wrote them: data. */
+  visitorErrors(app: string): Promise<string[]>;
   /** The whole report; an app never called has empty counts. */
   report(app: string): AppUsage;
   /** `report` without the per-minute series: what `app/get` carries. */
@@ -499,19 +517,37 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
       for (const f of names) if (/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f) && f.slice(0, 10) < oldest) await unlink(join(usageDir(app), f)).catch(() => {});
     });
   };
-  /** Append lines, each to the file of its own day. */
+  /** What each app's files do not hold yet, by day. Text leaves it only once
+   *  it is on the disk, so a write that fails is made again with the next. */
+  const waiting = new Map<string, Map<string, string>>();
+  /** All of `text` or none of it: a disk that fills half way is cut back. */
+  const append = async (file: string, text: string) => {
+    const size = (await stat(file).catch(() => null))?.size ?? 0;
+    try {
+      await appendFile(file, text);
+    } catch (err) {
+      await truncate(file, size).catch(() => {});
+      throw err;
+    }
+  };
+  /** Append lines, each to the file of its own day, after what still waits. */
   const write = (app: string, lines: Array<{ at: number; line: unknown }>) => {
-    if (!root || !lines.length) return;
-    const byDay = new Map<string, string[]>();
+    if (!root || !(lines.length || waiting.get(app)?.size)) return;
+    const days = waiting.get(app) ?? new Map<string, string>();
+    waiting.set(app, days);
     for (const { at, line } of lines) {
-      const day = dayOf(at);
-      const list = byDay.get(day) ?? [];
-      list.push(JSON.stringify(line));
-      byDay.set(day, list);
+      const held = days.get(dayOf(at)) ?? "";
+      if (held.length < WAITING_CHARS) days.set(dayOf(at), `${held}${JSON.stringify(line)}\n`);
     }
     enqueue(app, async () => {
       await mkdir(usageDir(app), { recursive: true });
-      for (const [day, list] of byDay) await appendFile(join(usageDir(app), `${day}.jsonl`), `${list.join("\n")}\n`);
+      for (const [day, text] of [...days]) {
+        await append(join(usageDir(app), `${day}.jsonl`), text);
+        // More may have come to wait meanwhile.
+        const rest = days.get(day)!.slice(text.length);
+        if (rest) days.set(day, rest);
+        else days.delete(day);
+      }
     });
   };
   const warningLine = (w: Seen): { at: number; line: { warning: SeenLine } } => ({
@@ -566,7 +602,7 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
         if (typeof line.use === "object") {
           if (day !== s.use.day) continue;
           for (const p of line.use.people ?? []) s.use.people.add(p);
-          for (const m of Object.keys(line.use.crashes ?? {})) s.use.messages.add(m);
+          for (const m of line.use.messages ?? []) s.use.messages.add(m);
           continue;
         }
         if (line.warning) {
@@ -650,37 +686,38 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
   };
 
   /** A warning seen in a window: the first sighting in the window counts a
-   *  `time` and is written at once; every one after only raises the peak,
-   *  written at the next flush. */
+   *  `time`, every one after only raises the peak. A new warning is written
+   *  at once, and one that moved at the next flush: one line however many
+   *  callers it caught. */
   const sight = (app: string, s: AppState, at: number, counter: { fired?: string }, w: Omit<Seen, "times" | "firstAt" | "lastAt">) => {
     const key = warningKey(w);
-    let seen = s.warnings.get(key);
-    const fresh = counter.fired !== key;
-    if (!seen) s.warnings.set(key, (seen = { ...w, times: 1, firstAt: at, lastAt: at }));
-    else {
-      if (fresh) seen.times += 1;
+    const seen = s.warnings.get(key);
+    if (!seen) {
+      const first: Seen = { ...w, times: 1, firstAt: at, lastAt: at };
+      s.warnings.set(key, first);
+      write(app, [warningLine(first)]);
+    } else {
+      if (counter.fired !== key) seen.times += 1;
       seen.peak = Math.max(seen.peak, w.peak);
       if (w.distinct !== undefined) seen.distinct = Math.max(seen.distinct ?? 0, w.distinct);
       seen.lastAt = at;
       if (w.example !== undefined) seen.example = w.example;
       if (w.error !== undefined) seen.error = w.error;
+      s.dirty.add(key);
     }
     counter.fired = key;
-    if (fresh) {
-      s.dirty.delete(key);
-      write(app, [warningLine(seen)]);
-    } else s.dirty.add(key);
   };
 
   /** The day's use not written yet, as one line of that day's file. */
   const useLines = (u: DayUse): Array<{ at: number; line: unknown }> => {
-    const { people, opens, crashes } = u.pending;
-    if (!people.length && !opens[0] && !opens[1] && !crashes.size) return [];
-    u.pending = { people: [], opens: [0, 0], crashes: new Map() };
+    const { people, opens, crashes, messages } = u.pending;
+    if (!people.length && !opens[0] && !opens[1] && !crashes) return [];
+    u.pending = noUse();
     const use: UseLine = {
       ...(people.length ? { people } : {}),
       ...(opens[0] || opens[1] ? { opens } : {}),
-      ...(crashes.size ? { crashes: Object.fromEntries(crashes) } : {}),
+      ...(crashes ? { crashes } : {}),
+      ...(messages.length ? { messages } : {}),
     };
     return [{ at: Date.parse(u.day), line: { use } }];
   };
@@ -765,6 +802,47 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
   const timer = root && flushEvery > 0 ? setInterval(() => void flush(), flushEvery) : undefined;
   timer?.unref?.();
 
+  const day = async (app: string, day: string): Promise<AppDay | null> => {
+    if (!root) return null;
+    const text = await readFile(join(usageDir(app), `${day}.jsonl`), "utf8").catch(() => null);
+    if (text === null) return null;
+    const out: AppDay = { calls: 0, failed: 0, minutes: 0, people: [], opens: 0, visitorOpens: 0, crashes: 0, visitorCrashes: 0, visitorErrors: [] };
+    const minutes = new Set<string>();
+    const people = new Set<string>();
+    let reported = 0;
+    for (const raw of text.split("\n")) {
+      if (!raw) continue;
+      let line: Line;
+      try {
+        line = JSON.parse(raw);
+      } catch {
+        continue; // a line cut off by a crash
+      }
+      if (typeof line.use === "object") {
+        for (const p of line.use.people ?? []) people.add(p);
+        out.opens += line.use.opens?.[0] ?? 0;
+        out.visitorOpens += line.use.opens?.[1] ?? 0;
+        out.visitorCrashes += line.use.crashes ?? 0;
+        out.visitorErrors.push(...(line.use.messages ?? []));
+        continue;
+      }
+      if (line.use === false || !line.at || !line.types) continue;
+      minutes.add(line.at);
+      for (const [type, tuple] of Object.entries(line.types)) {
+        if (!Array.isArray(tuple)) continue;
+        const [calls = 0, failed = 0] = tuple;
+        out.calls += calls;
+        out.failed += failed;
+        if (type === CRASH_STEP) reported += calls - failed;
+      }
+    }
+    out.minutes = minutes.size;
+    out.people = [...people].sort();
+    // The door counted every report; the visitors' are on their own.
+    out.crashes = Math.max(0, reported - out.visitorCrashes);
+    return out;
+  };
+
   const report = (app: string): AppUsage => {
     const at = now();
     const s = stateOf(app, at);
@@ -843,27 +921,30 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
       prune(call.app, s, at);
       if (call.use !== false) {
         const use = useOn(call.app, s, at);
-        if (call.from === "member" && call.viewer) usedBy(use, call.viewer);
+        if (call.from === "member" && call.viewer && call.did) usedBy(use, call.viewer);
         if (call.from === "visitor" && call.type === CRASH_STEP && !failed) {
-          const said = cut(String((call.config as { message?: unknown } | undefined)?.message ?? ""), APP_CALL_LOG.errorChars);
-          const message = use.messages.has(said) || use.messages.size < VISITOR_CRASH_MESSAGES ? said : OTHER_CRASHES;
-          use.messages.add(message);
-          use.pending.crashes.set(message, (use.pending.crashes.get(message) ?? 0) + 1);
+          use.pending.crashes += 1;
+          const said = crashMessage(call.config);
+          if (said && !use.messages.has(said) && use.messages.size < VISITOR_CRASH_MESSAGES) {
+            use.messages.add(said);
+            use.pending.messages.push(said);
+          }
         }
       }
 
       // The rules.
       const v = call.version;
       const caller = [v, call.viewer ?? "", call.type].join("\0");
+      // Nothing a visitor sent is shown as a warning's example.
+      const example = call.from === "visitor" ? {} : { example: cut(text, 300) };
 
       roll(s.tenSec, at, L.fanout.windowMs);
       let burst = s.tenSec.keys.get(caller);
-      if (!burst) s.tenSec.keys.set(caller, (burst = { calls: 0, configs: new Set(), example: "" }));
+      if (!burst) s.tenSec.keys.set(caller, (burst = { calls: 0, configs: new Set() }));
       burst.calls += 1;
       if (burst.configs.size < L.fanout.distinct * 40) burst.configs.add(hash);
-      burst.example = cut(text, 300);
       if (burst.calls >= L.fanout.calls && burst.configs.size >= L.fanout.distinct) {
-        sight(call.app, s, at, burst, { kind: "fanout", version: v, type: call.type, window: "10s", peak: burst.calls, distinct: burst.configs.size, example: burst.example });
+        sight(call.app, s, at, burst, { kind: "fanout", version: v, type: call.type, window: "10s", peak: burst.calls, distinct: burst.configs.size, ...example });
       }
 
       if (roll(s.minute, at, MINUTE)) s.minute.bytes.clear();
@@ -875,13 +956,12 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
 
       if (failed) {
         const key = `fail\0${caller}`;
-        const f = (s.minute.keys.get(key) as Failing | undefined) ?? { calls: 0, error: "", example: "" };
+        const f = (s.minute.keys.get(key) as Failing | undefined) ?? { calls: 0, error: "" };
         s.minute.keys.set(key, f);
         f.calls += 1;
         f.error = call.error ?? "";
-        f.example = cut(text, 300);
         if (f.calls >= L.failing.calls) {
-          sight(call.app, s, at, f, { kind: "failing", version: v, type: call.type, window: "1m", peak: f.calls, example: f.example, ...(f.error ? { error: cut(f.error, 500) } : {}) });
+          sight(call.app, s, at, f, { kind: "failing", version: v, type: call.type, window: "1m", peak: f.calls, ...example, ...(f.error ? { error: cut(f.error, 500) } : {}) });
         }
       }
 
@@ -925,47 +1005,12 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
       if (from === "member" && viewer) usedBy(use, viewer);
     },
 
-    async day(app, day) {
-      if (!root) return null;
-      const text = await readFile(join(usageDir(app), `${day}.jsonl`), "utf8").catch(() => null);
-      if (text === null) return null;
-      const out: AppDay = { calls: 0, failed: 0, minutes: 0, people: [], opens: 0, visitorOpens: 0, crashes: 0, visitorCrashes: 0, visitorErrors: [] };
-      const minutes = new Set<string>();
-      const people = new Set<string>();
-      const errors = new Map<string, number>();
-      let reported = 0;
-      for (const raw of text.split("\n")) {
-        if (!raw) continue;
-        let line: Line;
-        try {
-          line = JSON.parse(raw);
-        } catch {
-          continue; // a line cut off by a crash
-        }
-        if (typeof line.use === "object") {
-          for (const p of line.use.people ?? []) people.add(p);
-          out.opens += line.use.opens?.[0] ?? 0;
-          out.visitorOpens += line.use.opens?.[1] ?? 0;
-          for (const [message, n] of Object.entries(line.use.crashes ?? {})) errors.set(message, (errors.get(message) ?? 0) + n);
-          continue;
-        }
-        if (line.use === false || !line.at || !line.types) continue;
-        minutes.add(line.at);
-        for (const [type, tuple] of Object.entries(line.types)) {
-          if (!Array.isArray(tuple)) continue;
-          const [calls = 0, failed = 0] = tuple;
-          out.calls += calls;
-          out.failed += failed;
-          if (type === CRASH_STEP) reported += calls - failed;
-        }
-      }
-      out.minutes = minutes.size;
-      out.people = [...people].sort();
-      out.visitorErrors = [...errors].map(([message, count]) => ({ message, count })).sort((a, b) => b.count - a.count || a.message.localeCompare(b.message));
-      out.visitorCrashes = out.visitorErrors.reduce((n, e) => n + e.count, 0);
-      // The door counted every report; the visitors' are on their own.
-      out.crashes = Math.max(0, reported - out.visitorCrashes);
-      return out;
+    day,
+
+    async visitorErrors(app) {
+      const at = now();
+      const days = await Promise.all([at - DAY, at].map((t) => day(app, dayOf(t))));
+      return [...new Set(days.flatMap((d) => d?.visitorErrors ?? []))];
     },
 
     report,
@@ -1011,6 +1056,7 @@ export function createAppMonitor(opts: AppMonitorOptions = {}): AppMonitor {
     forget(app) {
       logs.delete(app);
       apps.delete(app);
+      waiting.delete(app);
       if (root) enqueue(app, () => rm(usageDir(app), { recursive: true, force: true }));
     },
 

@@ -25,7 +25,7 @@
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, posix } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { logEvicted, type RunEvent, type RunSummary } from "./core.js";
+import { logEvicted, type AppRef, type RunEvent, type RunSummary } from "./core.js";
 import type { RunStore } from "./store.js";
 import type { PublicLaunchOutcome } from "./public-routes.js";
 import type { EdgeEnvelope, GraphReader, NodeEnvelope, SearchParams, SearchResult } from "./graph/search.js";
@@ -988,9 +988,9 @@ export interface VisitorRunsOptions {
   visitRefusal?: string;
   /** A public launch through the one launcher (`PublicDoors.launch`,
    *  src/public-routes.ts): the address's budget, the drain, the body, the
-   *  caps, the price. `app`: the one whose page asked. Absent: nothing
+   *  caps, the price. `page`: the app whose page asked. Absent: nothing
    *  launches. */
-  launch?: (workflow: string, body: Record<string, unknown>, app?: string) => Promise<PublicLaunchOutcome>;
+  launch?: (workflow: string, body: Record<string, unknown>, page?: Partial<AppRef>) => Promise<PublicLaunchOutcome>;
   /** A SIGNED-IN visitor (plans/app-repos.md §5.1): a granted workflow that
    *  is neither public nor runnable — one that spends nothing, the refusal
    *  (src/visitors.ts `signedInRefusal`) has decided — launches as the
@@ -1125,7 +1125,7 @@ export function visitorRuns(inner: RunsReads, o?: VisitorRunsOptions): Record<st
           if (o.visitRefusal) throw new Error(o.visitRefusal);
           const { workflow, ...rest } = q;
           const body = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined));
-          return visitorLaunchResult(await o.launch!(workflow, body, (by as { app?: { name?: string } } | undefined)?.app?.name));
+          return visitorLaunchResult(await o.launch!(workflow, body, (by as { app?: Partial<AppRef> } | undefined)?.app));
         }
       : closed("starting a run"),
     cancel: closed("stopping a run"),

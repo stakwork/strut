@@ -5,8 +5,8 @@
  *
  *   Usage ──ABOUT──▶ StrutApp | StrutWorkflow
  *   Person ──USED {last_day, days}──▶ StrutApp        members only
- *   StrutApp.usage_week   "14 people on 6 of the last 7 days; public, 212
- *                          visits, $18 earned"
+ *   StrutApp.usage_week   "14 people on 6 of the last 7 days; public page
+ *                          loaded 212 times"
  *
  * Nothing here counts as it happens. Each day is SUMMED from records strut
  * already keeps, so writing a day twice changes nothing:
@@ -15,33 +15,32 @@
  *                                            (src/apps/monitor.ts `day`)
  *   runs and their cost, by who launched     the run summaries
  *   them; visits
- *   earned                                   the ledger's charge of each run
  *
- * A run counts on the day it ENDED, as in the ledger, when its cost is known
- * and that day is still being written; its children do not count, since its
- * cost holds theirs. NOBODY'S USE is left out: a trial, a check, a load test's
- * person or token (docs/security.md "Load tests"), strut's own browser
- * looking at an app. A VISITOR IS A NUMBER: no line, link or sentence here
- * says who.
+ * A run counts on the day it ENDED, when its cost is known, however long it
+ * waited: the graph's own record of each run says when that was
+ * (src/graph/projector.ts). Its children do not count, since its cost holds
+ * theirs. NOBODY'S USE is left out: a trial, a check, a load test's person or
+ * token (docs/security.md "Load tests"), strut's own browser looking at an
+ * app. A VISITOR IS A NUMBER: no line, link or sentence here says who. What
+ * an app EARNED is not here either: any member reads these, and earnings are
+ * an admin's (the Earnings app).
  *
  * THE PASS is strut's own, in process, hourly, like the retention sweep
  * (src/retention.ts) it starts and stops beside. Not a workflow: strut ships
  * those with their schedules off, and this must run on every box. It writes
- * from the last day it wrote up to today, so today's line grows, a day that
- * ended between two passes is finished by the next, and days strut was down
- * are caught up as far as the files go (30 days). A graph with no line yet
- * starts today: nothing is made up for before this shipped. Lines older than
- * 90 days are erased. Graph workspaces alone.
+ * yesterday and today, so today's line grows and a day that ended between two
+ * passes is finished by the next, and from the last day with a line when that
+ * is older: days strut was down are caught up as far as the files go (30
+ * days). A graph with no line yet starts today: nothing is made up for before
+ * this shipped. Lines older than 90 days are erased. Graph workspaces alone.
  */
 import type { AppDay, AppMonitor } from "./apps/monitor.js";
-import type { RunSummary } from "./core.js";
+import type { RunEvent, RunSummary } from "./core.js";
 import type { GraphBackend } from "./graph/backend.js";
 import type { NodeInput } from "./graph/node-writer.js";
-import { personNode } from "./graph/projector.js";
+import { personNode, personOf } from "./graph/projector.js";
 import { USAGE_TYPE } from "./graph/seed-types.js";
-import { microsToUsd, type LedgerStore } from "./payments/ledger.js";
 import type { PeopleReader } from "./people.js";
-import { launchedAt } from "./runs.js";
 import type { RunStore } from "./store.js";
 import type { WorkspaceStore } from "./workspace.js";
 
@@ -52,12 +51,11 @@ export const USAGE_KEEP_DAYS = 90;
 export const USAGE_WEEK_DAYS = 7;
 /** The most days one pass catches up: how long the `.usage` files are kept. */
 const CATCH_UP_DAYS = 30;
-/** Runs are read newest first, as far back as those launched this long before
- *  the first day written: a run that took longer than this is not counted. */
-const LONGEST_RUN_DAYS = 7;
 
-/** Who launched a run. `person`: someone here, themself or through a chat. */
-export type Launcher = "person" | "schedule" | "app" | "peer" | "public";
+/** Who launched a run. `person`: someone, themself (`personOf`). `other`: no
+ *  one did, or no one is named: a run that woke or that another run started,
+ *  a package's `on:`, a host's own. */
+export type Launcher = "person" | "schedule" | "app" | "peer" | "public" | "other";
 
 /** One run, as the lines count it. */
 export interface CountedRun {
@@ -69,25 +67,33 @@ export interface CountedRun {
   failed: boolean;
   cost: number;
   visitor?: string;
-  /** Dollars it was charged. */
-  earned: number;
 }
 
 const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 const dayPlus = (day: string, n: number) => dayOf(Date.parse(day) + n * DAY_MS);
 
+/** Who launched a run, off its `run.start`. */
+export function launcherOf(start: RunEvent | null): Launcher {
+  const o = start?.origin;
+  if (o === "schedule" || o === "public") return o;
+  if (start?.wake || start?.startedBy || start?.onWrite) return "other";
+  if (o === "app") return o;
+  if (start && personOf(start)) return "person";
+  return o === "peer" ? o : "other";
+}
+
 /** A finished run as the lines count it, or null when it is nobody's use:
- *  parked, another run's child, a trial, a check, or a load test's. */
-export function countedRun(s: RunSummary, isTestPerson: (actor: string) => boolean): Omit<CountedRun, "earned"> | null {
-  if (s.status === "waiting" || s.parentRunId || s.trial || s.origin === "verify" || s.via?.test) return null;
+ *  parked, another run's child, a trial, a check, a load test's, or strut's
+ *  own browser's on an app's page. */
+export function countedRun(s: RunSummary, by: Launcher, isTestPerson: (actor: string) => boolean): CountedRun | null {
+  if (s.status === "waiting" || s.parentRunId || s.trial || s.origin === "verify" || s.via?.test || s.app?.use === false) return null;
   if (s.actor && isTestPerson(s.actor)) return null;
   const app = s.app?.name ?? s.via?.app;
-  const o = s.origin;
   return {
     runId: s.runId,
     workflow: s.workflow,
     ...(app ? { app } : {}),
-    by: o === "schedule" || o === "app" || o === "peer" || o === "public" ? o : "person",
+    by,
     failed: s.status === "error",
     cost: s.totals?.cost ?? 0,
     ...(s.visitor ? { visitor: s.visitor } : {}),
@@ -107,11 +113,10 @@ function runFields(runs: CountedRun[]): Record<string, unknown> {
     cost_usd: dollars(runs.reduce((n, r) => n + r.cost, 0)),
     runs_by_json: byKey(count),
     cost_by_json: byKey(cost),
-    earned_usd: dollars(runs.reduce((n, r) => n + r.earned, 0)),
     visit_count: new Set(runs.flatMap((r) => (r.visitor ? [r.visitor] : []))).size,
   };
 }
-/** To a micro-dollar, as the ledger keeps money: a sum of floats taken in
+/** To a micro-dollar: a sum of floats taken in
  *  another order is the same number. */
 const dollars = (n: number) => Math.round(n * 1e6) / 1e6;
 const byKey = (o: object) => JSON.stringify(Object.fromEntries(Object.entries(o).sort(([a], [b]) => (a < b ? -1 : 1))));
@@ -152,32 +157,26 @@ export interface UsageWeek {
   /** Members who used it, and the days any did. */
   people: number;
   peopleDays: number;
-  /** Times its page was opened by visitors, and the days any did. */
-  visits: number;
-  visitDays: number;
-  earned: number;
-  /** Days it was used at all. */
+  /** Times its page was served to the public, and the days it was. Loads, not
+   *  people: a reload, a crawler and a link's preview are each one. */
+  loads: number;
+  loadDays: number;
+  /** Days it was opened by anyone, or a member did something in it. Never
+   *  its calls: an open tab makes them with nobody there. */
   days: number;
 }
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString("en-US")} ${n === 1 ? one : many}`;
-const money = (usd: number) => (usd >= 10 ? `$${Math.round(usd).toLocaleString("en-US")}` : usd >= 0.01 ? `$${usd.toFixed(2)}` : "under $0.01");
 
 /** The one plain sentence on an app: people and days first, never a count of
  *  calls (a page that polls makes thousands). Null when nobody used it. */
 export function usageSentence(w: UsageWeek): string | null {
   const on = (days: number) => `on ${days} of the last ${USAGE_WEEK_DAYS} days`;
   const parts: string[] = [];
-  if (w.people) parts.push(`${plural(w.people, "person", "people")} ${on(w.peopleDays)}`);
-  if (w.visits || w.earned > 0) {
-    parts.push(
-      [
-        "public",
-        ...(w.visits ? [`${plural(w.visits, "visit")}${w.people ? "" : ` ${on(w.visitDays)}`}`] : []),
-        ...(w.earned > 0 ? [`${money(w.earned)} earned`] : []),
-      ].join(", "),
-    );
-  }
+  // No day of theirs left: the app was deleted and made again since.
+  const people = w.peopleDays ? w.people : 0;
+  if (people) parts.push(`${plural(people, "person", "people")} ${on(w.peopleDays)}`);
+  if (w.loads) parts.push(`public page loaded ${plural(w.loads, "time")}${people ? "" : ` ${on(w.loadDays)}`}`);
   if (!parts.length && w.days) parts.push(`used ${on(w.days)}`);
   return parts.length ? parts.join("; ") : null;
 }
@@ -185,10 +184,8 @@ export function usageSentence(w: UsageWeek): string | null {
 export interface UsageDeps {
   backend: GraphBackend;
   workspace: Pick<WorkspaceStore, "setAppUsageWeek">;
-  store: Pick<RunStore, "listRuns" | "getRunSummary">;
+  store: Pick<RunStore, "getRunSummary" | "getRunStart">;
   monitor: Pick<AppMonitor, "flush" | "day">;
-  /** The ledger, when this strut has one: a read never makes it. */
-  ledger: () => Promise<Pick<LedgerStore, "chargeOf"> | null>;
   isTestPerson: (actor: string) => boolean;
   people?: PeopleReader;
   now?: () => number;
@@ -233,33 +230,35 @@ export function createUsagePass(deps: UsageDeps): UsagePass {
   };
   const usage = d.node("u", USAGE_TYPE, { namespace: "$ns" });
 
-  /** The days to write: from the last one written to today. */
+  /** The days to write: yesterday and today, and from the last one with a
+   *  line when that is older; never one before the first line. */
   async function daysToWrite(today: string): Promise<string[]> {
-    const [row] = await backend.query(`MATCH ${usage} WHERE ${d.live("u")} RETURN max(u.usage_day) AS day`, { ns });
-    const last = typeof row?.["day"] === "string" ? row["day"] : today;
-    const first = dayPlus(today, 1 - CATCH_UP_DAYS);
+    const [row] = await backend.query(`MATCH ${usage} WHERE ${d.live("u")} RETURN min(u.usage_day) AS first, max(u.usage_day) AS last`, { ns });
+    if (typeof row?.["first"] !== "string") return [today];
+    const yesterday = dayPlus(today, -1);
+    const last = String(row["last"]) < yesterday ? String(row["last"]) : yesterday;
+    const from = [row["first"], last, dayPlus(today, 1 - CATCH_UP_DAYS)].sort()[2]!;
     const days: string[] = [];
-    for (let day = last > first ? last : first; day < today; day = dayPlus(day, 1)) days.push(day);
+    for (let day = from; day < today; day = dayPlus(day, 1)) days.push(day);
     return [...days, today];
   }
 
   /** Every counted run that ended on one of `days`, by day. */
-  async function runsEnded(days: string[], workflows: Iterable<string>): Promise<Map<string, CountedRun[]>> {
+  async function runsEnded(days: string[], workflows: ReadonlyMap<string, string>): Promise<Map<string, CountedRun[]>> {
     const out = new Map<string, CountedRun[]>(days.map((day) => [day, []]));
-    const oldest = Date.parse(days[0]!) - LONGEST_RUN_DAYS * DAY_MS;
-    const ledger = await deps.ledger();
-    for (const workflow of workflows) {
+    const ended = await backend.query(
+      `MATCH ${d.node("r", "StrutRun", { namespace: "$ns" })} WHERE ${d.live("r")} AND r.finished_at >= $from RETURN r.workflow_name AS workflow, r.run_id AS run`,
+      { ns, from: Date.parse(days[0]!) / 1000 },
+    );
+    for (const row of ended) {
       goOn();
-      for (const runId of await store.listRuns(workflow)) {
-        const at = launchedAt({ runId });
-        if (at !== undefined && at < oldest) break;
-        const s = await store.getRunSummary(workflow, runId).catch(() => null);
-        const on = s ? out.get(s.finishedAt.slice(0, 10)) : undefined;
-        const run = s && on ? countedRun(s, deps.isTestPerson) : null;
-        if (!run) continue;
-        const charge = run.by === "public" ? await ledger?.chargeOf(runId, `workflow:${workflow}`) : undefined;
-        on!.push({ ...run, earned: microsToUsd(charge?.usd ?? 0) });
-      }
+      const [workflow, runId] = [String(row["workflow"]), String(row["run"])];
+      if (!workflows.has(workflow)) continue;
+      const s = await store.getRunSummary(workflow, runId).catch(() => null);
+      const on = s ? out.get(s.finishedAt.slice(0, 10)) : undefined;
+      if (!s || !on) continue;
+      const run = countedRun(s, launcherOf(await store.getRunStart(workflow, runId).catch(() => null)), deps.isTestPerson);
+      if (run) on.push(run);
     }
     return out;
   }
@@ -305,7 +304,7 @@ export function createUsagePass(deps: UsageDeps): UsagePass {
     const app = d.node("a", "StrutApp", { namespace: "$ns" });
     const lines = await backend.query(
       `MATCH ${usage}-[:ABOUT]->${app} WHERE ${d.live("u")} AND ${d.live("a")} AND u.usage_day >= $from
-       RETURN a.name AS app, ${d.project("u", ["people_count", "visitor_open_count", "earned_usd", "call_count", "open_count", "run_count"])} AS p`,
+       RETURN a.name AS app, ${d.project("u", ["people_count", "visitor_open_count", "open_count"])} AS p`,
       { ns, from },
     );
     const used = await backend.query(
@@ -316,7 +315,7 @@ export function createUsagePass(deps: UsageDeps): UsagePass {
     const weeks = new Map<string, UsageWeek>();
     const weekOf = (name: unknown) => {
       const key = String(name);
-      const w = weeks.get(key) ?? { people: 0, peopleDays: 0, visits: 0, visitDays: 0, earned: 0, days: 0 };
+      const w = weeks.get(key) ?? { people: 0, peopleDays: 0, loads: 0, loadDays: 0, days: 0 };
       weeks.set(key, w);
       return w;
     };
@@ -325,16 +324,15 @@ export function createUsagePass(deps: UsageDeps): UsagePass {
       const n = (k: string) => Number(p[k] ?? 0);
       const w = weekOf(row["app"]);
       if (n("people_count")) w.peopleDays++;
-      if (n("visitor_open_count")) w.visitDays++;
-      if (n("people_count") + n("visitor_open_count") + n("call_count") + n("open_count") + n("run_count")) w.days++;
-      w.visits += n("visitor_open_count");
-      w.earned += n("earned_usd");
+      if (n("visitor_open_count")) w.loadDays++;
+      if (n("people_count") + n("visitor_open_count") + n("open_count")) w.days++;
+      w.loads += n("visitor_open_count");
     }
     for (const row of used) weekOf(row["app"]).people = Number(row["people"] ?? 0);
     for (const name of apps) {
       const w = weeks.get(name);
       // Deleted since the pass began: its record is not there to write.
-      await deps.workspace.setAppUsageWeek(name, w ? usageSentence(w) : null).catch((err: unknown) => console.warn(`[usage] ${name}: its week was not written: ${err instanceof Error ? err.message : String(err)}`));
+      await deps.workspace.setAppUsageWeek?.(name, w ? usageSentence(w) : null).catch((err: unknown) => console.warn(`[usage] ${name}: its week was not written: ${err instanceof Error ? err.message : String(err)}`));
     }
   }
 
@@ -347,7 +345,7 @@ export function createUsagePass(deps: UsageDeps): UsagePass {
     const apps = await refsOf("StrutApp");
     const workflows = await refsOf("StrutWorkflow");
     report.days = await daysToWrite(today);
-    const runs = await runsEnded(report.days, workflows.keys());
+    const runs = await runsEnded(report.days, workflows);
     for (const day of report.days) {
       goOn();
       const byApp = new Map<string, CountedRun[]>();

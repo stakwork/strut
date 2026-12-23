@@ -1288,7 +1288,7 @@ in `cleared`):
 | Ledger and earnings | `payments/ledger.db`: `pay`, `pay_restores`, `adjustments`, `payees`, and their part of `pay_daily` | `LedgerStore.forgetWorkers`: the one delete the books take — the `*_kept` triggers stand down inside its transaction and are put back before it commits |
 | App state keyed by them | `apps/<app>/.state/<sha256(actor)>.json`, every app | removed |
 | The app monitor's call log | in memory, per app per viewer | `AppMonitor.forgetViewers` |
-| The usage lines, `Person -USED->` an app (src/usage.ts) | never written: a call with the test's token or by a test person is counted as load and marked nobody's use, and a run says `via.test` | nothing to clear |
+| The usage lines, `Person -USED->` an app (src/usage.ts) | never written: a call with the test's token or by a test person is counted as load and marked nobody's use, and a run says `via.test` (or, launched by such a call for the app, `app.use: false`) | nothing to clear |
 | Daily visitor counts | in memory, `writes` / `launches` per actor | `VisitorBudget.forget` |
 | People | `people.db`: `seen`, `people` (names), `accounts` and their `places` | `People.forget` |
 | A package's own data | its SQLite, its files | the package's `provides.cleanup` step, called with `{ people }`; a package that names none is listed in `kept` |

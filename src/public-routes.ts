@@ -195,6 +195,9 @@ export interface PublicLaunchRequest {
   visitor?: string;
   /** The app whose page launched it, on the run beside the visit (`via`). */
   app?: string;
+  /** Nobody's use of that app (`AppRef.use`): the run is marked as a load
+   *  test's is, and pays its budgets like any other. */
+  notUse?: boolean;
   /** A SIGNED-IN visitor's launch (plans/app-repos.md §5): the actor their
    *  session names — a key they proved they hold (`p256:…`, `secp:…`). The
    *  run's `actor`, who it was for and whose name its writes carry; never
@@ -1067,7 +1070,7 @@ export function publicRoutes(app: Hono<any>, deps: PublicRouteDeps): PublicDoors
         ...(admitted.capUsd !== undefined ? { maxCostUsd: admitted.capUsd } : {}),
         ...(presented ? { credit: presented.tokenId } : {}),
         ...(r.visitor ? { visitor: r.visitor } : {}),
-        ...(r.app || r.pass ? { via: { ...(r.app ? { app: r.app } : {}), ...(r.pass ? { test: true as const } : {}) } } : {}),
+        ...(r.app || r.pass || r.notUse ? { via: { ...(r.app ? { app: r.app } : {}), ...(r.pass || r.notUse ? { test: true as const } : {}) } } : {}),
         ...(r.actor ? { actor: r.actor } : {}),
         ...(files.length ? { attachments: files } : {}),
       });

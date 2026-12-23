@@ -193,7 +193,10 @@ export const SEED_TYPES: readonly NodeSchema[] = [
   // again as the day grows (src/usage.ts). A workflow's has no page's counts.
   // The names are their own (`people_count`, not `people`): a Ladybug file
   // holds one column type per name, and an app may declare the plain ones.
-  // Read off its subject, never found by an untyped search; erased at 90 days.
+  // Read off its subject, never found by an untyped search, nor among a node's
+  // neighbors unless asked for by type; erased at 90 days. No role: it is
+  // strut's own record, so home sync does not take it for a person's memory.
+  // Nothing an app earned: any member may read a line.
   seedType(USAGE_TYPE, "usage-usage_key-usage_day", ["name"], "name", "name", {
     /** The subject as hex, so two never share a key. */
     usage_key: "string",
@@ -208,9 +211,9 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     failed_count: "?int",
     /** Minutes with at least one call. */
     minutes_used: "?int",
-    /** Members who used it. A visitor is counted, never named. */
+    /** Members who opened it or did something in it. A visitor is counted, never named. */
     people_count: "?int",
-    /** Times its page was served, to members and to visitors. */
+    /** Times its page was served, to members and to visitors: loads, not people. */
     open_count: "?int",
     visitor_open_count: "?int",
     /** Different visits that launched a run. */
@@ -220,19 +223,16 @@ export const SEED_TYPES: readonly NodeSchema[] = [
     visitor_crash_count: "?int",
     /** Its runs that ended that day, and what their models cost; then both
      *  by who launched them, JSON: `{"app":2,"person":3,"public":9}` (and
-     *  `peer`, `schedule`), the ones at zero left out. */
+     *  `peer`, `schedule`, `other`), the ones at zero left out. */
     run_count: "?int",
     cost_usd: "?float",
     runs_by_json: "?string",
     cost_by_json: "?string",
-    /** What its paid runs were charged. */
-    earned_usd: "?float",
   }, {
-    role: "record",
     embed: false,
     untyped_search: false,
     erase_on_delete: true,
-    type_description: "How much one app or one workflow was used on one UTC day: calls, people, opens, runs by who launched them, cost, earnings",
+    type_description: "How much one app or one workflow was used on one UTC day: calls, people, opens, runs by who launched them, cost",
   }),
   // Content and its kinds of media (parents before children): external
   // reference material, keyed by ref_id. A type for one platform (a YouTube

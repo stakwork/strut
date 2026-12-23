@@ -19,7 +19,7 @@ import { createStrut } from "./createStrut.js";
 import { WorkspaceManager, FileWorkspaceStore } from "./workspace.js";
 import { MemoryRunStore } from "./store.js";
 import { defineStep } from "./core.js";
-import { verifyChannelTicket } from "./auth.js";
+import { inProcessRequest, verifyChannelTicket } from "./auth.js";
 import { kitForTests } from "./test-util/app-kit.js";
 import { lnSign, p256Key, p256Sign } from "./test-util/public-door.js";
 import { STEP_RUN_TOOL } from "./apps/tools.js";
@@ -658,6 +658,29 @@ describe("a signed-in visitor on a public app (plans/app-repos.md §5.1)", () =>
     assert.deepEqual((got.result as Record<string, unknown>)["output"], { actor: a.got.actor, app: "game", claimed: b.got.actor });
   });
 
+  it("strut's own browser on a public page (app/look): a run the page starts is nobody's use", async () => {
+    const looked = async (config: Record<string, unknown>, headers: Record<string, string> = {}) => {
+      const res = await strut.app.fetch(
+        inProcessRequest(
+          new Request("http://moon.game/public/mcp", {
+            method: "POST",
+            headers: { ...json, accept: "application/json, text/event-stream", [VISIT_HEADER]: VISIT, ...headers },
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: STEP_RUN_TOOL, arguments: { type: "run/launch", config, app: identity } } }),
+          }),
+        ),
+      );
+      const text = await res.text();
+      const runId = text.match(/runId\\*":\s*\\*"([^"\\]+)/)?.[1];
+      assert.ok(runId, text);
+      const workflow = config["workflow"] as string;
+      for (let i = 0; i < 100 && !(await store.getRunStart(workflow, runId)); i++) await new Promise((r) => setTimeout(r, 20));
+      return (await store.getRunStart(workflow, runId))!;
+    };
+    assert.deepEqual((await looked({ workflow: "paid", input: {} })).via, { app: "game", test: true });
+    const a = await signIn(await p256Key());
+    assert.equal((await looked({ workflow: "score", input: { n: 1 } }, bearer(a.got.token))).app?.use, false);
+  });
+
   it("counted, never named: a page opened, a crash an anonymous visitor's page reports, and the app a public run came from", async () => {
     const today = new Date().toISOString().slice(0, 10);
     const day = async () => {
@@ -674,7 +697,7 @@ describe("a signed-in visitor on a public app (plans/app-repos.md §5.1)", () =>
     assert.equal(after.visitorOpens - before.visitorOpens, 1);
     assert.equal(after.opens, before.opens, "a visitor's is no member's");
     assert.equal(after.visitorCrashes - before.visitorCrashes, 1);
-    assert.deepEqual(after.visitorErrors, [{ message: "x is undefined", count: 1 }]);
+    assert.deepEqual(after.visitorErrors, ["x is undefined"]);
     // Signed in, a visitor is still a number.
     const a = await signIn(await p256Key());
     await call("app/state", { set: { tab: "x" } }, bearer(a.got.token));
