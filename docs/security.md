@@ -798,7 +798,8 @@ instead of baked into env at deploy time.
   deriving it on every read stalled the server, 2026-12-09). `MemorySecretStore`
   for tests / in-memory deployments. The default `secrets` capability reads the
   store first, then falls back to `process.env` (so existing env-provided keys
-  keep working). Injectable via `createStrut({ secretStore })`.
+  keep working). Injectable via `createStrut({ secretStore })`. `setMany`,
+  several secrets in one write, is optional: a store without it works.
 
 - **Scope is deployment-global**, NOT per-user — matching the `STRUT_API_KEY`
   single-trust-domain model. (Per-user secrets would need an identity model strut
@@ -873,6 +874,14 @@ instead of baked into env at deploy time.
     that rotates refresh tokens (GitLab, Microsoft) invalidates the old
     pair, so two runs spending one would cost the person their connection.
     The turn is per process, which is all strut runs on one data dir.
+  - **One write for the pair.** The value and its refresh are kept with the
+    store's `setMany`, at a renewal and when the token is first pushed. Some
+    refresh tokens work once, so a crash that kept the new value beside the
+    old refresh would cost the person their connection. A failed write
+    leaves the old pair in the file and fails that read; the running server
+    keeps the new pair, and its next write saves it. A crash after the
+    provider answers and before the write still loses the connection, and a
+    host's store without `setMany` takes two writes, the value first.
   - **Refused** (`400`): the store deletes the secret and logs the
     provider's error code, never a token. The reader finds it missing and
     says to connect again.
