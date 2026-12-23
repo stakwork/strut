@@ -68,8 +68,10 @@ stored before v2 reads as 1; `DELETE` removes; all behind `requireApiKey`).
 `layers`, on a v2 or a Baklava one, is what its two layers say of themselves,
 the org's then the person's: `{ runId, nonce, iat, exp }` each, never the
 proof or secret. The host mints THE SAME delegation in the other format from
-them, so what was spent, revoked or killed still is; a run already going goes
-on in the format it began in. A token that cannot be read has no `layers`.
+them, so what was spent, revoked or killed still is; a run already going is in
+the new format from its next call. A token that cannot be read has no `layers`,
+and only the deployment key is shown them: a peer or a person who lists gets
+the rest.
 `GET /llm/mothership` says which formats this strut takes (`{ enabled: true,
 delegations: ["v1", "v2", "baklava"] }`; with no `delegations`, an older
 strut: v1 and v2). The PUT checks the shape and that it has not expired. Per run strut appends

@@ -64,7 +64,7 @@ import type { Hono } from "hono";
 import type { Caveats, Token } from "gatekey";
 import type { JsonObject, Token as BaklavaToken } from "@stakwork/baklava";
 import { randomBytes } from "node:crypto";
-import { principalRequired, requireApiKey } from "./auth.js";
+import { carriesApiKey, principalRequired, requireApiKey } from "./auth.js";
 import { FileSecretStore, type SecretStore } from "./secret-store.js";
 import type { WorkspaceStore } from "./workspace.js";
 import type { LlmAuth, LlmAuthContext, LlmAuthResult, LlmGrant, LlmGrants } from "./llm.js";
@@ -460,6 +460,8 @@ interface RunLink {
   exp: string;
   expMs: number;
   delegationId: string;
+  /** The delegation's format, which the run follows. */
+  v: OpenDelegation["v"];
   /** The job budget it was linked under (`job:usd:left`), or "" for none: a
    *  budget changed since (a person raised it) links the run again. */
   jobKey: string;
@@ -470,9 +472,9 @@ export function createMothership(opts: MothershipOptions): Mothership {
   const clock = opts.now ?? (() => new Date());
   let workspace: WorkspaceStore | undefined;
   /** One run link per strut run, re-used by every step of it (cached by run
-   *  id, re-linked within an hour of its exp or when the delegation changed).
-   *  A delegation the host moved to the other format is the same one: the run
-   *  goes on in the format it began in. */
+   *  id, re-linked within an hour of its exp or when the delegation changed,
+   *  its format too: moved to the other one, it keeps its id, and a run going
+   *  on in the old one could be sending what the gateway no longer takes). */
   const runLinks = new Map<string, RunLink>();
 
   const required = principalRequired;
@@ -545,7 +547,7 @@ export function createMothership(opts: MothershipOptions): Mothership {
     if (budget && usedUp(o, budget)) throw new Error(budgetSpentMessage(ctx.budgetJob!, budget));
     const jobKey = budget ? `${ctx.budgetJob}:${budget.usd}:${budget.leftUsd}` : "";
     const cached = runLinks.get(runId);
-    if (cached && cached.delegationId === o.delegationId && cached.jobKey === jobKey && cached.expMs - now.getTime() > RELINK_BEFORE_MS) return cached;
+    if (cached && cached.delegationId === o.delegationId && cached.v === o.v && cached.jobKey === jobKey && cached.expMs - now.getTime() > RELINK_BEFORE_MS) return cached;
     if (!workspace) throw new Error("createMothership: call mount(strut) before running workflows");
     const meta = ctx.workflow ? await workspace.getWorkflowMetadata(ctx.workflow).catch(() => null) : null;
     // A public run carries a cap of its own (plans/paid-runs.md §7): the
@@ -557,7 +559,7 @@ export function createMothership(opts: MothershipOptions): Mothership {
     const parent = budget ? jobLink(o, ctx.budgetJob!, budget, now) : o.root;
     const link = parent.extend({ runId, capUsd, iat: now.toISOString(), exp });
     sweep(now.getTime());
-    const entry = { link, capUsd, exp, expMs: Date.parse(exp), delegationId: o.delegationId, jobKey };
+    const entry = { link, capUsd, exp, expMs: Date.parse(exp), delegationId: o.delegationId, v: o.v, jobKey };
     runLinks.set(runId, entry);
     return entry;
   }
@@ -697,8 +699,12 @@ export function createMothership(opts: MothershipOptions): Mothership {
       return c.json({ enabled: true, delegations: ["v1", "v2", ...(baklava ? ["baklava"] : [])] });
     });
 
-    // What the host's reconciler diffs against: actors, expiries, delegation ids, formats, layers.
-    app.get("/llm/delegations", requireApiKey, async (c) => c.json(await delegations.list()));
+    // What the host's reconciler diffs against: actors, expiries, delegation ids, formats.
+    // The layers are for it alone: a peer or a person may read the rest.
+    app.get("/llm/delegations", requireApiKey, async (c) => {
+      const list = await delegations.list();
+      return c.json(carriesApiKey(c) ? list : list.map(({ layers: _, ...d }) => d));
+    });
 
     app.put("/llm/delegations/:actor", requireApiKey, async (c) => {
       const actor = c.req.param("actor")!;

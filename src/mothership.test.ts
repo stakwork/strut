@@ -34,6 +34,7 @@ import {
   STRUT_ASSISTANT,
   type DelegationLayer,
 } from "./mothership.js";
+import { personToken } from "./auth.js";
 import { MemorySecretStore } from "./secret-store.js";
 import { createStrut } from "./createStrut.js";
 import { WorkspaceManager, type WorkspaceStore } from "./workspace.js";
@@ -95,7 +96,7 @@ const stepCtx = (over: Partial<LlmAuthContext> = {}): LlmAuthContext => ({
   ...over,
 });
 
-const ENV = ["STRUT_RUN_MAX_COST_USD", "STRUT_MOTHERSHIP_REQUIRED", "STRUT_API_KEY"];
+const ENV = ["STRUT_RUN_MAX_COST_USD", "STRUT_MOTHERSHIP_REQUIRED", "STRUT_API_KEY", "STRUT_PEER_KEY"];
 
 describe("mothership: names and caps", () => {
   it("stepAgentName: strips iteration suffixes and tool-call prefixes, never emits a slash", () => {
@@ -470,37 +471,27 @@ describe("mothership: the llmAuth hook", () => {
     assert.equal(all.chain[2]!.max_cost_usd, Number.MAX_SAFE_INTEGER / 1e6, "more than a layer can say is the most it can");
   });
 
-  it("a delegation the host moves to the other format while a run is going: the run goes on in its own format, on the same counters, and what starts next is in the new one", async () => {
+  it("a delegation the host moves to the other format while a run is going: the run's next call is in the new one, on the same counters", async () => {
     const mintOf = { v2: mint, Baklava: mintBaklava };
     for (const [from, to] of [["v2", "Baklava"], ["Baklava", "v2"]] as const) {
-      let now = new Date();
-      const old = mintOf[from]();
-      const { ms } = await buildWith({ caps: { digest: 5 }, delegation: old, now: () => now });
+      const { ms } = await buildWith({ caps: { digest: 5 }, delegation: mintOf[from]() });
       const before = tokenOf(await ms.llmAuth(stepCtx({ stepPath: "digest/fetch" })));
       // The same delegation, as the host mints it from what strut lists.
       const layers = (await ms.delegations.list())[0]!.layers!;
       const moved = to === "Baklava" ? mintBaklava({ same: layers }).macaroon : remintV2(layers);
       await ms.delegations.put(ACTOR, { ...(await checkDelegationMacaroon(moved)), macaroon: moved, apiKey: "vk-evan", baseUrl: "https://swarm.example:8181" });
       const isBaklava = (t: string) => t.startsWith("bklv1_");
+      assert.equal(isBaklava(before), from === "Baklava");
 
       const next = tokenOf(await ms.llmAuth(stepCtx({ stepPath: "digest/summarize" })));
-      assert.equal(isBaklava(next), from === "Baklava", `${from} → ${to}: the run's own format`);
-      assert.deepEqual(layersIn(next)[2], layersIn(before)[2], "the run's own link");
-      assert.equal(check(next).agent_name, "digest.summarize");
-
-      const other = tokenOf(await ms.llmAuth(stepCtx({ runId: "1700000000001" })));
-      assert.equal(isBaklava(other), to === "Baklava", "a new run: the new format");
       const chat = tokenOf(await ms.llmAuth({ kind: "chat", provider: "openai", chatId: "c", turn: 1, actor: ACTOR, principal: ACTOR }));
-      assert.equal(isBaklava(chat), to === "Baklava");
+      for (const t of [next, chat]) assert.equal(isBaklava(t), to === "Baklava", `${from} → ${to}`);
       check(chat);
-      const ids = (t: string) => check(t, now).chain.slice(0, 2).map((l) => l.run_id);
-      assert.deepEqual(ids(other), ids(next), "one person, one delegation: the same counters");
-
-      // Hours on, the run is linked again: under the delegation as it is now.
-      now = new Date(now.getTime() + 7.5 * 3600_000);
-      const later = tokenOf(await ms.llmAuth(stepCtx()));
-      assert.equal(isBaklava(later), to === "Baklava");
-      assert.deepEqual(check(later, now).chain.map((l) => l.run_id), check(next).chain.map((l) => l.run_id));
+      const counted = (t: string) => check(t).chain.map((l) => [l.run_id, l.max_cost_usd]);
+      assert.deepEqual(counted(next), counted(before), "the same run ids and caps: the same counters");
+      assert.equal(check(next).agent_name, "digest.summarize");
+      const again = tokenOf(await ms.llmAuth(stepCtx({ stepPath: "digest/post" })));
+      assert.deepEqual(layersIn(again)[2], layersIn(next)[2], "linked again once, not for every step");
     }
   });
 
@@ -681,6 +672,21 @@ describe("mothership: routes and the delegation file", () => {
     await ms.delegations.put("older", { macaroon: old.macaroon, delegationId: old.delegationId, apiKey: "k", baseUrl: "https://g", exp: old.exp });
     const list = (await call("GET", "/llm/delegations")).json as Array<{ actor: string; v: number }>;
     assert.deepEqual(list.map((d) => [d.actor, d.v]).sort(), [["hive-user", 1], ["older", 1]]);
+  });
+
+  it("GET shows the layers to the deployment key alone: a peer's key or a person's token reads the rest, no credential nothing", async () => {
+    const { call } = await boot();
+    const d = mintBaklava();
+    await call("PUT", `/llm/delegations/${ACTOR}`, { macaroon: d.macaroon, apiKey: "k", baseUrl: "https://g" });
+    process.env["STRUT_API_KEY"] = "deploy-key";
+    process.env["STRUT_PEER_KEY"] = "peer-key";
+    const list = (key?: string) => call("GET", "/llm/delegations", undefined, key ? { authorization: `Bearer ${key}` } : {});
+    const rest = { actor: ACTOR, exp: d.exp, delegationId: d.delegationId, v: 3 };
+    assert.deepEqual((await list("deploy-key")).json, [{ ...rest, layers: layersSaid(d.macaroon) }]);
+    for (const key of ["peer-key", personToken("ada", 60_000)!.token]) {
+      assert.deepEqual(await list(key), { status: 200, json: [rest] });
+    }
+    assert.equal((await list()).status, 401);
   });
 
   it("GET with an entry that cannot be read: it is listed without layers, and the others as always; v1 has none", async () => {
