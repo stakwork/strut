@@ -6,6 +6,7 @@ import type { ListedFile } from "../../../ai/attachments.js";
 import { attachedFiles } from "../../../ai/attachments.js";
 import { decisionParts, modelEvaluate, type Evaluate } from "../../../evaluate.js";
 import { bootEnv } from "../../../env.js";
+import { isTrialJob } from "../../../jobs.js";
 import type { PeopleReader } from "../../../people.js";
 import { defaultDecisionModel, resolveEvaluationModel, stepAuth, type ResolvedEvaluationModel } from "../../../llm.js";
 import { addUsage, emptyUsage, type TokenUsage } from "../../../pricing.js";
@@ -497,7 +498,7 @@ export async function pickMemory(cfg: PickInput, ctx: Ctx, root: PickRoot, start
     // Its hops are not run events here: a node a hop kept is listed, not
     // opened. Nor do they wait at the run's pause: the step answers by its
     // time, and a walk it left behind must not count as work paused.
-    { reader: b.reader, evaluate, seeds: [...(start.opened ? [] : [root.node]), ...start.seeds], ...(start.told ? { skip: (n) => start.told!.has.has(keyOf(n)) } : {}), ctx: { ...ctx, emit: undefined, control: undefined } as unknown as StepContext },
+    { reader: b.reader, evaluate, seeds: [...(start.opened ? [] : [root.node]), ...start.seeds], skip: (n) => isTrialJob(n.properties["job_id"]) || !!start.told?.has.has(keyOf(n)), ctx: { ...ctx, emit: undefined, control: undefined } as unknown as StepContext },
   ).finally(() => stop.abort());
 
   const read = new Map((accessedNodesOf(walked) ?? []).map((n) => [n.ref_id, n]));

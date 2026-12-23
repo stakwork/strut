@@ -4,6 +4,7 @@ import { FIND_LIMIT_MAX, findNodes, type FoundNode } from "../../../graph/find.j
 import type { NodeSchema } from "../../../graph/schema-resolver.js";
 import { isGenericProperty } from "../../../graph/strut-schemas.js";
 import { nodeTitle, titleFields } from "../../../graph/title.js";
+import { isTrialJob } from "../../../jobs.js";
 import { isSystemWorkflow } from "../../../system-workflows.js";
 import { cut, flat, kindWords, LOG_TYPES, VERSION_TYPES } from "../context/_picked.js";
 import type { ChangePoint, SeenRecord } from "./_state.js";
@@ -19,7 +20,8 @@ import type { ChangePoint, SeenRecord } from "./_state.js";
  *  - one read less than a day ago of which only counts and times moved since.
  *
  * One that says what it said when it was last read is not new, however often
- * it is written, nor is strut's own housekeeping, nor what the dream made.
+ * it is written, nor is strut's own housekeeping, nor what the dream made,
+ * nor the job a trial ran as: a case run again is no work done here.
  */
 
 const HOUR = 3_600_000;
@@ -210,7 +212,7 @@ export async function changedOf(
   const read = async (n: FoundNode): Promise<Omit<NewRecord, "before"> | "done" | "waits"> => {
     const stamp = stampOf(n);
     const last = q.seen[n.ref_id];
-    if (last?.read?.stamp === stamp || n.properties["workflow_name"] === q.own) return "done";
+    if (last?.read?.stamp === stamp || n.properties["workflow_name"] === q.own || isTrialJob(n.properties["job_id"])) return "done";
     if (day && !dayOver(n.properties[day], q.now)) return "waits";
     const linked = await linksOf(b, n.ref_id);
     if (housekeeping(linked.links)) return "done";

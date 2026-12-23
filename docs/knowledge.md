@@ -429,7 +429,13 @@ index. A change in this area updates this file, not AGENTS.md.
   A record that says what it said when last read is not new, whatever its
   date. Left out altogether: a record whose every link is to a workflow strut
   ships and schedules (the dream's own last run is one, and would leave it
-  never with nothing to read), and what the dream itself proposed. A link
+  never with nothing to read), what the dream itself proposed, and every node
+  of a job a TRIAL ran as (its `job_id`, `isTrialJob`, src/jobs.ts: the job's
+  record goes when the trial is judged and its nodes stay; a case run again is
+  no work done here, and the pick for a turn leaves them out too). A version is
+  no record of its own and no link of one (`VERSION_TYPES`): an `Error` says
+  in which versions it was seen, and links to the job whose version it came
+  with. A link
   written later moves neither end's date, so what a new link should bring back
   has its own date written with it (an `Error`'s `caused_at`, `fixed_at`).
 
@@ -1169,7 +1175,8 @@ index. A change in this area updates this file, not AGENTS.md.
   leaves. Each turn's line keeps its own (`exchange`: what was said and what
   was answered, 600 characters each). Never offered: logs of runs, sessions
   and chats, claims and their evidence (a turn would read what it is judged
-  by), versions, usage records; the search leaves them out itself
+  by), versions (the job that `PUBLISHED` one is a line, and so is the app),
+  usage records; the search leaves them out itself
   (`exclude_types`, docs/graph.md), since a busy app's runs alone would fill
   its page. The apps are a search of their own: in "the checkout thing is
   acting up again" one word is about the app, and strut's own Concepts match

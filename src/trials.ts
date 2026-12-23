@@ -52,7 +52,7 @@ import { cutSql, graphCutOf } from "./graph/cut.js";
 import { CLAIM_EDGES, SEALED_CLAIMS_NAMESPACE, TESTCASE_TYPE, canonicalParams, testCaseId, type ConceptVersionScope, type EvidenceRow, type SubjectRef } from "./graph/claims.js";
 import { conceptVersionOf, readConceptTreeVersion, readConceptVersion } from "./graph/concept-version.js";
 import { BRANCH_NAMESPACE_PREFIX } from "./graph/search.js";
-import { budgetSpentMessage, jobRoot, readJobRecord, type JobBudget } from "./jobs.js";
+import { budgetSpentMessage, jobRoot, readJobRecord, trialJobId, type JobBudget } from "./jobs.js";
 import { claimOf, conceptCheckSpec, type KnowledgeClaim } from "./knowledge.js";
 import { caseFromJob } from "./job-case.js";
 import { runConcepts } from "./run-concepts.js";
@@ -1244,7 +1244,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     };
     const spent = budgetJob ? await spentOut(budgetJob, batch.id) : undefined;
     if (spent) return notRun(spent);
-    const job = deps.jobs?.workflows.includes(s.c.workflow) ? `trial-${batch.id}-${randomBytes(4).toString("hex")}` : undefined;
+    const job = deps.jobs?.workflows.includes(s.c.workflow) ? trialJobId(batch.id) : undefined;
     let open: string[];
     let pages: string[] | undefined;
     try {

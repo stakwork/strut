@@ -13,6 +13,7 @@ import { accessedNodesOf, defineStep, usageOf, type StepContext } from "../core.
 import type { StrutCapabilities } from "../capabilities.js";
 import { MEMORY_CONCEPTS, ORGANIZATION_CONCEPTS, SHIPPED_CONCEPTS, seedConcepts, STRUT_CONCEPTS } from "../concept-seed.js";
 import { createConceptSources } from "../concept-sources.js";
+import { trialJobId } from "../jobs.js";
 import type { GraphBackend } from "./backend.js";
 import { seedStrutDomain } from "./schema-seed.js";
 import { nodeCount, testBackends } from "./test-util.js";
@@ -873,5 +874,27 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     const offered = played.asked.flatMap((a) => a.state.candidates.map((c: any) => c.type));
     assert.ok(offered.includes("StrutJob"), offered.join(", "));
     assert.ok(!offered.includes("StrutRun"));
+  });
+
+  it("offers an error and the job that caused it, no version, and nothing of a job a test ran as", async () => {
+    const add = async (type: string, data: Record<string, unknown>) => (await b.nodes.write({ type, data })).ref_id;
+    const link = (edge: string, source_ref_id: string, target_ref_id: string) => b.edges.write({ edge, source_ref_id, target_ref_id });
+    const at = 1766100000;
+    const error = await add("Error", { error_key: "e1", title: "The total is missing", error_kind: "page", error_place: "app:checkout", error_message: "no total", first_seen_at: at, last_seen_at: at, seen_count: 3 });
+    await link("ABOUT", error, refs["app"]!);
+    await link("CAUSED", refs["job"]!, error);
+    const version = await add("StrutAppVersion", { name: "checkout", version_label: "v1", content_hash: "h1", published_at: at });
+    await link("VERSION_OF", version, refs["app"]!);
+    await link("PUBLISHED", refs["job"]!, version);
+    const test = trialJobId("t0123456789");
+    const job = await add("StrutJob", { job_id: test, title: "The checkout is broken, tested", started_at: at });
+    await link("HAS_ARTIFACT", job, await add("StrutArtifact", { job_id: test, artifact_id: "a1", title: "The checkout, tested" }));
+    await link("STARTED", refs["ada"]!, job);
+    played = decisions({ relevant: { ...ALL, "The total is missing": 0.9 }, next: ["Ada Park", "checkout"] });
+    const { text } = await run();
+    const offered = played.asked.flatMap((a) => a.state.candidates) as Array<{ type: string; name: string }>;
+    assert.deepEqual(offered.filter((c) => c.type.endsWith("Version") || c.name.endsWith("tested")), []);
+    assert.match(text, /\n- error "The total is missing": no total\. \([^)]*ref [^)]+\)/);
+    assert.match(text, /\n- job "Tidy the invoices"/);
   });
 });
