@@ -1346,6 +1346,39 @@ this release is found only by `created_by` (Neo4j: `OWN_CREATED_BY` types).
 The burst and volume counters in the app monitor (a minute's, an hour's)
 are left to expire.
 
+## Container mode
+
+On a shared box a model's code runs in no container of strut's
+(`STRUT_AGENT_LAUNCHER`, docs/agent-launcher.md). Each run has a sandbox, a
+container of strut's image that is:
+
+- **its files alone:** the run's folder, its job's, the home folder of the
+  person it is for, and read-only the custom steps, the agent programs and the
+  jobs its conversation started. No secret store, no other run, job or person,
+  no process of strut's.
+- **an ordinary user:** uid 1000, no capability, no new privileges, limits on
+  processes, memory and CPU, and only the variables it is given.
+- **on the internet and strut's port, and no private address.** "The
+  network" there has what the rules leave: port 53, and the machine's own
+  public address when it is on its interface.
+
+**Docker's socket** is the machine's root. On a shared box one container has
+it, the launcher, which has no network and runs nothing of a model's. strut
+asks it over a socket of its own for a run's sandbox by the run, the job and
+the person, and the launcher makes the request to Docker itself and checks
+its shape, so strut can't ask for any other container. What it can't check is
+whose the request is: strut says, which is why nothing a run starts may start
+in strut's container, and why a sandbox that can't be made fails the run
+(`no_sandbox:`) instead of falling back.
+
+**strut's port needs its key.** A sandbox reaches it, for an agent's MCP door,
+so container mode doesn't boot without `STRUT_API_KEY`. The sandbox is not
+given the key: a door has a token of its own for one turn (docs/agent-step.md).
+
+**What it isn't:** a wall against an installed package's steps, which run in
+strut's process on an admin's yes, behind their fence (docs/packages.md), or against a hole in the
+machine's kernel, which a sandbox shares with the rest (`runtime`, for another).
+
 ## Links
 
 In container mode, code in a run's sandbox writes into the run's folder

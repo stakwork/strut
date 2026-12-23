@@ -444,7 +444,8 @@ export interface StepContext<TServices = unknown> {
    *  never a step's config: in container mode its own sandbox's
    *  (`services.sandboxFor`), kept by its subflows and an agent's tool calls;
    *  a run it starts gets a sandbox of its own. Absent: `startLocal`, a
-   *  child of this process. */
+   *  child of this process, or in container mode no program at all
+   *  (`stepStart`, src/agent-launcher/runs.ts). */
   startProgram?: StartProgram;
   /** Container mode: the run's sandbox, where `startProgram` starts every
    *  program (plans/agent-containers.md §2). `folders` are where a program

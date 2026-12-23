@@ -1,3 +1,4 @@
+import { mkdir } from "node:fs/promises";
 import { isAbsolute, resolve, sep } from "node:path";
 import type { StepContext } from "../../../core.js";
 import type { StrutCapabilities } from "../../../capabilities.js";
@@ -33,9 +34,10 @@ export function requireApps(services: unknown): AppsCapability {
  * when the run has one (or `job` names another's), else the run's own
  * artifact directory — and
  * never outside it (the job file routes' guard). With neither — the CHAT
- * builder, whose tools run under no run — relative to the server's data
- * directory (its scratch, where its editor and bash work), and with no
- * data directory either, an absolute path as given.
+ * builder, whose tools run under no run — relative to where its editor and
+ * bash work: the server's data directory, or in container mode the folder of
+ * its own (`ctx.sandbox`) — and with no data directory either, an absolute
+ * path as given.
  *
  * Never that directory ITSELF: an app's version is the tree of its
  * directory, and the job's holds what else the job keeps — screenshots
@@ -57,6 +59,9 @@ export async function resolveAppPath(ctx: StepContext<StrutCapabilities>, path: 
     await openJobFiles(base);
   } else if (services?.artifacts && ctx.runId) {
     base = await services.artifacts.dir(ctx.runId);
+  } else if (ctx.sandbox) {
+    base = ctx.sandbox.folders[0]!;
+    await mkdir(base, { recursive: true });
   } else if (services?.dataDir) {
     base = services.dataDir;
   }
@@ -67,7 +72,7 @@ export async function resolveAppPath(ctx: StepContext<StrutCapabilities>, path: 
   // A relative data dir (`./workspace`) would make every path inside it read as leaving it.
   base = resolve(base);
   const abs = resolve(base, path);
-  const where = jobId ? "job's" : ctx.runId ? "run's" : "data";
+  const where = jobId ? "job's" : ctx.runId ? "run's" : ctx.sandbox ? "chat's" : "data";
   if (abs !== base && !abs.startsWith(base + sep)) throw new Error(`"${path}" leaves the ${where} directory (${base})`);
   // The real path, refused when a link leads out (the link rule,
   // src/links.ts): every read and write of the app is under it.

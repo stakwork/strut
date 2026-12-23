@@ -10,24 +10,28 @@ import { mkdir, readdir, rm } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { StartProgram } from "../shell.js";
-import { demux, docker, DockerError, type Docker } from "./docker.js";
+import { demux, docker, DockerError, pour, type Docker } from "./docker.js";
 import { AGENTS_MANIFEST, agentsSet } from "./agents.js";
 import {
   AGENTS,
   HOME,
   LABEL,
+  RUN_RE,
   SANDBOX_USER,
   agentsVolumeName,
   cwdProblem,
   homeVolume,
+  journeysDir,
   sandboxCreate,
   sandboxFolders,
   sandboxName,
   sandboxProblems,
+  settingsFor,
   throwawayHome,
   type LauncherSettings,
   type SandboxRequest,
 } from "./shape.js";
+import { wallRules } from "./walls.js";
 
 export interface Sandbox {
   /** Docker's name for it: `strut-sandbox-<run>`. */
@@ -52,14 +56,23 @@ export interface Launcher {
   agents(): Promise<void>;
   /** Removes what a dead process left of strut's data folder: for each run
    *  that still has a socket folder (made before its sandbox, removed after
-   *  it), the sandbox, its throwaway home and the folder; every hand-over
-   *  or fill container that ended; and every other set's agent programs
-   *  volume no container uses. Before the first sandbox: a resumed run
-   *  makes one by the same name. Returns those runs. */
+   *  it), the sandbox, its throwaway home and the folder; the journeys'
+   *  copies, their runs' the same; every hand-over or fill container that
+   *  ended; and every other set's agent programs volume no container uses.
+   *  Before the first sandbox: a resumed run makes one by the same name.
+   *  Returns those runs. */
   sweep(): Promise<string[]>;
 }
 
-export function createLauncher(s: LauncherSettings): Launcher {
+/** The launcher over Docker's socket. */
+export interface DockerLauncher extends Launcher {
+  /** The handle of a run's sandbox made earlier, by this process or one
+   *  before it: what a launcher that restarted removes and starts programs
+   *  by. Asks Docker nothing. */
+  open(req: SandboxRequest): Sandbox;
+}
+
+export function createLauncher(s: LauncherSettings): DockerLauncher {
   const api = docker(s.socketPath);
   // A home volume being made and handed over, so a second sandbox for the
   // same person waits for the hand-off instead of mounting root's volume.
@@ -155,6 +168,33 @@ export function createLauncher(s: LauncherSettings): Launcher {
     }
   };
 
+  /** The network walls (./walls.ts), in a container that has started and in
+   *  which nothing of a run's has: one command as the container's root with
+   *  every privilege, the only one there is. `then` runs after them. */
+  const wall = async (container: string, then = "") => {
+    if (!s.strut) return;
+    const at = (await api.call("GET", `/containers/${container}/json`)).NetworkSettings?.Networks?.[s.network] as { IPAddress?: string; IPPrefixLen?: number } | undefined;
+    if (!at?.IPAddress || !at.IPPrefixLen) throw new Error(`the sandbox has no address on the network ${s.network}`);
+    const { Id } = await api.call<{ Id: string }>("POST", `/containers/${container}/exec`, {
+      User: "0:0",
+      Privileged: true,
+      AttachStdout: true,
+      AttachStderr: true,
+      Cmd: ["/bin/sh", "-c", `/usr/sbin/nft "$1"${then}`, "sh", wallRules(s.strut, { address: at.IPAddress, prefix: at.IPPrefixLen })],
+    });
+    const { socket, head } = await api.upgrade(`/exec/${Id}/start`, { Detach: false, Tty: false });
+    let said = "";
+    await new Promise<void>((resolve) => {
+      const feed = demux((_stream, data) => void (said = (said + data.toString("utf8")).slice(0, 2000)));
+      socket.on("data", feed);
+      socket.on("error", () => {});
+      socket.on("close", () => resolve());
+      if (head.length) feed(head);
+    });
+    const { ExitCode } = await api.call<{ ExitCode: number }>("GET", `/exec/${Id}/json`);
+    if (ExitCode !== 0) throw new Error(`the sandbox's network walls could not be set (exit ${ExitCode}): ${said.trim()}`);
+  };
+
   // ── the agent programs (§2.5) ──────────────────────────────────────────
   const agentsVolume = agentsVolumeName(s);
   const manifest = s.agents ?? AGENTS_MANIFEST;
@@ -176,7 +216,7 @@ export function createLauncher(s: LauncherSettings): Launcher {
     const { Id } = await api.call<{ Id: string }>("POST", "/containers/create", {
       Image: s.image,
       User: SANDBOX_USER,
-      Entrypoint: ["/bin/sh", "-c", FILL, "sh", JSON.stringify(manifest)],
+      Entrypoint: ["/bin/sh", "-c", s.strut ? `${WALLED}; ${FILL}` : FILL, "sh", JSON.stringify(manifest)],
       Env: ["HOME=/tmp", ...NPM_QUIET],
       Tty: true,
       Labels: { [LABEL]: "fill" },
@@ -193,6 +233,7 @@ export function createLauncher(s: LauncherSettings): Launcher {
     });
     try {
       await api.call("POST", `/containers/${Id}/start`);
+      await wall(Id, " && touch /tmp/walled");
       const waited = api.call<{ StatusCode: number }>("POST", `/containers/${Id}/wait`);
       waited.catch(() => {}); // after a timeout, the removal below ends it
       const timeout = sleep(FILL_TIMEOUT_MS, { StatusCode: -1 }, { ref: false }); // never holds the process open
@@ -206,7 +247,29 @@ export function createLauncher(s: LauncherSettings): Launcher {
     }
   };
 
+  const open = (req: SandboxRequest): Sandbox => {
+    const own = settingsFor(req, s);
+    const create = sandboxCreate(req, own);
+    const problems = sandboxProblems(create, own);
+    if (problems.length) throw new Error(`sandbox refused: ${problems.join("; ")}`);
+    const f = sandboxFolders(req, own);
+    const folders = [f.run, f.sockets, ...(f.job ? [f.job] : []), ...f.reads, f.steps, HOME, AGENTS];
+    let removing = false;
+    return {
+      name: create.name,
+      folders,
+      start: startIn(api, create.name, folders, () => removing),
+      async remove() {
+        removing = true;
+        await removeContainer(create.name);
+        if (req.person === undefined) await removeVolume(throwawayHome(req.run));
+        await rm(f.sockets, { recursive: true, force: true });
+      },
+    };
+  };
+
   return {
+    open,
     agents() {
       return (filled ??= fill().catch((e: unknown) => {
         filled = undefined;
@@ -214,13 +277,21 @@ export function createLauncher(s: LauncherSettings): Launcher {
       }));
     },
     async sweep() {
-      const base = `${s.dataDir}/sandboxes`;
-      const runs = await readdir(base).catch(() => [] as string[]);
-      for (const run of runs) {
-        await removeContainer(sandboxName(run));
-        await removeVolume(throwawayHome(run));
-        await rm(`${base}/${run}`, { recursive: true, force: true });
+      const names = (at: string) => readdir(at).catch(() => [] as string[]);
+      const journeys = journeysDir(s.dataDir);
+      const bases = [s.dataDir, ...(await names(journeys)).map((copy) => `${journeys}/${copy}/data`)].map((at) => `${at}/sandboxes`);
+      const runs: string[] = [];
+      for (const base of bases) {
+        for (const run of await names(base)) {
+          if (RUN_RE.test(run)) {
+            await removeContainer(sandboxName(run));
+            await removeVolume(throwawayHome(run));
+            runs.push(run);
+          }
+          await rm(`${base}/${run}`, { recursive: true, force: true });
+        }
       }
+      await rm(journeys, { recursive: true, force: true });
       for (const label of ["hand-over", "fill"]) {
         const filters = encodeURIComponent(JSON.stringify({ label: [`${LABEL}=${label}`], status: ["exited", "dead"] }));
         const ended = await api.call<{ Id: string }[]>("GET", `/containers/json?all=true&filters=${filters}`);
@@ -239,20 +310,12 @@ export function createLauncher(s: LauncherSettings): Launcher {
       return runs;
     },
     async sandbox(req) {
-      const create = sandboxCreate(req, s);
-      const problems = sandboxProblems(create, s);
-      if (problems.length) throw new Error(`sandbox refused: ${problems.join("; ")}`);
-
-      const f = sandboxFolders(req, s);
+      const box = open(req); // refuses what the shape check refuses
+      const own = settingsFor(req, s);
+      const create = sandboxCreate(req, own);
+      const f = sandboxFolders(req, own);
       const throwaway = req.person === undefined;
       const home = throwaway ? throwawayHome(req.run) : homeVolume(req.person!);
-      let removing = false;
-      const remove = async () => {
-        removing = true;
-        await removeContainer(create.name);
-        if (throwaway) await removeVolume(home);
-        await rm(f.sockets, { recursive: true, force: true });
-      };
       try {
         // Docker mounts only what exists. The run's folders are strut's to
         // make; a job's folder must already be there, or Docker refuses it.
@@ -262,12 +325,12 @@ export function createLauncher(s: LauncherSettings): Launcher {
         await ensureHome(home, throwaway ? { [LABEL]: req.run } : { "strut.home": "1" }, throwaway);
         await api.call("POST", `/containers/create?name=${create.name}`, create.body);
         await api.call("POST", `/containers/${create.name}/start`);
+        await wall(create.name);
       } catch (e) {
-        await remove().catch(() => {});
+        await box.remove().catch(() => {});
         throw e;
       }
-      const folders = [f.run, f.sockets, ...(f.job ? [f.job] : []), ...f.reads, f.steps, HOME, AGENTS];
-      return { name: create.name, folders, start: startIn(api, create.name, folders, () => removing), remove };
+      return box;
     },
   };
 }
@@ -276,6 +339,9 @@ export function createLauncher(s: LauncherSettings): Launcher {
  *  finished, then `npm install` of the manifest (`$1`), which runs only the
  *  install scripts it approves. */
 const FILL = `set -e; cd ${AGENTS}; exec 9>.lock; flock 9; [ -f .ready ] && exit 0; printf "%s" "$1" > package.json; npm install; touch .ready`;
+
+/** On a box with network walls, the fill waits for its own (`wall`), 30 seconds at most. */
+const WALLED = "i=0; until [ -e /tmp/walled ]; do i=$((i+1)); [ $i -gt 300 ] && { echo no network walls >&2; exit 1; }; sleep 0.1; done";
 
 /** npm with no network calls of its own beyond the install, and plain output. */
 const NPM_QUIET = ["npm_config_cache=/tmp/npm", "npm_config_update_notifier=false", "npm_config_fund=false", "npm_config_audit=false", "npm_config_progress=false", "npm_config_color=false"];
@@ -345,6 +411,7 @@ export function startIn(api: Docker, container: string, folders: string[], remov
           Cmd: ["/bin/sh", "-c", WRAP, "sh", cmd, ...args],
         });
         const { socket, head } = await api.upgrade(`/exec/${Id}/start`, { Detach: false, Tty: false });
+        const write = pour(socket);
         let before: Buffer | null = Buffer.alloc(0); // stdout up to the wrapper's line; null once read
         const feed = demux((stream, data) => {
           if (stream === 1 && before) {
@@ -356,11 +423,11 @@ export function startIn(api: Docker, container: string, folders: string[], remov
             before = null;
             if (/^\d+$/.test(id)) group = Number(id);
             for (const sig of group === null ? [] : sent) signal(sig);
-            if (data.length) stdout.write(data);
-          } else if (stream === 1) stdout.write(data);
+            if (data.length) write(stdout, data);
+          } else if (stream === 1) write(stdout, data);
           else if (stream === 2) {
             if (group === null && early.length < 4096) early += data.toString("utf8");
-            stderr.write(data);
+            write(stderr, data);
           } else if (stream === 3) early += data.toString("utf8"); // Docker's own error
         });
         await new Promise<void>((resolve) => {

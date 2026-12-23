@@ -10,7 +10,7 @@ import {
 } from "../../capabilities.js";
 import { maskSecretValues, killGroups, type Leftover } from "../../shell.js";
 import { pathInside } from "../../links.js";
-import { handToSandbox } from "../../agent-launcher/runs.js";
+import { handToSandbox, stepStart } from "../../agent-launcher/runs.js";
 
 const EXAMPLE = `- id: download
   type: exec
@@ -136,8 +136,10 @@ export default defineStep({
     // The run's shell capability (recordable, env-scrubbed): the runner
     // builds it over the run's own `startProgram` when the run has one
     // (src/shell.ts); else the deployment's, or a local one when none was
-    // injected (bare `runWorkflow(..., { services: {} })`).
-    const shell: ShellCapability = services.shell ?? shellCapability();
+    // injected (bare `runWorkflow(..., { services: {} })`). In container mode
+    // without a sandbox, none (`stepStart`).
+    const start = stepStart(ctx);
+    const shell: ShellCapability = services.shell ?? shellCapability(start);
 
     // Working dir: the run's artifact dir unless told otherwise, so files
     // flow between exec/agent steps by relative path and are served by

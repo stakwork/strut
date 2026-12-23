@@ -78,9 +78,9 @@ export { answerFromText, buildRegistryTools, expandAgentTools, holdSubAgent, mas
 // Shell plumbing (capture/runCmd/runShell + env scrubbing) lives in shell.ts,
 // shared with the chat builder's bash tool.
 
-import { runCmd, runShellProcess, killGroups, startLocal, OUTPUT_TRUNCATED, type Leftover, type ProcessResult, type StartProgram } from "../../shell.js";
+import { runCmd, runShellProcess, killGroups, OUTPUT_TRUNCATED, type Leftover, type ProcessResult, type StartProgram } from "../../shell.js";
 import { cwdProblem } from "../../agent-launcher/shape.js";
-import { handToSandbox } from "../../agent-launcher/runs.js";
+import { handToSandbox, stepStart } from "../../agent-launcher/runs.js";
 /** `maskSecretValues` lives in shell.ts (shared with the exec step); re-exported
  *  here because it is part of the agent step's tested surface. */
 export { maskSecretValues } from "../../shell.js";
@@ -1591,8 +1591,8 @@ const agentStep = defineStep({
     ctx?.onRunEnd?.(() => killGroups(leftovers));
     // Every program the tools below start goes the run's way
     // (`ctx.startProgram`, src/shell.ts): a child of this process unless the
-    // run says otherwise.
-    const start = ctx?.startProgram ?? startLocal;
+    // run says otherwise, and none in container mode without a sandbox.
+    const start = stepStart(ctx);
 
     // What the model is told a `bash` command may take (the tool result names
     // the real number when one is killed).

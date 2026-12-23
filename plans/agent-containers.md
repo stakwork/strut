@@ -1,12 +1,13 @@
 # Agent containers: a sandbox for each run, and Claude Code and other ACP agents in it
 
-> **Status (2026-12-04): proposed. Built: work items 1, the seam
+> **Status (2026-12-23): proposed. Built: work items 1, the seam
 > (stakwork/strut#947), 2, the launcher module, the link rule and container
 > mode in process (stakwork/strut#952, stakwork/strut#955,
 > stakwork/strut#958), 3, the ACP agent in the sandbox (stakwork/strut#1064),
-> 4, custom steps in the sandbox (stakwork/strut#1071), 6, strut's tools
-> over MCP (stakwork/strut#949), and 8, any agent turn on an ACP agent
-> (stakwork/strut#951); the rest is not.** Written from a
+> 4, custom steps in the sandbox (stakwork/strut#1071), 5, the launcher
+> container (branch `feature/launcher-container`; no box runs it yet), 6,
+> strut's tools over MCP (stakwork/strut#949), and 8, any agent turn on an
+> ACP agent (stakwork/strut#951). Not built: 7, own logins.** Written from a
 > design conversation with the owner on 2026-11-27, and revised with him on
 > 2026-11-28: he found two holes in the first version (Problem, below), and
 > ruled on apps, custom steps and a sign-in UI (Decided 17, 18, 21). In
@@ -259,12 +260,18 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
 - **The network:** `strut-agents` reaches the internet and strut (for the
   MCP door, §8). It does not reach Neo4j, the browser, the cloud's
   metadata address (169.254.169.254) or another sandbox. strut joins both
-  networks. Neo4j stays on the default one.
+  networks. Neo4j stays on the default one. *Built (2026-12-23):* a Docker
+  network can't say that, so each sandbox gets `nftables` rules in its own
+  network namespace before any program starts in it, and one that doesn't
+  get them isn't used (docs/agent-launcher.md "The network"). They leave
+  the internet and strut's port. In process, on a laptop, there are none.
 - **strut's key:** a sandbox can reach strut's port, so container mode
   refuses to start without `STRUT_API_KEY`.
 - **Limits:** the launcher's settings, the same for every sandbox.
 - **How strong the wall is** is a launcher setting: Docker's own runtime
-  by default, gVisor (`runsc`) for a box with strangers on it.
+  by default, gVisor (`runsc`) for a box with strangers on it. *Not tried
+  with the network rules above*: gVisor has a network stack of its own, so
+  expect a sandbox there to be refused until it is (open question 14).
 
 ### 2.2 Which sandbox, and how long it lives
 
@@ -440,7 +447,17 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
   `/var/run/docker.sock`, and it listens on a Unix socket in a volume only
   it and strut mount. Each connection carries one request: a first line
   of JSON, then, for `start`, the program's raw stdin and stdout. strut
-  never gets the Docker socket.
+  never gets the Docker socket. *Built (2026-12-23)* with these
+  differences (docs/agent-launcher.md "The launcher container"):
+  - After its first line `start` goes on in frames both ways, since one
+    connection carries stdin and a stop one way, and stdout, stderr and the
+    exit code the other.
+  - The launcher takes its image and the data volume's name from what Docker
+    says of its own container, so neither is a setting and an update moves
+    the sandboxes too.
+  - Two requests more: `agents` (fill the agent programs) and `sweep` (what
+    a dead process left). `signin` comes with item 7.
+  - It has no network at all.
 - **Setting:** `STRUT_AGENT_LAUNCHER`: `docker` (in process) or the
   socket's path. Unset: `local` mode.
 
@@ -478,7 +495,11 @@ docker exec -i [-e NAME=value …] -w <cwd> strut-sandbox-<run> <program and arg
   turn, with the chatting person's home, on the chat's own folder, which
   stays between turns. The builder's MCP door has the same `bash` and no
   turn's end to remove a sandbox at: there each call gets its own, on the
-  person's builder folder.
+  person's builder folder. Its file tool and the app tools' paths are in that
+  same folder (item 5): they were on the whole data folder.
+- **An app's journey** (`app/journey`) plays on a throwaway strut. Its runs
+  get sandboxes too, so its data folder is under strut's own,
+  `<dataDir>/journeys/<copy>`, not in `/tmp` (item 5).
 - **A step strut runs outside any run** (a proposal's apply, a
   follow-up's look, a hold's release) gets a sandbox of its own, as a run
   does.
@@ -1002,7 +1023,14 @@ isn't protected before it.
 5. **The launcher container.** Its entry point, the Unix socket protocol,
    the compose service and network (no metadata address, no traffic
    between sandboxes), `STRUT_API_KEY` required. Docs: `docs/running.md`,
-   `docs/security.md`.
+   `docs/security.md`. **Built** (2026-12-23, branch
+   `feature/launcher-container`), with the differences in §2.1 and §3;
+   strut's image gains `nftables`. The list of every place strut starts a
+   program is in docs/agent-launcher.md, "Nothing starts in strut's
+   container". What it found and closed: the builder's file tool and app
+   paths on the whole data folder, a journey's copy outside it, and steps
+   that started a program locally when they had no sandbox. A Stadeum box
+   needs the service in its own stack.
 6. **strut's tools over MCP.** The toolset module out of agent.ts,
    `acp/prompt`'s `agentTools` and `approve`, the route and token for each
    turn, `final_answer`, and job.yaml's `local` step with the `work` step's
@@ -1047,7 +1075,8 @@ with the launcher container:
    socket through a bind mount, so on a Mac this holds only with strut in
    a container: `npm run test:docker:linux`.)
 9. From a sandbox, the metadata address, Neo4j and another sandbox don't
-   answer.
+   answer. *(1, 4, 5 and 9 run in `npm run test:docker:linux`: strut and the
+   launcher in two containers.)*
 10. With own logins on: a person signs in on the card, and their next turn
     has no grant variables. An automation running as them gets the grant.
     A turn that fails on the agent's login shows **Sign in** again.
