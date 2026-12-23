@@ -150,6 +150,10 @@ const en = {
   autoPaused: "Paused",
   pauseAutoShutter: "Pause auto-shutter",
   resumeAutoShutter: "Resume auto-shutter",
+  previewLastPhoto: "Preview last photo",
+  lastPhotoPreview: "Last photo preview",
+  keepPhoto: "Keep",
+  deletePhoto: "Delete",
 
   // The account widget.
   account: "Account",
@@ -271,6 +275,10 @@ const es: HostWords = {
   autoPaused: "En pausa",
   pauseAutoShutter: "Pausar disparo automático",
   resumeAutoShutter: "Reanudar disparo automático",
+  previewLastPhoto: "Ver última foto",
+  lastPhotoPreview: "Vista previa de la última foto",
+  keepPhoto: "Conservar",
+  deletePhoto: "Eliminar",
 
   account: "Cuenta",
   openAccount: "Abrir cuenta",
@@ -385,6 +393,10 @@ const zhHans: HostWords = {
   autoPaused: "已暂停",
   pauseAutoShutter: "暂停自动连拍",
   resumeAutoShutter: "继续自动连拍",
+  previewLastPhoto: "预览上一张照片",
+  lastPhotoPreview: "上一张照片预览",
+  keepPhoto: "保留",
+  deletePhoto: "删除",
 
   account: "账号",
   openAccount: "打开账号",
@@ -498,6 +510,10 @@ const zhHant: HostWords = {
   autoPaused: "已暫停",
   pauseAutoShutter: "暫停自動連拍",
   resumeAutoShutter: "繼續自動連拍",
+  previewLastPhoto: "預覽上一張照片",
+  lastPhotoPreview: "上一張照片預覽",
+  keepPhoto: "保留",
+  deletePhoto: "刪除",
 
   account: "帳號",
   openAccount: "開啟帳號",
@@ -611,6 +627,10 @@ const de: HostWords = {
   autoPaused: "Pausiert",
   pauseAutoShutter: "Selbstauslöser pausieren",
   resumeAutoShutter: "Selbstauslöser fortsetzen",
+  previewLastPhoto: "Letztes Foto ansehen",
+  lastPhotoPreview: "Vorschau des letzten Fotos",
+  keepPhoto: "Behalten",
+  deletePhoto: "Löschen",
 
   account: "Konto",
   openAccount: "Konto öffnen",
