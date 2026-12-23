@@ -64,7 +64,9 @@ interface LayerTerms {
   max_steps?: number;
 }
 
-const label = (v: Json) => (typeof v === "string" && v !== "" && !/\p{Cc}/u.test(v) ? v : undefined);
+/** A name: 1 to 256 printable ASCII characters, no space and no `/`. */
+const LABEL = /^[!-.0-~]{1,256}$/;
+const label = (v: Json) => (typeof v === "string" && LABEL.test(v) ? v : undefined);
 const labels = (v: Json) => (Array.isArray(v) && v.length > 0 && v.every((one) => label(one)) ? (v as string[]) : undefined);
 const above0 = (v: Json) => asWhole(v) || undefined;
 

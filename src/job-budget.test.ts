@@ -37,6 +37,7 @@ import {
 import { createJobIndex } from "./job-index.js";
 import { createMothership, explainJobSpent, jobLinkId } from "./mothership.js";
 import { MemorySecretStore } from "./secret-store.js";
+import { SESSION_ID_MAX } from "./session-store.js";
 import { MemoryRunStore } from "./store.js";
 import { createWakes, type WakeEnd } from "./wake.js";
 import { createStrut } from "./createStrut.js";
@@ -339,6 +340,14 @@ describe("job budget: the gateway", () => {
       assert.equal(layers[2].until, Math.floor(Date.parse(d.exp) / 1000));
       assert.equal(layers[3].until - layers[3].from, 8 * 3600);
       assert.equal(layers[4].until, layers[3].until);
+    });
+
+    it("the longest job id there is, every other character a slash, is a name the gateway takes", async () => {
+      const { ms } = await build({ mint });
+      const job = `${"a/".repeat(59)}aa`;
+      assert.equal(job.length, SESSION_ID_MAX);
+      await jobsCapability(dataDir).setBudget!(job, 1);
+      assert.equal(check((await ms.llmAuth(stepCtx({ budgetJob: job })))!.headers!["x-macaroon"]!).chain[2]!.run_id, jobLinkId(job));
     });
   });
 

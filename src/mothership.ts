@@ -270,6 +270,8 @@ function layersOf(layers: Array<Partial<DelegationLayer>>): DelegationLayer[] | 
 
 /** Dollars as Baklava's caps say them: whole millionths, rounded down, and no more than JSON can hold. */
 const toMicros = (usd: number) => Math.min(Math.floor(usd * 1e6), Number.MAX_SAFE_INTEGER);
+/** The longest name the gateway takes in a Baklava layer. */
+const NAME_MAX = 256;
 const toSeconds = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 const fromSeconds = (s: number) => new Date(s * 1000).toISOString();
 
@@ -312,7 +314,8 @@ async function openBaklava(encoded: string): Promise<OpenDelegation> {
             proof: "carry",
             // Only a job's and a run's own link are built on, and those name no agent.
             pass: c.agent ? 0 : t.grant.last.pass - 1,
-            terms: { run_id: c.runId, ...(c.agent ? { agent: c.agent } : {}), max_usd_micros: cap },
+            // A step nested deep has a path of any length: billed as its first 256 characters, not refused.
+            terms: { run_id: c.runId, ...(c.agent ? { agent: c.agent.slice(0, NAME_MAX) } : {}), max_usd_micros: cap },
           },
           key,
         ),

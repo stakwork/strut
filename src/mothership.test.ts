@@ -37,7 +37,8 @@ import {
 import { MemorySecretStore } from "./secret-store.js";
 import { createStrut } from "./createStrut.js";
 import { WorkspaceManager, type WorkspaceStore } from "./workspace.js";
-import { MemoryRunStore } from "./store.js";
+import { generateRunId, MemoryRunStore } from "./store.js";
+import { generateChatId } from "./chat-store.js";
 import type { LlmAuthContext } from "./llm.js";
 import type { StrutCapabilities } from "./capabilities.js";
 import { defineStep, flow, step, type StepContext, type StepRegistry } from "./core.js";
@@ -406,6 +407,31 @@ describe("mothership: the llmAuth hook", () => {
       { from: sec, until: sec + 8 * HOUR, proof: "carry", pass: 0, terms: { run_id: "chat-7.3", agent: STRUT_ASSISTANT, max_usd_micros: 12_000_000 } },
     ]);
     check(token, midSecond());
+  });
+
+  it("Baklava: a step nested so deep that its name is over 256 characters is billed as the first 256, and the gateway takes it; v2 keeps the whole name", async () => {
+    const path = (length: number) => `digest/${"loop#3/".repeat(40)}`.padEnd(length + 40 * 2, "x");
+    const billed = async (d: Minted, stepPath: string) => {
+      const { ms } = await buildWith({ delegation: d });
+      return check(tokenOf(await ms.llmAuth(stepCtx({ stepPath })))).agent_name;
+    };
+    for (const length of [256, 257, 2000]) {
+      const whole = stepAgentName(path(length));
+      assert.equal(whole.length, length);
+      assert.equal(await billed(mintBaklava(), path(length)), whole.slice(0, 256));
+      assert.equal(await billed(mint(), path(length)), whole);
+    }
+  });
+
+  it("Baklava: the names strut makes itself are ones the gateway takes: a run's, a chat turn's, a step's from any path", async () => {
+    const { ms } = await buildWith({ delegation: mintBaklava() });
+    const runId = generateRunId();
+    const step = check(tokenOf(await ms.llmAuth(stepCtx({ runId, stepPath: "Zoë's flow \u{1F389}/loop#2/003-a b" }))));
+    assert.deepEqual([step.run_id, step.agent_name], [runId, "Zo__s_flow___.loop.a_b"]);
+    const chatId = generateChatId();
+    for (const id of [chatId, "new"]) {
+      assert.equal(check(tokenOf(await ms.llmAuth({ kind: "chat", provider: "openai", chatId: id, turn: 0, principal: ACTOR }))).run_id, `${id}.0`);
+    }
   });
 
   it("Baklava: a cap is rounded down to a millionth of a dollar; one under that makes no token, never one without a cap", async () => {
@@ -871,9 +897,11 @@ describe("mothership: grants for a machine outside strut", () => {
     assert.deepEqual({ proof, pass, until }, { proof: "carry", pass: 0, until: Math.floor(Date.parse(g.expiresAt) / 1000) });
     assert.match(terms.run_id, /^grant-[0-9a-f]{32}$/);
     assert.deepEqual({ ...terms, run_id: "" }, { run_id: "", agent: "pod", max_usd_micros: 1_000_000_000 });
+    await grants.forPrincipal!(ACTOR).grant({ name: `pod für/${"x".repeat(300)}`, hours: 1 });
+    assert.equal(check(host.calls[1]!.body.macaroon).agent_name, `pod_f_r.${"x".repeat(56)}`, "any name becomes one the gateway takes");
     process.env["STRUT_GRANT_MAX_COST_USD"] = "0.0000001";
     await assert.rejects(() => grants.forPrincipal!(ACTOR).grant({ name: "pod", hours: 1 }), /at least a millionth of a dollar/);
-    assert.equal(host.calls.length, 1);
+    assert.equal(host.calls.length, 2);
   });
 
   it("v1: one HMAC link off the invocation, capped and billed as the grant (the host holds the key to the cap)", async () => {
