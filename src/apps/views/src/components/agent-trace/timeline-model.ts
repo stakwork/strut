@@ -149,6 +149,17 @@ const isConceptStep = (step: Pick<TraceHarnessStep, "stepType">) => step.stepTyp
 const injectsConcept = (step: Pick<TraceHarnessStep, "stepType" | "output">, keptSystem: boolean) =>
   step.stepType === "context/memory" ? hasRecentWorkText(step) : !keptSystem;
 
+/** The Concepts whose text a `context/memory` step put in this turn's prompt
+ *  (its `sent`): the root on a turn that got it, a picked one that came whole.
+ *  It opened others too, which the session already has. Undefined when the
+ *  output does not say (a preview cut short). */
+const sentConcepts = (step: Pick<TraceHarnessStep, "stepType" | "output">): string[] | undefined =>
+  step.stepType === "context/memory" && isRecord(step.output) && Array.isArray(step.output.sent) ? step.output.sent.filter((r): r is string => typeof r === "string") : undefined;
+
+/** A `context/memory` step that put only picked lines in the prompt, no
+ *  Concept's text: a step of the run like any other. */
+const onlyLines = (step: Pick<TraceHarnessStep, "stepType" | "output">) => sentConcepts(step)?.length === 0 && hasRecentWorkText(step);
+
 /**
  * Pure structural / control-flow / data-plumbing step types that fold into a
  * quiet expandable pill on the timeline (strictly by step type, never by duration).
@@ -233,7 +244,8 @@ export function groupHarnessSteps(steps: readonly TraceHarnessStep[], runId: str
  * Extract Session Setup / Turn Setup / Job Setup from a folded `AgentTraceModel`:
  * - `context/concept` steps → injected root Concepts (with `listed` TOC count),
  *   omitted on Turn 2+ when the session kept Turn 1's saved system prompt (`keptSystem`)
- * - `context/memory` step → an injected root Concept ONLY when it produced non-empty `text`
+ * - `context/memory` step → the Concepts whose text it put in the prompt (`sent`): the root, a picked one;
+ *   one that put only picked lines there stays among the other steps
  * - `context/recent` step → `recentWork` ONLY when it produced non-empty `text`
  * - First root agent session's `system` → `systemPrompt` (omitted when `keptSystem`)
  * Remaining workflow steps are returned chronologically in `otherHarnessSteps`.
@@ -255,11 +267,16 @@ export function extractRunSetup(model: AgentTraceModel): { setup: RunSetup; othe
   for (const step of model.harnessSteps ?? []) {
     if (isConceptStep(step)) {
       if (!injectsConcept(step, keptSystem)) continue;
+      if (onlyLines(step)) {
+        otherHarnessSteps.push(step);
+        continue;
+      }
       trackTime(step);
       const out = isRecord(step.output) ? step.output : undefined;
       const inp = isRecord(step.input) ? step.input : undefined;
       const listed = typeof out?.listed === "number" ? out.listed : undefined;
-      const nodes = step.nodes?.length ? step.nodes : [];
+      const sent = sentConcepts(step);
+      const nodes = (step.nodes ?? []).filter((n) => !sent || sent.includes(n.ref_id));
       if (nodes.length > 0) {
         for (const n of nodes) {
           const key = n.ref_id || n.name || "";
@@ -627,7 +644,7 @@ export function findActiveReplaySpan(
   };
 
   for (const step of model.harnessSteps ?? []) {
-    if (isConceptStep(step)) continue;
+    if (isConceptStep(step) && !onlyLines(step)) continue;
     if (step.stepType === "context/recent" && step.status !== "error" && !step.error && !hasRecentWorkText(step)) continue;
     if (step.startedAt !== null) {
       consider({ id: `${runId}:harness:${step.path}`, at: step.startedAt });

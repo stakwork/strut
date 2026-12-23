@@ -113,7 +113,7 @@ describe("the orchestrator workflow strut ships", () => {
     // This server's memory (plans/organization-memory.md) before it, the same way.
     assert.equal(message({}, undefined, { text: "RECENT\n\n", hash: "h" }, { text: "MEMORY\n\n", hash: "m" }), "MEMORY\n\nRECENT\n\nTue 17 Nov 11:34. make it public");
     const memoryCfg = flow.steps.find((st) => st.id === "memory")!.config as Record<string, unknown>;
-    assert.deepEqual(memoryCfg, { name: "{{ params.memoryConcept }}", session: "{{ input.session }}", message: "{{ input.prompt }}", picked: "{{ params.memoryPicked && !$prepared }}" });
+    assert.deepEqual(memoryCfg, { name: "{{ params.memoryConcept }}", session: "{{ input.session }}", message: "{{ input.prompt }}", have: ["{{ params.rules }}", "{{ params.concept }}", "{{ params.buildConcept }}", "{{ params.recentConcept }}"], picked: "{{ params.memoryPicked && !$prepared }}" });
     assert.equal((yaml.load(text) as { params: { memoryPicked?: unknown } }).params.memoryPicked, true);
     // Off for a run that says so, and on a prepared turn, which calls no model.
     const picks = (memoryPicked: boolean, $prepared?: unknown) => resolveTemplate(memoryCfg["picked"] as string, { params: { memoryPicked }, $prepared });

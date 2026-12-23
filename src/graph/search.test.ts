@@ -1284,6 +1284,19 @@ for (const tb of testBackends()) {
       assert.deepEqual(await found("zebra quartz fragment", { limit: 1 }), [note]);
     });
 
+    it("`exclude_types`: a search leaves out what it says, past more of them than a typed search reads, and beside a type or a domain", async () => {
+      await createNodeSchema(b, b.schemas, { type: "Log", attributes: {} });
+      for (let i = 0; i < 2500; i += 500) await b.nodes.writeMany(Array.from({ length: 500 }, (_, k) => ({ type: "Log", data: { name: `walrus ledger ${i + k}` } })));
+      const kept = (await b.nodes.write({ type: "Note", data: { name: "walrus ledger, and a good many other words that make it a worse match" } }, "create")).ref_id;
+      if (b.kind === "neo4j") await b.bolt.run(`CALL db.awaitIndexes(60)`);
+      assert.ok(!(await found("walrus ledger")).includes(kept), "the logs fill the page");
+      assert.deepEqual(await found("walrus ledger", { exclude_types: ["log"], limit: 1 }), [kept], "in any case");
+      assert.deepEqual(await found("walrus ledger", { exclude_types: ["Log"], types: ["Log", "Note"], limit: 1 }), [kept]);
+      assert.deepEqual(await found("walrus ledger", { exclude_types: ["Log"], types: ["Log"] }), []);
+      assert.deepEqual(await found("walrus ledger", { exclude_types: ["Log"], domains: ["entity"], limit: 1 }), [kept]);
+      assert.ok(!(await found("zebra quartz", { exclude_types: ["Log"] })).some((r) => r === snippet || r === sub), "and what an untyped search leaves out stays out");
+    });
+
     it("takes effect at the next search, both ways, with nothing rewritten", async () => {
       const r = await createNodeSchema(b, b.schemas, { type: "Snippet", attributes: {}, untyped_search: true });
       assert.deepEqual(r.changed, ["untyped_search"]);

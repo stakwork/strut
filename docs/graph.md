@@ -253,6 +253,13 @@ pages" came back as tests and a function named `page`.
     types. Its keyword half cannot: the FTS extension reads no projected
     graph, and a file has one keyword index over every node. There the
     keyword half drops them after the read.
+- **`exclude_types`** (`SearchParams`) leaves out more types for one search,
+  the same way, beside whatever it names in `type` or `domains`: graph/walk's
+  `exclude_node_type`. Its keyword half reads up to 50,000 rows past them
+  (`EXCLUDED_OVERFETCH`, where a typed search stops at 2,000), since they are
+  logs: one busy app's name matches thousands of its runs. It stops where the
+  index has no more, so only a search that meets that many pays for them
+  (20,000 matching runs: about 0.2 s on Neo4j, 0.7 s on a file).
 - **Dropped after the read** when they cannot be kept out: a type that shares
   its domain with types that stay (strut's own `StrutWorkflowStep`, or give
   such types a domain of their own: the code index's is `code`), and on

@@ -94,6 +94,7 @@ steps:
       name: "{{ params.memoryConcept }}"
       session: "{{ input.session || $job }}"
       message: "{{ input.prompt }}"
+      have: ["{{ params.concept }}", "{{ input.kind }}", "{{ params.recentConcept }}"]
       picked: "{{ params.memoryPicked }}"
   # The turn. With the launch's `agent`, a coding agent over ACP takes it:
   # its own login, model (the launch's `model`, when it offers that one) and

@@ -101,6 +101,11 @@ const LUCENE_SPECIAL = new Set('+-!(){}[]^"~*?:\\/'.split(""));
  *  `exclude` and `linked` are applied after the cut too, so a search with
  *  either widens both halves — the keyword one's `limit` as `k`. */
 export const TYPED_OVERFETCH = { start: 10, growth: 4, maxK: 2000 } as const;
+/** The keyword half's, when the search says what to leave out
+ *  (`exclude_types`): logs, where one word can match many thousands of rows
+ *  before the thing it names. A read stops where the index has no more, so
+ *  only a search that meets that many pays for them. */
+export const EXCLUDED_OVERFETCH = { start: 10, growth: 10, maxK: 50_000 } as const;
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -175,6 +180,9 @@ export interface SearchParams {
   output_q?: string;
   /** Node type labels (exact Neo4j labels). */
   types?: string[];
+  /** Types left out, any case: their nodes take no place among the hits,
+   *  however many match (`EXCLUDED_OVERFETCH`). */
+  exclude_types?: string[];
   /** Domain suffixes, e.g. `["strut"]`. Validated against the registry. */
   domains?: string[];
   namespace?: string;
@@ -363,7 +371,8 @@ export interface UntypedRow {
 
 /** What an untyped search (no `type`, no `domains`) leaves out. */
 export interface UntypedOut {
-  /** The types that say `untyped_search: false`, or inherit it. */
+  /** The types that say `untyped_search: false`, or inherit it, and those
+   *  the search itself leaves out (`exclude_types`). */
   types: string[];
   /** Lowercased domains all of whose types are left out: not read at all. */
   closed: string[];
@@ -380,8 +389,10 @@ export interface UntypedOut {
  * `untyped_search`, else its nearest ancestor's, else true (searched). Null
  * when no type is left out, so a graph with none searches as it always did.
  * The root and the wildcard hold no nodes and say nothing of the domains.
+ * `exclude`: types this search leaves out too, by name, not their subtypes.
  */
-export function untypedOut(rows: UntypedRow[]): UntypedOut | null {
+export function untypedOut(rows: UntypedRow[], exclude: readonly string[] = []): UntypedOut | null {
+  const excluded = new Set(exclude.map((t) => t.toLowerCase()));
   const byType = new Map(rows.map((r) => [r.type.toLowerCase(), r]));
   const searched = (r: UntypedRow): boolean => {
     let at: UntypedRow | undefined = r;
@@ -396,7 +407,7 @@ export function untypedOut(rows: UntypedRow[]): UntypedOut | null {
   let undomained = false;
   for (const r of rows) {
     if (r.type === THING_TYPE || r.type === "*") continue;
-    const out = !searched(r);
+    const out = excluded.has(r.type.toLowerCase()) || !searched(r);
     if (out) types.push(r.type);
     const d = typeof r.domain === "string" && r.domain ? r.domain.toLowerCase() : null;
     if (!d) {
@@ -1265,7 +1276,10 @@ export class Neo4jReader implements GraphReader {
     const skip = p.skip ?? 0;
     const domains = (p.domains ?? []).map((d) => d.toLowerCase()).filter(Boolean);
 
-    const types = p.types?.length ? await this.canonicalTypes(p.types) : undefined;
+    const excluded = (p.exclude_types ?? []).map((t) => t.toLowerCase()).filter(Boolean);
+    const asked = p.types?.length ? await this.canonicalTypes(p.types) : undefined;
+    const types = asked?.filter((t) => !excluded.includes(t.toLowerCase()));
+    if (asked && !types!.length) return { nodes: [], total: 0, truncated: false };
     const links = parseLinks(p.linked ?? []);
     for (const l of links) l.type = (await this.canonicalTypes([l.type]))[0] ?? l.type;
     // Each retriever runs as its own auto-commit statement (like jarvis's
@@ -1302,7 +1316,7 @@ export class Neo4jReader implements GraphReader {
       // type that stays has no domain), they are dropped after the read
       // (`leaveOut`), and the read widens only when they took places on the
       // page (`readPast`).
-      const out = !types?.length && !domains.length ? untypedOut(await this.schemaRows(tx)) : null;
+      const out = !types?.length && !domains.length ? untypedOut(await this.schemaRows(tx), excluded) : null;
       const outRoute = (name: (d: string) => string): { indexes: string[]; dropped: boolean } | null => {
         if (!out?.closed.length) return null;
         const closed = new Set(out.closed);
@@ -1321,8 +1335,15 @@ export class Neo4jReader implements GraphReader {
       // `linked`: an EXISTS per entry, on the same rows.
       const linked = linkedClause(links);
       if (linked) clauses.push(linked);
+      // In a domain asked for, `exclude_types` is a WHERE on the same rows.
+      const excludedIn = excluded.length > 0 && domains.length > 0;
+      if (excludedIn) {
+        clauses.push(`NONE(l IN labels(n) WHERE toLower(l) IN $exclude_types)`);
+        base["exclude_types"] = excluded;
+      }
       // A scope is a WHERE on the index's rows too.
-      const postFilter = Boolean(excludeRe || linked || this.scope);
+      const postFilter = Boolean(excludeRe || linked || this.scope || excludedIn);
+      const ftReach = excluded.length ? EXCLUDED_OVERFETCH : TYPED_OVERFETCH;
       const cap = fetchLimit(limit, skip);
 
       // An explicit `domains` filter is a WHERE on the domain labels.
@@ -1380,9 +1401,9 @@ export class Neo4jReader implements GraphReader {
           // the limit the way a typed vector query widens k.
           const query = (lucene: string) =>
             ftFiltered
-              ? overfetch(cap, async (k) => (await runFulltext(ftIndexes, lucene, k)).hits)
+              ? overfetch(cap, async (k) => (await runFulltext(ftIndexes, lucene, k)).hits, ftReach)
               : ftLeaves
-                ? readPast(cap, (k) => runFulltext(ftIndexes, lucene, k))
+                ? readPast(cap, (k) => runFulltext(ftIndexes, lucene, k), ftReach)
                 : runFulltext(ftIndexes, lucene, cap).then((r) => r.hits);
           let hits = await query(buildFulltextQuery(q));
           // Fuzzy fallback on zero hits (no gs operators → always eligible),

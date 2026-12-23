@@ -50,12 +50,13 @@ index. A change in this area updates this file, not AGENTS.md.
   compaction's summary is told to keep (`AGENT_RETAIN`: files, commands, and
   the Concept pages opened, by name: a page read as a tool result goes with
   the messages, so the agent opens it again) with
-  the caller's own references. `carry` (`[{ text, tags? }]`) is what no
+  the caller's own references. `carry` (`[{ text, rest?, tags? }]`) is what no
   compaction may drop, as it is: the server's memory and Recent Work, which
   sit in the thread's messages and not in the system prompt. After any
   compaction, at open or between steps, each text follows the summary in the
-  `[compaction]` message, unless the turn's own prompt, still to come, has
-  it; the turn's line keeps their tags as `carried`, read off the messages
+  `[compaction]` message; at open, where the turn's own prompt is still to
+  come, only what that prompt does not have (`rest`, when the caller says,
+  else the whole text unless the prompt holds it). The turn's line keeps their tags as `carried`, read off the messages
   that were sent (docs/knowledge.md "A server's memory"). `tags` (small strings) are kept on the
   turn's line for a later step of the workflow to read back; the agent
   never reads them (`context/recent` and `context/memory` keep their section's hash
@@ -662,7 +663,7 @@ index. A change in this area updates this file, not AGENTS.md.
   step either way; no `usage`. With `session`, the turn holds strut's
   thread of that name, as strut's own agent does (a second turn on it is
   `session_busy:`), and one that succeeds commits a turn line with no
-  messages (`provider: "acp"`, `model` the agent, `wake`, `tags`, `job`,
+  messages (`provider: "acp"`, `model` the agent, `wake`, `tags`, `exchange`, `job`,
   the launch's files): the agent keeps the conversation, and the line is
   what strut reads of a thread's turns: the wake's anchor and cap
   (docs/jobs.md "ONE WAKE"), the Recent Work hash, the job's threads,

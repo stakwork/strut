@@ -98,6 +98,9 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
   /** The first line of that page's docs, which the dream's edit quotes. */
   let editSeededLine = "";
   let tendLast = "";
+  /** A record the stand-in tender's new page is about, and a page it links to that record with no other change (ref_ids). */
+  let about = "";
+  let linkOnly = "";
   const ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "STRUT_API_KEY", "AI_SDK_LOG_WARNINGS", "GOOGLE_API_KEY", "TYPESAFE_AI_API_KEY"];
   const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
 
@@ -140,7 +143,9 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
               target_type: "Concept",
               target_data: { name: "Summaries", description: "How long a summary may be: open it before writing one.", docs: NEW_DOCS },
               rationale: "The person said summaries run long; no page says how long they may be.",
+              ...(about ? { about: [about] } : {}),
             });
+          if (turn === 3 && linkOnly) return say("knowledge_edit_page", { ref_id: linkOnly, about: [about], rationale: "It is about the same job." });
           return say("final_answer", { lessons: [{ session: "c-1", turn: 1, said: SAID, concept: "Personal", claim: CLAIM, claim_id: claim, recorded: true, change: "a Summaries page under Personal" }] });
         }
         if (system.includes("You judge whether a piece of work did what a rule says")) {
@@ -184,6 +189,8 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     openFirst = "";
     editSeeded = "";
     tendLast = "";
+    about = "";
+    linkOnly = "";
     dir = join(tmpdir(), `strut-dream-${randomUUID()}`);
     await mkdir(dir, { recursive: true });
     strut = await createStrut({
@@ -347,6 +354,19 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
   });
 
   it("a tree under review: each change is a proposal and the tree is as it was until a person accepts it", async () => {
+    // What a page is about is a change to the tree like its text: a new page's link, and a call that only links.
+    const [job, tone] = await backend.nodes.writeMany([
+      { type: "StrutJob", data: { job_id: "j-1", title: "Monday's notes", started_at: 1766000000 } },
+      { type: "Concept", data: { name: "Tone", docs: "Plain." } },
+    ]);
+    const root = (await (strut!.services as unknown as { knowledge: KnowledgeCapability }).knowledge.page("Personal"))!;
+    await backend.edges.write({ edge: "PARENT_OF", source_ref_id: root.ref_id, target_ref_id: tone!.ref_id });
+    [about, linkOnly] = [job!.ref_id, tone!.ref_id];
+    const aboutJob = async () => {
+      const { nodes, edges } = await backend.reader.neighbors(job!.ref_id, { edge_types: ["ABOUT"] });
+      return edges.map((e) => nodes.find((n) => n.ref_id === e.source)?.properties?.["name"]).sort();
+    };
+
     await say("summarise my notes from Monday");
     await say(SAID);
     const docsBefore = await docsOf("Personal");
@@ -358,9 +378,10 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     assert.deepEqual([run["output"]["review"], run["output"]["lessons"].length], [true, 1]);
 
     const { proposals } = await json<{ proposals: Array<Record<string, any>> }>(`/proposals?runId=${run["runId"]}`);
-    assert.deepEqual(proposals.map((p) => [p["step"], p["status"]]), [["knowledge/add-page", "pending"]]);
+    assert.deepEqual(proposals.map((p) => [p["step"], p["status"]]), [["knowledge/edit-page", "pending"], ["knowledge/add-page", "pending"]], "newest first");
     assert.equal(await docsOf("Personal"), docsBefore);
     assert.equal(await docsOf("Summaries"), undefined);
+    assert.deepEqual(await aboutJob(), [], "no link before a person's yes");
     assert.equal((await claimsOn("Personal"))[0]!["status"], "refuted");
     // Nothing in the tree changed under the dream's run, and its cycle says its changes waited.
     const commits = await commitsOf(run["runId"]);
@@ -368,11 +389,16 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     assert.deepEqual((await cycles()).map((c) => [c["run"], c["review"]]), [[run["runId"], true]]);
 
     // A person accepts: the page lands, and the claim reads stale.
-    const decided = await post(`/proposals/${proposals[0]!["id"]}/decide`, { action: "accept" });
+    const [linked, added] = proposals;
+    const decided = await post(`/proposals/${added!["id"]}/decide`, { action: "accept" });
     assert.equal(decided["status"], "applied", JSON.stringify(decided).slice(0, 600));
     assert.equal(await docsOf("Personal"), docsBefore);
     assert.equal(await docsOf("Summaries"), NEW_DOCS);
     assert.equal((await claimsOn("Personal"))[0]!["status"], "stale");
+    // A personal strut's lists hide its jobs from the dream, so there it links none.
+    assert.deepEqual(await aboutJob(), readers ? [] : ["Summaries"], "accepted with its page; the other still waits");
+    assert.equal((await post(`/proposals/${linked!["id"]}/decide`, { action: "accept" }))["status"], "applied");
+    assert.deepEqual(await aboutJob(), readers ? [] : ["Summaries", "Tone"]);
   });
 
   it("a page whose text comes from git is never changed by the dream, whatever the review says: on a strut with no checkout for it the change is skipped, and the tool says so", async () => {

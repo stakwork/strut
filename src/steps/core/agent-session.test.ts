@@ -988,10 +988,54 @@ describe("agent sessions", () => {
       assert.ok(second.sent.includes("What we are working toward"), "it changed, so the prompt has it");
       assert.equal(times(second.requests[1]!, ROOT), 1);
       const { alreadySent } = await import("../lib/context/recent.js");
-      const { sentIds } = await import("../lib/context/_picked.js");
+      const { lastSent } = await import("../lib/context/_picked.js");
       const lines = await sessions.turns("s1");
       assert.equal(alreadySent(lines, lines[1]!.tags!["memory"]!, "memory"), true);
-      assert.deepEqual([...sentIds(lines)], [], "the lines picked before went with the compaction");
+      assert.deepEqual([...lastSent(lines)], [], "the lines picked before went with the compaction");
+    } finally {
+      s.close();
+    }
+  });
+
+  it("carry: at the open of a turn whose prompt brings a part of it, only its `rest` follows the summary; in the middle of one, the whole", async () => {
+    const s = await serve([
+      { tool: ["toolu_1", "final_answer", { answer: "one" }], input: 990_000 },
+      summary("HANDOFF: so far."),
+      bash("toolu_2", "echo two", 950_000),
+      summary("HANDOFF: echoed two."),
+      answer("toolu_3", "three"),
+    ]);
+    try {
+      await run({ session: "s1", toolFilter: ["bash"], prompt: "hello" });
+      const carry = [{ text: "LEAD\nOLD LINE\nNEW LINE", rest: "LEAD\nOLD LINE", tags: { picked: "old new" } }];
+      await run({ session: "s1", toolFilter: ["bash"], prompt: "LEAD\nNEW LINE\n\ncarry on", carry });
+      const [open, midway] = [s.bodies[2], s.bodies[4]].map((b) => JSON.stringify(b.messages));
+      assert.deepEqual([times(open!, "OLD LINE"), times(open!, "NEW LINE")], [1, 1], open);
+      assert.ok(open!.indexOf("HANDOFF") < open!.indexOf("OLD LINE") && open!.indexOf("OLD LINE") < open!.indexOf("NEW LINE"));
+      assert.deepEqual([times(midway!, "OLD LINE"), times(midway!, "NEW LINE")], [1, 1], "the prompt is gone with the rest");
+      assert.deepEqual((await sessions.turns("s1")).at(-1)!.carried, { picked: "old new" });
+    } finally {
+      s.close();
+    }
+  });
+
+  it("carry: the ids are kept on the line of a turn that was compacted at its open alone", async () => {
+    const s = await serve([{ tool: ["toolu_1", "final_answer", { answer: "one" }], input: 990_000 }, summary("HANDOFF: so far."), answer("toolu_2", "two")]);
+    try {
+      await run({ session: "s1", toolFilter: ["bash"], prompt: "hello" });
+      await run({ session: "s1", toolFilter: ["bash"], prompt: "NEW LINE\n\ncarry on", carry: [{ text: "OLD LINE\nNEW LINE", rest: "OLD LINE", tags: { picked: "old new" } }] });
+      assert.deepEqual((await sessions.turns("s1")).map((l) => l.carried), [undefined, { picked: "old new" }]);
+    } finally {
+      s.close();
+    }
+  });
+
+  it("keeps on a turn's line what was said and what was answered, in a few words", async () => {
+    const s = await serve([answer("toolu_1", "one")]);
+    try {
+      await run({ session: "s1", prompt: "a line before it. Is it broken?", message: "Is it broken?" });
+      const [line] = await sessions.turns("s1");
+      assert.equal(line!.exchange?.said, "Is it broken?", "the message, not the prompt around it");
     } finally {
       s.close();
     }

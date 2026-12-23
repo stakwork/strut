@@ -457,6 +457,21 @@ describe("strut/views — TraceTimeline model", () => {
     }
   });
 
+  it("of what a context/memory step opened, only the Concepts whose text it sent this turn show; picked lines alone are a step like any other", () => {
+    const nodes = [{ ref_id: "c-org", node_type: "Concept", name: "Organization" }, { ref_id: "c-ref", node_type: "Concept", name: "Refunds" }];
+    for (const [sent, names, steps] of [[["c-org", "c-ref"], ["Organization", "Refunds"], 0], [["c-ref"], ["Refunds"], 0], [[], [], 1]] as const) {
+      const model = foldAgentTrace([
+        { type: "run.start", ts: "2026-12-17T10:00:00.000Z" },
+        { type: "step.start", path: "wf/memory", stepType: "context/memory", ts: "2026-12-17T10:00:00.050Z", input: { name: "Organization" } },
+        { type: "step.end", path: "wf/memory", stepType: "context/memory", ts: "2026-12-17T10:00:00.100Z", output: { text: "[Memory: …]", hash: "m", sent: [...sent] }, nodes },
+        { type: "run.end", ts: "2026-12-17T10:00:01.100Z" },
+      ]);
+      const { setup, otherHarnessSteps } = extractRunSetup(model);
+      assert.deepEqual(setup.injectedConcepts.map((c) => c.name), names);
+      assert.equal(otherHarnessSteps.length, steps);
+    }
+  });
+
   it("extractRunSetup omits injected root Concepts, System Prompt, and empty Recent Work on Turn 2+ (keptSystem)", () => {
     // Continued turn with keptSystem: true and empty context/recent text -> setup is completely empty
     const turn2Empty: TraceEvent[] = [

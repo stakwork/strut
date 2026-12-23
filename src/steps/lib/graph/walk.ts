@@ -325,7 +325,6 @@ const similar = (c: Candidate) => (c.merged?.length ? { similar_results: c.merge
 async function seedCandidates(cfg: WalkConfig, reader: WalkReader): Promise<Candidate[]> {
   const q = cfg.query?.trim();
   if (!cfg.start?.length && !q) throw new Error("needs `start` (ref_ids) or `query`");
-  const excluded = new Set((cfg.exclude_node_type ?? []).map((t) => t.toLowerCase()));
   const named = async () => Promise.all((cfg.start ?? []).map((ref_id) => reader.getNode(ref_id, cfg.include_deleted ? { include_deleted: true } : undefined)));
   const found = async () => {
     if (!q) return [];
@@ -333,12 +332,13 @@ async function seedCandidates(cfg: WalkConfig, reader: WalkReader): Promise<Cand
       q,
       types: cfg.node_type?.length ? cfg.node_type : undefined,
       namespace: cfg.namespace,
-      // An excluded type is dropped after the search, so more is asked for.
-      limit: excluded.size ? SEED_LIMIT * 5 : SEED_LIMIT,
+      // Left out by the search, not after it: a busy app's runs alone fill any page.
+      ...(cfg.exclude_node_type?.length ? { exclude_types: cfg.exclude_node_type } : {}),
+      limit: SEED_LIMIT,
       include_edge_counts: true,
       ...(cfg.include_deleted ? { include_deleted: true } : {}),
     });
-    return r.nodes.filter((n) => !isClosed(n) && !excluded.has((n.node_type ?? "").toLowerCase())).slice(0, SEED_LIMIT);
+    return r.nodes.filter((n) => !isClosed(n));
   };
   const [byRef, byWords] = await Promise.all([
     named(),

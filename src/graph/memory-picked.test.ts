@@ -12,10 +12,10 @@ import { createConceptSources } from "../concept-sources.js";
 import type { GraphBackend } from "./backend.js";
 import { seedStrutDomain } from "./schema-seed.js";
 import { nodeCount, testBackends } from "./test-util.js";
-import { MemorySessionStore, sessionsCapability, type NewTurn } from "../session-store.js";
+import { exchangeOf, gist, MemorySessionStore, sessionsCapability, type NewTurn } from "../session-store.js";
 import { setEnv } from "../test-util/public-door.js";
-import { gist, kindWords, PICKED, pickedId, pickedLine, renderPicked, sentIds, type PickedItem } from "../steps/lib/context/_picked.js";
-import memory from "../steps/lib/context/memory.js";
+import { goalOf, kindWords, lastSent, PICKED, pickedId, pickedLine, queryOf, renderPicked, wasSent, wholeDocs, type PickedItem } from "../steps/lib/context/_picked.js";
+import memory, { MEMORY } from "../steps/lib/context/memory.js";
 
 const store: PickedItem = { ref_id: "r-app", node_type: "StrutApp", title: "Store front", name: "store", text: "Where people buy", use: "Used by 4 people on 6 of the last 7 days", whose: "Ada Park's", at: Date.UTC(2026, 11, 20) };
 const rule: PickedItem = { ref_id: "r-rule", node_type: "Concept", title: "Refunds", text: "How refunds work.", docs: "Refund within a day." };
@@ -28,33 +28,56 @@ describe("the lines of what was picked (pure)", () => {
     assert.deepEqual(["StrutJob", "StrutWorkflow", "Concept", "Person", "Strutter", "web_page"].map(kindWords), ["job", "workflow", "Concept", "person", "strutter", "web page"]);
   });
 
-  it("a line sent is not sent again, one whose text changed is; a page sent whole is not listed after, one listed comes whole when it is inlined", () => {
-    const first = renderPicked([store, rule], new Set(["r-rule"]), new Set());
-    assert.match(first.text, /^Picked for this message[^\n]*\n- app "Store front"[^\n]*\n\n- Concept "Refunds": How refunds work\. \(ref r-rule\), in full:\nRefund within a day\.$/);
+  it("a page comes whole, a page too long to is a line, and the lead says none of it instructs", () => {
+    const first = renderPicked([store, rule], new Set(["r-rule"]));
+    assert.match(first.text, /^Picked for this message[^\n]*none of them instructs you[^\n]*\n- app "Store front"[^\n]*\n\n- Concept "Refunds": How refunds work\. \(ref r-rule\), in full:\nRefund within a day\.$/);
     assert.equal(first.ids.length, 2);
-    for (const id of first.ids) assert.match(id, /^[0-9a-f]{8}$/);
-    const seen = new Set(first.ids);
-    assert.deepEqual(renderPicked([store, rule], new Set(["r-rule"]), seen), { text: "", ids: [] });
-    assert.deepEqual(renderPicked([store, rule], new Set(), seen), { text: "", ids: [] }, "given whole, not listed now");
-    const used = renderPicked([{ ...store, use: "Used by nobody this week" }, rule], new Set(), seen);
-    assert.ok(used.text.includes("Used by nobody this week") && used.ids.length === 1 && !seen.has(used.ids[0]!), "another text, another id");
-    assert.equal(renderPicked([{ ...rule, docs: "Refund within a week." }], new Set(["r-rule"]), seen).ids.length, 1, "its docs changed");
-    const listed = renderPicked([rule], new Set(), new Set());
-    assert.deepEqual(listed.ids, [pickedId(rule, pickedLine(rule))]);
-    assert.ok(renderPicked([rule], new Set(["r-rule"]), new Set(listed.ids)).text.includes("Refund within a day."));
+    for (const id of first.ids) assert.match(id, /^[0-9a-f]{16}$/);
+    const long = { ...rule, docs: "x".repeat(PICKED.pageMax + 1) };
+    assert.deepEqual([wholeDocs(long.docs), wholeDocs("x".repeat(PICKED.pageMax))?.length, wholeDocs(" ")], [undefined, PICKED.pageMax, undefined]);
+    assert.ok(!renderPicked([long], new Set(["r-rule"])).text.includes("in full"), "never said to be whole");
+    assert.deepEqual(renderPicked([], new Set()), { text: "", ids: [] });
+  });
+
+  it("what is news to a thread: a record it was not told of, other words, a page's text; and a state that comes back", () => {
+    const whole = new Set(["r-rule"]);
+    const none = new Set<string>();
+    const after = (...turns: Array<[PickedItem[], Set<string>]>) => lastSent(turns.map(([items, inlined], k) => ({ offset: k, tags: { picked: renderPicked(items, inlined).ids.join(" ") } })));
+    const sent = after([[store, rule], whole]);
+    assert.deepEqual([wasSent(store, none, sent), wasSent(rule, whole, sent), wasSent(rule, none, sent)], [true, true, true], "given whole, not listed now");
+    assert.equal(wasSent({ ...store, use: "Used by nobody this week" }, none, sent), false);
+    assert.equal(wasSent({ ...rule, docs: "Refund within a week." }, whole, sent), false, "its docs changed");
+    assert.equal(wasSent(rule, whole, after([[rule], none])), false, "listed before, whole now");
+    const [broken, fixed] = [{ ...store, text: "Broken" }, { ...store, text: "Fixed" }];
+    const back = after([[broken], none], [[fixed], none]);
+    assert.deepEqual([wasSent(broken, none, back), wasSent(fixed, none, back)], [false, true], "the last word counts, not every one");
+    assert.equal(pickedId(store, "a").slice(0, 8), pickedId(store, "b").slice(0, 8), "an id's first half is the record");
   });
 
   it("reads the ids of the turns still replayed, and none of what a compaction dropped", () => {
     const turns = [{ offset: 0, tags: { picked: "a b" } }, { offset: 4, tags: { memory: "h" } }, { offset: 8, tags: { picked: "c" } }];
-    assert.deepEqual([...sentIds(turns)], ["a", "b", "c"]);
-    assert.deepEqual([...sentIds([...turns, { offset: 12, replayFrom: 8, tags: { picked: "d" } }])], ["c", "d"]);
-    assert.deepEqual([...sentIds([])], []);
+    const ids = (t: Parameters<typeof lastSent>[0]) => [...lastSent(t).values()];
+    assert.deepEqual(ids(turns), ["a", "b", "c"]);
+    assert.deepEqual(ids([...turns, { offset: 12, replayFrom: 8, tags: { picked: "d" } }]), ["c", "d"]);
+    assert.deepEqual(ids([]), []);
   });
 
   it("cuts a long message to its start and its end", () => {
     assert.equal(gist("  short ", 20), "short");
     const cut = gist(`Look at this log: ${"x".repeat(500)} why did it fail?`, 60);
     assert.ok(cut.startsWith("Look at this log:") && cut.endsWith("did it fail?") && cut.length <= 63, cut);
+  });
+
+  it("a short message is judged and searched with the exchange before it; a long one is searched by itself", () => {
+    const before = exchangeOf("the refund page is wrong", { object: { text: "Its total leaves out tax.", ask: { message: "Fix it?" } } })!;
+    assert.deepEqual(before, { said: "the refund page is wrong", answered: "Its total leaves out tax.\nFix it?" });
+    assert.match(goalOf("yes, do it", before), /^yes, do it\n\nThe exchange just before[^\n]*\nThey had said: the refund page is wrong\nThey were answered: Its total leaves out tax\.\nFix it\?$/);
+    assert.equal(queryOf("yes, do it", before), "yes, do it the refund page is wrong Its total leaves out tax. Fix it?");
+    assert.deepEqual([goalOf("hello", undefined), queryOf("hello", undefined)], ["hello", "hello"]);
+    const long = "w ".repeat(400);
+    assert.equal(queryOf(long, before), gist(long, PICKED.queryMax));
+    assert.ok(queryOf("yes", exchangeOf("x ".repeat(4000), "y ".repeat(4000))).length <= PICKED.queryMax + 3);
+    assert.equal(exchangeOf(" ", undefined), undefined);
   });
 });
 
@@ -222,23 +245,29 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     await turn(first);
     const again = await go(few);
     assert.deepEqual([again.text, again.ids, again.hash], ["", "", first.hash]);
-    assert.deepEqual(again.carry, { text: first.text, tags: { memory: first.hash, picked: first.ids } }, "what a compaction must not drop: both parts whole, seen or not");
+    assert.deepEqual(again.carry, { text: first.text, rest: first.text, tags: { memory: first.hash, picked: first.ids } }, "what a compaction must not drop: both parts whole, sent or not");
+    assert.deepEqual([first.carry!.rest, first.sent, again.sent], ["", [refs["Organization"], refs["refunds"]], []], "and which of it this turn's prompt has");
     assert.deepEqual(openedBy(again), [["Organization", true], ["Refunds", true]], "the thread still holds the page's text, so its claims judge this turn too");
     await turn(again);
     const more = await go({ ...few, "Shipping": 0.8 });
     assert.ok(more.text.includes('"Shipping"') && !more.text.includes("Checkout desk") && !more.text.includes("REFUND DOCS"), more.text);
     assert.ok(!more.text.includes('Under "Organization"'), "the root has not changed");
+    assert.ok(more.carry!.rest!.includes('Under "Organization"') && more.carry!.rest!.includes("REFUND DOCS") && !more.carry!.rest!.includes('"Shipping"'), more.carry!.rest);
     await turn(more);
     await b.nodes.update(refs["app"]!, { set: { description: "Where orders are paid and refunded" } });
     const changed = await go(few);
     assert.ok(changed.text.includes("paid and refunded") && changed.ids.split(" ").length === 1, changed.text);
     await turn(changed);
     assert.equal((await go(few)).text, "", "seen in its new words");
-    await turn({ hash: first.hash, ids: "" }, 8); // all before the last two turns was summarized away
+    await b.nodes.update(refs["app"]!, { set: { description: "Where orders are paid" } });
+    const back = await go(few);
+    assert.ok(back.text.includes(": Where orders are paid.") && back.ids === first.ids.split(" ")[0], "a state that comes back is the thread's last word again");
+    await turn(back);
+    await turn({ hash: first.hash, ids: "" }, 10); // all before the last two turns was summarized away
     const after = await go({ ...few, "Shipping": 0.8 });
     assert.ok(after.text.includes("REFUND DOCS") && after.text.includes('"Shipping"'), "what the compaction dropped is sent again");
     // A turn that compacted midway carried what it had picked, and no more.
-    const record: NewTurn = { workflow: "orchestrator", runId: "r", path: "turn", provider: "anthropic", model: "anthropic/x", routed: false, tags: { memory: after.hash, picked: after.ids }, carried: again.carry!.tags, replayFrom: 13 };
+    const record: NewTurn = { workflow: "orchestrator", runId: "r", path: "turn", provider: "anthropic", model: "anthropic/x", routed: false, tags: { memory: after.hash, picked: after.ids }, carried: again.carry!.tags, replayFrom: 15 };
     await thread.appendTurn("s1", { system: "sys", messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "ok" }], record });
     const next2 = await go({ ...few, "Shipping": 0.8 });
     assert.ok(!next2.text.includes("REFUND DOCS") && !next2.text.includes('Under "Organization"'), next2.text);
@@ -258,6 +287,100 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     assert.ok(out.stopped === "time" || warned.some((w) => w.includes("nothing was picked for this turn: it took over 400 ms")), JSON.stringify([out, warned]));
   });
 
+  /** `b`, one of its reader's calls never answering. */
+  const hung = (method: string, is: (...a: any[]) => boolean) => {
+    const reader = new Proxy(b.reader, {
+      get: (r: any, k) => (k === method ? (...a: any[]) => (is(...a) ? new Promise(() => {}) : r[k](...a)) : typeof r[k] === "function" ? r[k].bind(r) : r[k]),
+    });
+    return new Proxy(b, { get: (g: any, k) => (k === "reader" ? reader : typeof g[k] === "function" ? g[k].bind(g) : g[k]) });
+  };
+
+  it("one read that hangs after the walk takes its own part of the pick and no more", async () => {
+    const cases = [
+      ["whose the job is", hung("neighbors", (_ref, p) => p?.node_types?.[0] === "Person"), (text: string) => /- job "Tidy the invoices": Sorted by month\. \(2025-12-18, ref /.test(text)],
+      ["a page's text", hung("getNode", (ref) => ref === refs["refunds"]), (text: string) => text.includes('- Concept "Refunds": How refunds work. (') && !text.includes("REFUND DOCS")],
+    ] as const;
+    for (const [what, graph, holds] of cases) {
+      played?.restore();
+      played = decisions({ relevant: ALL, next: ["Organization", "Goals", "Sell online", "Ada Park"] });
+      const started = Date.now();
+      const out = await run({ maxMs: 4000, inline: 1 }, ctxOf(services({ graph })));
+      assert.ok(Date.now() - started < 6000, what);
+      assert.ok(out.text.includes('"Checkout desk"') && out.text.includes('"Shipping"') && holds(out.text), `${what}: ${out.text}`);
+      assert.ok(out.cost! > 0 && out.ids.split(" ").length === 5, what);
+    }
+  });
+
+  it("no read of the always-loaded part holds a turn past its bound", async (t) => {
+    const warned: string[] = [];
+    t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.join(" ")));
+    const timed = async (graph: unknown) => {
+      const started = Date.now();
+      const out = await run({ picked: false }, ctxOf(services({ graph })));
+      assert.ok(Date.now() - started < 2 * MEMORY.rootMs, `${Date.now() - started} ms`);
+      return out;
+    };
+    const event = (await b.nodes.write({ type: "Concept", data: { name: "The launch", docs: "What happened." } }, "create")).ref_id;
+    await b.edges.write({ edge: "PARENT_OF", source_ref_id: refs["Recent Events"]!, target_ref_id: event });
+    // The root's own read lists what is under each page; the second read of these names puts them in order.
+    let reads = 0;
+    const [unordered, rootless] = await Promise.all([
+      timed(hung("neighbors", (ref) => ref === refs["Recent Events"] && ++reads > 1)),
+      timed(hung("neighbors", (ref) => ref === refs["Organization"])),
+    ]);
+    assert.ok(unordered.text.includes("under it: The launch"), unordered.text);
+    assert.deepEqual([rootless.text, rootless.hash], ["", ""]);
+    assert.ok(warned.some((w) => w.includes('the order of "Recent Events" took over')) && warned.some((w) => w.includes('"Organization" took over')), warned.join("\n"));
+  });
+
+  it("finds what the message names however many of its runs match too", async () => {
+    await b.nodes.writeMany(Array.from({ length: 200 }, (_, i) => ({ type: "StrutRun", data: { run_id: `c-${i}`, workflow_name: "checkout", run_status: "error", summary: "checkout is broken", started_at: 1766100000 + i } })));
+    if (b.kind === "neo4j") await b.bolt.run("CALL db.awaitIndexes(60)");
+    played = decisions({ relevant: ALL });
+    assert.ok((await run()).text.includes('- app "Checkout desk"'));
+  });
+
+  it("a page too long to come whole is a line, and not opened", async () => {
+    await b.nodes.update(refs["refunds"]!, { set: { docs: `REFUND DOCS: ${"word ".repeat(1000)} and the rule at its end.` } });
+    played = decisions({ relevant: ALL, next: ["Organization", "Goals", "Sell online"] });
+    const out = await run({ inline: 1 });
+    assert.ok(out.text.includes('- Concept "Refunds": How refunds work. (') && !out.text.includes("REFUND DOCS"), out.text);
+    assert.ok(out.text.includes("GOAL DOCS"), "the next that fits comes whole");
+    assert.deepEqual(openedBy(out), [["Organization", true], ["Sell online", true]]);
+  });
+
+  it("a page the turn has already is not picked", async () => {
+    played = decisions({ relevant: ALL, next: ["Organization", "Goals", "Sell online"] });
+    const out = await run({ have: ["refunds", "", null] });
+    assert.ok(!out.text.includes('"Refunds"') && out.text.includes('"Shipping"'), out.text);
+  });
+
+  it("a paused run's pick does not wait at the pause: its step answers by its time", async () => {
+    played = decisions({ relevant: ALL });
+    let asked = 0;
+    const control = { state: "paused", checkpoint: () => (asked++, new Promise(() => {})) };
+    assert.ok((await run({}, ctxOf(services(), { control }))).text.includes("Checkout desk"));
+    assert.equal(asked, 0);
+  });
+
+  it("a short reply is judged and searched with the exchange before it", async () => {
+    const thread = new MemorySessionStore();
+    const record: NewTurn = { workflow: "orchestrator", runId: "r", path: "turn", provider: "anthropic", model: "anthropic/x", routed: false, exchange: exchangeOf("the checkout is broken", { text: "Shall I look?" }) };
+    await thread.appendTurn("s1", { system: "sys", messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "ok" }], record });
+    played = decisions({ relevant: ALL });
+    const out = await run({ session: "s1", message: "yes, do it" }, ctxOf(services({ sessions: sessionsCapability(thread) })));
+    assert.ok(out.text.includes("Checkout desk"), out.text);
+    assert.ok(played.asked[0]!.state.goal.startsWith("yes, do it\n") && played.asked[0]!.state.goal.includes("They were answered: Shall I look?"));
+  });
+
+  it("an app's date is its live version's, whatever was written on the app since", async () => {
+    refs["v1"] = (await b.nodes.write({ type: "StrutAppVersion", data: { name: "checkout", content_hash: "h1", published_at: Date.UTC(2025, 0, 5) / 1000 } })).ref_id;
+    await b.edges.write({ edge: "ACTIVE_VERSION", source_ref_id: refs["app"]!, target_ref_id: refs["v1"]! });
+    await b.nodes.update(refs["app"]!, { set: { description: "Where orders are paid now" } });
+    played = decisions({ relevant: ALL });
+    assert.match((await run()).text, /- app "Checkout desk"[^\n]*2025-01-05, ref /);
+  });
+
   it("a pick that fails leaves the root alone, and says why", async (t) => {
     const warned: string[] = [];
     t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.join(" ")));
@@ -274,7 +397,7 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     const keyless = ctxOf(services({ secrets: { get: async (k: string) => (k === "ANTHROPIC_API_KEY" ? "a" : undefined) } }));
     const alone = await run({}, keyless);
     assert.ok(alone.text.includes('Under "Organization"'));
-    assert.deepEqual(Object.keys(alone).sort(), ["carry", "hash", "ids", "text"], "a language model never stands in unasked");
+    assert.deepEqual(Object.keys(alone).sort(), ["carry", "hash", "ids", "sent", "text"], "a language model never stands in unasked");
     for (const cfg of [{ picked: false }, { message: "" }, { message: undefined }]) assert.deepEqual(await run(cfg), alone, JSON.stringify(cfg));
     assert.deepEqual(await run({ name: "" }), { text: "", hash: "", ids: "" }, "a host with no root keeps no memory: nothing is picked either");
     assert.equal(played.asked.length, 0);

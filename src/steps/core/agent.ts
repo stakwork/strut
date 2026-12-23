@@ -3,7 +3,7 @@ import type { ArtifactsCapability, SecretsCapability } from "../../capabilities.
 import { listedFileSchema, loadListedFiles, messageParts, type ListedFile } from "../../ai/attachments.js";
 import { loadAieo, resolveModel, createWebTools, modelProvider, stepAuth, type ResolvedModel } from "../../llm.js";
 import { PROMPT_CACHE_TTL_MS, promptCachePolicy, splitCanonicalModel, type PromptCacheTtl } from "../../aieo/cache.js";
-import { idProblem, threadAttachments, type OpenSession, type SessionsCapability } from "../../session-store.js";
+import { exchangeOf, idProblem, threadAttachments, type OpenSession, type SessionsCapability } from "../../session-store.js";
 import { defineStep, type RunAttachment, type StepContext, withMessages, withUsage, workflowOf } from "../../core.js";
 import { proposalResultLines, proposalsOf } from "../../proposals.js";
 import { RESTART_PREFIX } from "../../ai/notifier.js";
@@ -973,10 +973,11 @@ function turnTags(tags: Record<string, string> | undefined): Record<string, stri
 /** What a compaction must not drop (the step's `carry`), the empty ones left out. */
 interface Carried {
   text: string;
+  rest?: string;
   tags?: Record<string, string>;
 }
 const carriedTexts = (carry: Array<Carried | null | undefined> | undefined): Carried[] =>
-  (carry ?? []).flatMap((c) => (c?.text.trim() ? [{ ...c, text: c.text.trim() }] : []));
+  (carry ?? []).flatMap((c) => (c?.text.trim() ? [{ ...c, text: c.text.trim(), ...(c.rest !== undefined ? { rest: c.rest.trim() } : {}) }] : []));
 
 /** The share of the model's window past which a thread takes no more turns. */
 const SESSION_FULL_AT = 0.9;
@@ -1293,6 +1294,7 @@ async function acpAgentTurn(cfg: Record<string, any>, cwd: string, ctx: StepCont
           ...(cfg.attachments === true && ctx.attachments?.length ? { attachments: ctx.attachments } : {}),
           ...(ctx.wake ? { wake: true as const } : {}),
           ...(turnTags(cfg.tags) ? { tags: turnTags(cfg.tags) } : {}),
+          exchange: exchangeOf(cfg.message ?? cfg.prompt, out.object ?? out.text),
           provider: "acp",
           model: cfg.agent,
           routed: false,
@@ -1341,10 +1343,10 @@ const agentStep = defineStep({
         "What a compaction's summary must keep, word for word, in place of the default (the working directory, the files by path, the commands run, what was verified). Name the caller's own references — e.g. \"the chats read, by chat id; message uuids and links, verbatim\".",
       ),
     carry: z
-      .array(z.object({ text: z.string(), tags: z.record(z.string(), z.string()).optional() }).nullish())
+      .array(z.object({ text: z.string(), rest: z.string().optional(), tags: z.record(z.string(), z.string()).optional() }).nullish())
       .optional()
       .describe(
-        "What a compaction must not drop, as it is: text an earlier step put at the head of the prompt, or left out because the thread had it (`context/memory`'s and `context/recent`'s `carry`). After any compaction, at the open of the turn or in the middle of it, the next request holds each, after the summary. `tags` are then kept on the turn's line as `carried`, which those steps read back. An empty one is nothing.",
+        "What a compaction must not drop, as it is: text an earlier step put at the head of the prompt, or left out because the thread had it (`context/memory`'s and `context/recent`'s `carry`). After any compaction, at the open of the turn or in the middle of it, the next request holds each, after the summary; `rest` is what of it this turn's prompt does not already have, which is all that follows a summary at the open. `tags` are then kept on the turn's line as `carried`, which those steps read back. An empty one is nothing.",
       ),
     tags: z
       .record(z.string(), z.string())
@@ -1868,6 +1870,7 @@ const agentStep = defineStep({
               ...(ctx?.job ? { job: ctx.job } : {}),
               ...(ctx?.wake ? { wake: true as const } : {}),
               ...(turnTags(cfg.tags) ? { tags: turnTags(cfg.tags) } : {}),
+              exchange: exchangeOf(cfg.message ?? cfg.prompt, cfg.reply),
               provider: resolved.provider,
               model: resolved.name,
               routed: resolved.routed,
@@ -2133,7 +2136,8 @@ const agentStep = defineStep({
       const carried = (): Record<string, string> | undefined => {
         const at = compactedAt !== undefined ? [bankedMessages[compactedAt]?.content] : lead.length ? [lead[lead.length - 1].content, basePrompt] : [];
         const held = at.filter((t): t is string => typeof t === "string");
-        return turnTags(Object.assign({}, ...carry.filter((c) => held.some((t) => t.includes(c.text))).map((c) => c.tags)));
+        const has = (text: string) => held.some((t) => t.includes(text));
+        return turnTags(Object.assign({}, ...carry.filter((c) => has(c.text) || (compactedAt === undefined && c.rest && has(c.rest))).map((c) => c.tags)));
       };
       let compactions = 0;
 
@@ -2142,7 +2146,7 @@ const agentStep = defineStep({
        *  this turn; between steps the whole request so far is, and the request
        *  begins at the summary from then on. What the caller carries over
        *  (`carry`) follows the summary: its only copy goes with the messages
-       *  before it, unless the prompt still to come has it. The summarizer runs under the
+       *  before it, unless the prompt still to come has it (`rest`: what of it that prompt has not). The summarizer runs under the
        *  loop's own system, tools and provider options — the prefix the
        *  thinking blocks are bound to, and the cache's. A summarizer that
        *  fails is a warning: the loop goes on uncompacted and tries again at
@@ -2171,7 +2175,7 @@ const agentStep = defineStep({
           notifyUsage();
           if (got.summary === undefined) throw new Error(`the summary ended with finishReason "${got.finishReason}"`);
           const text = compactionMessage(got.summary, { messages: before.length, tokens });
-          const kept = carry.map((c) => c.text).filter((t) => where === "step" || !basePrompt.includes(t));
+          const kept = where === "step" ? carry.map((c) => c.text) : carry.filter((c) => !basePrompt.includes(c.text)).flatMap((c) => c.rest ?? c.text).filter(Boolean);
           const message = { role: "user" as const, content: [text, ...kept, ...(preamble ? [preamble] : [])].join("\n\n") };
           if (where === "open") {
             lead.push(message);
@@ -2400,6 +2404,7 @@ const agentStep = defineStep({
               ...(files.length ? { attachments: listed ? listed.files : ctx!.attachments } : {}),
               ...(ctx?.wake ? { wake: true as const } : {}),
               ...(turnTags(cfg.tags) ? { tags: turnTags(cfg.tags) } : {}),
+              exchange: exchangeOf(cfg.message ?? cfg.prompt, out["object"] ?? out["result"]),
               provider: resolved.provider,
               model: resolved.name,
               routed: resolved.routed,

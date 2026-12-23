@@ -190,13 +190,14 @@ describe("graph/walk: runWalk (offline)", () => {
     assert.equal(out.stopped, "exhausted", "the decider chose none");
   });
 
-  it("seeds from start and query together: the named nodes first, each once, an excluded type found by the search left out", async () => {
+  it("seeds from start and query together: the named nodes first, each once, an excluded type left out by the search itself", async () => {
     const { reader, calls } = fakeReader();
     const searched: WalkReader = {
       ...reader,
       search: async (p) => {
         calls.search.push(p);
-        return { nodes: [GRAPH.nodes["wf"]!, GRAPH.nodes["run"]!, GRAPH.nodes["v2"]!], total: 3, truncated: false };
+        const nodes = [GRAPH.nodes["wf"]!, GRAPH.nodes["run"]!, GRAPH.nodes["v2"]!].filter((n) => !p.exclude_types?.includes(n.node_type!));
+        return { nodes, total: nodes.length, truncated: false };
       },
     };
     const both = scripted(() => ({ next: "none" }));
@@ -208,7 +209,7 @@ describe("graph/walk: runWalk (offline)", () => {
     const less = scripted(() => ({}));
     await runWalk({ ...BASE, start: ["st"], query: "deliver", exclude_node_type: ["StrutRun"], maxHops: 2 }, { reader: searched, evaluate: less.evaluate });
     assert.deepEqual(offered(less), ["harvey/fetch-docs", "deliver", "deliver@2"]);
-    assert.equal(calls.search.at(-1)!.limit, 25, "more is asked for, since some is dropped");
+    assert.deepEqual([calls.search.at(-1)!.exclude_types, calls.search.at(-1)!.limit], [["StrutRun"], 5], "never dropped after it: many of them would fill its page");
     assert.deepEqual(calls.neighbors.at(-1)![1]!.exclude_node_types, ["Schema", "StrutRun"], "nor is one offered on a hop");
   });
 

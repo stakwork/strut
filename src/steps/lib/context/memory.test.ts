@@ -8,7 +8,7 @@ import { memoryStandIn } from "../../../test-util/memory-standin.js";
 import concept from "./concept.js";
 import memory, { renderMemory, renderRoot } from "./memory.js";
 import { alreadySent, carriedOver } from "./recent.js";
-import { sentIds } from "./_picked.js";
+import { lastSent } from "./_picked.js";
 
 const ctxOf = (services: unknown) => ({ runId: "r", path: "wf/memory", services }) as unknown as StepContext<StrutCapabilities>;
 const none = { text: "", hash: "", ids: "" };
@@ -45,8 +45,9 @@ describe("context/memory", () => {
     assert.deepEqual(await run(), first, "another section's tag says nothing about this one");
     await turn({ memory: first.hash, recent: "x" });
     const held = await run();
-    assert.deepEqual(held, { ...first, text: "" }, "the thread has it: only the hash, and the whole for a compaction to carry over");
-    assert.deepEqual(first.carry, { text: first.text, tags: { memory: first.hash, picked: "" } });
+    assert.deepEqual({ ...held, carry: undefined, sent: undefined }, { ...first, text: "", carry: undefined, sent: undefined }, "the thread has it: only the hash, and the whole for a compaction to carry over");
+    assert.deepEqual(held.carry, { text: first.text, rest: first.text, tags: { memory: first.hash, picked: "" } });
+    assert.deepEqual([first.carry, first.sent, held.sent], [{ ...held.carry, rest: "" }, ["Organization"], []], "on the turn that sent it, the prompt has it");
     assert.deepEqual(accessedNodesOf(held)?.map((n) => n.name), ["Organization"], "it still reads it, so the root's claims judge this turn too");
     await turn({ memory: first.hash, recent: "y" });
     assert.deepEqual(await run(), held, "whatever Recent Work did meanwhile");
@@ -116,13 +117,14 @@ describe("context/memory", () => {
     const t1 = { offset: 0, tags: { memory: "h", picked: "a b" } };
     const opened = { offset: 4, replayFrom: 4, tags: { memory: "h", picked: "c" }, carried: { memory: "h", picked: "a c" } };
     assert.equal(alreadySent([t1, opened], "h", "memory"), true, "the summary's message has it");
-    assert.deepEqual([...sentIds([t1, opened])].sort(), ["a", "c"], "b went with the compaction");
+    const ids = (turns: Parameters<typeof lastSent>[0]) => [...lastSent(turns).values()].sort();
+    assert.deepEqual(ids([t1, opened]), ["a", "c"], "b went with the compaction");
     const midway = { ...opened, replayFrom: 6 };
     assert.equal(alreadySent([t1, midway], "h", "memory"), true);
-    assert.deepEqual([...sentIds([t1, midway])].sort(), ["a", "c"], "read off what was carried: the turn's own prompt is gone");
+    assert.deepEqual(ids([t1, midway]), ["a", "c"], "read off what was carried: the turn's own prompt is gone");
     const later = { offset: 8, replayFrom: 6, tags: { memory: "h", picked: "d" } };
     assert.equal(alreadySent([t1, midway, later], "h", "memory"), true);
-    assert.deepEqual([...sentIds([t1, midway, later])].sort(), ["a", "c", "d"]);
+    assert.deepEqual(ids([t1, midway, later]), ["a", "c", "d"]);
     // A later compaction that carried nothing: the older copy is behind it.
     const bare = { offset: 12, replayFrom: 12, tags: { memory: "h" } };
     assert.deepEqual(carriedOver([t1, midway, later, bare]), {});

@@ -6,7 +6,7 @@ import { MEMORY_ROOTS } from "../../../concept-seed.js";
 import { usageForCost } from "../../../pricing.js";
 import { graphCtx } from "../graph/_shared.js";
 import { childLines, readConceptPage, type ConceptPage } from "./concept.js";
-import { nothingSpent, PICKED, pickMemory, sentIds, type Picked, type PickSpent } from "./_picked.js";
+import { lastSent, nothingSpent, PICKED, pickMemory, soon, type Picked, type PickSpent } from "./_picked.js";
 import { alreadySent, recentHash } from "./recent.js";
 
 /**
@@ -26,18 +26,20 @@ import { alreadySent, recentHash } from "./recent.js";
  *
  * The part PICKED for this message is what a decision model keeps of the
  * rest, records and pages alike (`_picked.ts`): a line each, and the text of
- * the first few pages, which the run opened too. A line the thread was sent
- * and still replays is left out: the ids of what a turn was sent are on its
- * line (`tags: { picked: <ids> }`). A compaction drops the thread's copy of
- * both parts, so the step also answers this turn's whole, seen or not, as
- * `carry`: the agent step puts it after the compaction's summary and records
- * it on the line. It is off where no decision model is in
+ * the first few pages that fit whole, which the run opened too. A line that
+ * is the thread's last word on that record, and still replayed, is left out:
+ * the ids of what a turn was sent are on its line (`tags: { picked: <ids> }`).
+ * A compaction drops the thread's copy of both parts, so the step also answers
+ * this turn's whole, sent or not, as `carry`: the agent step puts it after the
+ * compaction's summary and records it on the line (at the open of a turn only
+ * its `rest`, what `text` does not have). It is off where no decision model is in
  * reach (a language model standing in is a generative call per hop) unless
  * `model` names one, and where `picked` is false.
  *
- * Never fails a run, and never holds one past `maxMs`: no root, no graph or
- * a read that throws is `{ text: "", hash: "", ids: "" }`, and whatever goes
- * wrong with the pick leaves the always-loaded part alone. A root read from
+ * Never fails a run, and never holds one past `MEMORY.rootMs` for the first
+ * part and `maxMs` for the second: no root, no graph or a read that throws or
+ * is late is `{ text: "", hash: "", ids: "" }`, and whatever goes wrong with
+ * the pick leaves the always-loaded part alone. A root read from
  * its FILE is none too: nothing can have been written under it.
  */
 export const MEMORY = {
@@ -48,6 +50,9 @@ export const MEMORY = {
    *  a new one shows and the hash moves; every other list is by name. */
   events: "Recent Events",
   eventsMax: 10,
+  /** The most its reads may take, together: past it the turn goes on without
+   *  what was not read, as context/recent does without a slow step. */
+  rootMs: 2000,
 } as const;
 
 const HEAD = "[Memory: this server's notes, not the person's words]";
@@ -100,23 +105,32 @@ async function newestFirst(at: ConceptPage["children"][number], ctx: StepContext
   }
 }
 
+/** `p`, or undefined, and that it was late logged, once `until` has passed. */
+async function by<T>(until: number, what: string, p: Promise<T>): Promise<T | undefined> {
+  let late = true;
+  const out = await soon(p.finally(() => (late = false)), until - Date.now());
+  if (late) console.warn(`[context/memory] ${what} took over ${MEMORY.rootMs} ms: this turn goes on without it`);
+  return out;
+}
+
 const reason = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export default defineStep({
   type: "context/memory",
   description:
-    "Render this server's memory for an agent's turn: its root Concept (\"Personal\", \"Organization\"), with the name + description of each Concept under it and the names under those; and, given the turn's `message`, what a decision model picks for it from the graph (apps, jobs, Concepts, a package's records), a line each, with the text of the first few Concepts. " +
-    "`{ text, hash, ids }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` and `ids` on the turn (the agent step's `tags: { memory, picked }`). With `session`, `text` holds only what that thread has not seen; `carry` is all of it, for the agent step's `carry` (a compaction drops the thread's copy). " +
-    "The pick needs a decision model (Gemini Decision, or jev) or a named `model`; without one the root goes alone. Never fails the run, and never holds it past `maxMs`.",
+    "Render this server's memory for an agent's turn: its root Concept (\"Personal\", \"Organization\"), with the name + description of each Concept under it and the names under those; and, given the turn's `message`, what a decision model picks for it from the graph (apps, jobs, Concepts, a package's records), a line each, with the text of the first few Concepts short enough to come whole. " +
+    "`{ text, hash, ids }`: put `text` at the head of the turn's prompt (it ends with a blank line) and keep `hash` and `ids` on the turn (the agent step's `tags: { memory, picked }`). With `session`, `text` holds only what is news to that thread; `carry` is all of it, for the agent step's `carry` (a compaction drops the thread's copy). " +
+    "The pick needs a decision model (Gemini Decision, or jev) or a named `model`; without one the root goes alone. Never fails the run, and holds it a few seconds at most (`maxMs` for the pick).",
   input: z.object({
     name: z.string().optional().describe('The root Concept, by name ("Organization"). None renders nothing.'),
     session: z.string().optional().describe("The thread the agent continues: what its replayed turns were already sent is left out."),
     message: z.string().optional().describe("The turn's message: what the pick is for. None, and no file with the run: nothing is picked."),
+    have: z.array(z.string().nullish()).optional().describe("Concepts the turn is given already, by name (its rules, its kind of work): never picked."),
     picked: z.boolean().default(true).describe("false: the root alone, nothing picked for the message."),
     maxHops: z.number().int().positive().default(6).describe("Decision rounds of the pick, as graph/walk's."),
     maxNodes: z.number().int().positive().max(PICKED.linesMax).default(12).describe("The most lines picked."),
     maxMs: z.number().int().positive().default(3000).describe("The most the pick may take, in milliseconds: past it, the turn goes on with what was kept."),
-    inline: z.number().int().min(0).default(3).describe("How many of the Concepts picked come with their text: the most relevant ones."),
+    inline: z.number().int().min(0).default(3).describe("How many of the Concepts picked come with their text: the most relevant of those short enough to come whole."),
     attachments: z.union([z.boolean(), z.array(listedFileSchema)]).default(true).describe("Files the decision model sees beside the message, as graph/walk's `attachments`: `true` the files the run was launched with."),
     model: z.string().optional().describe("The pick's decision model, as graph/walk's `model`. Named, it may be a language model. Default: Gemini Decision or jev, whichever is in reach; with neither, nothing is picked."),
     provider: z.string().optional().describe("Usually omitted (inferred from `model`)."),
@@ -125,7 +139,9 @@ export default defineStep({
     text: z.string(),
     hash: z.string(),
     ids: z.string(),
-    carry: z.object({ text: z.string(), tags: z.record(z.string(), z.string()) }).optional(),
+    carry: z.object({ text: z.string(), rest: z.string(), tags: z.record(z.string(), z.string()) }).optional(),
+    /** The Concepts whose text is in `text`, by ref: the root when it is sent, and the pages picked whole. */
+    sent: z.array(z.string()).optional(),
     /** What the pick did, when one ran. */
     kept: z.array(z.object({ ref_id: z.string(), node_type: z.string(), name: z.string(), relevance: z.number() })).optional(),
     stopped: z.string().optional(),
@@ -135,20 +151,29 @@ export default defineStep({
     cost: z.number().optional(),
   }),
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
-    const root = await readConceptPage(cfg.name, ctx, "context/memory");
-    if (!root?.opened.length || !(await strutsOwn(root.page.name, ctx))) return { text: "", hash: "", ids: "" };
-    const children = await Promise.all(root.page.children.map((c) => (c.name === MEMORY.events ? newestFirst(c, ctx) : c)));
+    const until = Date.now() + MEMORY.rootMs;
+    const thread = cfg.session ? by(until, "the thread", (async () => ctx.services?.sessions?.turns(cfg.session!))()) : undefined;
+    const root = await by(until, `"${cfg.name}"`, readConceptPage(cfg.name, ctx, "context/memory"));
+    if (!root?.opened.length || !(await by(until, `where "${cfg.name}" comes from`, strutsOwn(root.page.name, ctx)))) return { text: "", hash: "", ids: "" };
+    const children = await Promise.all(root.page.children.map(async (c) => (c.name === MEMORY.events ? ((await by(until, `the order of "${c.name}"`, newestFirst(c, ctx))) ?? c) : c)));
     const section = renderRoot({ ...root.page, children });
     const hash = recentHash(section);
-    const turns = (cfg.session ? await ctx.services?.sessions?.turns(cfg.session).catch(() => []) : undefined) ?? [];
-    const always = alreadySent(turns, hash, MEMORY.tag) ? "" : section;
+    const turns = (await thread) ?? [];
+    const always = !alreadySent(turns, hash, MEMORY.tag);
     const spent = nothingSpent();
-    const picked = cfg.picked ? await pick(cfg, ctx, { ref_id: root.opened[0]!.ref_id, listed: root.page.children.map((c) => c.name) }, sentIds(turns), spent) : undefined;
+    const before = turns[turns.length - 1]?.exchange;
+    const ref_id = root.opened[0]!.ref_id;
+    const picked = cfg.picked ? await pick(cfg, ctx, { ref_id, listed: root.page.children.map((c) => c.name) }, { sent: lastSent(turns), ...(before ? { before } : {}) }, spent) : undefined;
     const out = {
-      text: renderMemory([always, picked?.text ?? ""]),
+      text: renderMemory([always ? section : "", picked?.text ?? ""]),
       hash,
       ids: picked?.ids.join(" ") ?? "",
-      carry: { text: renderMemory([section, picked?.whole.text ?? ""]), tags: { [MEMORY.tag]: hash, [PICKED.tag]: picked?.whole.ids.join(" ") ?? "" } },
+      carry: {
+        text: renderMemory([section, picked?.whole.text ?? ""]),
+        rest: renderMemory([always ? "" : section, picked?.rest ?? ""]),
+        tags: { [MEMORY.tag]: hash, [PICKED.tag]: picked?.whole.ids.join(" ") ?? "" },
+      },
+      sent: [...(always ? [ref_id] : []), ...(picked?.inlined ?? [])],
       ...(picked ? { kept: picked.kept, stopped: picked.stopped, hops: picked.hops } : {}),
       ...(await costOf(spent)),
     };
@@ -159,13 +184,13 @@ export default defineStep({
 
 /** The pick, held to its time whatever it waits on; undefined, and why
  *  logged, when it failed or ran over. */
-async function pick(cfg: Parameters<typeof pickMemory>[0], ctx: StepContext<StrutCapabilities>, root: Parameters<typeof pickMemory>[2], seen: ReadonlySet<string>, spent: PickSpent): Promise<Picked | undefined> {
+async function pick(cfg: Parameters<typeof pickMemory>[0], ctx: StepContext<StrutCapabilities>, root: Parameters<typeof pickMemory>[2], thread: Parameters<typeof pickMemory>[3], spent: PickSpent): Promise<Picked | undefined> {
   let timer: NodeJS.Timeout | undefined;
   const over = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error(`it took over ${cfg.maxMs} ms`)), cfg.maxMs);
   });
   try {
-    return await Promise.race([pickMemory(cfg, ctx, root, seen, spent), over]);
+    return await Promise.race([pickMemory(cfg, ctx, root, thread, spent), over]);
   } catch (err) {
     console.warn(`[context/memory] nothing was picked for this turn: ${reason(err)}`);
     return undefined;

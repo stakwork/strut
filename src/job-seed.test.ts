@@ -42,7 +42,7 @@ describe("the job workflow strut ships (plans/jobs.md §5)", () => {
     );
     // Recent Work and the memory need nothing before them, so they run beside the checkouts; the agent waits for all.
     for (const id of ["recent", "memory"]) assert.deepEqual(flow.steps.find((s) => s.id === id)!.depends, []);
-    assert.deepEqual(flow.steps.find((s) => s.id === "memory")!.config, { name: "{{ params.memoryConcept }}", session: "{{ input.session || $job }}", message: "{{ input.prompt }}", picked: "{{ params.memoryPicked }}" });
+    assert.deepEqual(flow.steps.find((s) => s.id === "memory")!.config, { name: "{{ params.memoryConcept }}", session: "{{ input.session || $job }}", message: "{{ input.prompt }}", have: ["{{ params.concept }}", "{{ input.kind }}", "{{ params.recentConcept }}"], picked: "{{ params.memoryPicked }}" });
     assert.equal((yaml.load(text) as { params: { memoryPicked?: unknown } }).params.memoryPicked, true, "it picks for each message unless a run says not to");
     const memoryOf = (t: string) => (yaml.load(t) as { params: { memoryConcept?: string } }).params.memoryConcept;
     assert.deepEqual([memoryOf(text), memoryOf(await jobWorkflowYaml({ memoryConcept: "Organization" }))], ["", "Organization"], "none unless the host keeps a root");

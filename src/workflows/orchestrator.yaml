@@ -159,6 +159,7 @@ steps:
       name: "{{ params.memoryConcept }}"
       session: "{{ input.session }}"
       message: "{{ input.prompt }}"
+      have: ["{{ params.rules }}", "{{ params.concept }}", "{{ params.buildConcept }}", "{{ params.recentConcept }}"]
       picked: "{{ params.memoryPicked && !$prepared }}"
   # A PREPARED turn (plans/package-seams.md §7): `conversation/start` — a
   # package's workflow, or an app's page, starting work for a person — puts

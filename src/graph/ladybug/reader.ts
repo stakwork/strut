@@ -60,6 +60,8 @@ import {
   fusionWeights,
   isExactQuery,
   liftFactsOverEnds,
+  EXCLUDED_OVERFETCH,
+  TYPED_OVERFETCH,
   overfetch,
   readPast,
   parseLinks,
@@ -538,6 +540,7 @@ export class LadybugReader implements GraphReader {
     const domains = (p.domains ?? []).map((d) => d.toLowerCase()).filter(Boolean);
     // `type` and `domains` are both a type list here: a domain is the types
     // whose Schema names it.
+    const excluded = (p.exclude_types ?? []).map((t) => t.toLowerCase()).filter(Boolean);
     let types = p.types?.length ? await Promise.all(p.types.map((t) => this.canonical(t))) : undefined;
     const ontology = domains.length ? await this.engine.schemaSource.ontology() : undefined;
     if (domains.length) {
@@ -546,6 +549,7 @@ export class LadybugReader implements GraphReader {
       const allowed = new Set(domains.flatMap(inDomain));
       types = types ? types.filter((t) => allowed.has(t)) : [...allowed];
     }
+    types = types?.filter((t) => !excluded.includes(t.toLowerCase()));
     if (types && types.length === 0) return empty;
     const time: Params = {};
     const timeRow = timeClause("node", p, time);
@@ -578,7 +582,7 @@ export class LadybugReader implements GraphReader {
     // false` (`untypedOut`): the vector half never reads them (a projected
     // graph without them), the keyword half drops them after its read and
     // reads wider only when they took places on the page (`readPast`).
-    const out = types ? null : untypedOut((await this.engine.schemaSource.ontology()).schemas.map((s) => ({ type: s.type, ...s.props })));
+    const out = types ? null : untypedOut((await this.engine.schemaSource.ontology()).schemas.map((s) => ({ type: s.type, ...s.props })), excluded);
     if (out) base["untyped_out"] = out.types;
     const vecGraph = out && this.opts.embedder ? await this.untypedGraph(out.types) : "Node";
     // Every other filter is a WHERE after the index's top-k (one index, no
@@ -597,17 +601,18 @@ export class LadybugReader implements GraphReader {
       const rows = await this.engine.query(
         `CALL QUERY_FTS_INDEX('Node', 'node_fts', $q, conjunctive := $conjunctive, top := $k)
          WITH node, score WHERE ${kept}
-         RETURN ${pnode} AS node, score${out ? ", node.node_type IN $untyped_out AS left_out" : ""}`,
+         RETURN ${out ? `CASE WHEN node.node_type IN $untyped_out THEN NULL ELSE ${pnode} END` : pnode} AS node, score${out ? ", node.node_type IN $untyped_out AS left_out" : ""}`,
         { ...base, q: terms, conjunctive, k },
       );
       const hits = rows.filter((r) => r["left_out"] !== true).map(asHit);
       return { hits, leftOut: rows.length - hits.length, full: rows.length >= k };
     };
+    const ftReach = excluded.length ? EXCLUDED_OVERFETCH : TYPED_OVERFETCH;
     const nodeFts = async (terms: string, conjunctive: boolean): Promise<Hit[]> =>
       widen
-        ? overfetch(cap, async (k) => (await runFts(terms, conjunctive, k)).hits)
+        ? overfetch(cap, async (k) => (await runFts(terms, conjunctive, k)).hits, ftReach)
         : out
-          ? readPast(cap, (k) => runFts(terms, conjunctive, k))
+          ? readPast(cap, (k) => runFts(terms, conjunctive, k), ftReach)
           : (await runFts(terms, conjunctive, cap)).hits;
 
     // Facts, through their search rows, unless the search asks for nodes of
