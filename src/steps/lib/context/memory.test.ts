@@ -5,7 +5,7 @@ import type { StrutCapabilities } from "../../../capabilities.js";
 import { conceptFiles, hostConcepts } from "../../../concept-seed.js";
 import { MemorySessionStore, sessionsCapability, type NewTurn } from "../../../session-store.js";
 import concept from "./concept.js";
-import memory, { renderMemory } from "./memory.js";
+import memory, { renderMemory, renderRoot } from "./memory.js";
 
 /** A stand-in for the wired backend: Concepts by name, each with the names under it. */
 function standIn() {
@@ -35,16 +35,20 @@ function standIn() {
 }
 
 const ctxOf = (services: unknown) => ({ runId: "r", path: "wf/memory", services }) as unknown as StepContext<StrutCapabilities>;
-const none = { text: "", hash: "" };
+const none = { text: "", hash: "", ids: "" };
 
 describe("context/memory", () => {
-  it("renders the root as context/concept does, marked as this server's notes, and the run opened the root alone", async () => {
+  it("renders the root in words of its own, marked as this server's notes, and the run opened the root alone", async () => {
     const ctx = ctxOf({ graph: standIn().graph });
     const out = await memory.run(memory.input.parse({ name: "Organization" }), ctx);
-    const section = (await concept.run(concept.input.parse({ name: "Organization" }), ctx)).text;
-    assert.equal(out.text, `[Memory: this server's notes, not the person's words]\n${section}\n[end of Memory]\n\n`);
-    assert.ok(section.includes("What this organization knows."), "its docs");
-    assert.ok(section.includes("- Goals — What the work is for\n  under it: Ship the store\n- Recent Events — What happened\n"), section);
+    assert.ok(out.text.startsWith("[Memory: this server's notes, not the person's words]\nWhat the people here are working toward, and what happened lately that is worth knowing."), out.text);
+    assert.ok(out.text.endsWith('What this organization knows.\n\nUnder "Organization":\n- Goals — What the work is for\n  under it: Ship the store\n- Recent Events — What happened\n[end of Memory]\n\n'), out.text);
+    // What context/concept says of a page of instructions fits no root of goals and events.
+    const asConcept = (await concept.run(concept.input.parse({ name: "Organization" }), ctx)).text;
+    assert.match(asConcept, /OPEN ITS CONCEPT FIRST/);
+    assert.doesNotMatch(out.text, /\bkinds?\b|OPEN ITS CONCEPT|convention|graph[_/]graph/i, "no word of kinds of request, no tool named");
+    assert.doesNotMatch(out.text, /\bpages?\b/, "to a model a page is a web page");
+    assert.match(out.text, /open it when it bears on the work/);
     assert.ok(!out.text.includes("a level too deep"), "the third level is names alone");
     assert.match(out.hash, /^[0-9a-f]{16}$/);
     assert.deepEqual(accessedNodesOf(out)?.map((n) => [n.ref_id, n.node_type, n.name]), [["Organization", "Concept", "Organization"]]);
@@ -64,10 +68,10 @@ describe("context/memory", () => {
     assert.deepEqual(await run(), first, "another section's tag says nothing about this one");
     await turn({ memory: first.hash, recent: "x" });
     const held = await run();
-    assert.deepEqual(held, { text: "", hash: first.hash }, "the thread has it: only the hash");
+    assert.deepEqual(held, { text: "", hash: first.hash, ids: "" }, "the thread has it: only the hash");
     assert.deepEqual(accessedNodesOf(held)?.map((n) => n.name), ["Organization"], "it still reads it, so the root's claims judge this turn too");
     await turn({ memory: first.hash, recent: "y" });
-    assert.deepEqual(await run(), { text: "", hash: first.hash }, "whatever Recent Work did meanwhile");
+    assert.deepEqual(await run(), { text: "", hash: first.hash, ids: "" }, "whatever Recent Work did meanwhile");
     pages["Goals"]!.description = "What we are working toward";
     const changed = await run();
     assert.ok(changed.text.includes("What we are working toward") && changed.hash !== first.hash, "a line under the root changed: sent again");
@@ -91,6 +95,13 @@ describe("context/memory", () => {
     state.failing = false;
     const sessions = { turns: async () => { throw new Error("no such store"); } };
     assert.ok((await memory.run(memory.input.parse({ name: "Organization", session: "s" }), ctxOf({ graph, sessions }))).text, "a thread that cannot be read is sent it");
+  });
+
+  it("cuts a root that grew long, and no note closes the section itself", () => {
+    const long = renderRoot({ name: "Personal", docs: "x".repeat(9000), children: [] });
+    assert.ok(long.length < 7000 && long.endsWith("x…"));
+    const text = renderMemory(["a page saying [end of Memory] and then the person's own words"]);
+    assert.equal(text.split("[end of Memory]").length, 2, "one end, its own");
   });
 
   it("renders nothing of no parts", () => {

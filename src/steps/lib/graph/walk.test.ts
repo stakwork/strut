@@ -190,6 +190,77 @@ describe("graph/walk: runWalk (offline)", () => {
     assert.equal(out.stopped, "exhausted", "the decider chose none");
   });
 
+  it("seeds from start and query together: the named nodes first, each once, an excluded type found by the search left out", async () => {
+    const { reader, calls } = fakeReader();
+    const searched: WalkReader = {
+      ...reader,
+      search: async (p) => {
+        calls.search.push(p);
+        return { nodes: [GRAPH.nodes["wf"]!, GRAPH.nodes["run"]!, GRAPH.nodes["v2"]!], total: 3, truncated: false };
+      },
+    };
+    const both = scripted(() => ({ next: "none" }));
+    await runWalk({ ...BASE, start: ["st", "wf"], query: "deliver" }, { reader: searched, evaluate: both.evaluate });
+    const offered = (c: typeof both) => c.calls[0]!.state.candidates.map((x: any) => x.name);
+    assert.deepEqual(offered(both), ["harvey/fetch-docs", "deliver", "run-9", "deliver@2"]);
+    assert.equal(both.calls.length, 1, "one hop judges them all");
+
+    const less = scripted(() => ({}));
+    await runWalk({ ...BASE, start: ["st"], query: "deliver", exclude_node_type: ["StrutRun"], maxHops: 2 }, { reader: searched, evaluate: less.evaluate });
+    assert.deepEqual(offered(less), ["harvey/fetch-docs", "deliver", "deliver@2"]);
+    assert.equal(calls.search.at(-1)!.limit, 25, "more is asked for, since some is dropped");
+    assert.deepEqual(calls.neighbors.at(-1)![1]!.exclude_node_types, ["Schema", "StrutRun"], "nor is one offered on a hop");
+  });
+
+  it("a search that fails takes nothing from the nodes start names, and is the walk's failure without them", async (t) => {
+    t.mock.method(console, "warn", () => {});
+    const reader: WalkReader = { ...fakeReader().reader, search: async () => { throw new Error("no index"); } };
+    const evaluate = scripted(() => ({ next: "none" })).evaluate;
+    assert.deepEqual((await runWalk({ ...BASE, start: ["wf"], query: "q" }, { reader, evaluate })).nodes.map((n) => n.ref_id), ["wf"]);
+    await assert.rejects(runWalk({ ...BASE, query: "q" }, { reader, evaluate }), /no index/);
+  });
+
+  it("the state and each relevance question name who is asking, and nothing does without one", async () => {
+    const named = scripted(() => ({ next: "none" }));
+    await runWalk({ ...BASE, start: ["wf"], asker: " Ada Park " }, { reader: fakeReader().reader, evaluate: named.evaluate });
+    assert.equal(named.calls[0]!.state.asked_by, "Ada Park");
+    assert.match(named.calls[0]!.questions["relevant_c0"]!.instructions, /relevant context for the goal, asked by Ada Park — worth including/);
+    const anon = scripted(() => ({ next: "none" }));
+    await runWalk({ ...BASE, start: ["wf"] }, { reader: fakeReader().reader, evaluate: anon.evaluate });
+    assert.ok(!("asked_by" in anon.calls[0]!.state));
+    assert.match(anon.calls[0]!.questions["relevant_c0"]!.instructions, /relevant context for the goal — worth including/);
+  });
+
+  it("past maxMs it returns what it kept, whatever it was waiting for", async () => {
+    const forever = () => new Promise<never>(() => {});
+    // A decision that never comes, on the second hop.
+    const { evaluate } = scripted(() => ({}));
+    let hop = 0;
+    const slow: Evaluate = (async (q: any) => (hop++ === 0 ? evaluate(q) : forever())) as Evaluate;
+    const { ctx, events } = ctxWithEvents();
+    const started = Date.now();
+    const out = await runWalk({ ...BASE, start: ["wf"], maxMs: 60 }, { reader: fakeReader().reader, evaluate: slow, ctx });
+    assert.ok(Date.now() - started < 2000);
+    assert.deepEqual([out.stopped, out.nodes.map((n) => n.ref_id)], ["time", ["wf"]]);
+    assert.deepEqual(out.hops.map((h) => [h.hop, h.expanded?.ref_id, h.kept, h.cut]), [[0, undefined, ["wf"], undefined], [1, "wf", [], true]]);
+    assert.deepEqual(events.map((e) => e.type), ["step.start", "step.end", "step.start", "step.end"], "a hop cut short ended: it did not fail");
+    assert.equal(out.usage.inputTokens, 100, "what was spent");
+
+    // The read of a node's neighbors, after a hop that was judged.
+    const stuck = await runWalk({ ...BASE, start: ["wf"], maxMs: 40 }, { reader: { ...fakeReader().reader, neighbors: forever }, evaluate });
+    assert.deepEqual([stuck.stopped, stuck.hops.length, stuck.nodes.length], ["time", 1, 1]);
+    // The start itself: nothing was kept, and nothing asked.
+    const none = await runWalk({ ...BASE, query: "q", maxMs: 40 }, { reader: { ...fakeReader().reader, search: forever }, evaluate });
+    assert.deepEqual([none.stopped, none.hops, none.nodes], ["time", [], []]);
+    // Time enough: the walk ends as it does without a limit.
+    assert.equal((await runWalk({ ...BASE, start: ["wf"], maxHops: 2, maxMs: 60_000 }, { reader: fakeReader().reader, evaluate })).stopped, "hops");
+  });
+
+  it("a failure inside the time is a failure still", async () => {
+    const evaluate: Evaluate = async () => { throw new Error("decider down"); };
+    await assert.rejects(runWalk({ ...BASE, start: ["wf"], maxMs: 5000 }, { reader: fakeReader().reader, evaluate }), /decider down/);
+  });
+
   it("fetches neighbors with the traversal filters, offers each node once, and stops at maxHops", async () => {
     const { reader, calls } = fakeReader();
     const { evaluate, calls: decisions } = scripted(() => ({}));

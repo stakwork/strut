@@ -820,19 +820,61 @@ index. A change in this area updates this file, not AGENTS.md.
   same two pages under it, one set of files (`src/concepts/memory/`) naming
   both roots as `parents`: `Goals` (a goal per Concept, pointing at the
   apps, plans, jobs and pull requests that serve it) and `Recent Events`
-  (what happened, when, what it led to, what to do differently). The root a
-  server does not have is skipped without a warning (`ConceptSet.anyParent`).
+  (what happened, when, what it led to, what to do differently). They hang
+  only under the root the same boot seeds (`ConceptSet.ownParents`): the
+  root a server does not have is skipped without a warning, and a Concept a
+  person made under one of those names is never their parent.
   A Concept someone here already made under one of these names is left as it
   is, as with any seed. createStrut names the root in `params.memoryConcept`
-  of `orchestrator` and `job`, whose `context/memory` step renders it as
-  `context/concept` does (its docs, each Concept directly under it with its
-  one line, the names under those) at the head of the TURN's prompt, before
+  of `orchestrator` and `job`, whose `context/memory` step renders it (its
+  docs, each Concept directly under it with its one line, the names under
+  those, in words of its own: `context/concept`'s speak of kinds of request)
+  at the head of the TURN's prompt, before
   Recent Work and only when it changed (`tags: { memory }`), never in the
   system prompt: a conversation lasts for days, and until 2026-12-22 it kept
   the `Personal` its first turn read. So a lesson for almost every turn is a
   Concept directly under the root, whose line is always there. The run
   opened the root at a version, sent again or not, so a claim on it judges
   every turn, a continued conversation's too.
+
+  **What is picked for the message** (`src/steps/lib/context/_picked.ts`).
+  With the root always loaded, the same step walks the graph for this one
+  message (`runWalk`, docs/graph.md): from the root, the Person of the run's
+  actor (looked up, never made) and what the message's words find, judged
+  against the message and the name of who is asking (never the actor's id),
+  with the run's attached files shown. A long message is its start and its
+  end (4,000 characters as the goal, 300 as the search). Never offered: logs
+  of runs, sessions and chats, claims and their evidence (a turn would read
+  what it is judged by), versions, usage records. Each thing kept is one
+  line: what it is, its name, its one line, an app's sentence about its last
+  seven days (`usage_week`, when the app has it), whose it is (its `owner`,
+  the person its own `…_BY` link names, or who STARTED it), its date and its
+  ref. The most relevant Concepts come with their text (2,000 characters),
+  read with graph/graph-get, so the run opened those at a version and their
+  claims judge the turn; one that is only listed was not opened. Concepts
+  directly under the root are listed there already, so they appear here only
+  with their text, and one strut or a package ships there never does.
+  Defaults, each an input of the step: `maxHops` 6, `maxNodes` 12 lines (30
+  at most), `maxMs` 3000, `inline` 3.
+
+  *Only what the thread has not seen.* A line's id is eight hex characters
+  of a hash of its ref and its text, so a line whose words, date or use
+  changed is another id and is sent again; a Concept sent whole has an id
+  over its text too. A turn keeps the ids of what IT was sent, on its line
+  (`tags: { picked: "<id> <id>" }`), and the next turn leaves out every id on
+  the turns its thread still replays (`sentIds`: from the last `replayFrom`
+  on), so what a compaction dropped is sent again. The tag needs no cutting:
+  it holds one turn's ids, never the thread's, and a turn is sent 30 lines
+  at most, under 270 characters.
+
+  *When it is off.* No root; no message and no file; `picked: false`
+  (`params.memoryPicked` in both workflows); a prepared turn; no decision
+  model in reach (Gemini Decision, or jev). A language model picks only when
+  `model` names it. Whatever goes wrong, and anything past `maxMs`, leaves
+  the root alone, with the reason logged; four fifths of the time are the
+  walk's, the rest reads the Concepts, and one not read in time is a line.
+  What the decisions spent is the step's usage, so it is in the run's cost;
+  a call left behind when the time ran out is not counted.
 
 - **Pages whose text comes from git — never changed automatically**
   (src/concept-sources.ts, plans/concept-evals.md item e, rulings 5–8). A
@@ -997,7 +1039,7 @@ the Concept pages strut SHIPS (copied into build/ by `npm run build`). In what a
 
 ### `src/steps/lib/context/`
 
-context/memory { name, session? }: the server's memory (see "A server's memory" above): `{ text, hash }`, as context/recent answers, between `[Memory: …]` and `[end of Memory]`. It runs `context/concept` on the root and reports the root as opened, also on a turn whose thread already has the section (`alreadySent` over `tags.memory`). `""` with no name, no root, no graph or a read that fails, a shipped root's FILE included: nothing can have been written under it. The part picked for the message (the plan's §2) is not built; its place in the step is marked.
+context/memory { name, session?, message?, picked?, maxHops?, maxNodes?, maxMs?, inline?, attachments?, model?, provider? }: the server's memory (see "A server's memory" above): `{ text, hash, ids, kept?, stopped?, hops?, model?, usage?, cost? }`, `text` between `[Memory: …]` and `[end of Memory]`: the root (`renderRoot`, read by `readConceptPage`, what `context/concept` reads with) and what `_picked.ts` picked for the message (`pickMemory`; `pickedLine`, `renderPicked`, `sentIds` pure). It reports the root as opened, also on a turn whose thread already has the section (`alreadySent` over `tags.memory`). `""` with no name, no root, no graph or a read that fails, a shipped root's FILE included: nothing can have been written under it. Its hops are no events of the run: `kept` names what the walk kept, sent or already seen.
 
 context/recent { name, session? }: the Recent Work section (see "Recent Work" above): `{ text, hash }`, `text` ending with a blank line so a template puts it first as it is, `""` with no root, and with `session` while that thread already has it (`alreadySent`: its last turn line's `tags.recent` is the hash and the first of the trailing lines that carry it starts at or after `replayFrom`); `recentOutput`, the `{ items: [{ name, what?, at?, link? }] }` shape a page's step answers; `renderRecent`, `capRecent` (past 20 the last item of the longest page goes first: a page's fill before its person's own), `recentItems`, `newerDay` (a page step's order: the newer day first, 0 for the same day) pure and tested in recent.test.ts, the three strut steps in recent-pages.test.ts. context/concept: a Concept as an agent's context — the page's docs (capped at 6k), the name + description of each Concept under it (PARENT_OF) with the names under each of those (`  under it: A, B`), and where the page sits (`under Job › Workflow Builder` in its first line, one path per page above it) — three levels, as graph/graph-get returns them with `children`, so a kind's refinements show without opening it (2026-11-28) — read through graph/graph-get and rendered as a system-prompt section, framed as the workspace's notes, with how to open a child page (`tool`: the agent's name for graph-get; `""` for an agent with none). `docs: false` renders the kinds under the page ALONE — for an agent that routes BY them rather than follows a page's convention; nothing under the page is `""`. The builder's default `chatSystem` is this step on `Workflow Builder`; the `job` workflow puts `{{ concepts.text }}` after `params.system` on `Job`, the `orchestrator` the kinds alone under `Job` and under `Workflow Builder` (`docs: false`, `tool: ""`). A page strut SHIPS is always there: where no graph holds it (no wired graph, no such node, a read that failed) graph/graph-get answers with the page's file (`ctx.services.conceptFiles`), so the same section renders on plain files and the pages under it open with the same tool. `{ text: "" }` without the page — never a failed run, never a Neo4j-from-env fallback (with no wired graph only a shipped name is read). Not under `graph/`, so a `graph/*` grant does not hand it to an agent. context/run: a run as a JUDGE's context — what it was asked, what it returned (or the error it ended in) and the Concept pages it opened, as one block of text cut to its head and tail in code (12,000 characters by default), so a large output never reaches a prompt whole; inside a check the verify pass runs over a WORK it renders that work instead, from `ctx.services.work` (src/work.ts `renderWork`), never from its input; unsealed (the `concept-check` workflow's first step, which an `ai`-stamped check must be able to reach). context/work-file { path, from? }: one file or folder of the work a check judges (`<folder>/<path>`, `""` lists the folders), read through `ctx.services.work` — which only the verify pass sets, so no input points a read elsewhere; read only, the work's own folders, symbolic links resolved; text in pieces, a Word file as text, an image SHOWN (`withMedia`); refuses outside such a check. The standard judge's one tool; unsealed `frame: false` is for a page that IS an agent's rules and that strut ships (the orchestrator's `Orchestrator`): the page's docs as they are, with no frame, up to `max` characters (6,000 by default, the orchestrator asks for 20,000), then the pages under it as the `docs: false` list, framed as the server's notes (a shipped page's text is put back from git at every boot, so the server's own rules are pages under it, 2026-12-07); the read is still graph/graph-get's, so the run opened the page at a version.
 

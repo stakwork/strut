@@ -577,6 +577,23 @@ for (const tb of testBackends()) {
       assert.equal(alone["Goals"]!.action, "create");
     });
 
+    it("Goals and Recent Events never attach under a Concept a person made under a root's name, the root this server asked for included", async (t) => {
+      const warned: string[] = [];
+      t.mock.method(console, "warn", (...a: unknown[]) => void warned.push(a.map(String).join(" ")));
+      const theirs = (await b.nodes.write({ type: "Concept", data: { name: "Organization", description: "Who we are", docs: "The charity we volunteer for." } }, "create")).ref_id;
+      for (const boot of ["first", "second"]) {
+        const out = byName(await seedConcepts(b, [PERSONAL_CONCEPTS, MEMORY_CONCEPTS]));
+        assert.deepEqual(await children(out["Personal"]!.ref_id!), [out["Goals"]!.ref_id!, out["Recent Events"]!.ref_id!].sort(), `${boot} boot`);
+        assert.deepEqual(await children(theirs), [], `${boot} boot: theirs has nothing under it`);
+      }
+      assert.deepEqual(warned, [], "a root this server does not seed is no news");
+      // The root it asks for is theirs: skipped, so the two pages have no root of strut's to hang under.
+      const out = byName(await seedConcepts(b, [ORGANIZATION_CONCEPTS, MEMORY_CONCEPTS]));
+      assert.equal(out["Organization"]!.action, "skip");
+      assert.deepEqual(await children(theirs), []);
+      assert.ok(warned.some((w) => w.includes('no live Concept "Organization" to parent "Goals" under')), warned.join("\n"));
+    });
+
     it("creates the pages and their tree, then keeps them; every boot puts a graph-side edit back to the file's text", async () => {
       await page("Root", "The root page.", { description: "The root." });
       await page("Child", "A kind.", { description: "One kind.", parent: "Root" });
@@ -903,7 +920,9 @@ const ladybug = testBackends().find((t) => t.kind === "ladybug")!;
 describe("createStrut with a graph", { skip: ladybug.skip }, () => {
   let b: GraphBackend;
   let workspaceDir: string;
-  const ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL"];
+  // A turn's memory is picked by a decision model where one is in reach: never here.
+  const DECIDERS = ["GOOGLE_API_KEY", "TYPESAFE_AI_API_KEY"];
+  const ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", ...DECIDERS];
   let saved: Record<string, string | undefined> = {};
   before(async () => {
     b = await ladybug.open();
@@ -915,6 +934,7 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
     await ladybug.wipe(b);
     workspaceDir = await mkdtemp(join(tmpdir(), "strut-concepts-ws-"));
     saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+    for (const k of DECIDERS) delete process.env[k];
   });
   afterEach(async () => {
     await rm(workspaceDir, { recursive: true, force: true });
@@ -1117,19 +1137,20 @@ describe("createStrut with a graph", { skip: ladybug.skip }, () => {
       const style = (await b.nodes.write({ type: "Concept", data: { name: "Communication style", description: "Short, plain replies; start a message sent for me with [peel agent].", docs: "Short." } })).ref_id;
       await b.edges.write({ edge: "PARENT_OF", source_ref_id: ref, target_ref_id: style });
       for (const turn of await both(strut)) {
-        assert.ok(turn.prompt.startsWith(`[Memory: this server's notes, not the person's words]\nKnowledge on this server — the "${root}" Concept`), turn.prompt.slice(0, 200));
+        assert.ok(turn.prompt.startsWith(`[Memory: this server's notes, not the person's words]\nWhat the people here are working toward, and what happened lately`), turn.prompt.slice(0, 200));
         const section = turn.prompt.slice(0, turn.prompt.indexOf("[end of Memory]\n\n"));
         assert.match(section, /write under it, never on it/, "the root's own docs: where to write");
         for (const line of ["- Communication style — Short, plain replies; start a message sent for me with [peel agent].", "- Goals — ", "- Recent Events — "]) assert.ok(section.includes(line), section);
-        assert.ok(section.includes('graph_graph_get({ node_type: "Concept", name: "<name>", children: "PARENT_OF" })'), "and how to open one");
+        assert.ok(section.includes(`Under "${root}":`) && !/\bkinds?\b of request|OPEN ITS CONCEPT/.test(section), "in its own words, not a page of instructions'");
+        assert.equal(turn.tags!["picked"], "", "no decision model in reach: the root alone");
         assert.ok(turn.prompt.endsWith("send hive a test"), "the message last");
-        assert.ok(!turn.system.includes(`the "${root}" Concept`), "never in the system prompt, which a thread keeps from its first turn");
+        assert.ok(!turn.system.includes("What the people here are working toward"), "never in the system prompt, which a thread keeps from its first turn");
         assert.match(turn.tags!["memory"]!, /^[0-9a-f]{16}$/, "kept on the turn: what the next one's step reads back");
       }
     }
 
     for (const turn of await both(await make({ registry }))) {
-      assert.ok(!turn.prompt.includes("[Memory:") && !turn.system.includes('the "Organization" Concept'), "a host that asks for no root: nothing, even with the page in the graph");
+      assert.ok(!turn.prompt.includes("[Memory:") && !turn.system.includes("What the people here are working toward"), "a host that asks for no root: nothing, even with the page in the graph");
       assert.equal(turn.tags!["memory"], "");
     }
     await assert.rejects(make({ concepts: { personal: true, organization: true } }), /a server has one root/);

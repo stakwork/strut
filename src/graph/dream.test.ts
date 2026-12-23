@@ -95,7 +95,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
   /** The first line of that page's docs, which the dream's edit quotes. */
   let editSeededLine = "";
   let tendLast = "";
-  const ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "STRUT_API_KEY", "AI_SDK_LOG_WARNINGS"];
+  const ENV = ["ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "STRUT_API_KEY", "AI_SDK_LOG_WARNINGS", "GOOGLE_API_KEY", "TYPESAFE_AI_API_KEY"];
   const saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
 
   before(async () => {
@@ -148,7 +148,7 @@ for (const { tb, readers } of VARIANTS) describe(`the dream on ${tb.name}${reade
     process.env["ANTHROPIC_BASE_URL"] = `http://127.0.0.1:${(provider.address() as { port: number }).port}`;
     process.env["ANTHROPIC_API_KEY"] = "test-key";
     process.env["AI_SDK_LOG_WARNINGS"] = "false";
-    delete process.env["STRUT_API_KEY"];
+    for (const k of ["STRUT_API_KEY", "GOOGLE_API_KEY", "TYPESAFE_AI_API_KEY"]) delete process.env[k]; // no decision model: a turn's memory is the root alone
     backend = await tb.open();
     await tb.wipe(backend);
     const { seedStrutDomain } = await import("./schema-seed.js");

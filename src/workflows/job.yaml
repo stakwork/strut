@@ -82,15 +82,19 @@ steps:
       name: "{{ params.recentConcept }}"
       session: "{{ input.session || $job }}"
   # This server's MEMORY (plans/organization-memory.md): the root a host
-  # seeds (`params.memoryConcept`), its docs, the Concepts under it and how
-  # to open one, at the head of the turn's prompt when it changed since the
-  # job's thread last saw it, as `recent` is. None named: nothing.
+  # seeds (`params.memoryConcept`), its docs and the Concepts under it, at
+  # the head of the turn's prompt when it changed since the
+  # job's thread last saw it, as `recent` is. With it, what a decision model
+  # picks from the graph for this message, a line each, only those the thread
+  # has not seen (`params.memoryPicked`). None named: nothing.
   - id: memory
     type: context/memory
     depends: []
     config:
       name: "{{ params.memoryConcept }}"
       session: "{{ input.session || $job }}"
+      message: "{{ input.prompt }}"
+      picked: "{{ params.memoryPicked }}"
   # The turn. With the launch's `agent`, a coding agent over ACP takes it:
   # its own login, model (the launch's `model`, when it offers that one) and
   # tools, in `mode`, with strut's tools below over MCP; `system` opens its
@@ -123,9 +127,11 @@ steps:
       prompt: "{{ memory.text }}{{ recent.text }}{{ input.workspace ? 'This job runs on this server, @' + input.workspace + '. ' : '' }}{{ $job ? 'Your job id: ' + $job + '. ' : '' }}{{ checkouts.length ? 'Repositories checked out in your directory, one subdirectory each: ' + checkouts.map(c => c.repo).join(', ') + '. ' : '' }}{{ kindPage.text ? params.kindLead + kindPage.text + params.kindEnd : '' }}{{ input.prompt }}"
       # The message alone, what the graph keeps as this turn's text.
       message: "{{ input.prompt }}"
-      # Each section's hash, what the next turn's `memory` and `recent` read.
+      # Each section's hash and the ids of the lines picked, what the next
+      # turn's `memory` and `recent` read.
       tags:
         memory: "{{ memory.hash }}"
+        picked: "{{ memory.ids }}"
         recent: "{{ recent.hash }}"
       agentTools: "{{ params.tools }}"
       approve: "{{ params.approve }}"
@@ -194,6 +200,9 @@ params:
   # The root of this server's memory (the `memory` step), when a host keeps
   # one: createStrut names the one its `concepts` seeds.
   memoryConcept: ""
+  # Whether `memory` also picks from the graph for each message. Off, a turn
+  # has the root alone: how one is compared with and without.
+  memoryPicked: true
   # Around the page of the job's KIND (`input.kind`) at the head of a turn's
   # prompt. Text, so the framing evolves like `system`.
   kindLead: "\n\nThis job is the kind of work below, and its Concept is how that work is done here:\n\n"

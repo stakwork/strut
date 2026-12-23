@@ -53,7 +53,8 @@ index. A change in this area updates this file, not AGENTS.md.
   the caller's own references. `tags` (small strings) are kept on the
   turn's line for a later step of the workflow to read back; the agent
   never reads them (`context/recent` and `context/memory` keep their section's hash
-  there, so an unchanged section is not sent again). Tools, output mode and `maxSteps` are the
+  there, so an unchanged section is not sent again; `picked` holds the ids
+  of the lines `context/memory` picked for the turn). Tools, output mode and `maxSteps` are the
   current step's. Whether calls are routed through the gateway is fixed
   by the first turn (`session_mismatch:`); the model and the provider may
   change — each provider's converter drops thinking it cannot verify —

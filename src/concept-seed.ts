@@ -110,9 +110,12 @@ export interface ConceptSet {
    *  no seeder stamped — a page made here — is taken as that page and
    *  stamped, so a page put in a repo by Create repo stays the same node. */
   adopt?: boolean;
-  /** Its pages name every parent they may hang under, and a server has one
-   *  of them (`MEMORY_CONCEPTS`): the others are skipped without a warning. */
-  anyParent?: boolean;
+  /** Its pages hang only under a page this same call seeds
+   *  (`MEMORY_CONCEPTS`): each names every root it may have, a server seeds
+   *  one of them, and a Concept someone made here under a root's name is
+   *  not one. The names this call does not seed are skipped without a
+   *  warning when one is found. */
+  ownParents?: boolean;
 }
 
 export interface ConceptFile {
@@ -207,7 +210,7 @@ export const ORGANIZATION_CONCEPTS: ConceptSet = {
 export const MEMORY_CONCEPTS: ConceptSet = {
   dir: fileURLToPath(new URL("./concepts/memory/", import.meta.url)),
   prefix: "strut/concepts/memory/",
-  anyParent: true,
+  ownParents: true,
 };
 
 /** Every set strut ships, whichever of them a server seeds: what a page's
@@ -618,7 +621,8 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
   // The tree: each owned page under each of its parents.
   const declared = new Set<string>(); // `<parent ref_id>><child ref_id>`, as the files have it
   const missing = new Set<string>();
-  for (const c of parsed) if (owned.has(c.name)) for (const p of c.parents) if (!refs.has(p)) missing.add(p);
+  const underOwn = new Set(pages.filter((p) => p.set.ownParents).map((p) => p.name)); // `ConceptSet.ownParents`
+  for (const c of parsed) if (owned.has(c.name) && !underOwn.has(c.name)) for (const p of c.parents) if (!refs.has(p)) missing.add(p);
   const parentsFound = new Map<string, string>();
   if (missing.size) {
     try {
@@ -628,15 +632,14 @@ export async function seedConcepts(graph: GraphBackend | undefined, sets: Concep
     }
   }
   const edges: Array<{ parentName: string; childName: string; source_ref_id: string; target_ref_id: string }> = [];
-  const parentRef = (name: string) => refs.get(name) ?? parentsFound.get(name);
-  const anyParent = new Set(pages.filter((p) => p.set.anyParent).map((p) => p.name));
+  const parentRef = (child: string, name: string) => (underOwn.has(child) ? owned.get(name) : (refs.get(name) ?? parentsFound.get(name)));
   for (const c of parsed) {
     const child = owned.get(c.name);
     if (!child) continue;
     for (const parentName of c.parents) {
-      const parent = parentRef(parentName);
+      const parent = parentRef(c.name, parentName);
       if (!parent) {
-        if (anyParent.has(c.name) && c.parents.some(parentRef)) continue;
+        if (underOwn.has(c.name) && c.parents.some((p) => parentRef(c.name, p))) continue;
         console.warn(`[concepts] no live Concept "${parentName}" to parent "${c.name}" under`);
         continue;
       }

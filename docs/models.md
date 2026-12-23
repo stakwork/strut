@@ -365,7 +365,9 @@ grant's spend is outside the run's own cap. Tests: `src/mothership.test.ts`
   hook on the call, or a Google key in the secret store or env, and never
   when the host's `STRUT_MODELS` names no `google/` model, which stadeum
   writes only for the providers its gateway has a key for); else jev when
-  its key is set; else the deployment's language model. Through a stadeum
+  its key is set (those two are `defaultDecisionModel`, all that
+  `context/memory` takes unasked: a language model is a generative call per
+  hop, in front of every turn); else the deployment's language model. Through a stadeum
   gateway whose admin has saved a model list, each person's virtual key
   allows only the listed models, and that list comes from
   `GET /llm/models`, which has no decision model: the call is refused

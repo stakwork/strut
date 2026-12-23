@@ -145,17 +145,21 @@ steps:
       session: "{{ input.session }}"
   # This server's MEMORY (plans/organization-memory.md): the root a host
   # seeds (`createStrut({ concepts: { personal: true } })` or
-  # `{ organization: true }`, named in `params.memoryConcept`), its docs, the
-  # Concepts under it and how to open one. Unlike the two lists above, these
-  # are for THIS agent to follow. At the head of the turn's prompt when it
+  # `{ organization: true }`, named in `params.memoryConcept`), its docs and
+  # the Concepts under it. At the head of the turn's prompt when it
   # changed, as `recent` is, never in the system prompt: a conversation
-  # lasts for days and the memory changes under it. None named: nothing.
+  # lasts for days and the memory changes under it. With it, what a decision
+  # model picks from the graph for this message, a line each, only those the
+  # conversation has not seen (`params.memoryPicked`): never on a PREPARED
+  # turn (below), which calls no model. None named: nothing.
   - id: memory
     type: context/memory
     depends: []
     config:
       name: "{{ params.memoryConcept }}"
       session: "{{ input.session }}"
+      message: "{{ input.prompt }}"
+      picked: "{{ params.memoryPicked && !$prepared }}"
   # A PREPARED turn (plans/package-seams.md §7): `conversation/start` — a
   # package's workflow, or an app's page, starting work for a person — puts
   # the job in `$prepared`, a launch-level field strut alone sets, never in
@@ -230,10 +234,12 @@ steps:
       prompt: "{{ memory.text }}{{ recent.text }}{{ input.context?.line || '' }}{{ standing.admin === true ? 'The person is an admin of this server: what needs an admin to approve, they approve themself. ' : '' }}{{ peers.peers.length ? (peers.self?.id ? 'This server is @' + peers.self?.id + (peers.self?.label ? ' (' + peers.self?.label + ')' : '') + '. Other servers' : 'Servers') + ' you can ask: ' +peers.peers.map(p => '@' + p.id + (p.label ? ' (' + p.label + ')' : '')).join(', ') + '. ' : '' }}{{ scripted?.prompt ?? input.prompt }}"
       # The person's words alone, what the graph keeps as this turn's text.
       message: "{{ input.prompt }}"
-      # Each section's hash, kept on the turn's line: what tells the next
-      # turn's `memory` and `recent` steps the thread has it.
+      # Each section's hash, and the ids of the lines picked, kept on the
+      # turn's line: what tells the next turn's `memory` and `recent` steps
+      # the thread has them.
       tags:
         memory: "{{ memory.hash }}"
+        picked: "{{ memory.ids }}"
         recent: "{{ recent.hash }}"
       toolFilter: [none]
       agentTools: "{{ params.tools }}"
@@ -364,6 +370,9 @@ params:
   # one: createStrut names `Personal` with `concepts: { personal: true }`,
   # `Organization` with `{ organization: true }`.
   memoryConcept: ""
+  # Whether `memory` also picks from the graph for each message. Off, a turn
+  # has the root alone: how one is compared with and without.
+  memoryPicked: true
   # The root of what the person most likely means (the `recent` step): strut
   # seeds it (src/concepts/Recent Work.md); a package hangs pages under it.
   recentConcept: Recent Work
