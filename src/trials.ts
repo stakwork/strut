@@ -1201,6 +1201,15 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
   /** The deliverables' bytes each batch's samples kept (`sampleRun`). */
   const retained = new Map<string, number>();
 
+  /** The pages a batch is about: its own, those its checks are on, and those
+   *  its test changes. A past job's case sees them whenever they were made,
+   *  since they are what it tests (`RunTrial.pages`). */
+  const pagesTested = async (batch: Batch, claimIds: readonly string[]): Promise<string[]> => {
+    const rec = batch.test ? await readTest(batch.test) : null;
+    const on = (await Promise.all(claimIds.map(conceptOf))).filter((n) => n !== null);
+    return [...new Set([batch.concept, ...on, ...(rec?.sides ?? []).flatMap((x) => Object.keys(x.changes ?? {}))])];
+  };
+
   /** One sample: the case run as a trial (a job's case as a job of its own), judged,
    *  deliverables retained into `artifacts/<runId>/`, then its job closed. */
   const sampleRun = async (batch: Batch, s: Sampled) => {
@@ -1217,6 +1226,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
     let runId: string | undefined;
     let output: unknown;
     try {
+      const pages = s.c.cut ? await pagesTested(batch, s.claims) : [];
       // The run's log names the open claims alone: what the solver can read
       // never says which sealed claims judge it (the verifier finds those
       // from the case, src/verify.ts `trialClaimsOf`).
@@ -1224,7 +1234,7 @@ export function createTrials(deps: TrialsDeps): TrialsCapability {
       const res = await deps.run(s.c.workflow, s.c.input, {
         ...(actors.get(batch.id) ? { actor: actors.get(batch.id)! } : {}),
         ...(s.branch ? { branch: s.branch } : {}),
-        trial: { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}), ...(s.c.cut ? { cut: s.c.cut } : {}) },
+        trial: { case: s.c.id, claims: s.claims.filter((id) => open.has(id)), ...(s.root ? { root: s.root } : {}), ...(s.c.cut ? { cut: s.c.cut, pages } : {}) },
         ...(s.c.params ? { params: s.c.params } : {}),
         ...(job ? { job } : {}),
         ...(budgetJob ? { budgetJob } : {}),

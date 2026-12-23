@@ -28,6 +28,7 @@ import { randomUUID } from "node:crypto";
 import type { ManagedTransaction } from "neo4j-driver";
 import { Bolt, int, txRows, type Row } from "./bolt.js";
 import { isSealedNamespace, SEALED_CLAIMS_NAMESPACE } from "./claims.js";
+import { NO_CUT, cutSql, type CutSql, type GraphCut } from "./cut.js";
 import { EDGE_LIVE, NODE_LIVE, SCHEMA_LIVE } from "./deletion.js";
 import { typeLabelOf } from "./edge-writer.js";
 import { renderVectorField, type Embedder } from "./node-writer.js";
@@ -158,6 +159,9 @@ export interface ReadScope {
    *  A keyed read of a Concept in the backend's own namespace reads the
    *  branch's (`branchedNamespace`); every other type reads as before. */
   concepts?: string;
+  /** A run that replays a past job: no node and no edge made after its cut
+   *  (./cut.ts). */
+  cut?: GraphCut;
 }
 
 /** The namespace a read of ONE type asks for, under a scope whose Concepts
@@ -504,11 +508,11 @@ export function parseLinks(entries: string[]): Link[] {
  *  of one of their types, in its direction, to a live node of its type.
  *  Cypher takes neither a relationship type nor a label as a parameter, so
  *  both are written into the query, backquoted. */
-export function linkedClause(links: Link[]): string | null {
+export function linkedClause(links: Link[], cut: CutSql = NO_CUT): string | null {
   const name = (s: string) => `\`${s.replace(/`/g, "``")}\``;
   const alts = links.map(({ edge, direction, type }) => {
     const rel = direction === ">" ? `-[e:${name(edge)}]->` : `<-[e:${name(edge)}]-`;
-    return `EXISTS { MATCH (n)${rel}(x:${name(type)}) WHERE ${EDGE_LIVE("e")} AND ${NODE_LIVE("x")} }`;
+    return `EXISTS { MATCH (n)${rel}(x:${name(type)}) WHERE ${EDGE_LIVE("e")} AND ${NODE_LIVE("x")}${cut.edge("e")}${cut.node("x")} }`;
   });
   return alts.length ? `(${alts.join(" OR ")})` : null;
 }
@@ -945,11 +949,15 @@ function registeredNames(rows: Array<Record<string, unknown>>): Set<string> {
 /** The read surface over bolt: the live `:Schema` meta-graph, domain
  *  routing, Lucene. */
 export class Neo4jReader implements GraphReader {
+  /** The run's cut, for an edge's alias too (`sc` puts it on a node's). */
+  private readonly cut: CutSql;
   constructor(
     private readonly bolt: Bolt,
     private readonly opts: GraphReaderOptions = {},
     private readonly scope?: ReadScope,
-  ) {}
+  ) {
+    this.cut = cutSql("neo4j", scope?.cut);
+  }
 
   withScope(scope: ReadScope): Neo4jReader {
     return new Neo4jReader(this.bolt, this.opts, scope);
@@ -965,7 +973,7 @@ export class Neo4jReader implements GraphReader {
     if (!this.scope) return open;
     const domains = this.scope.exclude_domains?.length ? ` AND NONE(lbl IN labels(${alias}) WHERE lbl IN $scope_domain_labels)` : "";
     const concepts = this.scope.concepts ? ` AND (${alias}:Concept) = (coalesce(${alias}.namespace, $default_ns) = $scope_concepts)` : "";
-    return `${open}${this.scope.namespaces ? ` AND coalesce(${alias}.namespace, $default_ns) IN $scope_ns` : ""}${domains}${concepts}`;
+    return `${open}${this.scope.namespaces ? ` AND coalesce(${alias}.namespace, $default_ns) IN $scope_ns` : ""}${domains}${concepts}${this.cut.node(alias)}`;
   }
 
   private get scParams(): Record<string, unknown> {
@@ -974,6 +982,7 @@ export class Neo4jReader implements GraphReader {
       scope_ns: this.scope.namespaces ?? [],
       scope_domain_labels: (this.scope.exclude_domains ?? []).map((d) => `Domain_${d.toLowerCase()}`),
       ...(this.scope.concepts ? { scope_concepts: this.scope.concepts } : {}),
+      ...this.cut.params,
       default_ns: DEFAULT_NAMESPACE,
     };
   }
@@ -1116,7 +1125,7 @@ export class Neo4jReader implements GraphReader {
     const rows = await this.bolt.run(
       `MATCH (n:Data_Bank {ref_id: $ref_id})-[r]-(m)
        WHERE coalesce(n.namespace, $default_ns) = $namespace AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}
-         AND coalesce(m.namespace, $default_ns) = $namespace${this.sc("n")}${this.sc("m")}
+         AND coalesce(m.namespace, $default_ns) = $namespace${this.sc("n")}${this.sc("m")}${this.cut.edge("r")}
          ${visible.length ? "AND ANY(lbl IN labels(m) WHERE lbl IN $visible_labels)" : ""}
        RETURN type(r) AS edge_type, labels(m) AS m_labels, startNode(r) = n AS out, count(*) AS cnt`,
       { ref_id, namespace: ns, visible_labels: visible, ...this.scParams, default_ns: DEFAULT_NAMESPACE },
@@ -1147,7 +1156,7 @@ export class Neo4jReader implements GraphReader {
     const rows = await this.rows(
       tx,
       `MATCH (n:Data_Bank)-[r]-(m)
-       WHERE n.ref_id IN $ref_ids AND ${nsCond} AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}${this.sc("n")}${this.sc("m")}
+       WHERE n.ref_id IN $ref_ids AND ${nsCond} AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("m")}${this.sc("n")}${this.sc("m")}${this.cut.edge("r")}
          ${visible.length ? "AND ANY(lbl IN labels(m) WHERE lbl IN $visible_labels)" : ""}
        RETURN n.ref_id AS ref_id, type(r) AS edge_type, count(*) AS cnt`,
       { ref_ids, namespace, visible_labels: visible, ...this.scParams, default_ns: DEFAULT_NAMESPACE },
@@ -1167,7 +1176,7 @@ export class Neo4jReader implements GraphReader {
   async neighbors(ref_id: string, p: NeighborsParams = {}): Promise<{ nodes: NodeEnvelope[]; edges: EdgeEnvelope[] }> {
     if (isSealedNamespace(p.namespace)) throw new GraphReadError("INVALID_NAMESPACE", `namespace "${SEALED_CLAIMS_NAMESPACE}" is reserved and cannot be read`);
     // A deleted source shows nothing, though its soft delete may have kept its edges.
-    const where = [NODE_LIVE("source"), visibility("node"), EDGE_LIVE("r") + this.sc("source") + this.sc("node")];
+    const where = [NODE_LIVE("source"), visibility("node"), EDGE_LIVE("r") + this.sc("source") + this.sc("node") + this.cut.edge("r")];
     const params: Record<string, unknown> = { ref_id, blocked_statuses: BLOCKED_NODE_STATUSES, ...this.scParams };
     if (p.node_types?.length) {
       params["imp_node_types"] = (await this.canonicalTypes(p.node_types)).map((n) => n.replace(/[-+/>]/g, ""));
@@ -1229,7 +1238,7 @@ export class Neo4jReader implements GraphReader {
     if (ref_ids.length === 0) return { edges: [], truncated: false };
     const rows = await this.bolt.run(
       `MATCH (a:Data_Bank) WHERE a.ref_id IN $ids AND ${NODE_LIVE("a")}${this.sc("a")}
-       MATCH (a)-[r]-(b:Data_Bank) WHERE b.ref_id IN $within AND a <> b AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("b")}${this.sc("b")}
+       MATCH (a)-[r]-(b:Data_Bank) WHERE b.ref_id IN $within AND a <> b AND ${EDGE_LIVE("r")} AND ${NODE_LIVE("b")}${this.sc("b")}${this.cut.edge("r")}
        WITH DISTINCT startNode(r).ref_id AS source, type(r) AS edge_type, endNode(r).ref_id AS target
        RETURN source, edge_type, target LIMIT $cap`,
       { ids: ref_ids, within: [...new Set([...ref_ids, ...among])], cap: int(limit + 1), ...this.scParams },
@@ -1243,7 +1252,7 @@ export class Neo4jReader implements GraphReader {
     if (ref_ids.length === 0 || !EDGE_TYPE_NAME.test(edge_type)) return [];
     const rows = await this.bolt.run(
       `MATCH (c:Data_Bank) WHERE c.ref_id IN $ids${this.sc("c")}
-       MATCH (p:Data_Bank)-[r:\`${edge_type}\`]->(c) WHERE ${EDGE_LIVE("r")} AND ${NODE_LIVE("p")}${this.sc("p")}
+       MATCH (p:Data_Bank)-[r:\`${edge_type}\`]->(c) WHERE ${EDGE_LIVE("r")} AND ${NODE_LIVE("p")}${this.sc("p")}${this.cut.edge("r")}
        RETURN c.ref_id AS target, p AS node`,
       { ids: ref_ids, ...this.scParams },
     );
@@ -1319,7 +1328,7 @@ export class Neo4jReader implements GraphReader {
         base["exclude_re"] = excludeRe;
       }
       // `linked`: an EXISTS per entry, on the same rows.
-      const linked = linkedClause(links);
+      const linked = linkedClause(links, this.cut);
       if (linked) clauses.push(linked);
       // A scope is a WHERE on the index's rows too.
       const postFilter = Boolean(excludeRe || linked || this.scope);

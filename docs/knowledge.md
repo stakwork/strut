@@ -371,7 +371,8 @@ index. A change in this area updates this file, not AGENTS.md.
   name in the history: ruling 2's two halves (item c is the git one, below). `POST /branches { name, from: "main" | "empty" }` copies every
   live Concept of the graph's own namespace and the `PARENT_OF` edges among
   them (a copy carries no `unique_source_id`, so nothing reads it as a seeded
-  or a package's page), `GET /branches` lists them, `DELETE /branches/:name`
+  or a package's page, and keeps the date its original was made, which a run
+  with a cut reads by), `GET /branches` lists them, `DELETE /branches/:name`
   removes the pages and the record, refused while a run on it is in flight;
   the record is `<dataDir>/branches/<name>.json`. A launch's `branch` (a
   launch-level field beside `job`, full scope only, never a peer's) puts a
@@ -567,14 +568,39 @@ index. A change in this area updates this file, not AGENTS.md.
   it is full of jobs of then), so job/list, job/get, job/read and Recent Work's jobs never
   show the job being tested, another test's jobs or anything since; Recent
   Work keeps only items dated before the cut (`asOf`, context/recent, its
-  cache keyed by the cut too), which covers its apps and workflows; and
+  cache keyed by the cut too), which covers its apps and workflows;
   git/checkout gives the default branch's last first-parent commit before
-  the cut, in a clone with no other refs and no remote. Like any trial it
+  the cut, in a clone with no other refs and no remote; THE GRAPH shows no
+  node and no edge made at the cut or later, through every read
+  (`withCut`, src/graph/cut.ts, docs/graph.md "A run with a cut"), the
+  Concept pages among them: context/concept opens none made since and lists
+  none under a page, and knowledge/page (`knowledge.asOf`) reads a page's
+  links and claims of then, each claim's status `unknown` (a status is
+  worked out from every finding, those since too); and THE CONVERSATIONS
+  (`conversationsAsOf`) show none begun at the cut or later and no turn
+  begun then or later, a list's rows saying what they said before those
+  turns (`asOf` on `list`, `get` and `changed`, src/conversations.ts). What
+  is not there answers as what never was. What cannot be held to the cut is
+  refused, saying why: a raw graph/query (and any raw statement of a step
+  strut does not ship), graph/changes, history/read, knowledge/claims, and
+  conversation/update and /fork, which would change someone's conversation or
+  copy its later turns. THE PAGES A TEST IS ABOUT are seen whenever they
+  were made, in their places in the tree (`RunTrial.pages`, set by
+  `pagesTested`: the page the batch is on, those its checks are on, those the
+  test changes): a page written because of a job, tried on that job, is what
+  is being tested. A test's branch keeps the dates of the pages and links it
+  copied (`copy`, src/branches.ts), so on it too the rest is of then.
+  The run's own writes to the graph are dated now, so it does not read them
+  back. Like any trial it
   is one turn, so a Plan job's case ends at its question to the person,
-  its plan and Requirements card written. Not cut: app/list, the workflow
-  and run reads (meta/*), graph data, conversations, a thing made before
-  and changed after (seen as it is now), GitHub and the web, and the files
-  the person sent.
+  its plan and Requirements card written. NOT CUT: a thing made before and
+  changed, ended, merged or deleted after is seen as it is now (a page's
+  words, a node's fields, a job's later turns, a conversation's title), and
+  a turn begun before the cut is whole; app/list, the workflow and run reads
+  (meta/*), proposals, the ontology and the namespaces' names, the files on
+  a node (node/files, by the node's id), GitHub and the web, and the files
+  the person sent. A graph rebuilt or imported since the job carries the
+  import's dates, so its nodes are not there.
   A CHAT'S PAGE CHANGES are tested together (`test({ conversation })`,
   knowledge/test `conversation`; Jamie's "Test these changes" above a chat's
   reply box, which asks Jamie in the chat, or in the viewer's own copy of
@@ -599,7 +625,7 @@ index. A change in this area updates this file, not AGENTS.md.
   the larger of a tenth of the budget and what the runs under way can still
   spend, at what a sample has cost so far (`batchSpend`).
   `trial` is a LAUNCH-LEVEL FIELD shaped like `branch` (`RunTrial { case,
-  claims, root?, cut? }`, src/core.ts: the TestCase's id and the claims it tested at
+  claims, root?, cut?, pages? }`, src/core.ts: the TestCase's id and the claims it tested at
   launch): on `run.start` and the summary, `ctx.trial`, kept
   by a resume, inherited by every run the run starts (`trackRun`), never in
   `input` and never taken from a request — the trials capability alone

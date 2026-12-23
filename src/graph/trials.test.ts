@@ -602,6 +602,55 @@ for (const tb of testBackends()) describe(`trials and tests of a page, on ${tb.n
     assert.deepEqual(seen?.listed.sort(), ["earlier", summary.job!].sort(), "the job from before, and its own");
   });
 
+  it("a past job's case reads the graph as it was then, but for the pages its test is about", async () => {
+    const strut = await boot();
+    const trials = trialsOf(strut);
+    const jobs = (strut.services as unknown as { jobs: JobsCapability }).jobs;
+    const page = async (name: string) => (await backend.nodes.write({ type: "Concept", data: { name, description: `${name}, described`, docs: "Be polite." } })).ref_id;
+    const get = (id: string, name: string) => [`  - id: ${id}`, "    type: graph/graph-get", `    config: { node_type: Concept, name: ${name}, children: PARENT_OF }`];
+    await strut.workspace.publishWorkflowByContent(
+      "job",
+      ["name: job", "steps:", ...get("root", "Tone"), ...get("since", "Since"), ...get("added", "Added"), "  - id: page", "    type: context/concept", "    config: { name: Tone, frame: false }", "  - id: result", "    type: pack", '    config: { text: "{{ page.text }}" }', ""].join("\n"),
+    );
+    const tone = await page("Tone");
+    await new Promise((r) => setTimeout(r, 5));
+    await jobs.recordRun!("original", { workflow: "job", runId: "r-original" });
+    await store.append("job", "r-original", { type: "run.start", runId: "r-original", workflow: "job", ts: new Date().toISOString(), input: { prompt: "Plan a cake order form." } } as never);
+    await new Promise((r) => setTimeout(r, 5));
+    // Made since, under the page from before.
+    await backend.edges.write({ edge: "PARENT_OF", source_ref_id: tone, target_ref_id: await page("Since") });
+    const names = (v: unknown) => (typeof v === "string" ? v : ((v as { children?: Array<{ name: string }> }).children ?? []).map((c) => c.name).sort());
+    /** What a run's reads answered: the pages under the root, and each of the two others, there or not. */
+    const reads = async (run: string) => {
+      const ends = (await store.getRunEvents("job", run)).filter((e) => e.type === "step.end") as Array<{ path?: string; output?: unknown }>;
+      const at = (id: string) => ends.find((e) => e.path === `job/${id}`)!.output;
+      return { under: names(at("root")), since: typeof at("since") !== "string", added: typeof at("added") !== "string" };
+    };
+
+    const polite = ok(await trials.addCheck({ concept: "Tone", text: POLITE }, asAdmin("ada")));
+    ok(await trials.setCases({ claim: polite.id, fromJobs: ["original"] }));
+    ok(await trials.trial({ claim: polite.id, n: 1 }));
+    const [sample] = of(await settled(strut, "Tone"), polite.id).samples;
+    assert.deepEqual(await reads(sample!.run), { under: [], since: false, added: false }, "neither the page made since nor the link to it");
+
+    // A test that adds a page: the side with it reads it, and not the other one made since.
+    const made = ok(await trials.test({ root: "Tone", changes: [{ concept: "Added", docs: "Be polite and brief.", description: "how long replies are", parent: "Tone" }], n: 1 }));
+    await settled(strut, "Tone");
+    const t = (await trials.checks("Tone"))!.tests.find((x) => x.id === made.test)!;
+    const on = async (side: typeof t.page) => reads(side.samples[polite.id]![0]!.run);
+    assert.deepEqual([await on(t.page), await on(t.change)], [{ under: [], since: false, added: false }, { under: ["Added"], since: false, added: true }]);
+
+    // A check on the page made since, the job its case: the page is what it tests.
+    const later = ok(await trials.addCheck({ concept: "Since", text: POLITE }, asAdmin("ada")));
+    ok(await trials.setCases({ claim: later.id, fromJobs: ["original"] }));
+    ok(await trials.trial({ claim: later.id, n: 1 }));
+    await settled(strut, "Since");
+    const runs = await Promise.all((await store.listRuns("job")).map((r) => store.getRunSummary("job", r)));
+    const about = runs.find((r) => r?.trial?.pages?.includes("Since"))!;
+    assert.deepEqual([...about.trial!.pages!].sort(), ["Since", "Tone"], "the pages the checks of this case are on");
+    assert.deepEqual(await reads(about.runId), { under: ["Since"], since: true, added: false });
+  });
+
   it("a job kept as a test is a case on every check of the pages it used, once, and what it should have done a check of its own", async () => {
     const strut = await boot();
     const trials = trialsOf(strut);

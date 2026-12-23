@@ -3,7 +3,8 @@
  * workflow, and the input that turn was launched with) and `cut`, when it
  * was asked. A trial of the case runs that turn again on today's pages (or
  * a test's changed ones) and sees the server as it was at the cut
- * (`RunTrial.cut`): its job lookups, its Recent Work and its checkouts. Like
+ * (`RunTrial.cut`): its job lookups, its Recent Work, its checkouts, the
+ * graph (src/graph/cut.ts) and the conversations. Like
  * any trial it is one turn and starts nothing, so a Plan job ends where it
  * asks the person for their go, with its plan and Requirements card written.
  *
@@ -13,6 +14,7 @@
  * Not carried: the files the person sent with the request.
  */
 import type { Case } from "./claims-schemas.js";
+import type { ConversationsCapability } from "./conversations.js";
 import type { RunEvent } from "./core.js";
 import type { JobIndex } from "./job-index.js";
 import { JOB_WORKFLOWS, jobRoot, readJobRecord } from "./jobs.js";
@@ -88,4 +90,29 @@ export function jobsAsOf<J extends Partial<JobIndex>>(jobs: J, cut: string, own?
   // copied (so a later spread of it keeps every method), anything else is
   // seen through.
   return Object.getPrototypeOf(jobs) === Object.prototype ? { ...jobs, ...view } : Object.assign(Object.create(jobs) as J, view);
+}
+
+/** Why a read is off in a run with a cut, for one that cannot be held to it. */
+export const pastTestRefusal = (what: string, instead = "") =>
+  `${what} is off in a test on a past job: the run sees this server as it was when that job began, and this would show what came after${instead ? ` — ${instead}` : ""}`;
+
+/**
+ * The conversations of a run with a cut: one begun at the cut or later is not
+ * there, nor is a turn begun then or later, and a row says what it said
+ * before them (`asOf`, src/conversations.ts). What changes one is off: a
+ * fork would copy every turn, and a test changes no one's conversation.
+ */
+export function conversationsAsOf(conversations: ConversationsCapability, cut: string): ConversationsCapability {
+  const off = async () => {
+    throw new Error("a test on a past job changes no conversation: it reads them as they were when that job began");
+  };
+  return {
+    ...(conversations.start ? { start: (q) => conversations.start!(q) } : {}),
+    list: (q, by) => conversations.list({ ...q, asOf: cut }, by),
+    get: (q, by) => conversations.get({ ...q, asOf: cut }, by),
+    changed: (since) => conversations.changed(since, cut),
+    update: off,
+    fork: off,
+    link: off,
+  };
 }

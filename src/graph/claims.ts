@@ -59,6 +59,7 @@ import { createHash, randomUUID } from "node:crypto";
 import type { CassetteMode } from "../cassette.js";
 import type { JobIndex } from "../job-index.js";
 import type { GraphBackend } from "./backend.js";
+import { cutSql, type GraphCut } from "./cut.js";
 import type { Dialect } from "./engine.js";
 import { isStrutType, THING_TYPE, typeValue } from "./strut-schemas.js";
 import { readConceptTreeVersion, readConceptVersion } from "./concept-version.js";
@@ -1044,27 +1045,30 @@ export class ClaimsReader {
   /** The names of every subject of `kind` with an active claim about it, in
    *  one read (the history's snapshot, src/history.ts: one query for the
    *  whole workspace, then `claimsFor` only where there are some). */
-  async claimedSubjects(kind: Exclude<SubjectRef["kind"], "node">, opts: { includeSealed?: boolean } = {}): Promise<string[]> {
+  async claimedSubjects(kind: Exclude<SubjectRef["kind"], "node">, opts: { includeSealed?: boolean; cut?: GraphCut } = {}): Promise<string[]> {
     const n = SUBJECT_NODE[kind];
     const d = this.d;
+    const cut = cutSql(d.kind, opts.cut);
     const rows = await this.graph.query(
       `MATCH ${d.node("c", CLAIM_TYPE)}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label, { namespace: "$ns" })}
-       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")} AND c.belief_valid_to IS NULL
+       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")} AND c.belief_valid_to IS NULL${cut.node("c")}${cut.edge("a")}
        RETURN DISTINCT s.${n.key} AS name`,
-      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed) },
+      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed), ...cut.params },
     );
     return rows.map((r) => r["name"]).filter((v): v is string => typeof v === "string" && !!v).sort();
   }
 
-  /** Claims `ABOUT` a subject — active ones unless `includeRetired`. */
-  async claimsFor(subject: SubjectRef, opts: { includeRetired?: boolean; includeSealed?: boolean } = {}): Promise<ClaimRow[]> {
+  /** Claims `ABOUT` a subject — active ones unless `includeRetired`; with
+   *  a run's `cut`, those made and linked before it. */
+  async claimsFor(subject: SubjectRef, opts: { includeRetired?: boolean; includeSealed?: boolean; cut?: GraphCut } = {}): Promise<ClaimRow[]> {
     const n = nodeOf(subject.kind, subjectName(subject));
     const d = this.d;
+    const cut = cutSql(d.kind, opts.cut);
     const rows = await this.graph.query(
       `MATCH ${d.node("c", CLAIM_TYPE)}-[a:\`${CLAIM_EDGES.ABOUT}\`]->${d.node("s", n.label, { namespace: "$ns", [n.key]: "$name" })}
-       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")}${opts.includeRetired ? "" : " AND c.belief_valid_to IS NULL"}
+       WHERE c.namespace IN $claimNs AND ${d.edgeLive("a")} AND ${d.live("c")} AND ${d.live("s")}${opts.includeRetired ? "" : " AND c.belief_valid_to IS NULL"}${cut.node("c")}${cut.edge("a")}
        RETURN ${d.project("c", CLAIM_FIELDS)} AS claim`,
-      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed), name: n.value },
+      { ns: this.ns, claimNs: this.claimNamespaces(opts.includeSealed), name: n.value, ...cut.params },
     );
     return rows.map((r) => claimRow(r["claim"] as Record<string, unknown>)).sort(byBelief);
   }

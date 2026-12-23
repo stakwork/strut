@@ -33,6 +33,11 @@
  *     (plans/concept-evals.md item d) — each side's status, and what the
  *     works run on each said — so a candidate tree is measured.
  *
+ * In a run that replays a past job (`asOf`) a page, its links and its claims
+ * are those made before the cut. A claim's status is worked out from every
+ * finding, those since the cut too, so there each reads `unknown`, and the
+ * list of every claim with its status is off.
+ *
  * On a branch (`onBranch`) the door reads the branch's pages and each
  * claim's status there; a claim it adds is main's, shared (ruling 4), and a
  * person's word it records is about the run it cites, on that run's branch.
@@ -43,6 +48,8 @@
  */
 import { toSubjectRef, type ClaimActor, type ClaimListing, type ClaimsAuthoring } from "./claims-authoring.js";
 import type { GraphBackend } from "./graph/backend.js";
+import { cutSql, type GraphCut } from "./graph/cut.js";
+import { pastTestRefusal } from "./job-case.js";
 import {
   compareClaimStats,
   fisherExactTwoSided,
@@ -314,6 +321,10 @@ export interface KnowledgeCapability {
    *  d); a claim added is main's, shared, and evidence is about the run it
    *  cites, on that run's branch. */
   onBranch?(namespace: string): KnowledgeCapability;
+  /** The door as a run that replays a past job has it (src/graph/cut.ts):
+   *  `page` with what was made before the cut, each claim's status
+   *  `unknown`; every claim with its status (`claims`) refused. */
+  asOf?(cut: GraphCut): KnowledgeCapability;
 }
 
 export interface KnowledgeDeps {
@@ -329,6 +340,8 @@ export interface KnowledgeDeps {
 interface DoorOn {
   /** The Concept branch it reads on; absent: main. */
   branch?: string;
+  /** A run's cut: nothing made after it. */
+  cut?: GraphCut;
   /** The graph's own namespace, where the claims and main's tree are. */
   home: string;
   added: Map<string, number>;
@@ -558,41 +571,42 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
     return names;
   }
 
-  return {
+  const door: KnowledgeCapability = {
     onBranch(namespace) {
       const branch = namespace.replace(/^branch-/, "");
-      const door: KnowledgeCapability = {
-        ...createKnowledge({ ...deps, graph: { ...graph, query: graph.query.bind(graph), namespace } }, { ...on, branch }),
-        onBranch: (ns) => {
-          if (ns !== namespace) throw new Error(`this run is on Concept branch "${branch}", and stays on it`);
-          return door;
-        },
-      };
-      return door;
+      if (on.branch === branch) return door;
+      if (on.branch) throw new Error(`this run is on Concept branch "${on.branch}", and stays on it`);
+      return createKnowledge({ ...deps, graph: { ...graph, query: graph.query.bind(graph), namespace } }, { ...on, branch });
     },
+
+    asOf: (cut) => (on.cut ? door : createKnowledge(deps, { ...on, cut })),
 
     async page(name) {
       const d = graph.dialect;
+      const cut = cutSql(d.kind, on.cut);
       const [node] = await graph.query(
-        `MATCH ${d.node("p", CONCEPT, { namespace: "$ns", name: "$name" })} WHERE ${d.live("p")}
+        `MATCH ${d.node("p", CONCEPT, { namespace: "$ns", name: "$name" })} WHERE ${d.live("p")}${cut.node("p")}
          RETURN p.ref_id AS ref_id, p.name AS name, p.description AS description, p.docs AS docs LIMIT 1`,
-        { ns: graph.namespace, name },
+        { ns: graph.namespace, name, ...cut.params },
       );
       if (!node || typeof node["ref_id"] !== "string") return null;
       const ref = node["ref_id"];
-      const [children, parents, claimed, listed] = await Promise.all([
+      const subject = { kind: "concept" as const, name };
+      const [children, parents, claimed, held] = await Promise.all([
         graph.query(
           `MATCH ${d.node("p", CONCEPT, { ref_id: "$ref" })}-[r:\`${PARENT_OF}\`]->${d.node("c", CONCEPT)}
-           WHERE ${d.edgeLive("r")} AND ${d.live("c")} RETURN c.name AS name, c.description AS description`,
-          { ref },
+           WHERE ${d.edgeLive("r")} AND ${d.live("c")}${cut.node("c")}${cut.edge("r")} RETURN c.name AS name, c.description AS description`,
+          { ref, ...cut.params },
         ),
         graph.query(
           `MATCH ${d.node("q", CONCEPT)}-[r:\`${PARENT_OF}\`]->${d.node("p", CONCEPT, { ref_id: "$ref" })}
-           WHERE ${d.edgeLive("r")} AND ${d.live("q")} RETURN q.name AS name`,
-          { ref },
+           WHERE ${d.edgeLive("r")} AND ${d.live("q")}${cut.node("q")}${cut.edge("r")} RETURN q.name AS name`,
+          { ref, ...cut.params },
         ),
-        claims.reader.claimedSubjects("concept"),
-        claims.listClaims({ kind: "concept", name }, where),
+        claims.reader.claimedSubjects("concept", on.cut ? { cut: on.cut } : {}),
+        on.cut
+          ? claims.reader.claimsFor(subject, { cut: on.cut }).then((rows) => rows.map((c): KnowledgeClaim => ({ id: c.id, text: c.claim_text, status: "unknown", ...(c.speaker_name ? { speaker: c.speaker_name } : {}) })))
+          : claims.listClaims(subject, where).then((listed) => ("ok" in listed ? listed.claims.map(claimOf) : [])),
       ]);
       const has = new Set(claimed);
       const docs = text(node["docs"]) ?? "";
@@ -611,11 +625,12 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
             return { name: child, ...(line ? { description: line } : {}), ...(has.has(child) ? { has_claims: true as const } : {}) };
           })
           .sort((a, b) => a.name.localeCompare(b.name)),
-        claims: "ok" in listed ? listed.claims.map(claimOf) : [],
+        claims: held,
       };
     },
 
     async claims(opts = {}) {
+      if (on.cut) throw new Error(pastTestRefusal("knowledge/claims", "knowledge/page reads one Concept with its claims"));
       const sealed = opts.includeSealed ? { includeSealed: true } : {};
       const names = await claims.reader.claimedSubjects("concept", sealed);
       const out: KnowledgeClaimed[] = [];
@@ -800,4 +815,5 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
       return { ok: true, evidence: r.evidence, concept: about.name };
     },
   };
+  return door;
 }

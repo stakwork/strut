@@ -108,7 +108,7 @@ export default defineStep({
 async function conceptVersion(b: GraphBackend, raw: { ref_id: string; node_type?: string }, tree: boolean): Promise<{ version?: string; treeVersion?: string }> {
   if (raw.node_type !== "Concept") return {};
   try {
-    const g = { query: boundsOf(b)?.query ?? b.query.bind(b), dialect: b.dialect };
+    const g = { query: boundsOf(b)?.whole ?? b.query.bind(b), dialect: b.dialect };
     const [version, treeVersion] = await Promise.all([readConceptVersion(g, raw.ref_id), tree ? readConceptTreeVersion(g, raw.ref_id) : null]);
     return { ...(version ? { version } : {}), ...(treeVersion ? { treeVersion } : {}) };
   } catch {

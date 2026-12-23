@@ -106,6 +106,45 @@ describe("a run with a cut sees the jobs of then", () => {
     assert.deepEqual(plain.output, { listed: JOBS.map((j) => j.job), original: true });
   });
 
+  it("hands the run a graph, a Knowledge door and conversations held to it, and refuses what reads past them", async () => {
+    const asked: unknown[] = [];
+    const services = {
+      graph: { kind: "neo4j", namespace: "default", query: async () => [{ n: 1 }], reader: { withScope: () => ({}) } },
+      graphChanges: { read: async () => "every write", push: () => {} },
+      history: { settle: async () => {}, sync: async () => {}, git: async () => "a log" },
+      knowledge: { asOf: (cut: unknown) => ({ held: cut }) },
+      conversations: { list: async (q: unknown) => void asked.push(q), get: async () => null, changed: async () => [], update: async () => "changed", fork: async () => "forked" },
+    };
+    const look = defineStep({
+      type: "look",
+      input: z.object({}),
+      output: z.any(),
+      async run(_cfg, ctx: StepContext) {
+        const s = ctx.services as unknown as typeof services;
+        const said = (p: Promise<unknown>) => p.then((v) => v, (e: Error) => e.message);
+        await s.conversations.list({ limit: 3 });
+        return { query: await said(s.graph.query()), changes: await said(s.graphChanges.read()), git: await said(s.history.git()), fork: await said(s.conversations.fork()), knowledge: s.knowledge };
+      },
+    });
+    const f = flow("look", { input: z.any(), steps: [step("look", "look", {})] });
+    const run = async (trial?: object) => (await runWorkflow(f, {}, { look } as StepRegistry, { services: services as never, ...(trial ? { trial: trial as never } : {}) })).output as Record<string, unknown>;
+    const cut = await run({ case: "c1", claims: [], cut: CUT, pages: ["Tone"] });
+    assert.match(String(cut["query"]), /raw graph queries are off in a test on a past job/);
+    assert.match(String(cut["changes"]), /graph\/changes is off in a test on a past job/);
+    assert.match(String(cut["git"]), /history\/read is off in a test on a past job/);
+    assert.match(String(cut["fork"]), /changes no conversation/);
+    assert.deepEqual(cut["knowledge"], { held: { before: Date.parse(CUT), pages: ["Tone"] } });
+    assert.deepEqual(asked, [{ limit: 3, asOf: CUT }]);
+    for (const trial of [undefined, { case: "c1", claims: [] }]) {
+      const plain = await run(trial);
+      // Raw queries are off in every trial (`withEval`), for a reason of their own.
+      if (trial) assert.match(String(plain["query"]), /off in an eval's runs/);
+      else assert.deepEqual(plain["query"], [{ n: 1 }]);
+      assert.deepEqual([plain["changes"], plain["git"], plain["fork"]], ["every write", "a log", "forked"]);
+      assert.deepEqual(asked.at(-1), { limit: 3 });
+    }
+  });
+
   it("keeps the Recent Work items dated before the cut", () => {
     const items = [
       { name: "old", at: "2026-01-10T00:00:00.000Z" },
