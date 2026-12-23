@@ -346,6 +346,9 @@ export interface KnowledgeCapability {
   /** The records a dream's run was handed (`dream/changes`), with what each
    *  links to, by ref_id; null when its log has no such step. */
   handed(workflow: string, runId: string): Promise<Set<string> | null>;
+  /** The root of the tree a dream's run tends, as its `dream/root` answered;
+   *  null when its log has no such step: the run is no dream. */
+  tends(workflow: string, runId: string): Promise<string | null>;
   /** A Concept and every one under it; null when there is no such Concept. */
   tree(root: string): Promise<TreeConcept[] | null>;
   addClaim(input: { concept: string; text: string }, by?: { runId?: string }): Promise<{ ok: true; id: string; existing?: true } | { error: string }>;
@@ -389,6 +392,7 @@ const text = (v: unknown): string | undefined => (typeof v === "string" && v.tri
 
 const MEMORY_STEP = "context/memory";
 const CHANGES_STEP = "dream/changes";
+const ROOT_STEP = "dream/root";
 
 /** Pure: the Concepts a turn used, by name: those picked for it and those it
  *  opened, whether or not anything was picked (no decision model, or a pick
@@ -410,6 +414,12 @@ export function handedIn(events: readonly RunEvent[]): Set<string> | null {
   const list = (o: unknown, k: string) => (isRecord(o) && Array.isArray(o[k]) ? o[k].filter(isRecord) : []);
   const records = steps.flatMap((e) => list(e.output, "read").flatMap((t) => list(t, "records")));
   return new Set(records.flatMap((r) => [r, ...list(r, "links")]).flatMap((n) => (typeof n["ref_id"] === "string" ? [n["ref_id"]] : [])));
+}
+
+/** Pure: the root a run's `dream/root` answered with; null when it has no such step. */
+export function tendsIn(events: readonly RunEvent[]): string | null {
+  const root = events.find((e) => e.type === "step.end" && e.stepType === ROOT_STEP && isRecord(e.output))?.output;
+  return isRecord(root) && typeof root["name"] === "string" && root["name"] ? root["name"] : null;
 }
 
 /** How many Concepts `claims` reads at once. */
@@ -725,6 +735,10 @@ export function createKnowledge(deps: KnowledgeDeps, on: DoorOn = { home: deps.g
 
     async handed(workflow, runId) {
       return handedIn(await deps.store.getRunEvents(workflow, runId).catch(() => []));
+    },
+
+    async tends(workflow, runId) {
+      return tendsIn(await deps.store.getRunEvents(workflow, runId).catch(() => []));
     },
 
     async used({ since, until }) {

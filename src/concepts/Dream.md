@@ -79,6 +79,10 @@ A new Concept only when no Concept fits, under the Concept it belongs to. Never
 rewrite a Concept: change the lines the lesson is about and leave the rest
 as it was.
 
+A Concept goes when what it says no longer holds, or when another says all
+of it: what is still true in it moves there first. What a person asked for
+stays until a person says otherwise.
+
 ## Events and goals
 
 An event is something that happened here and changes how the next piece of
@@ -88,17 +92,16 @@ event is a Concept under it: what happened, when, what it led to and what to
 do differently, with the lesson in its description and links to the records
 it happened in. Work that only finished is not an event. What an event
 teaches about a kind of work goes where a lesson goes; the event says that
-it happened.
+it happened, and goes once it changes nothing any more.
 
 A goal is why pieces of work belong together. Where the tree has a `Goals`
 Concept, a goal is a Concept under it. Write one when a person says what the
 work is for, or when several pieces of work serve one end that no goal
 names; link them, apps first, and keep where it stands true as they move.
 Of two that turn out to be the same, one says what both did and the other
-says it is now part of that one. A goal with no live work under it says so
-on its own Concept, or is folded into the goal it served the same way: what
-it was for stays readable. There are a handful, never a list of everything
-under way.
+goes. A goal with no live work under it says so on its own Concept, or is
+folded into the goal it served the same way. There are a handful, never a
+list of everything under way.
 
 ## How the tree is used
 
@@ -106,4 +109,5 @@ Now and then you are also told in how many of the assistant's turns each
 Concept was used. One used on almost every turn belongs directly under the
 root: list it there too. A few turns say little, and then you change nothing.
 A Concept that is not named was not needed in those turns, or was needed and
-not found: its use says nothing of whether it is right.
+not found: its use says nothing of whether it is right, and is no reason for
+it to go.

@@ -33,6 +33,7 @@ import { readState, type ChangesMark } from "../steps/lib/dream/_state.js";
 import type { TreeUse } from "../steps/lib/dream/_use.js";
 import prChecks from "../steps/lib/job/pr-checks.js";
 import addPage from "../steps/lib/knowledge/add-page.js";
+import deletePage from "../steps/lib/knowledge/delete-page.js";
 import editPage from "../steps/lib/knowledge/edit-page.js";
 
 const MIN = 60_000;
@@ -515,7 +516,8 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     (await b.reader.neighbors(refs[name]!, { edge_types: ["ABOUT"] })).edges.filter((e) => e.source === refs[name]).map((e) => e.target).sort();
 
   /** The run `ctxOf` is on was handed `r`, as its log keeps it. */
-  const handed = (r: Changes) => store.events.set("dream/r", [{ ts: "t", runId: "r", path: "dream/changes", type: "step.end", stepType: "dream/changes", output: r } as unknown as RunEvent]);
+  const ended = (stepType: string, output: unknown) => ({ ts: "t", runId: "r", path: stepType, type: "step.end", stepType, output }) as unknown as RunEvent;
+  const handed = (r: Changes, root = "Organization") => store.events.set("dream/r", [ended("dream/root", { name: root }), ended("dream/changes", r)]);
 
   it("`about` links a page to the records it is about, on the two page steps: only with the write, and never moving the record", async () => {
     await job("j1", "First");
@@ -553,10 +555,89 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     assert.ok(r.text.includes(`Concept "The price field was renamed" (ref ${refs["event"]}) ABOUT this`), r.text);
   });
 
-  it("the dream takes no page's text away, and changes no record", async () => {
+  /** A tree beside the dream's own, with a page of its own and one that is listed in both. */
+  async function elsewhere() {
+    await add("Cooking", "Concept", { name: "Cooking", docs: "A tree of somebody's." });
+    await page("Bread", "Cooking");
+    await page("Shared", "Goals");
+    await link("Cooking", "PARENT_OF", "Shared");
+  }
+
+  it("the dream deletes a page of its own tree, however deep, and nothing else; a page of that name added again is the one it was", async () => {
+    await job("j1", "First");
+    await page("Sell online", "Goals");
+    await page("Checkout", "Sell online");
+    await link("Checkout", "ABOUT", "j1");
+    await elsewhere();
+    await add("pkg", "Concept", { name: "Refund rules", docs: "x", unique_source_id: "pkg/acme/gone/Refund rules.md@1" });
+    await link("Goals", "PARENT_OF", "pkg");
+    handed(await read());
+    const drop = async (ref: string, ctx = ctxOf()) => {
+      const cfg = deletePage.input.parse({ ref_id: ref, reason: "checkout is one page now" });
+      const gated = (await deletePage.answerGated!(cfg, ctx)) as Record<string, any> | undefined;
+      const out = (await deletePage.run(cfg, ctx)) as Record<string, any>;
+      if (out["status"] === "refused") assert.deepEqual(gated, out, "a reviewed tree refuses it before anyone is asked");
+      return out;
+    };
+    const live = async () => (await b.query(`MATCH ${b.dialect.node("c", "Concept")} WHERE ${b.dialect.live("c")} RETURN c.name AS name`, {})).map((r) => r["name"]).sort();
+    const all = await live();
+    for (const [ref, why] of [
+      [refs["j1"]!, /First is a StrutJob, not a Concept/],
+      ["nope", /no Concept has the ref_id nope/],
+      [refs["Organization"]!, /the text of Organization comes from git/],
+      [refs["Goals"]!, /the text of Goals comes from git/],
+      [refs["Recent Events"]!, /comes from git/],
+      [refs["Job"]!, /comes from git/],
+      [refs["Dream"]!, /comes from git/],
+      [refs["pkg"]!, /the text of Refund rules comes from git/],
+      [refs["Bread"]!, /Bread is not in the tree you tend, the Concepts under Organization/],
+      [refs["Cooking"]!, /Cooking is not in the tree you tend/],
+      [refs["Shared"]!, /Shared is also listed under a Concept outside the tree you tend/],
+      [refs["Sell online"]!, /Sell online has Concepts under it/],
+    ] as const) {
+      const out = await drop(ref);
+      assert.deepEqual([out["status"], out["note"].startsWith("Nothing deleted: ")], ["refused", true], JSON.stringify([ref, out]));
+      assert.match(out["note"], why);
+    }
+    // Its root is whatever its own run says, and nobody else has one.
+    handed(await read(), "Cooking");
+    assert.match((await drop(refs["Cooking"]!))["note"], /Cooking is the root of the tree you tend/, "a root somebody made, given to a dream");
+    assert.match((await drop(refs["Checkout"]!))["note"], /not in the tree you tend, the Concepts under Cooking/);
+    handed(await read(), "No such");
+    assert.match((await drop(refs["Checkout"]!))["note"], /not in the tree you tend/);
+    assert.match((await drop(refs["Checkout"]!, ctxOf({ runId: "c", workflow: "orchestrator" })))["note"], /only a dream deletes a Concept here/);
+    assert.deepEqual(await live(), all, "nothing went");
+
+    handed(await read());
+    const gone = await drop(refs["Checkout"]!);
+    assert.deepEqual([gone["status"], gone["name"]], ["Success", "Checkout"], JSON.stringify(gone));
+    assert.deepEqual(await live(), all.filter((n) => n !== "Checkout"));
+    assert.deepEqual([await knowledge.page("Checkout"), (await knowledge.tree("Sell online"))!.map((c) => c.name)], [null, ["Sell online"]]);
+    assert.deepEqual((await b.reader.neighbors(refs["j1"]!, { edge_types: ["ABOUT"] })).edges, [], "and no read of the job comes to it");
+
+    // A person asks for it back: by its name alone, on either engine.
+    const back = (await addPage.run(addPage.input.parse({ source_ref_id: refs["Sell online"], edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Checkout" } }), ctxOf({ runId: "c", workflow: "orchestrator" }))) as Record<string, any>;
+    assert.equal(back["target_ref_id"], refs["Checkout"], JSON.stringify(back));
+    const again = (await b.reader.getNode(refs["Checkout"]!))!.properties;
+    assert.deepEqual([again["docs"], again["description"], await aboutOf("Checkout")], ["Checkout.", "about Checkout", [refs["j1"]]]);
+    assert.deepEqual((await knowledge.tree("Sell online"))!.map((c) => c.name), ["Sell online", "Checkout"]);
+  });
+
+  it("on a branch, a page whose name on main comes from git is not the dream's to delete either", async () => {
+    await page("Sell online", "Goals");
+    handed(await read());
+    const seen: string[][] = [];
+    const conceptSources = { fromGit: async (names: string[]) => (seen.push(names), new Map(names.map((n) => [n, { set: "strut/", file: `${n}.md` }]))), fromGitByRef: async () => null };
+    const out = (await deletePage.run(deletePage.input.parse({ ref_id: refs["Sell online"] }), ctxOf({ branch: "try" }, { conceptSources }))) as Record<string, any>;
+    assert.deepEqual([out["status"], seen], ["refused", [["Sell online"]]]);
+    assert.match(out["note"], /comes from git \(strut\/Sell online\.md\)/);
+  });
+
+  it("the dream takes a page's text away only where it may delete the page, and changes no record", async () => {
     await add("ada", "Person", { name: "Ada Park" });
     await job("j1", "First", { summary: "As it was" });
     await page("Sell online", "Goals");
+    await elsewhere();
     at(30 * MIN);
     handed(await read());
     const both = async (cfg: Record<string, unknown>, ctx = ctxOf()) => {
@@ -564,17 +645,19 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
       return [await editPage.answerGated!(edit, ctx), await editPage.run(edit, ctx)] as Array<any>;
     };
     const props = async (key: string) => (await b.reader.getNode(refs[key]!))!.properties;
-    const ref_id = refs["Sell online"];
-    for (const cfg of [
+    for (const key of ["Bread", "Cooking", "Shared"]) for (const cfg of [
       { properties_to_be_deleted: ["docs", "description"] },
       { properties_to_be_deleted: ["description"] },
-      { edits: [{ old: "Sell online.", new: " " }] },
+      { edits: [{ old: String((await props(key))["docs"]), new: " " }] },
       { node_data: { docs: null } },
-      { node_data: { description: "" }, about: [refs["j1"]] },
+      { node_data: { docs: "" }, about: [refs["j1"]] },
     ]) {
-      for (const out of await both({ ref_id, ...cfg })) assert.deepEqual([out.status, /a dream deletes nothing/.test(out.note)], ["refused", true], JSON.stringify([cfg, out]));
+      const had = await props(key);
+      const lost = Object.keys(cfg.node_data ?? {}).includes("docs") || cfg.edits || had["description"];
+      if (!lost) continue; // a page with no description loses none
+      for (const out of await both({ ref_id: refs[key], ...cfg })) assert.deepEqual([out.status, /would leave .* with no .*, and .* (is not in|is also listed under a Concept outside) the tree you tend/.test(out.note)], ["refused", true], JSON.stringify([key, cfg, out]));
+      assert.deepEqual([(await props(key))["docs"], (await props(key))["description"], await aboutOf(key)], [had["docs"], had["description"], []]);
     }
-    assert.deepEqual([(await props("Sell online"))["docs"], (await props("Sell online"))["description"], await aboutOf("Sell online")], ["Sell online.", "about Sell online", []]);
 
     for (const [key, cfg] of [
       ["j1", { node_data: { title: "Mine" }, properties_to_be_deleted: ["summary"] }],
@@ -585,11 +668,13 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     }
     assert.deepEqual([(await props("j1"))["title"], (await props("j1"))["summary"], (await props("ada"))["name"]], ["First", "As it was", "Ada Park"]);
 
-    // A line may go, and a card the assistant puts to a person may take more.
-    const [, less] = await both({ ref_id, edits: [{ old: "Sell online.", new: "Sell." }] });
+    // A line may go anywhere, all of it in its own tree, and a card the assistant puts to a person may take any.
+    const [, less] = await both({ ref_id: refs["Bread"], edits: [{ old: "Bread.", new: "Flour." }] });
     assert.equal(less.status, "Success", JSON.stringify(less));
-    const [gated, cleared] = await both({ ref_id, properties_to_be_deleted: ["docs"] }, ctxOf({ runId: "c", workflow: "orchestrator" }));
-    assert.deepEqual([gated, cleared.status, (await props("Sell online"))["docs"] ?? null], [undefined, "Success", null]);
+    for (const [key, ctx] of [["Sell online", ctxOf()], ["Bread", ctxOf({ runId: "c", workflow: "orchestrator" })]] as const) {
+      const [gated, cleared] = await both({ ref_id: refs[key], properties_to_be_deleted: ["docs"] }, ctx);
+      assert.deepEqual([gated, cleared.status, (await props(key))["docs"] ?? null], [undefined, "Success", null], key);
+    }
   });
 
   it("`about` takes only what the dream was handed in this pass, or the page links to already; never a record of another namespace", async () => {

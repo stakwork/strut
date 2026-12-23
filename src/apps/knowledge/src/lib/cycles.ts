@@ -18,7 +18,7 @@ export interface DreamLesson {
   /** What happened, when nobody said it. */
   happened?: string;
   concept: string;
-  /** Absent when nothing is asked of later work: an event, a goal, a page moved. */
+  /** Absent when nothing is asked of later work: an event, a goal, a page moved or deleted. */
   claim?: string;
   claim_id?: string;
   recorded?: boolean;

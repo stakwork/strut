@@ -1,5 +1,5 @@
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { defineStep, withAccessedNodes, workflowOf, type CardField, type EditableField, type StepContext } from "../../../core.js";
+import { defineStep, withAccessedNodes, type CardField, type EditableField, type StepContext } from "../../../core.js";
 import { applyTextEdits } from "../../../graph/text-edits.js";
 import { formatDiff } from "../../../proposal-card.js";
 import { stepFailed } from "../../../public-call.js";
@@ -8,6 +8,7 @@ import { describeNodes, graphCtx } from "../graph/_shared.js";
 import editNode from "../graph/edit-node.js";
 import { aboutField, aboutInput, aboutRefused, withAbout } from "./_about.js";
 import { requireTree, stampRefused } from "./_shared.js";
+import { takeRefused, tendedRoot } from "./_tree.js";
 
 type Cfg = Parameters<typeof editNode.run>[0] & { about?: string[] };
 
@@ -18,9 +19,9 @@ const stamped = (cfg: Cfg) => stampRefused([...Object.keys(cfg.node_data ?? {}),
 
 /** Why nothing is written, whatever the call: it names what is no Concept (a
  *  record the dream was handed keeps its own words), or it is a dream's and
- *  would leave a page without its text. A dream's run is one that was handed
- *  records (`dream/changes`), as `about` tells it (_about.ts); the assistant's
- *  and a job's call is a card a person reads first. */
+ *  would leave a page without its text where the dream may not delete one
+ *  (_tree.ts): to empty a page is to take it away. The assistant's and a
+ *  job's call is a card a person reads first. */
 async function refused(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<Record<string, unknown> | string | undefined> {
   const node = await (await graphCtx(ctx)).reader.getNode(cfg.ref_id).catch(() => null);
   if (node?.node_type !== CONCEPT_TYPE) return `knowledge/edit-page: ${cfg.ref_id} is not a Concept`;
@@ -33,9 +34,10 @@ async function refused(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<R
   }
   const then: Record<string, unknown> = { ...now, ...edited, ...cfg.node_data, ...Object.fromEntries((cfg.properties_to_be_deleted ?? []).map((k) => [k, undefined])) };
   const lost = ["docs", "description"].filter((k) => str(now[k]).trim() && !str(then[k]).trim());
-  const { workflow, runId } = ctx.proposal?.by ?? { workflow: workflowOf(ctx), runId: ctx.runId };
-  if (!lost.length || !(await ctx.services.knowledge?.handed(workflow, runId))) return undefined;
-  return { status: "refused", note: `Nothing written: this would leave ${node.name ?? cfg.ref_id} with no ${lost.join(" and no ")}, and a dream deletes nothing. Change what it says instead.` };
+  const root = lost.length ? await tendedRoot(ctx) : null;
+  const why = root ? await takeRefused(cfg.ref_id, root, ctx) : undefined;
+  if (!why) return undefined;
+  return { status: "refused", note: `Nothing written: this would leave ${node.name ?? cfg.ref_id} with no ${lost.join(" and no ")}, and ${why}. Change what it says instead.` };
 }
 
 /** Why a call that only links writes nothing, or undefined: a page from git

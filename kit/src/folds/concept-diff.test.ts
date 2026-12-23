@@ -232,12 +232,14 @@ describe("concept diff — source two: a pending proposal over the page now", ()
     assert.equal(proposalEntry(triplet({ target_data: { description: "no name" } }), null, nameOf), null);
   });
 
-  it("the dream's own steps (knowledge/edit-page, knowledge/add-page) read as graph/edit-node and graph/create-triplet", () => {
+  it("the dream's own steps (knowledge/edit-page, add-page, delete-page) read as graph/edit-node, create-triplet and delete-node", () => {
     const edit = { input: { ref_id: "ref-nda", node_data: { description: "New." } } };
     assert.deepEqual(proposalEntry({ step: "knowledge/edit-page", ...edit }, current, nameOf), proposalEntry({ step: "graph/edit-node", ...edit }, current, nameOf));
     const add = { input: { source_ref_id: "ref-contracts", edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Leases", docs: "Term." } } };
     assert.deepEqual(proposalEntry({ step: "knowledge/add-page", ...add }, null, nameOf), proposalEntry({ step: "graph/create-triplet", ...add }, null, nameOf));
-    assert.ok(CONCEPT_PROPOSAL_STEPS.includes("knowledge/edit-page") && CONCEPT_PROPOSAL_STEPS.includes("knowledge/add-page"));
+    const gone = { input: { ref_id: "ref-nda", reason: "nothing uses it" } };
+    assert.deepEqual(proposalEntry({ step: "knowledge/delete-page", ...gone }, current), proposalEntry({ step: "graph/delete-node", ...gone }, current));
+    assert.ok(CONCEPT_PROPOSAL_STEPS.includes("knowledge/delete-page") && CONCEPT_PROPOSAL_STEPS.includes("knowledge/edit-page") && CONCEPT_PROPOSAL_STEPS.includes("knowledge/add-page"));
   });
 });
 

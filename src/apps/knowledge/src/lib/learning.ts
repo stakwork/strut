@@ -66,6 +66,7 @@ const CHANGES: Record<string, string> = {
   "graph/create-triplet": "source_ref_id",
   // The dream's own (plans/concept-evals.md item e): the same inputs.
   "knowledge/edit-page": "ref_id",
+  "knowledge/delete-page": "ref_id",
   "knowledge/add-page": "source_ref_id",
 };
 

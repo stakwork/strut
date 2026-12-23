@@ -19,10 +19,13 @@ description: Reads the new turns of the conversations with the assistant and wha
 # as the dream makes it, and the history keeps it: its commit carries the
 # dream's run (`Run:`), and the run's answer holds the lessons that led to
 # it, so what a cycle changed and why is read afterwards (the Knowledge
-# app). REVIEW is a switch per tree, `input.review`: on, the two tools that
+# app). REVIEW is a switch per tree, `input.review`: on, the three tools that
 # change the tree are under `approve:`, so each change is a proposal a
 # person accepts or rejects first. Concepts are the only thing the dream
-# evolves: it writes no record. It deletes nothing: it has no tool that does.
+# evolves: it writes no record. It may delete one, in its own tree alone:
+# under the root it tends, never that root, never one from git or a package.
+# The step holds it to that (knowledge/delete-page, off this run's own log),
+# and what it deleted comes back when a Concept of that name is added again.
 #
 # A page whose text comes from GIT (one strut or a package ships: main's
 # node carries its seed or package stamp) is never changed by the dream,
@@ -78,14 +81,14 @@ params:
   # The dream's own Concept, whose docs and the sources under it close the
   # agent's system prompt (src/concepts/Dream.md): not the tree it tends.
   concept: Dream
-  # The Knowledge door, the two steps a Concept is changed with, and
+  # The Knowledge door, the three steps a Concept is changed with, and
   # graph/graph-get, which opens a Concept of the dream's OWN guidance (one
   # around `Dream` or its source's Concept): opening it is recorded, so the
   # claims on that Concept judge this run. It also reads a record in full.
-  tools: [knowledge/page, knowledge/add-claim, knowledge/add-evidence, knowledge/edit-page, knowledge/add-page, graph/graph-get]
+  tools: [knowledge/page, knowledge/add-claim, knowledge/add-evidence, knowledge/edit-page, knowledge/add-page, knowledge/delete-page, graph/graph-get]
   # What waits for a person when the tree is reviewed (`input.review`): every
   # change to the tree. Not reviewed, nothing waits — but a Concept from git.
-  review: [knowledge/edit-page, knowledge/add-page]
+  review: [knowledge/edit-page, knowledge/add-page, knowledge/delete-page]
   none: []
   # The mechanics, above the Concepts: what the tools do and how they are
   # called. The judgment is the Concepts'.
@@ -109,8 +112,8 @@ params:
       every claim: you never write a check.
     - knowledge_add_evidence records a person's words against a claim,
       naming the run their words were about as the material names it.
-    - knowledge_edit_page and knowledge_add_page change the tree, once per
-      change. Nothing takes a Concept out of it.
+    - knowledge_edit_page, knowledge_add_page and knowledge_delete_page
+      change the tree, once per change.
       Where a person reviews this tree, the answer says the change waits for
       their yes: go on, and never make the same call again.
       knowledge_edit_page takes the Concept's ref_id from knowledge_page and
@@ -122,6 +125,8 @@ params:
       source_ref_id the parent's, edge_type PARENT_OF, target_type Concept,
       target_data { name, description, docs }. With target_ref_id, an existing
       Concept, and no target_data, it lists that Concept there too.
+      knowledge_delete_page takes a Concept out of the tree, by its ref_id:
+      one with none under it, whose text is not from git.
     - `about` on knowledge_add_page and knowledge_edit_page links the Concept to
       the records it is about, by their refs as the material gives them: no
       other ref is linked.
@@ -208,7 +213,7 @@ steps:
         properties:
           lessons:
             type: array
-            description: "one per thing learned from the material, and per Concept added, changed or listed in another place for another reason (an event, a goal, how the tree was used); empty when there was none"
+            description: "one per thing learned from the material, and per Concept added, changed, listed in another place or deleted for another reason (an event, a goal, how the tree was used); empty when there was none"
             items:
               type: object
               additionalProperties: false
