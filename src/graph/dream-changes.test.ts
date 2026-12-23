@@ -14,6 +14,7 @@ import { accessedNodesOf, type RunEvent, type RunSummary, type StepContext } fro
 import type { StrutCapabilities } from "../capabilities.js";
 import { registerTypes } from "../apps/graph-types.js";
 import { conceptFiles, hostConcepts, MEMORY_CONCEPTS, ORGANIZATION_CONCEPTS, SHIPPED_CONCEPTS, STRUT_CONCEPTS, seedConcepts } from "../concept-seed.js";
+import type { PackageHome } from "../packages/installed.js";
 import { createConceptSources } from "../concept-sources.js";
 import { createKnowledge, USED_TURNS_SCAN, type KnowledgeCapability, type KnowledgeDeps } from "../knowledge.js";
 import type { JobView } from "../job-index.js";
@@ -382,6 +383,11 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     assert.ok(!r.sources.includes("A WATCHLIST") && !r.text.includes("Ada Park") && !r.text.includes("what a person said"));
     assert.deepEqual(lines.filter((l) => l.includes("[dream/changes]")).map((l) => l.includes('"A Watchlist"')), [true]);
 
+    // A stamp that names a package counts where that package is installed.
+    const sources = (home: (pkg: string) => Promise<PackageHome | undefined>) => ({ conceptSources: createConceptSources({ graph: b, dataDir: dir, own: SHIPPED_CONCEPTS, home }) });
+    assert.deepEqual(shape(await read({}, ctxOf({}, sources(async () => undefined)))), [["Finished Work", "StrutJob", ["First"]]], "a made-up package names no type");
+    assert.deepEqual(shape(await read({}, ctxOf({}, sources(async (pkg) => (pkg === "acme/things" ? { publisher: "acme" } : undefined))))), shape(r));
+
     // Nor can the dream make one that passes for git's.
     const stamp = { unique_source_id: "pkg/acme/things/Mine.md@1" };
     const cfg = addPage.input.parse({ source_ref_id: refs["Dream"], edge_type: "PARENT_OF", target_type: "Concept", target_data: { name: "Mine", docs: "x", types: ["Person"], ...stamp } });
@@ -543,6 +549,45 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
     const r = await read();
     assert.deepEqual(r.read[0]!.records.map((x) => x.at), ["2026-12-01T12:00Z", "2026-12-01T12:00Z"]);
     assert.ok(r.text.includes(`Concept "The price field was renamed" (ref ${refs["event"]}) ABOUT this`), r.text);
+  });
+
+  it("the dream takes no page's text away, and changes no record", async () => {
+    await add("ada", "Person", { name: "Ada Park" });
+    await job("j1", "First", { summary: "As it was" });
+    await page("Sell online", "Goals");
+    at(30 * MIN);
+    handed(await read());
+    const both = async (cfg: Record<string, unknown>, ctx = ctxOf()) => {
+      const edit = editPage.input.parse(cfg);
+      return [await editPage.answerGated!(edit, ctx), await editPage.run(edit, ctx)] as Array<any>;
+    };
+    const props = async (key: string) => (await b.reader.getNode(refs[key]!))!.properties;
+    const ref_id = refs["Sell online"];
+    for (const cfg of [
+      { properties_to_be_deleted: ["docs", "description"] },
+      { properties_to_be_deleted: ["description"] },
+      { edits: [{ old: "Sell online.", new: " " }] },
+      { node_data: { docs: null } },
+      { node_data: { description: "" }, about: [refs["j1"]] },
+    ]) {
+      for (const out of await both({ ref_id, ...cfg })) assert.deepEqual([out.status, /a dream deletes nothing/.test(out.note)], ["refused", true], JSON.stringify([cfg, out]));
+    }
+    assert.deepEqual([(await props("Sell online"))["docs"], (await props("Sell online"))["description"], await aboutOf("Sell online")], ["Sell online.", "about Sell online", []]);
+
+    for (const [key, cfg] of [
+      ["j1", { node_data: { title: "Mine" }, properties_to_be_deleted: ["summary"] }],
+      ["ada", { node_data: { name: "Someone else" } }],
+      ["ada", { edits: [{ property: "name", old: "Ada", new: "Eva" }] }],
+    ] as const) {
+      for (const out of await both({ ref_id: refs[key], ...cfg })) assert.match(typeof out === "string" ? out : JSON.stringify(out), /is not a Concept/);
+    }
+    assert.deepEqual([(await props("j1"))["title"], (await props("j1"))["summary"], (await props("ada"))["name"]], ["First", "As it was", "Ada Park"]);
+
+    // A line may go, and a card the assistant puts to a person may take more.
+    const [, less] = await both({ ref_id, edits: [{ old: "Sell online.", new: "Sell." }] });
+    assert.equal(less.status, "Success", JSON.stringify(less));
+    const [gated, cleared] = await both({ ref_id, properties_to_be_deleted: ["docs"] }, ctxOf({ runId: "c", workflow: "orchestrator" }));
+    assert.deepEqual([gated, cleared.status, (await props("Sell online"))["docs"] ?? null], [undefined, "Success", null]);
   });
 
   it("`about` takes only what the dream was handed in this pass, or the page links to already; never a record of another namespace", async () => {

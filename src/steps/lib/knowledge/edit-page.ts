@@ -1,5 +1,5 @@
 import type { StrutCapabilities } from "../../../capabilities.js";
-import { defineStep, withAccessedNodes, type CardField, type EditableField, type StepContext } from "../../../core.js";
+import { defineStep, withAccessedNodes, workflowOf, type CardField, type EditableField, type StepContext } from "../../../core.js";
 import { applyTextEdits } from "../../../graph/text-edits.js";
 import { formatDiff } from "../../../proposal-card.js";
 import { stepFailed } from "../../../public-call.js";
@@ -16,11 +16,31 @@ const onlyLinks = (cfg: Cfg) => !!cfg.about?.length && !cfg.edits?.length && !Ob
 
 const stamped = (cfg: Cfg) => stampRefused([...Object.keys(cfg.node_data ?? {}), ...(cfg.properties_to_be_deleted ?? []), ...(cfg.edits ?? []).map((e) => e.property)]);
 
-/** Why such a call links nothing, or undefined: what it names is no Concept,
- *  or a page from git, which is not this server's to say more about. */
-async function linksRefused(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<Record<string, unknown> | string | undefined> {
-  const [node] = await describeNodes(await graphCtx(ctx), [cfg.ref_id]);
+/** Why nothing is written, whatever the call: it names what is no Concept (a
+ *  record the dream was handed keeps its own words), or it is a dream's and
+ *  would leave a page without its text. A dream's run is one that was handed
+ *  records (`dream/changes`), as `about` tells it (_about.ts); the assistant's
+ *  and a job's call is a card a person reads first. */
+async function refused(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<Record<string, unknown> | string | undefined> {
+  const node = await (await graphCtx(ctx)).reader.getNode(cfg.ref_id).catch(() => null);
   if (node?.node_type !== CONCEPT_TYPE) return `knowledge/edit-page: ${cfg.ref_id} is not a Concept`;
+  const now = node.properties;
+  let edited: Record<string, unknown> = {};
+  try {
+    edited = applyTextEdits(now, cfg.edits ?? []);
+  } catch {
+    // graph/edit-node says what is wrong with them
+  }
+  const then: Record<string, unknown> = { ...now, ...edited, ...cfg.node_data, ...Object.fromEntries((cfg.properties_to_be_deleted ?? []).map((k) => [k, undefined])) };
+  const lost = ["docs", "description"].filter((k) => str(now[k]).trim() && !str(then[k]).trim());
+  const { workflow, runId } = ctx.proposal?.by ?? { workflow: workflowOf(ctx), runId: ctx.runId };
+  if (!lost.length || !(await ctx.services.knowledge?.handed(workflow, runId))) return undefined;
+  return { status: "refused", note: `Nothing written: this would leave ${node.name ?? cfg.ref_id} with no ${lost.join(" and no ")}, and a dream deletes nothing. Change what it says instead.` };
+}
+
+/** Why a call that only links writes nothing, or undefined: a page from git
+ *  is not this server's to say more about. */
+async function linksRefused(cfg: Cfg, ctx: StepContext<StrutCapabilities>): Promise<Record<string, unknown> | undefined> {
   const source = ctx.branch ? null : await ctx.services.conceptSources?.fromGitByRef(cfg.ref_id);
   if (!source) return undefined;
   return { status: "skipped", page: source.name, note: `Nothing linked: ${source.name} comes from git (${source.set}${source.file}). Link a Concept made here instead.` };
@@ -135,15 +155,17 @@ export default defineStep({
   },
   async answerGated(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/edit-page");
-    return stamped(cfg) ?? (await (onlyLinks(cfg) ? linksRefused(cfg, ctx) : editNode.answerGated!(cfg, ctx))) ?? aboutRefused(cfg.about, cfg.ref_id, ctx);
+    return stamped(cfg) ?? (await refused(cfg, ctx)) ?? (await (onlyLinks(cfg) ? linksRefused(cfg, ctx) : editNode.answerGated!(cfg, ctx))) ?? aboutRefused(cfg.about, cfg.ref_id, ctx);
   },
   async run(cfg, ctx: StepContext<StrutCapabilities>) {
     requireTree(ctx, "knowledge/edit-page");
     const forged = stamped(cfg);
     if (forged) return forged;
+    const not = await refused(cfg, ctx);
+    if (not) return typeof not === "string" ? stepFailed(not) : not;
     if (!onlyLinks(cfg)) return withAbout(await editNode.run(cfg, ctx), cfg.ref_id, cfg.about, ctx);
     const no = await linksRefused(cfg, ctx);
-    if (no) return typeof no === "string" ? stepFailed(no) : no;
+    if (no) return no;
     const page = withAccessedNodes({ status: "Success", ref_id: cfg.ref_id }, await describeNodes(await graphCtx(ctx), [cfg.ref_id]));
     return withAbout(page, cfg.ref_id, cfg.about, ctx);
   },

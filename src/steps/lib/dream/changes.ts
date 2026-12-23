@@ -22,8 +22,9 @@ export interface ChangedType {
 
 /** The kinds of source under `root` that name node types, by name, strut's
  *  own first: a type is read for the first to name it. Only a page whose text
- *  comes from GIT may name any, strut's own or a package's: what the dream is
- *  handed is no choice of a page made here, by a person or by the dream. */
+ *  comes from GIT may name any, strut's own or an installed package's: what
+ *  the dream is handed is no choice of a page made here, by a person or by
+ *  the dream, whatever package its stamp names. */
 async function sourcesOf(b: GraphBackend, root: string, ctx: StepContext<StrutCapabilities>): Promise<Array<{ name: string; types: string[] }>> {
   const { findNodes } = await import("../../../graph/find.js");
   const { SHIPPED_CONCEPTS } = await import("../../../concept-seed.js");
@@ -35,10 +36,11 @@ async function sourcesOf(b: GraphBackend, root: string, ctx: StepContext<StrutCa
   const git = await sources?.fromGit(names);
   const out: Array<{ name: string; types: string[]; own: boolean }> = [];
   for (const name of names) {
-    const set = git?.get(name)?.set ?? "";
+    const source = git?.get(name);
+    const set = source?.set ?? "";
     const own = SHIPPED_CONCEPTS.some((s) => s.prefix === set);
-    if (!own && !set.startsWith("pkg/")) {
-      console.log(`[dream/changes] the Concept "${name}" was made here, so the types it names are not read: only one from git, strut's own or a package's, may name any`);
+    if (!own && (!set.startsWith("pkg/") || source?.missing)) {
+      console.log(`[dream/changes] the Concept "${name}" was made here, so the types it names are not read: only one from git, strut's own or an installed package's, may name any`);
       continue;
     }
     // Main's page, on a branch too: a branch's copy may have been changed.

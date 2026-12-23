@@ -39,6 +39,7 @@ describe("the lines of what was picked (pure)", () => {
     for (const id of first.ids) assert.match(id, /^[0-9a-f]{16}$/);
     const long = { ...rule, docs: "x".repeat(PICKED.pageMax + 1) };
     assert.deepEqual([wholeDocs(long.docs), wholeDocs("x".repeat(PICKED.pageMax))?.length, wholeDocs(" ")], [undefined, PICKED.pageMax, undefined]);
+    assert.equal(wholeDocs(`\n\n${long.docs}`.slice(0, PICKED.pageMax) + "…"), undefined, "cut by the walk, a page that starts with blank lines is no whole page once trimmed");
     assert.ok(!renderPicked([long], new Set(["r-rule"])).text.includes("in full"), "never said to be whole, and no word of what is");
     assert.deepEqual(renderPicked([], new Set()), { text: "", ids: [] });
   });
@@ -394,6 +395,42 @@ for (const tb of testBackends()) describe(`context/memory picks for the message 
     assert.ok(offered.some((c: any) => c.type === "StrutApp" && c.name === "checkout" && c.snippet === "Where orders are paid"), JSON.stringify(offered.map((c: any) => c.name)));
     assert.ok(!offered.some((c: any) => c.type === "StrutStep"), "a step is a tool, not a memory");
     assert.match(out.text, /\n- app "Checkout desk" \(checkout\): Where orders are paid\. \(Ada Park's, /);
+  });
+
+  it("an app is offered past the thousands of its runs that match its name better than it does", async () => {
+    // Linked to no one, and with Concepts enough that say its name to fill the
+    // search of every kind: only the search of the apps finds it.
+    await b.nodes.write({ type: "StrutApp", data: { name: "ledger", title: "Month end", description: "Every invoice of the month, what was paid and what is still owed, for whoever closes the books" } });
+    await b.nodes.writeMany(Array.from({ length: PICKED.seedsMax * 2 }, (_, i) => ({ type: "Concept", data: { name: `ledger ${i}`, description: "ledger", docs: "ledger" } })));
+    for (let i = 0; i < 3000; i += 500) {
+      await b.nodes.writeMany(Array.from({ length: 500 }, (_, k) => ({ type: "StrutRun", data: { run_id: `busy-${i + k}`, workflow_name: "ledger", run_status: "success", started_at: 1766000000, input_preview: "ledger" } })));
+    }
+    if (b.kind === "neo4j") await b.bolt.run("CALL db.awaitIndexes(60)");
+    played = decisions({ relevant: { ledger: 0.9 } });
+    const out = await run({ message: "is ledger ok?", rootMs: 60_000 });
+    assert.match(out.text, /\n- app "Month end" \(ledger\)/, JSON.stringify(played.asked[0]?.state.candidates.map((c: any) => c.name)));
+  });
+
+  it("the root is read before the pick's searches join the line, which are not made where there is none", async () => {
+    const reads: string[] = [];
+    const reader = new Proxy(b.reader, {
+      get: (r: any, k) =>
+        typeof r[k] !== "function"
+          ? r[k]
+          : async (...a: unknown[]) => {
+              const out = await r[k](...a);
+              if (k === "search") reads.push("search ended");
+              return out;
+            },
+    });
+    const searching = new Proxy(reader, { get: (r: any, k) => (k === "search" ? (p: unknown) => (reads.push("search"), r.search(p)) : k === "getNodeByKey" ? async (...a: unknown[]) => { const n = await r.getNodeByKey(...a); reads.push("root"); return n; } : r[k]) });
+    const graph = new Proxy(b, { get: (g: any, k) => (k === "reader" ? searching : typeof g[k] === "function" ? g[k].bind(g) : g[k]) });
+    played = decisions({ relevant: ALL });
+    assert.ok((await run({}, ctxOf(services({ graph })))).text.includes("Checkout desk"));
+    assert.ok(reads.lastIndexOf("root") < reads.indexOf("search") && reads.includes("search"), reads.join(", "));
+    reads.length = 0;
+    assert.equal((await run({ name: "No such root" }, ctxOf(services({ graph })))).text, "");
+    assert.ok(!reads.includes("search"), reads.join(", "));
   });
 
   it("no read of the always-loaded part holds a turn past its bound", async (t) => {

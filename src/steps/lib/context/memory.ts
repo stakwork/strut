@@ -39,7 +39,7 @@ import { alreadySent, recentHash } from "./recent.js";
  * `model` names one, and where `picked` is false.
  *
  * Never fails a run, and never holds one past `rootMs` for what it reads
- * first (the root, and beside it what the pick starts from) and `maxMs` for
+ * first (the root, then what the pick starts from) and `maxMs` for
  * the pick, which so has all of that to decide in: a turn's opening steps
  * read the graph at once, and on a LadybugDB file they wait in one line. No
  * root, no graph or a read that throws or
@@ -159,11 +159,14 @@ export default defineStep({
     if (!cfg.name) return { text: "", hash: "", ids: "" };
     const until = Date.now() + cfg.rootMs;
     const thread = cfg.session ? by(until, "the thread", (async () => ctx.services?.sessions?.turns(cfg.session!))()) : Promise.resolve(undefined);
-    // Beside the root's read: both wait in the same line at a turn's start.
-    const start = cfg.picked && ctx?.services?.graph ? startPick(cfg, ctx, thread, until) : undefined;
+    const reading = (async () => {
+      const read = await by(until, `"${cfg.name}"`, readConceptPage(cfg.name, ctx, "context/memory"));
+      return read?.opened.length && (await by(until, `where "${cfg.name}" comes from`, strutsOwn(read.page.name, ctx))) ? read : undefined;
+    })();
+    const start = cfg.picked && ctx?.services?.graph ? startPick(cfg, ctx, thread, reading, until) : undefined;
     start?.catch(() => {}); // said by `pick`, if it comes to one
-    const root = await by(until, `"${cfg.name}"`, readConceptPage(cfg.name, ctx, "context/memory"));
-    if (!root?.opened.length || !(await by(until, `where "${cfg.name}" comes from`, strutsOwn(root.page.name, ctx)))) return { text: "", hash: "", ids: "" };
+    const root = await reading;
+    if (!root) return { text: "", hash: "", ids: "" };
     const turns = (await thread) ?? [];
     const spent = nothingSpent();
     const { name, docs } = root.page;

@@ -380,7 +380,9 @@ index. A change in this area updates this file, not AGENTS.md.
   a log of what ran, nor a version). The step names no type: **a package
   takes part by shipping a page under `Dream` that names its own types**
   (docs/packages.md: a package carries Concept pages), and that is all it
-  does. Only a page FROM GIT may name any, strut's own or a package's, by its
+  does. Only a page FROM GIT may name any, strut's own or an INSTALLED
+  package's (a stamp naming one that is not installed counts for nothing:
+  `PageSource.missing`), by its
   stamp (src/concept-sources.ts, so not one of a package whose home is this
   server, where its pages are changed): `types` on any other page is passed
   over with a line in the log, and the two page steps refuse to write a stamp
@@ -430,7 +432,12 @@ index. A change in this area updates this file, not AGENTS.md.
   **The dream deletes nothing** (ruled 2026-12-23): it has no step that takes
   a page out of the tree, and `Dream` says what to do instead, on the page
   itself: a goal with no live work says so, or is folded into another by
-  editing.
+  editing. `knowledge/edit-page` holds it to that: in a dream's run (one that
+  was handed records, as `about` tells it) a change that would leave a page
+  with no text, or no description, is refused, however it is asked for. The
+  assistant's or a job's is a card a person reads first, and may. Whoever
+  calls, the step edits Concepts alone: the ref of a job, a person or any
+  other record is refused.
 
   **Promoting by use.** Once a day, beside something to learn from,
   `dream/changes` also says how the tree was used (_use.ts): the pages the
@@ -971,7 +978,8 @@ index. A change in this area updates this file, not AGENTS.md.
   (`exclude_types`, docs/graph.md), since a busy app's runs alone would fill
   its page. The apps are a search of their own: in "the checkout thing is
   acting up again" one word is about the app, and strut's own Concepts match
-  the others better. That first search leaves out steps too (a turn has its
+  the others better. It leaves the same logs out, which is also what makes it
+  read past the thousands of runs of a busy app. That first search leaves out steps too (a turn has its
   own as tools); a hop still reaches one. A Concept the turn already has is
   not picked: one the workflow hands it (`have`: its rules, the lists of
   kinds, a job's kind), or one with a `step`, a list of `Recent Work`, which
@@ -997,11 +1005,16 @@ index. A change in this area updates this file, not AGENTS.md.
 
   *What it waits for.* A turn's opening steps read the graph at once, and a
   LadybugDB file answers its reads one at a time. So what the pick starts
-  from (the model, the person, the two searches, the files) is read beside
-  the root, all at once and within `rootMs`; `maxMs` is counted only from the
-  walk's first decision. Until 2026-12-23 those reads came after the root and
-  on the pick's own time, which was gone before the first decision in most
-  real turns. The step now ends up to a second after the turn's other opening
+  from (the person, the two searches) is read all at once as soon as the root
+  is, within `rootMs`; `maxMs` is counted only from the walk's first
+  decision. Until 2026-12-23 those reads were on the pick's own time, which
+  was gone before the first decision in most real turns. They wait for the
+  root because it matters more than the pick: asked for beside it, they were
+  ahead of the turn's rules and of the root itself in that line. On a slow
+  server the pick is what gives way (measured on a small server with every
+  read slowed: at 40 ms a read both come; at 80 ms the root comes and the
+  pick does not, where before neither did; at 150 ms the root is lost with
+  the pick switched off too). The step now ends up to a second after the turn's other opening
   steps: up to six decisions at 0.2 to 0.3 s each, one after another, and the
   reads between them.
 

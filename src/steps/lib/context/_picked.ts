@@ -123,10 +123,10 @@ const hash8 = (s: string) => createHash("sha256").update(s).digest("hex").slice(
  *  which words (the second). */
 export const pickedId = (i: Pick<PickedItem, "ref_id">, text: string): string => hash8(i.ref_id) + hash8(text);
 
-/** A page's docs when they fit whole; a longer page is a line like any other. */
+/** A page's docs when they fit whole; a longer page is a line like any other.
+ *  Its length is as it was read: trimmed, one the walk cut could fit again. */
 export function wholeDocs(docs: string | undefined): string | undefined {
-  const d = docs?.trim();
-  return d && d.length <= PICKED.pageMax ? d : undefined;
+  return docs && docs.length <= PICKED.pageMax ? docs.trim() || undefined : undefined;
 }
 
 /** What each record was LAST sent as, of what a thread still replays, by the
@@ -351,15 +351,17 @@ async function itemOf(b: GraphBackend, ctx: Ctx, n: WalkOutput["nodes"][number],
 
 /**
  * Reads what a pick starts from: the model, who asks, what the message's
- * words find and the files it came with. The caller starts this BESIDE its
- * read of the root and outside the pick's own time: at a turn's start a
- * dozen reads wait in line on a LadybugDB file's one connection, and a pick
- * that waited there would have no time left to decide in. Undefined with
+ * words find and the files it came with. All of it is outside the pick's own
+ * time: at a turn's start a dozen reads wait in line on a LadybugDB file's
+ * one connection, and a pick that waited there would have no time left to
+ * decide in. Its own reads of the graph join that line only once `root` is
+ * read: before it they would hold up the turn's rules and the root itself,
+ * which matter more than the pick. Undefined with
  * nothing to judge by: no message and no file, or no decision model in reach
  * and none named. Each graph read ends a little before `until`, and the
  * pick goes on without one that did not come. Throws what the caller logs.
  */
-export async function startPick(cfg: PickInput, ctx: Ctx, thread: Promise<readonly { exchange?: Exchange }[] | undefined>, until: number): Promise<PickStart | undefined> {
+export async function startPick(cfg: PickInput, ctx: Ctx, thread: Promise<readonly { exchange?: Exchange }[] | undefined>, root: Promise<unknown>, until: number): Promise<PickStart | undefined> {
   const message = cfg.message?.trim() ?? "";
   const files = Array.isArray(cfg.attachments) ? cfg.attachments.length : cfg.attachments && !ctx.agentTool ? (ctx.attachments?.length ?? 0) : 0;
   if (!message && !files) return undefined;
@@ -372,12 +374,14 @@ export async function startPick(cfg: PickInput, ctx: Ctx, thread: Promise<readon
 
   const b = await graphCtx(ctx);
   const before = (await thread)?.at(-1)?.exchange;
+  if (!(await root)) return undefined;
   const ms = (until - Date.now()) * PICKED.waitShare;
   const query = message ? queryOf(message, before) : undefined;
   const [who, found, apps, shown] = await Promise.all([
     soon(asking(b, ctx), ms),
     soon(searchSeeds({ query, exclude_node_type: [...NOT_OFFERED, STEP_TYPE] }, b.reader, PICKED.seedsMax), ms),
-    soon(searchSeeds({ query, node_type: [APP_TYPE] }, b.reader, PICKED.appsMax), ms),
+    // Leaving types out reads further: a busy app's runs all match its name.
+    soon(searchSeeds({ query, node_type: [APP_TYPE], exclude_node_type: NOT_OFFERED }, b.reader, PICKED.appsMax), ms),
     attachedFiles(ctx.services.artifacts, ctx.runId, cfg.attachments, ctx.agentTool ? [] : ctx.attachments).then((f) => decisionParts(f, model.media)),
   ]);
   if (!found || !apps) console.warn("[context/memory] a search for what the message's words find failed, or was late: the pick starts without it");

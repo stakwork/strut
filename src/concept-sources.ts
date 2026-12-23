@@ -90,6 +90,8 @@ export interface PageSource {
   /** The repository its text comes from (`host/owner/name`), when strut
    *  knows one: strut's own, or the package's home. */
   repository?: string;
+  /** Its stamp names a package that is not installed here. */
+  missing?: true;
 }
 
 /** One page of a checkout's proposal: as it should be, or removed. */
@@ -320,6 +322,7 @@ export function createConceptSources(deps: ConceptSourcesDeps): ConceptSources {
         file: at.file,
         why: `the package ${pkg} is not opened here as a repo (Packages → Repos), so there is no working copy to write it to`,
         ...(home && "repository" in home ? { repository: home.repository } : {}),
+        ...(deps.home && !home ? { missing: true as const } : {}),
       };
     }
     return { name, set: at.prefix, file: at.file, why: `strut has no checkout for the seeder that stamped it` };
