@@ -237,7 +237,10 @@ export function doorsAsOf(bag: Doors, by: TrialCaller, store: Pick<RunStore, "ge
     ...(bag.branches ? { branches: readsOnly(bag.branches, ["load", "list", "get"]) } : {}),
     ...(bag.conceptSources ? { conceptSources: readsOnly(bag.conceptSources, ["fromGit", "fromGitByRef", "fromGitByRefs", "pageOf"]) } : {}),
     ...(bag.trials ? { trials: readsOnly(bag.trials, ["checks", "sample", "isEvalJob", "markEval"]) } : {}),
-    ...(bag.nodeClaims ? { nodeClaims: readsOnly(bag.nodeClaims, []) } : {}),
+    // A claim's status is worked out from every finding, those since the cut too.
+    ...(bag.nodeClaims
+      ? { nodeClaims: readsOnly(bag.nodeClaims, [], { list: async () => Promise.reject(new Error(pastTestRefusal("node/claims"))) }) }
+      : {}),
   };
 }
 

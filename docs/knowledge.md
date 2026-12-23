@@ -604,7 +604,7 @@ index. A change in this area updates this file, not AGENTS.md.
   turns (`asOf` on `list`, `get` and `changed`, src/conversations.ts). What
   is not there answers as what never was. What cannot be held to the cut is
   refused, saying why: a raw graph/query (and any raw statement of a step
-  strut does not ship), graph/changes, history/read, knowledge/claims, any
+  strut does not ship), graph/changes, history/read, knowledge/claims and node/claims, any
   read of another strut (`peer`), conversation/update and /fork, which
   would change someone's conversation or copy its later turns.
   IT WRITES AND PUBLISHES NOTHING, and is told so in words it can use

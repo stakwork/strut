@@ -261,7 +261,7 @@ describe("a run that replays a past job publishes nothing", () => {
       branches: part("list create drop land"),
       conceptSources: part("fromGit edit"),
       trials: part("checks trial test use addCheck setCases"),
-      nodeClaims: part("add"),
+      nodeClaims: part("addClaim verify attach remove list"),
       nodeFiles: nodeFilesCapability(nodeFileStore("/none")),
     };
     return { reached, services };
@@ -287,12 +287,13 @@ describe("a run that replays a past job publishes nothing", () => {
     ...["create", "drop", "land"].map((m) => ["branches", m]),
     ["conceptSources", "edit"],
     ...["trial", "test", "use", "addCheck", "setCases"].map((m) => ["trials", m]),
-    ["nodeClaims", "add"],
+    ...["addClaim", "verify", "attach", "remove"].map((m) => ["nodeClaims", m]),
   ];
 
   it("every door that makes something live is refused, one added later too, saying why; what it reads is not", async () => {
     const { reached, services } = setup();
     for (const said of await run(services, PUBLISH, cut)) assert.match(said, REFUSED);
+    assert.match((await run(services, [["nodeClaims", "list"]], cut))[0]!, /node\/claims is off in a test on a past job: .*this would show what came after/);
     assert.deepEqual(reached, []);
     await run(services, [["authoring", "getWorkflow"], ["authoring", "listSteps"], ["apps", "list"], ["branches", "list"], ["conceptSources", "fromGit"], ["trials", "checks"]], cut);
     assert.deepEqual(reached, ["getWorkflow", "listSteps", "list", "list", "fromGit", "checks"]);
