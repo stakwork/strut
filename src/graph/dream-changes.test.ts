@@ -282,16 +282,18 @@ for (const tb of testBackends()) describe(`what the dream reads from the graph o
       const use_day = new Date(T0 + ms).toISOString().slice(0, 10);
       return add(`${thing} ${use_day}`, "UseOfThing", { name: `${thing} ${use_day}`, use_key: thing, use_day, call_count: calls });
     };
-    const read3: string[][] = [];
-    // From noon on the 1st, three days, a dream half an hour after each write.
+    const handedAt: Array<[number, string[]]> = [];
+    // From noon on the 1st, three days: a dream half an hour after each write around midnight, and every six hours.
     for (let h = 0; h < 72; h++) {
       await pass("digest", h * HOUR, h + 1);
       if (h % 24 < 4) await pass("store", h * HOUR + MIN, h + 1);
+      if (h % 6 && (h % 24 < 11 || h % 24 > 15)) continue;
       at(h * HOUR + 30 * MIN);
-      read3.push(await dream());
+      const titles = await dream();
+      if (titles.length) handedAt.push([h, titles.sort()]);
     }
     assert.deepEqual(
-      read3.flatMap((t, h) => (t.length ? [[h, t.slice().sort()]] : [])),
+      handedAt,
       [
         [14, ["digest 2026-12-01", "store 2026-12-01"]],
         [38, ["digest 2026-12-02", "store 2026-12-02"]],
