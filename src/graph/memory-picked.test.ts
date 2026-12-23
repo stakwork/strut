@@ -1,21 +1,21 @@
 /**
  * The part of a server's memory picked for one message (`_picked.ts`), over
  * a graph of its own on both engines, with Google's Decisions API played: no
- * real model. The walk itself is graph/walk.test.ts's.
+ * real model. The walk itself is steps/lib/graph/walk.test.ts's.
  */
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { accessedNodesOf, usageOf, type StepContext } from "../../../core.js";
-import type { StrutCapabilities } from "../../../capabilities.js";
-import { MEMORY_CONCEPTS, ORGANIZATION_CONCEPTS, SHIPPED_CONCEPTS, seedConcepts } from "../../../concept-seed.js";
-import { createConceptSources } from "../../../concept-sources.js";
-import type { GraphBackend } from "../../../graph/backend.js";
-import { seedStrutDomain } from "../../../graph/schema-seed.js";
-import { nodeCount, testBackends } from "../../../graph/test-util.js";
-import { MemorySessionStore, sessionsCapability, type NewTurn } from "../../../session-store.js";
-import { setEnv } from "../../../test-util/public-door.js";
-import { gist, kindWords, PICKED, pickedId, pickedLine, renderPicked, sentIds, type PickedItem } from "./_picked.js";
-import memory from "./memory.js";
+import { accessedNodesOf, usageOf, type StepContext } from "../core.js";
+import type { StrutCapabilities } from "../capabilities.js";
+import { MEMORY_CONCEPTS, ORGANIZATION_CONCEPTS, SHIPPED_CONCEPTS, seedConcepts } from "../concept-seed.js";
+import { createConceptSources } from "../concept-sources.js";
+import type { GraphBackend } from "./backend.js";
+import { seedStrutDomain } from "./schema-seed.js";
+import { nodeCount, testBackends } from "./test-util.js";
+import { MemorySessionStore, sessionsCapability, type NewTurn } from "../session-store.js";
+import { setEnv } from "../test-util/public-door.js";
+import { gist, kindWords, PICKED, pickedId, pickedLine, renderPicked, sentIds, type PickedItem } from "../steps/lib/context/_picked.js";
+import memory from "../steps/lib/context/memory.js";
 
 const store: PickedItem = { ref_id: "r-app", node_type: "StrutApp", title: "Store front", name: "store", text: "Where people buy", use: "Used by 4 people on 6 of the last 7 days", whose: "Ada Park's", at: Date.UTC(2026, 11, 20) };
 const rule: PickedItem = { ref_id: "r-rule", node_type: "Concept", title: "Refunds", text: "How refunds work.", docs: "Refund within a day." };
